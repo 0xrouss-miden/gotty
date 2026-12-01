@@ -87,6 +87,8 @@ export async function openMiden(
 }
 ```
 
+A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#guardian-0200-on-1-december-2026)
+
 ## Recover or choose an account
 
 The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, stable 0.20.x release, v2 session support and the native testnet asset.

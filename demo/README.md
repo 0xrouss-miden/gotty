@@ -37,6 +37,19 @@ The client checks Guardian’s environment, release line, and session protocol. 
 
 ## Testnet evidence
 
+### SDK 0.3.0 with private notes and interrupted submission
+
+Two test accounts using Guardian 0.20.0 exchanged private P2ID notes on December 2, 2026. A separate Vite app installed the SDK archive with its Miden and Guardian peers. It connected the test keys through `signTypedData` and EIP-1193 in separate Chrome profiles.
+
+| Payment | Sender balance after send | Recipient balance after claim | Confirmations |
+| --- | ---: | ---: | --- |
+| 1 USDCx | 8.999748 | 0.999874 | [Send, block 1615333](https://testnet.midenscan.com/tx/0x0600e265cc5b573c861f9c530f8c4284662fbac1cb1433a08ac33d60071e2775) · [Claim, block 1615378](https://testnet.midenscan.com/tx/0xf1f14edfa5a29f98dba2b61c91c8f1afb00b2692358702c520a46de6c92e3d40) |
+| 0.125 USDCx returned | 0.874748 | 9.124622 | [Send, block 1615453](https://testnet.midenscan.com/tx/0x50e281a11e17fe8fcc73107bbd050eda5818b3f1bb4bd5c08a14e216df5d4c06) · [Claim, block 1615474](https://testnet.midenscan.com/tx/0x08f95d95872c434e9f340ea42f3f3c0c02653928e8a3c7cb6517b7a9f1362836) |
+
+Each send saved the original private note file before requesting the EVM transaction signature. The recipient imported that file and its note ID in a fresh store, checked the amount, and claimed it. Reimporting the file returned `consumed`. The fee for each send and each claim was 0.000126 USDCx.
+
+For the return payment, the browser fixture forwarded the signed submission to the real node and discarded its successful HTTP response. The app saw a network failure. A new browser profile opened the same account, restored its saved operation and found the original transaction in block 1615453. Recovery requested zero transaction signatures. Two single-entry history pages contained consecutive nonces and exactly one output with the payment's note ID. The recipient then claimed that note in block 1615474. [Public SDK and recovery contract](../sdk/README.md#recover-an-operation-after-a-reload)
+
 ### SDK 0.2.1 with two active sessions
 
 A standalone Vite app installed the private SDK archive. Two isolated Chrome profiles opened the milestone 1 sender simultaneously in this app. One used an EIP-1193 provider with the sender as its second exposed account. The other used a typed-data callback. Both recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242`, **8.999748 USDCx** and canonical nonce **2**. The EVM wallet signed two different delegated public keys. Guardian acknowledged logout for the first profile while a balance refresh was still blocked. The second refreshed again with the same balance and nonce and zero additional EVM prompts.
