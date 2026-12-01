@@ -1,6 +1,7 @@
 import type { Signer } from '@openzeppelin/guardian-client';
 import { isAddress, isHex, type Address, type Hex, type TypedDataDefinition } from 'viem';
 import { whileActive } from './lifetime.ts';
+import { WalletRequestError } from './miden/errors.ts';
 import { connectGuardianSigner } from './signer.ts';
 
 export type SignTypedData = (data: TypedDataDefinition) => Promise<Hex>;
@@ -35,6 +36,16 @@ export function fromTypedDataSigner({ address, signTypedData, assertActive }: Ty
   return { address, signTypedData, assertActive };
 }
 
+// viem and other hosts may wrap a provider error in one or more Error.cause records.
+function rpcCode(error: unknown): number | undefined {
+  let cause = error;
+  for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
+    if ('name' in cause && cause.name === 'AbortError') return;
+    if ('code' in cause && typeof cause.code === 'number') return cause.code;
+    cause = 'cause' in cause ? cause.cause : undefined;
+  }
+}
+
 function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void): TypedDataWallet['signTypedData'] {
   let primary: string | undefined;
   // The host may have selected any exposed account, including a non-primary one.
@@ -62,7 +73,7 @@ function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal
     try {
       return await provider.request(args);
     } catch (error) {
-      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      const code = rpcCode(error);
       if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
       signal.throwIfAborted();
       throw error;
@@ -107,9 +118,18 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, () => lifetime.abort(new DOMException('The connected wallet changed or disconnected.', 'AbortError')))
       : wallet.signTypedData.bind(wallet);
-    const signTypedData = (data: TypedDataDefinition, operation?: AbortSignal) => {
+    const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal) => {
       const active = operation ? AbortSignal.any([signal, operation]) : signal;
-      return whileActive(active, () => sign(data, active));
+      try {
+        return await whileActive(active, () => sign(data, active));
+      } catch (error) {
+        active.throwIfAborted();
+        const code = rpcCode(error);
+        if (error instanceof WalletRequestError) throw error;
+        if (code === 4001) throw new WalletRequestError('wallet_request_rejected', code, error);
+        if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
+        throw error;
+      }
     };
     const signer = await whileActive(signal, () => connectGuardianSigner(wallet.address, signTypedData, assertActive));
     assertActive();

@@ -1,6 +1,6 @@
 import {
   authenticatePasskeyMFA, authenticateTotpMfaDevice, checkStepUpAuth, getConnectedAddresses, getWalletAccounts,
-  isDeviceRegistrationRequired, isUserMissingMfaAuth, sendEmailOTP, TokenScope, verifyOTP, type DynamicClient,
+  isDeviceRegistrationRequired, isUserMissingMfaAuth, sendEmailOTP, TokenScope, UserRejectedError, verifyOTP, type DynamicClient,
 } from '@dynamic-labs-sdk/client';
 import { getWalletProviderFromWalletAccount } from '@dynamic-labs-sdk/client/core';
 import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
@@ -9,7 +9,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
-import { PilotError } from './miden/errors.ts';
+import { PilotError, WalletRequestError } from './miden/errors.ts';
 
 export type StepUpChallenge = {
   method: 'email' | 'totp' | 'passkey';
@@ -133,5 +133,12 @@ export function fromDynamicWallet(options: {
     onSignature?.();
     return signature;
   }
-  return fromTypedDataSigner({ address, assertActive, signTypedData });
+  return fromTypedDataSigner({ address, assertActive, async signTypedData(data, signal) {
+    try { return await signTypedData(data, signal); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof UserRejectedError) throw new WalletRequestError('wallet_request_rejected', error.code, error);
+      throw error;
+    }
+  } });
 }

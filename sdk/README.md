@@ -63,6 +63,8 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
+Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
+
 ## Recover or choose an account
 
 The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, stable 0.20.x release, v2 session support and the native testnet asset.
@@ -117,6 +119,21 @@ if (await confirmWithUser(review)) {
 On the recipient, call `session.refresh()` to list `notes`, then `session.prepareClaim(note.id)` and use the same review and authorization flow. Guardian receives the note data when the SDK prepares a claim. Call `retryProof()` when the snapshot reports `retryProof`. The current session keeps the submission attempt in memory. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
+
+When another operation occupies the account, `AccountConflictError` carries the code `account_busy`. Refresh the account and wait for its pending operation to settle. If another device has advanced the account since review, the code is `account_state_changed`. Refresh and ask the user to review the updated operation.
+
+## Read account history
+
+`session.getHistory()` returns canonical transactions from Guardian, newest first. The default page contains up to 50 entries. For a “Load more” button, keep the opaque cursor returned by the previous page. Page sizes range from 1 to 500. [Guardian history API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts)
+
+```ts
+const first = await session.getHistory({ limit: 20 })
+showHistory(first.entries)
+if (first.nextCursor) {
+  const next = await session.getHistory({ limit: 20, cursor: first.nextCursor })
+  appendHistory(next.entries)
+}
+```
 
 ## Dynamic adapter
 

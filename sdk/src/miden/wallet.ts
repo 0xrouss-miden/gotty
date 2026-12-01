@@ -2,15 +2,16 @@ import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
-import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type Signer } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
 import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
-import { PilotError } from './errors.ts';
+import { AccountConflictError, PilotError } from './errors.ts';
 
 export type { AccountSelection } from './accounts.ts';
+export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
 export interface MidenNetwork {
   guardianUrl: string;
@@ -285,6 +286,17 @@ export class MidenPilotWallet {
     return this.#closing;
   }
 
+  /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */
+  getHistory({ limit, cursor }: HistoryOptions = {}): Promise<HistoryPage> {
+    return this.#exclusive(() => {
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+        throw new RangeError('History page size must be an integer between 1 and 500.');
+      }
+      if (cursor !== undefined && typeof cursor !== 'string') throw new TypeError('Expected a Guardian history cursor.');
+      return this.account.deltaHistory({ limit, cursor });
+    });
+  }
+
   refresh(): Promise<Snapshot> {
     return this.#exclusive(async () => {
       if (this.#recoveryIncomplete) await this.#recoverPublicNotes();
@@ -337,7 +349,8 @@ export class MidenPilotWallet {
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
       const { pending, nonce } = await this.#sync();
-      if (pending || nonce + 1 !== proposal.nonce) throw new PilotError('The account state changed. Refresh and review the transaction again.');
+      if (nonce + 1 !== proposal.nonce) throw new AccountConflictError('account_state_changed');
+      if (pending) throw new AccountConflictError('account_busy');
       const height = await this.client.getSyncHeight();
       if (review.expiresAt !== undefined && height >= review.expiresAt) {
         this.#review = undefined;
@@ -412,12 +425,19 @@ export class MidenPilotWallet {
 
   async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
     this.#active();
-    if (this.#task) throw new PilotError('A transaction is already in progress.');
+    if (this.#task) throw new AccountConflictError('account_busy');
     const task = Promise.resolve().then(async () => {
       this.#active();
       const result = await operation();
       this.#active();
       return result;
+    }).catch(error => {
+      this.signal.throwIfAborted();
+      if (error instanceof GuardianHttpError) {
+        if (error.code === 'conflict_pending_delta') throw new AccountConflictError('account_busy', error);
+        if (error.code === 'commitment_mismatch') throw new AccountConflictError('account_state_changed', error);
+      }
+      throw error;
     }).finally(() => { this.#task = undefined; });
     this.#task = task;
     // Let the host leave immediately while close() waits for WASM to release its store.
@@ -463,7 +483,7 @@ export class MidenPilotWallet {
 
   async #prepare(intent: Intent): Promise<Review> {
     const { pending, nonce } = await this.#sync();
-    if (pending) throw new PilotError('Refresh the pending transaction status before continuing.');
+    if (pending) throw new AccountConflictError('account_busy');
     const amount = intent.kind === 'send' ? intent.amount : intent.note.amount;
     if (intent.kind === 'send' && amount > await this.#balance()) throw new PilotError('Insufficient balance.');
     const height = await this.client.getSyncHeight();

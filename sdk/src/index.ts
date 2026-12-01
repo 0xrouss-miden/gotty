@@ -3,9 +3,9 @@ import { whileActive } from './lifetime.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
-export { AccountSelectionRequiredError, GuardianSessionEndedError, PilotError } from './miden/errors.ts';
+export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
-export type { MidenNetwork, NoteToClaim, Progress, Receipt, Review, Snapshot } from './miden/wallet.ts';
+export type { HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteToClaim, Progress, Receipt, Review, Snapshot } from './miden/wallet.ts';
 
 export const midenTestnet = Object.freeze({
   guardianUrl: 'https://guardian-testnet.openzeppelin.com',
@@ -16,7 +16,7 @@ export const midenTestnet = Object.freeze({
 });
 
 export type MidenSession = Pick<MidenPilotWallet,
-  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'prepareSend' |
+  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'getHistory' | 'prepareSend' |
   'prepareClaim' | 'cancelReview' | 'authorize' | 'retryProof' | 'close'
 >;
 

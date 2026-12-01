@@ -1,5 +1,31 @@
 export class PilotError extends Error {}
 
+export class WalletRequestError extends PilotError {
+  readonly code: 'wallet_request_rejected' | 'wallet_method_unsupported';
+  readonly providerCode: number | string;
+
+  constructor(code: WalletRequestError['code'], providerCode: number | string, cause: unknown) {
+    super(code === 'wallet_request_rejected'
+      ? 'Wallet request canceled.'
+      : 'This wallet does not support a required RPC method.', { cause });
+    this.name = 'WalletRequestError';
+    this.code = code;
+    this.providerCode = providerCode;
+  }
+}
+
+export class AccountConflictError extends PilotError {
+  readonly code: 'account_busy' | 'account_state_changed';
+
+  constructor(code: AccountConflictError['code'], cause?: unknown) {
+    super(code === 'account_busy'
+      ? 'Another account operation is in progress. Refresh its status before continuing.'
+      : 'The account state changed. Refresh and review the transaction again.', { cause });
+    this.name = 'AccountConflictError';
+    this.code = code;
+  }
+}
+
 export class GuardianSessionEndedError extends PilotError {
   readonly code = 'guardian_session_ended';
   readonly reason: 'expired' | 'revoked' | 'rejected';
