@@ -106,14 +106,18 @@ function matches(proposal: Proposal, intent: Intent, tokenId: string): boolean {
     meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
 }
 
-async function releaseStore(client: MidenClient, name: string | undefined): Promise<void> {
-  await client[Symbol.asyncDispose]();
-  if (!name || typeof indexedDB === 'undefined') return;
-  await new Promise<void>((resolve, reject) => {
-    const deletion = indexedDB.deleteDatabase(name);
-    deletion.onsuccess = () => resolve();
-    deletion.onerror = () => reject(deletion.error);
-  });
+async function releaseStore(client: MidenClient | undefined, name: string): Promise<void> {
+  try {
+    await client?.[Symbol.asyncDispose]();
+  } finally {
+    if (typeof indexedDB !== 'undefined') {
+      await new Promise<void>((resolve, reject) => {
+        const deletion = indexedDB.deleteDatabase(name);
+        deletion.onsuccess = () => resolve();
+        deletion.onerror = () => reject(deletion.error);
+      });
+    }
+  }
 }
 
 /** A single authenticated, disposable account client. The caller owns the session lifetime. */
@@ -154,19 +158,21 @@ export class MidenPilotWallet {
   ) {
     const signal = options.signal ?? new AbortController().signal;
     assertSession();
-    const client = await MidenClient.create({
-      rpcUrl: config.rpcUrl,
-      proverUrl: config.proverUrl,
-      feeFaucetId: config.tokenId,
-      noteTransportUrl: config.noteTransportUrl ?? 'https://transport.testnet.miden.io',
-      storeName: `gotty-${crypto.randomUUID()}`,
-      useWorker: false,
-      autoSync: false,
-    });
-    let store: string | undefined;
+    // The SDK opens IndexedDB before its first RPC, which can fail before it returns a client.
+    const store = `gotty-${crypto.randomUUID()}`;
+    let client: MidenClient | undefined;
     let multisigs: MultisigClient | undefined;
     try {
-      store = await client.storeIdentifier();
+      client = await MidenClient.create({
+        rpcUrl: config.rpcUrl,
+        proverUrl: config.proverUrl,
+        feeFaucetId: config.tokenId,
+        noteTransportUrl: config.noteTransportUrl ?? 'https://transport.testnet.miden.io',
+        storeName: store,
+        useWorker: false,
+        autoSync: false,
+      });
+      assertSession();
       multisigs = new MultisigClient(client, {
         guardianEndpoint: config.guardianUrl,
         midenRpcEndpoint: config.rpcUrl,
@@ -246,8 +252,8 @@ export class MidenPilotWallet {
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
       return wallet;
     } catch (error) {
-      await releaseStore(client, store);
       void multisigs?.endSession().catch(() => false);
+      await releaseStore(client, store);
       throw error;
     }
   }

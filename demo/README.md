@@ -45,6 +45,8 @@ The production demo also signed in to the Dynamic sandbox using an injected EIP-
 
 A separate browser test supplemented the sender's live Guardian lookup with two locally generated account states. The chooser offered the two accounts that the EVM key could sign for alone, filtered out the account requiring two signers, and recovered the account selected by the app.
 
+Interrupting the first RPC request for the genesis block rejected the connection. The browser then reported zero session databases in IndexedDB.
+
 ### Guardian 0.20.0 on 1 December 2026
 
 Two dedicated EVM test signers exercised the pilot's browser wallet API on the public Guardian 0.20.0 server with v2 sessions and Miden JS 0.17.8. The 0.19.0 OpenZeppelin SDKs created the sender using the pilot's account derivation and claimed a 10 USDCx faucet note. The sender's confirmed balance was **9.999874 USDCx**. In a fresh browser profile with empty IndexedDB, the 0.20.0 pilot recovered the same Miden address, balance and account nonce (`1`).
