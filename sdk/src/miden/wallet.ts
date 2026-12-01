@@ -465,7 +465,7 @@ export class MidenPilotWallet {
     const tip = await this.#rpc.getBlockHeaderByNumber();
     try {
       if (tip.blockNum() >= expiration) throw new PilotError('The proof expired before submission.');
-    } finally { tip.free(); }
+    } finally { tip.free?.(); }
     check();
     progress('submitting');
     check();

@@ -57,8 +57,8 @@ async function readOperationDelta(guardian: GuardianHttpClient, operation: Opera
   try {
     const commitment = summary.toCommitment();
     try { return { proposalId: commitment.toHex(), status: delta.status.status }; }
-    finally { commitment.free(); }
-  } finally { summary.free(); }
+    finally { commitment.free?.(); }
+  } finally { summary.free?.(); }
 }
 
 async function scanOperation(
@@ -71,10 +71,10 @@ async function scanOperation(
     const record = records.find(item => {
       const id = item.id();
       try { return id.toHex() === operation.txId; }
-      finally { id.free(); }
+      finally { id.free?.(); }
     });
     return { tip, scannedThrough: end, block: record?.blockNum() };
-  } finally { for (const record of records) record.free(); }
+  } finally { for (const record of records) record.free?.(); }
 }
 
 export function resolveOperation(
@@ -111,7 +111,7 @@ export async function inspectOperation(
     if (tip !== undefined) return scanOperation(rpc, handle, from, tip);
     const header = await rpc.getBlockHeaderByNumber();
     try { return await scanOperation(rpc, handle, from, header.blockNum()); }
-    finally { header.free(); }
+    finally { header.free?.(); }
   }
   const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle), readChain()]);
   if (deltaRead.status === 'rejected') {
