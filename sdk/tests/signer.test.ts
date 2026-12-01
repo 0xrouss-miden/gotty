@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { recoverTypedDataAddress, type TypedDataDefinition } from 'viem';
-import { connectGuardianSigner, type SignTypedData } from '../src/dynamic/signer.ts';
+import { connectGuardianSigner, type SignTypedData } from '../src/signer.ts';
 
 const commitment = `0x01${'00'.repeat(31)}`;
 

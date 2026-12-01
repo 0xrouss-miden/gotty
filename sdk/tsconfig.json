@@ -1,12 +1,12 @@
 {
-  "extends": "./tsconfig.json",
+  "extends": "../tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
     "declaration": true,
     "rewriteRelativeImportExtensions": true,
     "rootDir": "./src",
-    "outDir": "./integration/dist",
+    "outDir": "./dist",
     "types": []
   },
-  "include": ["src/dynamic", "src/miden"]
+  "include": ["src"]
 }

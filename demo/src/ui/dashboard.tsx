@@ -1,14 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl, tokenSymbol } from '../config.ts';
-import { formatAmount } from '../miden/amount.ts';
-import type { MidenPilotWallet, Review, Snapshot } from '../miden/wallet.ts';
+import { formatAmount } from '@gotty/miden-dynamic/miden/amount';
+import type { MidenPilotWallet, Review, Snapshot } from '@gotty/miden-dynamic/miden';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const amountText = (value: bigint) => `${formatAmount(value)} ${tokenSymbol}`;
 const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
 
-export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
+function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [result, setResult] = useState<'copied' | 'failed'>();
   return <button className="button secondary" onClick={async () => {
     try {

@@ -1,23 +1,21 @@
 {
   "name": "@gotty/miden-dynamic",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Dynamic EVM wallet adapter and Guardian-backed Miden Testnet client for browser applications",
   "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts"
+  },
   "files": ["dist"],
   "exports": {
-    "./dynamic": {
-      "types": "./dist/dynamic/adapter.d.ts",
-      "import": "./dist/dynamic/adapter.js"
-    },
-    "./signer": {
-      "types": "./dist/dynamic/signer.d.ts",
-      "import": "./dist/dynamic/signer.js"
-    },
-    "./miden": {
-      "types": "./dist/miden/index.d.ts",
-      "import": "./dist/miden/index.js"
-    }
+    "./dynamic": "./dist/dynamic.js",
+    "./signer": "./dist/signer.js",
+    "./miden": "./dist/miden/index.js",
+    "./miden/amount": "./dist/miden/amount.js",
+    "./miden/errors": "./dist/miden/errors.js"
   },
   "peerDependencies": {
     "@dynamic-labs-sdk/client": "1.53.0",

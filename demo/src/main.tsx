@@ -4,7 +4,7 @@ import { logout, isDeviceRegistrationRequired } from '@dynamic-labs-sdk/client';
 import { DynamicProvider, useDynamicClient, useInitStatus, useSessionExpiresAt, useUser } from '@dynamic-labs-sdk/react-hooks';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { environmentId } from './config.ts';
-import { completeDeviceRedirect, createPilotDynamic } from './dynamic/adapter.ts';
+import { completeDeviceRedirect, createPilotDynamic } from '@gotty/miden-dynamic/dynamic';
 import { Login } from './ui/auth.tsx';
 import { newMetrics, Session } from './ui/session.tsx';
 import { AccessLayout, ErrorMessage, Header } from './ui/shared.tsx';

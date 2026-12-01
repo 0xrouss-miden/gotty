@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { UserRejectedError } from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
-import { PilotError } from '../miden/errors.ts';
+import { PilotError } from '@gotty/miden-dynamic/miden/errors';
 
 export function Header({ identity, onLogout }: { identity?: string; onLogout?: () => void }) {
   return <header className="masthead">

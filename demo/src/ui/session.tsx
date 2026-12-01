@@ -3,9 +3,9 @@ import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-
 import { refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
-import { embeddedEvmWallet, ensureEmbeddedWallet, externalEvmWallet, openDynamicSigner, type StepUpChallenge } from '../dynamic/adapter.ts';
-import { PilotError } from '../miden/errors.ts';
-import type { MidenPilotWallet, Review, Snapshot } from '../miden/wallet.ts';
+import { embeddedEvmWallet, ensureEmbeddedWallet, externalEvmWallet, openDynamicSigner, type StepUpChallenge } from '@gotty/miden-dynamic/dynamic';
+import { PilotError } from '@gotty/miden-dynamic/miden/errors';
+import type { MidenPilotWallet, Review, Snapshot } from '@gotty/miden-dynamic/miden';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeError, ErrorMessage, Header } from './shared.tsx';
@@ -142,7 +142,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   async function connect() {
     if (activeStage.current) return;
     setError(undefined);
-    let recoveryStarted = 0;
     const current: NonNullable<typeof binding.current> = { lifetime: new AbortController() };
     binding.current = current;
     const signal = current.lifetime.signal;
@@ -158,8 +157,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         onStepUp: challenge => requestStepUp(challenge, signal),
         onSignature: () => { metrics.signatures += 1; },
       });
-      const { MidenPilotWallet } = await import('../miden/wallet.ts');
-      recoveryStarted = performance.now();
+      const { MidenPilotWallet } = await import('@gotty/miden-dynamic/miden');
+      const recoveryStarted = performance.now();
       const connected = await MidenPilotWallet.open(midenConfig, signer, assertActive, changeStage);
       if (signal.aborted) {
         await connected.close();

@@ -1,4 +1,4 @@
-import type { MidenPilotConfig } from './miden/wallet.ts';
+import type { MidenPilotConfig } from '@gotty/miden-dynamic/miden';
 
 export const environmentId = import.meta.env.VITE_DYNAMIC_ENVIRONMENT_ID?.trim() ?? '';
 

@@ -6,9 +6,9 @@ Propongo una primera versión en TypeScript para navegador y testnet. El primer 
 
 ## Punto de partida
 
-El piloto con una wallet embebida de Dynamic ya documenta un cobro del faucet, un envío, el cobro del destinatario y una nueva transferencia tras recuperar la cuenta en otro perfil de navegador. El puente de firma ya acepta una dirección, una función `signTypedData` y una comprobación de sesión. El paquete instalable es privado, se distribuye como `.tgz` y exige Dynamic como dependencia de la app. [Evidencia en testnet](./README.md#testnet-evidence) · [Puente de firma](./src/dynamic/signer.ts) · [Manifiesto del paquete](./integration/package.json)
+El piloto con una wallet embebida de Dynamic ya documenta un cobro del faucet, un envío, el cobro del destinatario y una nueva transferencia tras recuperar la cuenta en otro perfil de navegador. El puente de firma ya acepta una dirección, una función `signTypedData` y una comprobación de sesión. El paquete instalable es privado, se distribuye como `.tgz` y exige Dynamic como dependencia de la app. [Evidencia en testnet](../demo/README.md#testnet-evidence) · [Puente de firma](./src/signer.ts) · [Manifiesto del paquete](./package.json)
 
-El piloto 0.1.0 rechazaba el servidor público cuando este pasó a Guardian `0.20.0`. La versión 0.1.1 usa ambos clientes de OpenZeppelin `0.20.0`, sesiones v2 y Miden JS `0.17.8`. [Comprobación del piloto](./src/miden/wallet.ts) · [Notas de la versión 0.20.0](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0)
+El piloto 0.1.0 rechazaba el servidor público cuando este pasó a Guardian `0.20.0`. El hito 1 se verificó con el paquete 0.1.1, ambos clientes de OpenZeppelin `0.20.0`, sesiones v2 y Miden JS `0.17.8`. [Comprobación del piloto](./src/miden/wallet.ts) · [Notas de la versión 0.20.0](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0)
 
 ## API propuesta
 
@@ -38,7 +38,7 @@ if (await ui.confirmTransfer(review)) {
 }
 ```
 
-La misma sesión expone la dirección Miden, el saldo, las notas pendientes, `prepareClaim` y `close`. El primer flujo reutiliza los envíos públicos P2ID y el cobro de notas P2ID y P2IDE públicas o privadas del piloto. Guardian recibe los datos de la nota al preparar su cobro, un detalle que el integrador debe conocer al explicar la privacidad de la operación. [Flujo de la cuenta](./src/miden/wallet.ts) · [Integración actual](./README.md#integrate-into-another-app)
+La misma sesión expone la dirección Miden, el saldo, las notas pendientes, `prepareClaim` y `close`. El primer flujo reutiliza los envíos públicos P2ID y el cobro de notas P2ID y P2IDE públicas o privadas del piloto. Guardian recibe los datos de la nota al preparar su cobro, un detalle que el integrador debe conocer al explicar la privacidad de la operación. [Flujo de la cuenta](./src/miden/wallet.ts) · [Integración actual](./README.md#install-in-another-app)
 
 ## Integraciones que vamos a validar
 
@@ -52,13 +52,13 @@ El requisito común es una firma ECDSA recuperable que corresponda a la direcci�
 
 ## Hitos y criterios de aceptación
 
-1. **Restablecer el piloto. Completado el 1 de diciembre de 2026.** El piloto recuperó en un perfil limpio la dirección y los 9,999874 USDCx de una cuenta financiada con el cliente 0.19.0. El emisor envió 1 USDCx y el destinatario cobró la misma nota en testnet. [Transacciones y saldos verificados](./README.md#guardian-0200-on-1-december-2026)
-2. **Extraer el SDK y convertir la demo en su primer consumidor.** Mover el puente EVM y la lógica de cuenta al paquete. Dejar login y aprovisionamiento en la app. Conservar la derivación de las cuentas del piloto. Si Guardian devuelve varias cuentas compatibles con una clave, exponer sus IDs para que la app elija explícitamente. Se completa cuando la demo de Dynamic funciona instalando el paquete empaquetado y una app con un proveedor EIP-1193 puede abrir Miden instalando solo las dependencias comunes.
+1. **Restablecer el piloto. Completado el 1 de diciembre de 2026.** El piloto recuperó en un perfil limpio la dirección y los 9,999874 USDCx de una cuenta financiada con el cliente 0.19.0. El emisor envió 1 USDCx y el destinatario cobró la misma nota en testnet. [Transacciones y saldos verificados](../demo/README.md#guardian-0200-on-1-december-2026)
+2. **Extraer el SDK y convertir la demo en su primer consumidor.** El puente EVM, el adaptador de Dynamic y la lógica de cuenta ya viven en `sdk/`. La web de `demo/` los importa por las entradas públicas del paquete. Falta ofrecer la conexión EIP-1193 con las dependencias comunes, dejar el aprovisionamiento de wallets en la app y permitirle elegir un ID cuando Guardian devuelva varias cuentas compatibles. La derivación del piloto debe seguir recuperando las cuentas del hito 1.
 3. **Probar la portabilidad y los fallos reales.** Ejecutar la matriz anterior. Recuperar la misma dirección Miden usando una clave externa con dos conectores en el mismo Guardian. Invalidar una firma pendiente si cambia la identidad. Exponer errores tipados para rechazo, sesión caducada y método incompatible. Tras perder la respuesta de envío o recargar la página, consultar la propuesta o transacción original en Guardian y RPC antes de reintentar. La prueba debe mostrar un único pago confirmado. La app debe poder distinguir una operación pendiente, confirmada o caducada.
 4. **Distribuir una beta de testnet.** Entregar una versión npm etiquetada `beta` con tipos, licencia acordada, tres ejemplos instalables, guía de migración desde el `.tgz` y matriz con las versiones y wallets probadas. Probar una instalación limpia en Vite y Next.js, con carga de Miden en el navegador al activar la funcionalidad. El WASM del piloto ocupa unos 20,6 MiB en disco. Como objetivo de adopción, dos equipos externos deberían poder obtener una dirección y confirmar su primer pago siguiendo la guía en menos de 30 minutos, con una cuenta de prueba financiada.
 
 ## Camino a producción
 
-En un recorrido del piloto se registraron cinco firmas hasta la primera confirmación. Durante la beta mediremos por conector cuántas firmas requiere abrir, recuperar y usar una cuenta y cuánto tarda cada paso. [Medición del piloto](./README.md#testnet-evidence)
+En un recorrido del piloto se registraron cinco firmas hasta la primera confirmación. Durante la beta mediremos por conector cuántas firmas requiere abrir, recuperar y usar una cuenta y cuánto tarda cada paso. [Medición del piloto](../demo/README.md#testnet-evidence)
 
 La decisión de pasar a mainnet dependerá de verificar allí la compatibilidad del protocolo y los servicios, asignar responsables de Guardian, RPC, transporte de notas y prover, y ensayar la recuperación ante una caída o rotación de Guardian. Antes de usar fondos reales, revisar de forma independiente la autorización, el aislamiento de sesiones y los datos que ve cada servicio. El siguiente caso de uso que pidan los integradores guiará la ampliación a envíos privados, otros activos u operaciones de contratos Miden con su propia vista de revisión.

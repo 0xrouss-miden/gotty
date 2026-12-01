@@ -12,7 +12,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { addEvmWindowInjectedExtension } from '@dynamic-labs-sdk/evm/window-injected';
 import { createWalletClient, custom, isAddress } from 'viem';
-import { PilotError } from '../miden/errors.ts';
+import { PilotError } from './miden/errors.ts';
 
 export type StepUpChallenge = {
   method: 'email' | 'totp' | 'passkey';

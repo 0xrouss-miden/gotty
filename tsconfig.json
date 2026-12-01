@@ -4,6 +4,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": { "@gotty/miden-dynamic/*": ["./sdk/src/*"] },
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "jsx": "react-jsx",
@@ -13,5 +14,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src", "tests", "vite.config.ts"]
+  "include": ["demo/src", "demo/vite.config.ts", "sdk/src", "sdk/tests"]
 }
