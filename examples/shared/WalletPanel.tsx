@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { EvmWallet, MidenSession, Review, Snapshot } from '@gotty/miden';
+import type { EvmWallet, MidenSession, PrivateNoteDisclosure, Review, Snapshot } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { GuardianSessionEndedError } from '@gotty/miden/miden/errors';
 
@@ -8,6 +8,7 @@ type View = {
   session?: MidenSession;
   snapshot?: Snapshot;
   review?: Review;
+  privateClaim?: { disclosure: PrivateNoteDisclosure; decide(accept: boolean): void };
   picker?: { ids: readonly string[]; choose(id: string): void };
   stage?: string;
   error?: string;
@@ -156,6 +157,32 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       update(current, { review });
     });
   }
+  function claim(noteId: string) {
+    void run('Preparing claim…', async (session, current) => {
+      let declined = false;
+      try {
+        const review = await session.prepareClaim(noteId, {
+          confirmDisclosure(disclosure, signal) {
+            signal.throwIfAborted();
+            return new Promise<boolean>((resolve, reject) => {
+              const aborted = () => reject(signal.reason);
+              signal.addEventListener('abort', aborted, { once: true });
+              update(current, { privateClaim: { disclosure, decide(accept) {
+                if (signal.aborted || binding.current !== current) return;
+                signal.removeEventListener('abort', aborted);
+                declined = !accept;
+                update(current, { privateClaim: undefined });
+                resolve(accept);
+              } } });
+            });
+          },
+        });
+        update(current, { review });
+      } catch (error) {
+        if (!declined) throw error;
+      }
+    });
+  }
   function authorize(review: Review) {
     void run('Authorizing and submitting…', async (session, current) => {
       update(current, { checkStatus: true });
@@ -176,7 +203,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     if (binding.current === current) { release(); setView({ error }); }
   }
 
-  const { session, snapshot, review, stage } = view;
+  const { session, snapshot, review, stage, privateClaim } = view;
   const busy = Boolean(stage);
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
   return <>
@@ -195,6 +222,18 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     </section>
     {stage && <p role="status">{stage}</p>}
     {view.error && <p role="alert">{view.error}</p>}
+    {privateClaim && <section aria-labelledby="private-claim-title">
+      <h2 id="private-claim-title">Prepare a private claim</h2>
+      <p>Claim {units(privateClaim.disclosure.amount)} from note <code>{privateClaim.disclosure.noteId}</code>.</p>
+      <dl>
+        <dt>Guardian</dt><dd><code>{privateClaim.disclosure.guardian.url}</code> receives {privateClaim.disclosure.guardian.receives === 'full-input-note' ? 'the full input note' : 'payment details and note salt'}.</dd>
+        <dt>Remote prover</dt><dd><code>{privateClaim.disclosure.prover.url}</code> receives the transaction witness.</dd>
+        <dt>Miden RPC</dt><dd><code>{privateClaim.disclosure.rpc.url}</code> receives sync queries containing tracked account IDs, note tags and nullifier prefixes. It can look up {privateClaim.disclosure.rpc.noteLookup === 'input-note-id-if-needed' ? 'the input note ID if needed' : 'the output note ID'} and receives the proven transaction on submission.</dd>
+        <dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd>
+      </dl>
+      <div className="actions"><button className="secondary" onClick={() => privateClaim.decide(false)}>Cancel claim</button>
+        <button onClick={() => privateClaim.decide(true)}>Share note and review</button></div>
+    </section>}
     {view.picker && <section><h2>Choose a Miden account</h2>
       {view.picker.ids.map(id => <p key={id}><button className="secondary" onClick={() => view.picker?.choose(id)}><code>{id}</code></button></p>)}
     </section>}
@@ -233,10 +272,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         </form></section>
         <section><h2>Notes to claim</h2>
           {Boolean(snapshot?.notes.length) && <p>Preparing a claim shares that note with Guardian.</p>}
-          {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{units(note.amount)} from <code>{note.sender}</code>{' '}
-            <button disabled={!canPrepare} onClick={() => void run('Preparing claim…', async (s, current) => {
-              update(current, { review: await s.prepareClaim(note.id) });
-            })}>Review claim</button>
+          {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}
+            <button disabled={!canPrepare} onClick={() => claim(note.id)}>Review claim</button>
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
         </section>
       </>}

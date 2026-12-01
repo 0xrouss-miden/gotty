@@ -1,6 +1,6 @@
 # Add Miden to an existing wallet app
 
-The Reown and Privy examples accept the Ethereum wallet selected by the host app. Both use the demo's public USDCx send and note-claim flow on Miden Testnet. The existing Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
+The Reown and Privy examples accept the Ethereum wallet selected by the host app. Both send public USDCx payments on Miden Testnet. They can also claim available private notes after the user reviews which services receive the note data. The existing Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
 
 | Host | What Gotty receives | Integration |
 | --- | --- | --- |
@@ -9,6 +9,20 @@ The Reown and Privy examples accept the Ethereum wallet selected by the host app
 | Dynamic | A selected Dynamic wallet and a handler for additional verification when required. | [Dynamic integration](../demo/src/ui/session.tsx) · [Optional adapter](../sdk/README.md#dynamic-adapter) |
 
 In an existing app, keep its wallet provider and sign-in UI. Install the Gotty archive in that app, copy the binding for its connector, and call `connectMiden` from the user's **Connect to Miden** action. The standalone examples each initialize their own host so you can run them from a fresh checkout.
+
+### Use an existing ethers v6 signer
+
+The typechecked `fromEthersSigner` example adapts an ethers `Signer` to Gotty’s typed-data callback. It passes the selected wallet address, copies the field arrays and lets ethers derive `EIP712Domain` from the supplied domain. The host owns the lifetime of that wallet selection. [Ethers adapter source](shared/ethersWallet.ts)
+
+```ts
+import { connectMiden } from '@gotty/miden'
+import { fromEthersSigner } from './shared/ethersWallet'
+
+const session = await connectMiden({
+  wallet: fromEthersSigner(selectedAddress, signer),
+  signal: walletSelection.signal,
+})
+```
 
 ## Run a connector
 
