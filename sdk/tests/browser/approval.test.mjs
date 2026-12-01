@@ -51,7 +51,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     let proposals = 0;
     let transactionPrompts = 0;
     // Intercept the side effects even if the regression returns.
-    await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTransaction/, async route => {
+    await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTx\b/, async route => {
       const request = route.request();
       if (new URL(request.url()).pathname === '/delta/proposal' && request.method() !== 'PUT') {
         if (request.method() === 'POST') proposals++;

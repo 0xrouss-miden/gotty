@@ -192,7 +192,7 @@ These records identify private account activity. Keep them within the user's app
 | `confirmed` | Guardian's canonical summary matches the proposal commitment, or Miden RPC includes the tracked transaction for this account. The receipt includes a transaction ID and block only when RPC finds that exact ID. |
 | `pending` | Guardian still knows the matching delta as pending, candidate or retained for reconciliation. |
 | `replaced` | A different proposal became canonical at this account nonce. |
-| `expired` | RPC scanned the exact transaction's inclusion window through its proof expiry and did not find it. Guardian returned no matching canonical or live delta. |
+| `expired` | The saved proof missed its full inclusion window. Guardian's canonical account was still below the reviewed nonce and showed no live delta for the review. |
 | `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
 
 Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)

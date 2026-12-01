@@ -38,5 +38,8 @@ test('approval expiry or missing evidence cannot establish non-inclusion of a br
   assert.equal(resolveOperation(broadcast, undefined, exhausted).status, 'unknown');
   assert.equal(resolveOperation(broadcast, { proposalId, status: 'retained' }, exhausted).status, 'pending');
   assert.equal(resolveOperation(broadcast, { proposalId: other, status: 'candidate' }, { tip: 75, scannedThrough: 75 }).status, 'unknown');
-  assert.equal(resolveOperation(broadcast, null, exhausted).status, 'expired');
+  // A second executor may have landed the same proposal under another transaction ID.
+  assert.equal(resolveOperation(broadcast, null, exhausted, handle.nonce).status, 'unknown');
+  assert.equal(resolveOperation(broadcast, null, exhausted).status, 'unknown');
+  assert.equal(resolveOperation(broadcast, null, exhausted, handle.nonce - 1).status, 'expired');
 });

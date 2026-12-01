@@ -77,8 +77,13 @@ async function scanOperation(
   } finally { for (const record of records) record.free?.(); }
 }
 
+function proofMissedWindow(handle: OperationHandle, chain?: ChainEvidence): boolean {
+  return !!chain && chain.block === undefined && handle.txExpiresAt !== undefined &&
+    chain.tip > handle.txExpiresAt && chain.scannedThrough >= handle.txExpiresAt;
+}
+
 export function resolveOperation(
-  handle: OperationHandle, delta: DeltaEvidence | null | undefined, chain?: ChainEvidence,
+  handle: OperationHandle, delta: DeltaEvidence | null | undefined, chain?: ChainEvidence, canonicalNonce?: number,
 ): OperationStatus {
   const same = delta?.proposalId === handle.proposalId;
   if (delta?.status === 'canonical' && !same) {
@@ -95,8 +100,8 @@ export function resolveOperation(
   if (same && (delta?.status === 'candidate' || delta?.status === 'retained' || delta?.status === 'pending')) {
     return { status: 'pending' };
   }
-  if (delta !== undefined && chain && handle.txExpiresAt !== undefined &&
-      chain.tip > handle.txExpiresAt && chain.scannedThrough >= handle.txExpiresAt) {
+  if ((delta === null || (same && delta?.status === 'discarded')) && proofMissedWindow(handle, chain) &&
+      canonicalNonce !== undefined && canonicalNonce < handle.nonce) {
     return { status: 'expired' };
   }
   return { status: 'unknown' };
@@ -104,7 +109,7 @@ export function resolveOperation(
 
 /** Share exact receipt matching between refresh() and lookup after a reload. */
 export async function inspectOperation(
-  handle: OperationHandle, guardian: GuardianHttpClient, rpc: RpcClient, from: number, tip?: number,
+  handle: OperationHandle, guardian: GuardianHttpClient, rpc: RpcClient, from: number, tip?: number, canonicalNonce?: number,
 ) {
   async function readChain() {
     if (!handle.txId) return undefined;
@@ -121,5 +126,9 @@ export async function inspectOperation(
   }
   const delta = deltaRead.status === 'fulfilled' ? deltaRead.value : undefined;
   const chain = chainRead.status === 'fulfilled' ? chainRead.value : undefined;
-  return { delta, chain, result: resolveOperation(handle, delta, chain) };
+  if (canonicalNonce === undefined && (delta === null || delta?.status === 'discarded') && proofMissedWindow(handle, chain)) {
+    // A missing delta can also mean Guardian could not read the transaction that won this nonce.
+    canonicalNonce = await guardian.getCanonicalNonce(handle.accountId).then(head => head.nonce, () => undefined);
+  }
+  return { delta, chain, result: resolveOperation(handle, delta, chain, canonicalNonce) };
 }

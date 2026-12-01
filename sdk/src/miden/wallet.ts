@@ -626,7 +626,7 @@ export class MidenPilotWallet {
     if (!attempt) return;
     const tip = await this.client.getSyncHeight();
     const operation = attempt.operation;
-    const { delta, chain, result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, tip);
+    const { delta, chain, result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, tip, canonicalNonce);
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
       this.#receipt = result.receipt;
