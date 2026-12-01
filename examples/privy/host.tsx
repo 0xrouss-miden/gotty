@@ -25,7 +25,8 @@ async function getSelectedSigner(wallet: ConnectedWallet, lifetime: AbortControl
   const checkAccounts = watchWalletSelection(provider, address, lifetime);
 
   async function checkSelected(signingSignal: AbortSignal) {
-    const accounts = await client.getAddresses();
+    // Each approval needs its own observation, including a retry while an older read drains.
+    const accounts = await client.request({ method: 'eth_accounts' }, { dedupe: false });
     signingSignal.throwIfAborted();
     checkAccounts(accounts);
     signingSignal.throwIfAborted();
