@@ -1,0 +1,99 @@
+# Gotty · Miden Testnet
+
+A reference app for connecting an EVM wallet to a Miden account. Sign in with email to use a Dynamic embedded wallet, or sign in with a wallet you already use. The pilot sends test USDCx in public P2ID notes and claims public and private P2ID and P2IDE notes. Transactions require the user's ECDSA signature and authorization from Guardian.
+
+## Run the pilot
+
+Requires Node.js 22.12 or later.
+
+```bash
+npm ci
+cp -n .env.example .env.local
+npm run dev -- --host localhost --port 5173
+```
+
+Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `.env.local` to the public sandbox environment ID. In the Dynamic Console, enable **Email OTP**, **Embedded Wallets (WaaS)**, and EVM under **Chains & Networks**. Allow `http://localhost:5173` as an origin and add the demo’s HTTPS origin if you deploy it. Configure the step-up rules for `wallet:sign` and the device registration settings you want to test. [Dynamic quickstart](https://www.dynamic.xyz/docs/javascript/reference/react-quickstart) · [EVM setup](https://www.dynamic.xyz/docs/javascript/reference/evm/adding-evm-extensions) · [Device registration](https://www.dynamic.xyz/docs/javascript/authentication-methods/device-registration) · [Step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)
+
+**Sign in with a wallet** lists detected EVM wallets and supported mobile options. Add a WalletConnect project ID in the Dynamic Console to allow pairing on the project's enabled EVM networks. The Miden signer requires an EVM account that supports ECDSA EIP-712 signatures. Browser wallets sign from their active network. Use the same signing address to recover the same Miden account. [External wallets](https://www.dynamic.xyz/docs/javascript/building-ui/connecting-external-wallets) · [WalletConnect setup](https://www.dynamic.xyz/docs/javascript/reference/wallets/walletconnect-integration)
+
+The demo runs at `http://localhost:5173`. `npm run build` generates `dist/` for static HTTPS hosting. Serve WASM files with the `application/wasm` content type. `VITE_` variables are bundled into the app and are public.
+
+| Dependency | Version or service |
+| --- | --- |
+| Dynamic JavaScript SDK | `@dynamic-labs-sdk/client`, `evm`, and `react-hooks` 1.53.0 |
+| Guardian SDK and server | SDK 0.20.0, stable 0.20.x server with v2 sessions at `https://guardian-testnet.openzeppelin.com` |
+| Miden SDK | `@miden-sdk/miden-sdk` 0.17.8 |
+| RPC and remote prover | `https://rpc.testnet.miden.io`, `https://tx-prover.testnet.miden.io` |
+| Note Transport | `https://transport.testnet.miden.io` |
+| Faucet and explorer | `https://faucet.testnet.miden.io`, `https://testnet.midenscan.com` |
+| Test USDCx | Issuer `0x4cbdcaffe75f0a317482224dae6436`, six decimal places |
+
+The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian 0.20.0 compatibility](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0) · [Miden Testnet services](https://status.testnet.miden.io/)
+
+## Acceptance walkthrough
+
+1. Sign in with a test email address and verify the one-time code, or select **Sign in with a wallet**, connect an EVM wallet, and approve the sign-in message in it. If Dynamic asks you to register the device, open its verification link in the same browser and return to the demo.
+2. Select **Connect to Miden**. Record the EVM and Miden addresses shown under **Your account**.
+3. Open **Receive**, copy the Miden address, and request tokens from the faucet. After the faucet confirms the transaction, select **Refresh**. Select **Claim** on the note, review the fee, and authorize with your wallet. Wait for confirmation and verify your balance.
+4. Open the demo with another account or browser and get a recipient address. From the first account, send `1` USDCx to that address. Check the transaction in Midenscan and verify that the recipient can claim the note.
+5. Open the same demo on another device or in a fresh browser profile and use the same email or EVM address as in step 1. Complete Dynamic verification if prompted and connect to Miden. Compare both addresses and the balance with the first device. Authorize another transfer and verify its confirmation.
+6. Cancel a review and verify that the balance and activity still reflect the previous transactions. Interrupt the network during another attempt, then select **Refresh** once connectivity returns. The app checks the transaction status before allowing another transfer. To verify session isolation, sign out and sign in with a different email or wallet in the same browser.
+
+**Pilot diagnostics** tracks the time from the sign-in attempt to the first confirmation, account recovery time, wallet signatures, authorization clicks, and errors by stage. The metrics are stored in memory.
+
+## Integrate into another app
+
+Build the installable package from this project, then install the resulting `.tgz` file in the pilot app.
+
+```bash
+npm run pack:integration
+npm install /path/to/gotty-miden-dynamic-0.1.1.tgz
+```
+
+The package includes ESM modules and TypeScript types. Import the adapter from `@gotty/miden-dynamic/dynamic`, the wallet core from `@gotty/miden-dynamic/miden`, and the EIP-712 bridge from `@gotty/miden-dynamic/signer`. The package pins Dynamic, Guardian, and Miden as peer dependencies. For Vite, use this project’s WASM and SDK deduplication settings and add `@gotty/miden-dynamic` to `optimizeDeps.exclude`.
+
+- `src/dynamic/adapter.ts` initializes the headless SDK, resolves the active user’s embedded or verified external EVM wallet, handles the device verification link, and requests any verification needed for embedded signing. `src/dynamic/signer.ts` connects Viem’s `signTypedData` to `Eip712Signer`. The Guardian SDK builds the domain and message for each signature. [Dynamic EIP-712 signing](https://www.dynamic.xyz/docs/javascript/reference/evm/sign-typed-data)
+- `src/miden/wallet.ts` takes a `Signer`, the network configuration, and a function that checks whether the session is active. Call `open`, `refresh`, `prepareSend` or `prepareClaim`, `authorize` with an `AbortSignal`, and `close`. The demo uses a disposable Miden store for each session.
+- `src/ui` handles sign-in and displays recovery status, notes, and activity. The review shows the amount, destination, and fee from the transaction summary before requesting a signature. The interface shows separate states for submission and block confirmation.
+
+Guardian looks up accounts using proof of key ownership. If a key authorizes multiple accounts, the pilot selects the first ID in lexicographic order and checks that its policy requires one user signer. When creating an account, the signer commitment and Guardian key yield a reproducible seed so retries use the same account ID. After registering the signer, the client opens a v2 session in memory. Recovery loads the account state from Guardian and rescans for public notes. Refresh also fetches private notes delivered through Miden Note Transport. Guardian receives the note data when preparing a claim proposal.
+
+Before execution, the client checks that the proposal still matches the review and the current nonce. The SDK verifies the signature and obtains the acknowledgment. The client executes, proves, and submits the transaction, then checks for the transaction ID via RPC or the exact summary in Guardian’s canonical history. If the prover fails before submission, the client checks Guardian and retries the same authorized transaction. If the submission status is unknown, the client keeps the attempt in memory for the session. On another device, Guardian’s queue and history provide the status of previous transactions.
+
+## Local checks
+
+```bash
+npm test
+npm run check
+npm run build
+```
+
+The local tests cover EIP-712 message integrity, rejection of a different wallet or a modified message, signature invalidation when the session ends, and amounts in integer base units.
+
+## Testnet evidence
+
+### Guardian 0.20.0 on 1 December 2026
+
+Two dedicated EVM test signers exercised the pilot's browser wallet API on the public Guardian 0.20.0 server with v2 sessions and Miden JS 0.17.8. The 0.19.0 OpenZeppelin SDKs created the sender using the pilot's account derivation and claimed a 10 USDCx faucet note. The sender's confirmed balance was **9.999874 USDCx**. In a fresh browser profile with empty IndexedDB, the 0.20.0 pilot recovered the same Miden address, balance and account nonce (`1`).
+
+| Operation | Confirmed block | Sender balance (USDCx) | Recipient balance (USDCx) |
+| --- | --- | ---: | ---: |
+| Claim faucet note with the 0.19.0 SDKs | [1,598,625](https://testnet.midenscan.com/tx/0x0a92051efce79d8f10a3d03c25841ce53347d00b95a207ede0b0466bd2b24c03) | 9.999874 | — |
+| Send 1 USDCx with the 0.20.0 pilot | [1,598,651](https://testnet.midenscan.com/tx/0x7a6b491c3260c59499daf2b01d0451755d2c0c353bc4ac53b90f4a51cfbf0409) | 8.999748 | 0 |
+| Claim that note with the 0.20.0 pilot | [1,598,669](https://testnet.midenscan.com/tx/0x1531014017b5f520250c9eb4c8ff935befcdcb6688da78828290006356f4550f) | 8.999748 | 0.999874 |
+
+The sender was `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` and the recipient was `mtst1az08lclc4u3gfsffj9mpv560mujhglv0`. The test matched the public P2ID note ID in the sender's outputs, the recipient's available notes and the recipient's canonical claim inputs. After the claim the note disappeared from the available list. The send and the claim each cost 0.000126 USDCx. Miden RPC confirmed both transaction IDs at the blocks above. [Payment note](https://testnet.midenscan.com/note/0x3c0a9040f888b66f9948a0c49d861235b5ac3de960498e44fadeae5c10c5057c)
+
+A separate Vite app installed the 0.1.1 tarball and reopened each account in a fresh browser profile through the package's public exports. It read the final balances of 8.999748 and 0.999874 USDCx and matched the note in both accounts' confirmed histories.
+
+### Earlier pilot runs
+
+Dynamic sandbox email verification ran in two separate browsers and created an embedded EVM wallet in each. The first wallet claimed funds from the faucet and sent 1 USDCx via a public P2ID note. The second wallet claimed the note and received 0.999874 USDCx after the fee. After a canceled review, the sender’s balance remained at 9.999874 USDCx until the authorized transfer. [Faucet claim with Dynamic](https://testnet.midenscan.com/tx/0x2abf9328a79f031560d4bea34f8fb75b69a920c3521e144b5b71322199780326) · [Transfer with Dynamic](https://testnet.midenscan.com/tx/0xebd74b84b46a83fa3d864507833d1f14bd42106de45a418a61e8798adeb1dcc5) · [Recipient’s claim](https://testnet.midenscan.com/tx/0xb2b1329e83caf49efc1a296fa9afb7a486cc270e31d53b4eb427d0e579e4c50e)
+
+Brave simulated a second device on the same machine using separate browser storage. When the recipient signed out of Brave, the demo cleared their account details from the screen. The sender verified the email code again and recovered the same EVM and Miden addresses, a balance of 8.999748 USDCx, and a pending public note for 10 USDCx. From Brave, the sender signed another transfer of 2 USDCx and verified its confirmation. The sandbox had device registration and MFA disabled during this test. [Transfer after recovery with Dynamic](https://testnet.midenscan.com/tx/0x29e40bd5c24071e3b7cabb89a088786a4f24dbe0fe0fe886d44c6c3ce5e3db30)
+
+The diagnostics recorded 260.9 seconds from the first OTP request to the first confirmation, including time spent waiting for manual steps, with five Dynamic signatures and one transaction authorization. Miden account recovery took 16.7 seconds after connecting the signer. Both test sessions ended with sign-out.
+
+The browser test of the wallet core used two ephemeral EIP-712 signers. It confirmed the initial claim, the transfer, the recipient’s claim, and another transfer after recovering the same account ID in a fresh store. The test also verified cancellation, proposal reuse after a lost response, and removal of session stores on close. [Initial claim](https://testnet.midenscan.com/tx/0xebb3a534267cfb295d3e404b2d0884fe928d7f130ad473f85b02cee56c7fbcb2) · [First transfer](https://testnet.midenscan.com/tx/0x67b63b1199c26e3ab000ab35bb8666c9f6689a28ed689ef9927e52f0d2e1af16) · [Recipient’s claim](https://testnet.midenscan.com/tx/0x5a9399c317fc96e2189fe1c0968dc97784507ffa5db1332b0f3392087af1216b) · [Transfer after recovery](https://testnet.midenscan.com/tx/0xb8fc9a0a126a959000a840a6d335f1f85393039d29408d922b488106e7d93a4e)
+
+A separate test interrupted the connection to the prover after signing. The client checked Guardian, generated a new proof for the same transaction, and confirmed the claim in block 1,262,853. [Confirmation after retry](https://testnet.midenscan.com/tx/0xbabaa6304454c67a521ecfa1848683ab895b872ce122c9aa55fec32a4812c3cc)

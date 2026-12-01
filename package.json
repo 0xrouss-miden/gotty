@@ -1,0 +1,38 @@
+{
+  "name": "gotty-miden-pilot",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "pack:integration": "tsc -p tsconfig.integration.json && npm pack ./integration",
+    "preview": "vite preview",
+    "check": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@dynamic-labs-sdk/client": "1.53.0",
+    "@dynamic-labs-sdk/evm": "1.53.0",
+    "@dynamic-labs-sdk/react-hooks": "1.53.0",
+    "@miden-sdk/miden-sdk": "0.17.8",
+    "@openzeppelin/guardian-client": "0.20.0",
+    "@openzeppelin/miden-multisig-client": "0.20.0",
+    "@tanstack/react-query": "5.90.12",
+    "lucide-react": "0.562.0",
+    "qrcode.react": "4.2.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "viem": "2.47.5"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.7",
+    "@types/react": "19.2.9",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3",
+    "vite": "6.4.4"
+  }
+}

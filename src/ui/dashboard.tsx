@@ -1,0 +1,148 @@
+import { useState, type FormEvent } from 'react';
+import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
+import { explorerUrl, faucetUrl, tokenSymbol } from '../config.ts';
+import { formatAmount } from '../miden/amount.ts';
+import type { MidenPilotWallet, Review, Snapshot } from '../miden/wallet.ts';
+import { ErrorMessage, Modal } from './shared.tsx';
+
+const amountText = (value: bigint) => `${formatAmount(value)} ${tokenSymbol}`;
+const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
+
+export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
+  const [result, setResult] = useState<'copied' | 'failed'>();
+  return <button className="button secondary" onClick={async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setResult('copied');
+    } catch { setResult('failed'); }
+  }}>{result === 'copied' ? <Check size={16} /> : <Copy size={16} />} {result === 'copied' ? 'Copied' : result === 'failed' ? 'Copy failed' : label}</button>;
+}
+
+type DashboardProps = {
+  wallet: MidenPilotWallet;
+  evmAddress: string;
+  snapshot?: Snapshot;
+  busy: boolean;
+  status?: string;
+  error?: string;
+  refresh: () => void;
+  retryProof: () => void;
+  send: () => void;
+  receive: () => void;
+  claim: (id: string) => void;
+};
+
+export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, refresh, retryProof, send, receive, claim }: DashboardProps) {
+  const history = (snapshot?.history ?? []).flatMap(entry => {
+    const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
+    const sent = entry.outputNotes.filter(note => note.tag === 'p2id' && note.noteType === 'public');
+    return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
+      .flatMap(({ note, incoming }) => {
+        const asset = note.assets.find(item => item.assetId === wallet.tokenId);
+        if (!asset?.amount) return [];
+        return [{ id: note.noteId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp }];
+      });
+  });
+  const writeDisabled = busy || !snapshot || snapshot.pending;
+
+  return <main className="dashboard">
+    <div className="page-heading">
+      <div><h1>Miden Wallet</h1><p className="muted">{wallet.recovered ? 'Account recovered' : 'Account connected'}</p></div>
+      <button className="button secondary" onClick={refresh} disabled={busy}><RefreshCw size={16} className={busy ? 'rotating' : ''} /> Refresh</button>
+    </div>
+    {error && <ErrorMessage>{error}</ErrorMessage>}
+    {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
+    {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
+    {snapshot?.expired && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
+    {snapshot?.retryProof ? <div className="notice info" role="status"><Clock3 size={18} /> Proof pending.
+      <button className="button secondary small notice-link" onClick={retryProof} disabled={busy}>Retry proof</button>
+    </div> : snapshot?.pending && <div className="notice info" role="status"><Clock3 size={18} /> Transaction pending on Miden.</div>}
+    {snapshot?.receipt && <div className="notice success" role="status"><CircleCheck size={18} />
+      <span>Transaction confirmed on Miden{snapshot.receipt.block !== undefined ? ` · Block ${snapshot.receipt.block}` : ''}.</span>
+      {snapshot.receipt.txId && <a className="notice-link" href={`${explorerUrl}/tx/${snapshot.receipt.txId}`} target="_blank" rel="noreferrer">View transaction <ExternalLink size={14} /></a>}
+    </div>}
+
+    <div className="wallet-grid">
+      <section className="balance-card" aria-label="Available balance">
+        <div className="balance-label"><WalletCards size={19} /> Available balance</div>
+        <div className="balance-value">{snapshot ? formatAmount(snapshot.balance) : '—'} <span>{tokenSymbol}</span></div>
+        <div className="balance-actions">
+          <button className="button on-dark" onClick={receive}><ArrowDownLeft size={19} /> Receive</button>
+          <button className="button primary" onClick={send} disabled={writeDisabled}><ArrowUpRight size={19} /> Send</button>
+        </div>
+      </section>
+      <section className="panel account-card">
+        <h2>Your account</h2>
+        <div className="address-group"><span>Miden address</span><code>{wallet.address}</code></div>
+        <div className="address-group"><span>EVM wallet</span><code>{evmAddress}</code></div>
+        <CopyButton value={wallet.address} label="Copy Miden address" />
+      </section>
+    </div>
+
+    <div className="wallet-grid wallet-lists">
+      <section className="panel">
+        <h2>Notes to claim {Boolean(snapshot?.notes.length) && <span className="count">{snapshot?.notes.length}</span>}</h2>
+        {snapshot?.notes.length ? <ul className="list-plain">{snapshot.notes.map(note => <li className="activity-row" key={note.id}>
+          <span className="activity-icon"><ArrowDownLeft size={19} /></span>
+          <div className="activity-text"><strong>{amountText(note.amount)}</strong><code title={note.sender}>{shorten(note.sender)}</code></div>
+          <button className="button secondary small" disabled={writeDisabled} onClick={() => claim(note.id)}>Claim</button>
+        </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot ? 'No pending notes.' : 'Checking for notes…'}</div>}
+      </section>
+      <section className="panel">
+        <h2>Confirmed activity</h2>
+        {history.length ? <ul className="list-plain">{history.map(entry => <li className="activity-row" key={`${entry.id}-${entry.incoming}`}>
+          <span className="activity-icon">{entry.incoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}</span>
+          <div className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong><time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time></div>
+          <strong className="activity-amount">{entry.incoming ? '+' : '−'}{amountText(entry.amount)}</strong>
+        </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
+      </section>
+    </div>
+  </main>;
+}
+
+export function ReceiveDialog({ address, close, refresh }: { address: string; close: () => void; refresh: () => void }) {
+  return <Modal title={`Receive ${tokenSymbol}`} onClose={close}>
+    <div className="address-group address-box"><span>Your testnet address</span><code>{address}</code></div>
+    <div className="modal-actions"><CopyButton value={address} />
+      <a className="button primary" href={faucetUrl} target="_blank" rel="noreferrer">Open faucet <ExternalLink size={16} /></a>
+    </div>
+    <p className="muted">Paste this address into the faucet. Claim the public note when it arrives.</p>
+    <button className="text-button" onClick={() => { close(); refresh(); }}>Check for new notes</button>
+  </Modal>;
+}
+
+export function SendDialog({ close, prepare, busy, error }: {
+  close: () => void; prepare: (address: string, amount: string) => void; busy: boolean; error?: string;
+}) {
+  const [address, setAddress] = useState('');
+  const [amount, setAmount] = useState('');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    prepare(address, amount);
+  }
+  return <Modal title={`Send ${tokenSymbol}`} onClose={busy ? undefined : close}>
+    <form className="form-stack" onSubmit={submit}>
+      <label>Recipient address<input autoFocus placeholder="mtst1…" autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} required disabled={busy} /></label>
+      <label>Amount ({tokenSymbol})<input inputMode="decimal" placeholder="0.00" autoComplete="off" value={amount} onChange={e => setAmount(e.target.value)} required disabled={busy} /></label>
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+      <button className="button primary" disabled={busy}>{busy ? 'Preparing…' : 'Review transfer'}</button>
+    </form>
+  </Modal>;
+}
+
+export function ReviewDialog({ review, stage, authorize, cancel }: { review: Review; stage?: string; authorize: () => void; cancel?: () => void }) {
+  const send = review.kind === 'send';
+  return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
+    <dl className="review-details">
+      <div><dt>Amount</dt><dd>{amountText(review.amount)}</dd></div>
+      <div className="long-detail"><dt>{send ? 'Recipient' : 'Note ID'}</dt><dd><code>{send ? review.recipient : review.noteId}</code></dd></div>
+      <div><dt>Fee</dt><dd>{amountText(review.fee)}</dd></div>
+      <div><dt>{send ? 'Total' : 'You’ll receive'}</dt><dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee)}</dd></div>
+    </dl>
+    {send && <p className="muted">This transfer creates a public note for the recipient.</p>}
+    <div className="modal-actions">
+      {cancel && <button className="button secondary" onClick={cancel}>Cancel</button>}
+      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? 'Authorize with wallet'}</button>
+    </div>
+  </Modal>;
+}
