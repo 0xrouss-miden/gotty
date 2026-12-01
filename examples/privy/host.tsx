@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { PrivyProvider, usePrivy, useWallets, type ConnectedWallet } from '@privy-io/react-auth';
 import { createWalletClient, custom, isAddress } from 'viem';
 import { WalletPanel } from '../shared/WalletPanel';
+import { watchWalletSelection } from '../shared/walletSelection';
 
 export function openHost(appId: string) {
   return <PrivyProvider appId={appId} config={{
@@ -21,20 +22,7 @@ async function getSelectedSigner(wallet: ConnectedWallet, lifetime: AbortControl
   const [provider, { fromTypedDataSigner }] = await Promise.all([wallet.getEthereumProvider(), import('@gotty/miden')]);
   signal.throwIfAborted();
   const client = createWalletClient({ account: address, transport: custom(provider, { retryCount: 0 }) });
-  const changed = () => lifetime.abort(new DOMException('The selected Privy wallet changed.', 'AbortError'));
-  let firstAccount: string | undefined;
-  function checkAccounts(accounts: string[]) {
-    const first = accounts[0]?.toLowerCase();
-    if (!accounts.some(account => account.toLowerCase() === address.toLowerCase()) ||
-        (firstAccount !== undefined && first !== firstAccount)) changed();
-    firstAccount = first;
-  }
-  provider.on('accountsChanged', checkAccounts);
-  provider.on('disconnect', changed);
-  signal.addEventListener('abort', () => {
-    provider.removeListener('accountsChanged', checkAccounts);
-    provider.removeListener('disconnect', changed);
-  }, { once: true });
+  const checkAccounts = watchWalletSelection(provider, address, lifetime);
 
   return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal) => {
     checkAccounts(await client.getAddresses());

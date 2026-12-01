@@ -44,12 +44,19 @@ function RecentActivity({ snapshot, tokenId }: { snapshot: Snapshot; tokenId: st
 
 export function WalletPanel({ address, source, getWallet, disconnect, disconnectLabel }: Props) {
   const binding = useRef<Binding | null>(null);
+  const retainedHost = useRef<AbortController>(undefined);
   const chosenId = useRef<string>(undefined);
   const [view, setView] = useState<View>({});
 
-  function release() {
+  function releaseRetainedHost() {
+    const host = retainedHost.current;
+    retainedHost.current = undefined;
+    host?.abort();
+  }
+  function release(keepRetainedHost = false) {
     const previous = binding.current;
     binding.current = null;
+    if (!keepRetainedHost) releaseRetainedHost();
     previous?.lifetime.abort();
     void previous?.session?.close().catch(console.error);
   }
@@ -68,6 +75,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     const current: Binding = { lifetime: new AbortController(), busy: true };
     const { signal } = current.lifetime;
     binding.current = current;
+    function hostLost() {
+      if (binding.current !== current && retainedHost.current !== current.lifetime) return;
+      chosenId.current = undefined;
+      release();
+      setView({ error: 'The connected wallet changed or disconnected.' });
+    }
+    signal.addEventListener('abort', hostLost, { once: true });
     setView(previous => ({ ...previous, error: undefined, stage: 'Connecting to Miden…' }));
     try {
       const [{ connectMiden }, wallet] = await Promise.all([import('@gotty/miden'), getWallet(current.lifetime)]);
@@ -86,26 +100,30 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         }),
       });
       if (binding.current !== current) { await session.close(); return; }
+      releaseRetainedHost();
       current.session = session;
       chosenId.current = session.id;
       function ended() {
         if (binding.current !== current) return;
         const reason: unknown = session.signal.reason;
-        const grantEnded = reason instanceof GuardianSessionEndedError;
-        release();
-        setView(previous => ({
-          snapshot: grantEnded ? previous.snapshot : undefined,
-          error: grantEnded ? reason.message : 'The connected wallet changed or disconnected.',
-        }));
+        if (!(reason instanceof GuardianSessionEndedError)) { hostLost(); return; }
+        binding.current = null;
+        current.session = undefined;
+        // Keep listening to the host while its last successful balance is on screen.
+        // The Miden session and its signing authority end immediately.
+        retainedHost.current = current.lifetime;
+        void session.close().catch(console.error);
+        setView(previous => ({ snapshot: previous.snapshot, error: reason.message }));
       }
       if (session.signal.aborted) { ended(); return; }
-      session.signal.addEventListener('abort', ended, { once: true, signal });
+      session.signal.addEventListener('abort', ended, { once: true });
       update(current, { session, snapshot: undefined, stage: 'Reading your account…' });
       update(current, { snapshot: await session.refresh() });
     } catch (error) {
       if (binding.current !== current) return;
       if (!current.session) {
-        release();
+        if (error instanceof DOMException && error.name === 'AbortError') { hostLost(); return; }
+        release(true);
         setView(previous => ({ snapshot: previous.snapshot, error: message(error) }));
       } else {
         update(current, { error: message(error) });
@@ -167,7 +185,11 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       <p><code>{address}</code></p>
       <div className="actions">
         {!session && !busy && <button onClick={() => void connect()}>{chosenId.current ? 'Reconnect to Miden' : 'Connect to Miden'}</button>}
-        {!session && busy && !view.leaving && <button className="secondary" onClick={() => { release(); setView({}); }}>Cancel connection</button>}
+        {!session && busy && !view.leaving && <button className="secondary" onClick={() => {
+          chosenId.current = undefined;
+          release();
+          setView({});
+        }}>Cancel connection</button>}
         <button className="secondary" disabled={view.leaving} onClick={() => void leaveHost()}>{disconnectLabel}</button>
       </div>
     </section>

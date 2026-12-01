@@ -3,6 +3,7 @@ import { EthersAdapter } from '@reown/appkit-adapter-ethers';
 import { sepolia } from '@reown/appkit/networks';
 import { isAddress } from 'viem';
 import { WalletPanel } from '../shared/WalletPanel';
+import { watchWalletSelection } from '../shared/walletSelection';
 
 export function openHost(projectId: string) {
   const appKit = createAppKit({
@@ -21,7 +22,10 @@ function ReownHost({ appKit }: { appKit: AppKit }) {
     return <button onClick={() => void open({ view: 'Connect', namespace: 'eip155' })}>Connect Ethereum wallet</button>;
   }
   return <WalletPanel address={address} source={walletProvider}
-    getWallet={async () => {
+    getWallet={async lifetime => {
+      const checkAccounts = watchWalletSelection(walletProvider, address, lifetime);
+      checkAccounts(await walletProvider.request<string[]>({ method: 'eth_accounts' }));
+      lifetime.signal.throwIfAborted();
       const { fromEip1193 } = await import('@gotty/miden');
       return fromEip1193({ address, provider: walletProvider });
     }}
