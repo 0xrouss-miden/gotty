@@ -3,11 +3,44 @@ import { test } from 'node:test';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { connectEvmSigner, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
+import { connectEvmSigner, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
 import { createAccountAuthority } from '../src/miden/authority.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
+
+test('a late provider response from a canceled approval cannot close a re-used wallet binding', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const id = '0x01' + '00'.repeat(31);
+  for (const result of ['removed', 'disconnected', 'unauthorized'] as const) {
+    let hold = false;
+    let reached!: () => void, release!: () => void;
+    const reading = new Promise<void>(resolve => { reached = resolve; });
+    const stopped = new Promise<void>(resolve => { release = resolve; });
+    const wallet = fromEip1193({ address: account.address, provider: { async request(request) {
+      if (request.method !== 'eth_accounts') return account.signTypedData(JSON.parse(request.params[1]));
+      if (!hold) return [account.address];
+      hold = false;
+      reached();
+      await stopped;
+      if (result === 'removed') return [];
+      throw Object.assign(new Error('Previous request failed'), { code: result === 'disconnected' ? 4900 : 4100 });
+    } } });
+    const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+    const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
+    const operation = new AbortController();
+    hold = true;
+    const approval = authority.approve(id, operation.signal, () => Promise.resolve(authority.signer.signCommitment(id)));
+    await reading;
+    operation.abort();
+    await assert.rejects(approval, { name: 'AbortError' });
+    assert.ok(await binding.signer.signCommitment(id));
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(binding.signal.aborted, false, result);
+    binding.close();
+  }
+});
 
 async function connectedSigner() {
   const account = privateKeyToAccount(generatePrivateKey());

@@ -83,10 +83,11 @@ function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal
     provider.on('accountsChanged', checkAccounts);
     if (!signal.aborted) provider.on('disconnect', disconnect);
   }
-  async function request(args: WalletRequest) {
+  async function request(args: WalletRequest, active: AbortSignal) {
     try {
       return await provider.request(args);
     } catch (error) {
+      active.throwIfAborted();
       const code = rpcCode(error);
       if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
       signal.throwIfAborted();
@@ -95,13 +96,15 @@ function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal
   }
   async function checkAuthorized(active: AbortSignal) {
     active.throwIfAborted();
-    checkAccounts(await request({ method: 'eth_accounts' }));
+    const accounts = await request({ method: 'eth_accounts' }, active);
+    active.throwIfAborted();
+    checkAccounts(accounts);
     active.throwIfAborted();
   }
   return async (data: TypedDataDefinition, active: AbortSignal) => {
     await checkAuthorized(active);
     active.throwIfAborted();
-    const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] });
+    const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] }, active);
     await checkAuthorized(active);
     return signature;
   };
