@@ -233,6 +233,7 @@ These records identify private account activity. Keep them within the user's app
 | `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
 
 Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
+
 ## Deliver a private payment
 
 Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.

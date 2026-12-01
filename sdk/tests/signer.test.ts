@@ -55,6 +55,23 @@ test('ending the host session cancels an outstanding typed-data approval', async
   await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
 });
 
+test('a signer reporting an already disconnected wallet releases its subscription before discovery', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  let signatures = 0, subscriptions = 0;
+  const wallet = fromTypedDataSigner({
+    address: account.address,
+    subscribeDisconnect(disconnect) {
+      subscriptions++;
+      disconnect();
+      return () => { subscriptions--; };
+    },
+    async signTypedData(data) { signatures++; return account.signTypedData(data); },
+  });
+  await assert.rejects(connectEvmSigner({ wallet, signal: new AbortController().signal }), { name: 'AbortError' });
+  assert.equal(subscriptions, 0);
+  assert.equal(signatures, 0);
+});
+
 test('the provider signs for the host-selected account and a primary-account switch closes the binding', async () => {
   const selected = privateKeyToAccount(generatePrivateKey());
   const primary = privateKeyToAccount(generatePrivateKey()).address;

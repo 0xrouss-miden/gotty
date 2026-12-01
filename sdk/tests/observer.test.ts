@@ -67,7 +67,7 @@ test('a transaction reserves the next turn during a read and exclusive work keep
     events.push('writing');
     await write.promise;
   });
-  await assert.rejects(observer.exclusive(async () => events.push('second write')), /already in progress/);
+  await assert.rejects(observer.exclusive(async () => events.push('second write')), { name: 'AccountConflictError', code: 'account_busy' });
   assert.deepEqual(events, ['reading']);
   read.resolve(1);
   await setImmediate();
@@ -93,7 +93,7 @@ test('a foreground transaction runs after the active journal read and before the
   const history = observer.read(async () => events.push('history'));
   await setImmediate();
   const review = observer.exclusive(async () => events.push('review'));
-  await assert.rejects(observer.exclusive(async () => events.push('competing review')), /already in progress/);
+  await assert.rejects(observer.exclusive(async () => events.push('competing review')), { name: 'AccountConflictError', code: 'account_busy' });
   assert.deepEqual(events, ['first receipt']);
   active.resolve();
   await Promise.all([first, second, history, review]);
