@@ -13,6 +13,10 @@ import { inspectOperation, readOperationHandle,
   type OperationHandle, type OperationStatus, type OperationUpdate, type Receipt } from './operations.ts';
 
 export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './operations.ts';
+import {
+  importPrivateP2id, type ConfirmPrivateDisclosure, type PrivateNoteDisclosure, type PrivateNoteFile,
+  type PrivateNoteImport, type SavePrivateNoteFile,
+} from './private-notes.ts';
 
 export type { AccountSelection } from './accounts.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
@@ -26,11 +30,21 @@ export interface MidenNetwork {
 }
 export type MidenPilotConfig = MidenNetwork;
 
-export type NoteToClaim = { id: string; sender: string; amount: bigint };
-type Intent = { kind: 'send'; recipient: string; amount: bigint } | { kind: 'claim'; note: NoteToClaim };
-export type Review = Readonly<{ id: string; operation: OperationHandle; amount: bigint; fee: bigint; expiresAt: number | undefined } & (
-  { kind: 'send'; recipient: string } | { kind: 'claim'; noteId: string }
-)>;
+type Visibility = 'public' | 'private';
+export type NoteToClaim = { id: string; sender: string; amount: bigint; visibility: Visibility };
+export type SendOptions = { to: string; amount: bigint } & (
+  { visibility?: 'public' } |
+  { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
+);
+type Intent = ({ kind: 'send'; recipient: string; amount: bigint } & (
+  { visibility: 'public' } | { visibility: 'private'; saveNoteFile: SavePrivateNoteFile }
+)) |
+  { kind: 'claim'; note: NoteToClaim };
+type ReviewDetails =
+  { kind: 'send'; recipient: string; visibility: 'public' } |
+  { kind: 'send'; recipient: string; visibility: 'private'; noteId: string } |
+  { kind: 'claim'; noteId: string; visibility: Visibility };
+export type Review = Readonly<{ id: string; operation: OperationHandle; amount: bigint; fee: bigint; expiresAt: number | undefined } & ReviewDetails>;
 
 type Attempt = {
   operation: OperationHandle;
@@ -104,7 +118,7 @@ function matches(proposal: Proposal, intent: Intent, tokenId: string): boolean {
     return meta.proposalType === 'consume_notes' && meta.noteIds.length === 1 && meta.noteIds[0] === intent.note.id;
   }
   return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === tokenId &&
-    meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === 'public' &&
+    meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
     meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
 }
 
@@ -127,7 +141,7 @@ export class MidenPilotWallet {
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
-  #review?: { proposal: Proposal; review: Review; intent: Intent; lifetime: AbortController };
+  #review?: { proposal: Proposal; review: Review; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -324,22 +338,37 @@ export class MidenPilotWallet {
     });
   }
 
-  prepareSend(input: { to: string; amount: bigint }): Promise<Review>;
+  prepareSend(input: SendOptions): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
-  prepareSend(input: string | { to: string; amount: bigint }, amount?: string): Promise<Review> {
+  prepareSend(input: string | SendOptions, amount?: string): Promise<Review> {
     return this.#exclusive(async () => {
       const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
       const units = typeof input === 'string' ? parseAmount(amount ?? '') : validateAmount(input.amount);
-      return this.#prepare({ kind: 'send', recipient: recipientId, amount: units });
+      if (typeof input !== 'string' && input.visibility === 'private') {
+        const { saveNoteFile, confirmDisclosure } = input;
+        if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
+        await this.#confirmPrivate('send', recipientId, units, confirmDisclosure);
+        return this.#prepare({ kind: 'send', recipient: recipientId, amount: units, visibility: 'private', saveNoteFile });
+      }
+      if (typeof input !== 'string' && input.visibility !== undefined && input.visibility !== 'public') {
+        throw new PilotError('Choose public or private note visibility.');
+      }
+      return this.#prepare({ kind: 'send', recipient: recipientId, amount: units, visibility: 'public' });
     });
   }
 
-  prepareClaim(noteId: string): Promise<Review> {
+  importPrivateNote(bytes: Uint8Array, expectedNoteId: string): Promise<PrivateNoteImport> {
+    const copy = Uint8Array.from(bytes);
+    return this.#exclusive(() => importPrivateP2id(this.client, this.#rpc, this.id, this.tokenId, copy, expectedNoteId, this.signal));
+  }
+
+  prepareClaim(noteId: string, options: { confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
     return this.#exclusive(async () => {
       await this.client.syncChain();
       const note = (await this.#notes()).find(item => item.id === noteId);
       if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
+      if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.amount, options.confirmDisclosure, note.id);
       return this.#prepare({ kind: 'claim', note });
     });
   }
@@ -359,6 +388,12 @@ export class MidenPilotWallet {
       const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
+      if (intent.kind === 'send' && intent.visibility === 'private') {
+        if (!current.file) throw new PilotError('The verified private note file is unavailable.');
+        const file = { ...current.file, bytes: current.file.bytes.slice() };
+        await whileActive(signal, () => intent.saveNoteFile(file, signal));
+        check();
+      }
       await this.#saveOperation(review.operation, signal);
       check();
       const { pending, nonce } = await this.#sync();
@@ -501,8 +536,24 @@ export class MidenPilotWallet {
       const assets = details.assets();
       const [asset, extra] = assets.fungibleAssets();
       if (!asset || extra || assets.nonFungibleAssets().length || asset.faucetId().toString() !== this.tokenId) return [];
-      return [{ id, sender: metadata.sender().toString(), amount: asset.amount() }];
+      const visibility = metadata.noteType() === NoteType.Private ? 'private' as const : 'public' as const;
+      return [{ id, sender: metadata.sender().toString(), amount: asset.amount(), visibility }];
     });
+  }
+
+  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure, noteId?: string) {
+    const disclosure: PrivateNoteDisclosure = {
+      action, accountId: this.id, recipientId, faucetId: this.tokenId, amount, noteId,
+      guardian: { url: this.config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
+      prover: { url: this.config.proverUrl, receives: 'transaction-witness' },
+      rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction',
+        noteLookup: action === 'send' ? 'output-note-id' : 'input-note-id-if-needed' },
+      validators: { receives: 'transaction-inputs' },
+    };
+    if (typeof confirm !== 'function' || await whileActive(this.signal, () => confirm(disclosure, this.signal)) !== true) {
+      throw new PilotError('Permission is required before sharing private note data with the selected providers.');
+    }
+    this.#active();
   }
 
   async #prepare(intent: Intent): Promise<Review> {
@@ -518,7 +569,9 @@ export class MidenPilotWallet {
     });
     this.#active();
     const proposal = existing ?? (intent.kind === 'send'
-      ? await this.account.createP2idProposal(intent.recipient, this.tokenId, amount, { noteType: NoteType.Public, approvalExpirationDelta: 32 })
+      ? await this.account.createP2idProposal(intent.recipient, this.tokenId, amount, {
+        noteType: intent.visibility === 'private' ? NoteType.Private : NoteType.Public, approvalExpirationDelta: 32,
+      })
       : await this.account.createConsumeNotesProposal([intent.note.id], { approvalExpirationDelta: 32 }));
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
@@ -532,9 +585,19 @@ export class MidenPilotWallet {
     const change = nativeTotal(vault.addedFungibleAssets()) - nativeTotal(vault.removedFungibleAssets());
     const fee = (intent.kind === 'send' ? -amount : amount) - change;
     if (fee < 0n) throw new PilotError('The proposed balance change differs from the transaction amount.');
-    const details = intent.kind === 'send'
-      ? { kind: 'send' as const, recipient: testnetAddress(intent.recipient) }
-      : { kind: 'claim' as const, noteId: intent.note.id };
+    let file: PrivateNoteFile | undefined;
+    let details: ReviewDetails;
+    if (intent.kind === 'claim') {
+      details = { kind: 'claim', noteId: intent.note.id, visibility: intent.note.visibility };
+    } else if (intent.visibility === 'private') {
+      const noteId = await this.account.getP2idNoteId(proposal);
+      const bytes = Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
+      this.#active();
+      file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId: this.tokenId, amount, bytes };
+      details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'private', noteId };
+    } else {
+      details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'public' };
+    }
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
     const operation: OperationHandle = Object.freeze({
       version: 1, network: 'testnet', guardianCommitment: this.account.guardianCommitment.toLowerCase(),
@@ -542,7 +605,7 @@ export class MidenPilotWallet {
       scanFrom: summaryBoundBlockNum(summary), approvalExpiresAt: expiresAt,
     });
     const review = Object.freeze({ ...details, id: proposal.id, amount, fee, expiresAt, operation });
-    this.#review = { proposal, review, intent, lifetime: new AbortController() };
+    this.#review = { proposal, review, intent, file, lifetime: new AbortController() };
     return review;
   }
 

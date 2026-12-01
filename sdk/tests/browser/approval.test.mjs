@@ -28,7 +28,7 @@ async function serveConsumer(dir, signal) {
   return preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
 }
 
-test('cancelReview discards a late wallet signature before Guardian can receive the approval', { timeout: 240_000 }, async t => {
+test('public cancellation and failed private delivery stop wallet approval', { timeout: 240_000 }, async t => {
   const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
   const accountId = process.env.GOTTY_TESTNET_ACCOUNT_ID;
   const recipient = process.env.GOTTY_TESTNET_RECIPIENT;
@@ -48,10 +48,15 @@ test('cancelReview discards a late wallet signature before Guardian can receive 
     browser = await chromium.launch(process.env.GOTTY_CHROME_PATH ? { executablePath: process.env.GOTTY_CHROME_PATH } : { channel: 'chrome' });
     const page = await browser.newPage();
     const writes = [];
+    let proposals = 0;
+    let transactionPrompts = 0;
     // Intercept the side effects even if the regression returns.
     await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTransaction/, async route => {
       const request = route.request();
-      if (new URL(request.url()).pathname === '/delta/proposal' && request.method() !== 'PUT') return route.continue();
+      if (new URL(request.url()).pathname === '/delta/proposal' && request.method() !== 'PUT') {
+        if (request.method() === 'POST') proposals++;
+        return route.continue();
+      }
       writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       await route.abort();
     });
@@ -63,6 +68,7 @@ test('cancelReview discards a late wallet signature before Guardian can receive 
       assert.equal(new URL(frame.url()).origin, origin);
       if (data.primaryType === 'MidenTransaction') {
         assert.ok(allowApproval, 'No wallet approval before the app persists the operation');
+        transactionPrompts++;
         assert.ok(reviewedId);
         assert.equal(data.message.txSummaryHash.toLowerCase(), reviewedId.toLowerCase());
         prompt.resolve();
@@ -90,6 +96,28 @@ test('cancelReview discards a late wallet signature before Guardian can receive 
     assert.equal(await result, 'AbortError');
     assert.equal(await page.evaluate(() => window.fixture.refresh()), false);
     assert.deepEqual(writes, []);
+    reviewedId = undefined;
+
+    await t.test('declining disclosure sends no private proposal to Guardian', async () => {
+      const before = proposals;
+      await assert.rejects(page.evaluate(to => window.fixture.preparePrivate(to, false), recipient), /Permission is required/);
+      assert.equal(proposals, before);
+    });
+    await t.test('failed saves preserve the original file and never open the wallet', async () => {
+      const before = transactionPrompts;
+      const reviewed = await page.evaluate(to => window.fixture.preparePrivate(to, true), recipient);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(page.evaluate(() => window.fixture.approve()), /Fixture storage unavailable/);
+      }
+      const saved = await page.evaluate(() => window.fixture.saveAttempts());
+      assert.equal(saved.length, 2);
+      assert.ok(saved[0].size > 0);
+      assert.equal(saved[0].proposalId, reviewed.proposalId);
+      assert.equal(saved[0].noteId, reviewed.noteId);
+      assert.deepEqual(saved[0], saved[1]);
+      assert.equal(transactionPrompts, before);
+      assert.deepEqual(writes, []);
+    });
     await page.evaluate(() => window.fixture.close());
   } finally {
     t.signal.removeEventListener('abort', stop);

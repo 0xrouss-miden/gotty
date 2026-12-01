@@ -192,6 +192,42 @@ These records identify private account activity. Keep them within the user's app
 | `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
 
 Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
+## Deliver a private payment
+
+Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.
+
+- **Guardian and prover.** For a send, Guardian receives the recipient, faucet, amount and salt during proposal preparation. For a claim, Guardian receives the full input note. The configured remote prover receives the transaction witness when generating a proof. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
+- **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. The sender's client derives the target tag locally and looks up the output note ID when exporting. Recipient import also looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
+- **Submission and chain visibility.** The node receives the proven transaction and transaction inputs sealed to the validator set. Validators can decrypt those inputs. The transaction identifies the executing account. Private output IDs and metadata, including sender and tag, and spent-note nullifiers are visible on chain. [Miden submission](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L805-L848)
+
+```ts
+const review = await sender.prepareSend({
+  to: recipientMidenAddress,
+  amount: 1_000_000n,
+  visibility: 'private',
+  confirmDisclosure: (info, signal) => showPrivatePaymentConsent(info, signal),
+  saveNoteFile: (file, signal) => protectedOutbox.save(file, signal),
+})
+if (await confirmWithUser(review)) await sender.authorize(review.id)
+else sender.cancelReview(review.id)
+```
+
+The private review includes its original `noteId`, recipient, amount and fee. Implement `saveNoteFile` with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. Retrying authorization on the same open review supplies a fresh copy of the original bytes. After a reload, redeliver the saved copy from the outbox. A rejected or canceled save prevents the wallet signature. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
+
+The recipient needs the original `bytes` and `noteId`. Deliver them together through the recipient's chosen confidential channel. For example, a downloadable JSON file can carry `{ version: 1, noteId, bytesBase64 }`. The SDK sends no note file to a relay. Keep a protected copy for redelivery after the sender's session closes or for import on the recipient's other devices.
+
+```ts
+const result = await recipient.importPrivateNote(noteFileBytes, expectedNoteId)
+if (result.status === 'imported') {
+  const review = await recipient.prepareClaim(result.noteId, {
+    confirmDisclosure: (info, signal) => showPrivatePaymentConsent(info, signal),
+  })
+  if (await confirmWithUser(review)) await recipient.authorize(review.id)
+  else recipient.cancelReview(review.id)
+}
+```
+
+A pre-inclusion file contains note details and a tag. An `awaiting-inclusion` result means the node has yet to supply the matching metadata and proof. Keep the same bytes and ID and retry the import after confirmation. The SDK checks the P2ID target, asset and canonical note commitment before importing the authenticated note. Reimporting preserves one local record. A `consumed` result means the note has already been spent. [Miden note-file format](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/src/models/note_file.rs)
 
 ## Dynamic adapter
 
