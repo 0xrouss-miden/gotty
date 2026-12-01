@@ -13,6 +13,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
   let approval: { id: string; signal: AbortSignal } | undefined;
+  let reading = 0;
 
   function assertActive() {
     signal.throwIfAborted();
@@ -23,6 +24,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   function guard<Args extends unknown[], T>(method: (...args: Args) => T | Promise<T>) {
     return (...args: Args) => whileActive(signal, async () => {
       assertActive();
+      if (reading) throw new PilotError('This account read requires fresh Guardian authorization. Reconnect to Miden.');
       const result = await method.apply(source, args);
       assertActive();
       return result;
@@ -52,6 +54,13 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   };
   return {
     signer, signal, assertActive,
+    /** A Guardian request that falls back to the wallet must never dispatch a prompt during a read. */
+    async readOnly<T>(read: () => Promise<T>): Promise<T> {
+      assertActive();
+      reading++;
+      try { return await read(); }
+      finally { reading--; }
+    },
     close: () => lifetime.abort(),
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));

@@ -6,18 +6,21 @@ import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type His
 import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
+import { describeAsset, type AccountAsset } from './assets.ts';
 import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
+import { AccountObserver, type WatchAccountOptions as WatchOptions } from './observer.ts';
 import { inspectOperation, readOperationHandle,
   type OperationHandle, type OperationStatus, type OperationUpdate, type Receipt } from './operations.ts';
 
-export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './operations.ts';
 import {
   importPrivateP2id, type ConfirmPrivateDisclosure, type PrivateNoteDisclosure, type PrivateNoteFile,
   type PrivateNoteImport, type SavePrivateNoteFile,
 } from './private-notes.ts';
 
+export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './operations.ts';
+export type { AccountAsset } from './assets.ts';
 export type { AccountSelection } from './accounts.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
@@ -64,6 +67,21 @@ export type Snapshot = {
   recoveryIncomplete: boolean;
 };
 
+export type AccountSnapshot = Snapshot & {
+  /** Block height returned by this Miden chain and note sync. */
+  syncHeight: number;
+  account: {
+    id: string;
+    address: string;
+    nonce: bigint;
+    commitment: string;
+    assets: AccountAsset[];
+  };
+  /** State recorded as canonical by Guardian at the time of this read. */
+  guardian: { nonce: number; commitment: string };
+};
+
+export type WatchAccountOptions = WatchOptions<AccountSnapshot>;
 export type Progress = (stage: 'guardian' | 'recovery' | 'signing' | 'proving' | 'submitting' | 'confirming') => void;
 
 function supportsSigner(policy: Pick<Multisig, 'threshold' | 'signers'>, signer: Signer): boolean {
@@ -112,6 +130,10 @@ function testnetAddress(id: string): string {
   return Address.fromAccountId(AccountId.fromHex(id)).toBech32(NetworkId.testnet());
 }
 
+function canonicalWord(hex: string): string {
+  return `0x${hex.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
+}
+
 function matches(proposal: Proposal, intent: Intent, tokenId: string): boolean {
   const meta = proposal.metadata;
   if (intent.kind === 'claim') {
@@ -145,7 +167,7 @@ export class MidenPilotWallet {
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
-  #task?: Promise<unknown>;
+  readonly #observer: AccountObserver<AccountSnapshot>;
   #closing?: Promise<void>;
   #recoveryIncomplete = false;
   readonly #rpc: RpcClient;
@@ -166,6 +188,7 @@ export class MidenPilotWallet {
     this.address = testnetAddress(this.id);
     this.tokenId = accountId(config.tokenId);
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
+    this.#observer = new AccountObserver(authority, () => this.#readSnapshot());
   }
 
   get signal(): AbortSignal { return this.authority.signal; }
@@ -289,7 +312,7 @@ export class MidenPilotWallet {
     this.#receipt = undefined;
     this.signal.removeEventListener('abort', this.#onAbort);
     this.#closing = (async () => {
-      await this.#task?.catch(() => undefined);
+      await this.#observer.drain();
       await releaseStore(this.client, this.store);
     })();
     this.authority.close();
@@ -302,7 +325,7 @@ export class MidenPilotWallet {
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */
   getHistory({ limit, cursor }: HistoryOptions = {}): Promise<HistoryPage> {
-    return this.#exclusive(() => {
+    return this.#observer.read(() => {
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
         throw new RangeError('History page size must be an integer between 1 and 500.');
       }
@@ -311,29 +334,36 @@ export class MidenPilotWallet {
     });
   }
 
-  refresh(): Promise<Snapshot> {
-    return this.#exclusive(async () => {
-      if (this.#recoveryIncomplete) await this.#recoverPublicNotes();
-      const { pending } = await this.#sync({ fetchPrivateNotes: true });
-      const [notes, history, balance] = await Promise.all([
-        this.#notes(),
-        this.account.deltaHistory({ limit: 12 }),
-        this.#balance(),
-      ]);
-      return {
-        notes, history: history.entries, balance, pending, receipt: this.#receipt, expired: this.#expired,
-        retryProof: this.#attempt?.canRetryProof ?? false, recoveryIncomplete: this.#recoveryIncomplete,
-      };
-    });
+  refresh(): Promise<AccountSnapshot> {
+    return this.#observer.refresh();
+  }
+
+  watchAccount(options: WatchAccountOptions): () => void {
+    return this.#observer.watch(options);
+  }
+
+  async #readSnapshot(): Promise<AccountSnapshot> {
+    if (this.#recoveryIncomplete) await this.#recoverPublicNotes();
+    const { pending, local, localCommitment, canonical, syncHeight } = await this.#sync({ fetchPrivateNotes: true });
+    if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
+    const vault = local.vault();
+    const assets = vault.assets().map(describeAsset);
+    const notes = await this.#notes();
+    const history = await this.account.deltaHistory({ limit: 12 });
+    return {
+      account: { id: this.id, address: this.address, nonce: local.nonce().asInt(), commitment: localCommitment, assets },
+      guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
+      notes, history: history.entries, balance: vault.getBalance(AccountId.fromHex(this.tokenId)),
+      pending, receipt: this.#receipt, expired: this.#expired, retryProof: this.#attempt?.canRetryProof ?? false,
+      recoveryIncomplete: this.#recoveryIncomplete,
+    };
   }
 
   /** Read an operation saved by this app, including from an earlier browser session. */
   getOperationStatus(saved: OperationHandle): Promise<OperationStatus> {
-    return whileActive(this.signal, async () => {
-      this.#active();
+    return this.#observer.read(async () => {
       const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
       const { result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, operation.scanFrom);
-      this.#active();
       return result;
     });
   }
@@ -482,25 +512,15 @@ export class MidenPilotWallet {
     this.authority.assertActive();
   }
 
-  async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    this.#active();
-    if (this.#task) throw new AccountConflictError('account_busy');
-    const task = Promise.resolve().then(async () => {
-      this.#active();
-      const result = await operation();
-      this.#active();
-      return result;
-    }).catch(error => {
+  #exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return this.#observer.exclusive(operation).catch(error => {
       this.signal.throwIfAborted();
       if (error instanceof GuardianHttpError) {
         if (error.code === 'conflict_pending_delta') throw new AccountConflictError('account_busy', error);
         if (error.code === 'commitment_mismatch') throw new AccountConflictError('account_state_changed', error);
       }
       throw error;
-    }).finally(() => { this.#task = undefined; });
-    this.#task = task;
-    // Let the host leave immediately while close() waits for WASM to release its store.
-    return whileActive(this.signal, () => task);
+    });
   }
 
   async #recoverPublicNotes(): Promise<void> {
@@ -609,16 +629,26 @@ export class MidenPilotWallet {
     return review;
   }
 
-  async #sync({ fetchPrivateNotes = false } = {}): Promise<{ pending: boolean; nonce: number }> {
-    await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
+  async #sync({ fetchPrivateNotes = false } = {}) {
+    const summary = await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
     await this.account.syncState();
     const guardian = this.multisigs.guardianClient;
-    const canonical = await guardian.getCanonicalNonce(this.id);
+    const preflight = fetchPrivateNotes ? undefined : await guardian.getCanonicalNonce(this.id);
     const tail = await guardian.getStateTail(this.id);
     const local = await this.client.accounts.get(this.id);
-    const nonce = Number(local?.nonce().asInt() ?? BigInt(canonical.nonce));
+    const localNonce = local ? Number(local.nonce().asInt()) : undefined;
+    const localCommitment = local?.to_commitment().toHex();
+    // An empty tail is the canonical state. A matching commitment binds the nonce too.
+    const matchesTail = fetchPrivateNotes && !tail.queue.length && localNonce !== undefined &&
+      Number.isSafeInteger(localNonce) && localCommitment === canonicalWord(tail.state.commitment);
+    const canonical = preflight ?? (matchesTail
+      ? { nonce: localNonce, commitment: tail.state.commitment }
+      : await guardian.getCanonicalNonce(this.id));
+    const nonce = localNonce ?? canonical.nonce;
     await this.#reconcile(canonical.nonce);
-    return { nonce, pending: tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce || Boolean(this.#attempt) };
+    const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
+      localCommitment !== canonicalWord(canonical.commitment) || Boolean(this.#attempt);
+    return { nonce, pending, local, localCommitment, canonical, syncHeight: summary.blockNum() };
   }
 
   async #reconcile(canonicalNonce: number): Promise<void> {

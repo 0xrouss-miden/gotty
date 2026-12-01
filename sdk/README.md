@@ -123,6 +123,43 @@ if (session.signal.aborted) onEnded()
 else session.signal.addEventListener('abort', onEnded, { once: true })
 ```
 
+## Watch an account
+
+`session.watchAccount()` keeps the account view current while the user is idle. The first active subscription schedules a read immediately. Subsequent listeners join the next completed sample. Each sample syncs the chain and Note Transport. An incoming payment can appear in `notes` while the recipient's account nonce and vault balance stay the same. Claiming the note changes the vault.
+
+```ts
+const stop = session.watchAccount({
+  onSnapshot(snapshot) {
+    showVault(snapshot.account.assets)
+    showClaimableNotes(snapshot.notes)
+    showLastSyncedBlock(snapshot.syncHeight)
+  },
+  onError(error) {
+    markAccountViewStale(error)
+  },
+  signal: panelLifetime.signal,
+})
+
+// When the panel closes, call stop() or abort panelLifetime.
+stop()
+```
+
+Listeners on one session share a single sync. The default `intervalMs` is 10,000. The shortest active interval determines the delay between reads, and each listener receives every completed sample. Calling `session.refresh()` also publishes its sample and resets that delay. A foreground transaction takes priority after the account read already in progress. Polling resumes when the transaction releases the account.
+
+The watcher uses the existing Guardian grant. A transient read failure reaches `onError` and the next interval retries. Grant loss reports `GuardianSessionEndedError` once and ends the watch. Reconnect from a user action. Unsubscribing, aborting the watch signal, closing the session or changing the host wallet stops delivery, including outstanding samples. Keep any last snapshot scoped to the selected wallet and Miden account.
+
+`refresh()` and `onSnapshot` return the same `AccountSnapshot` shape.
+
+| Field | Meaning |
+| --- | --- |
+| `account.id`, `account.address` | Account ID in hex and testnet address in Bech32. |
+| `account.nonce`, `account.commitment` | Nonce as a `bigint` and commitment of the synchronized local Miden account. |
+| `guardian.nonce`, `guardian.commitment` | Nonce as a `number` and commitment of Guardian's canonical state at the time of the read. |
+| `syncHeight` | Miden block height used by this chain and note sync. |
+| `account.assets` | Each fungible entry includes its `issuerId` and a `bigint` `amount` in that issuer's base units. Each non-fungible entry includes its `issuerId`, complete `vaultKey` and complete four-element `value` word, both encoded as hex. Use both words to identify an NFT. The vault supplies no ordering, symbols or decimal metadata. |
+| `balance`, `notes` | Configured native fee-asset balance and claimable native payment notes. With `midenTestnet`, amounts use USDCx base units. |
+| `pending`, `history`, `receipt` | Account availability, recent Guardian history and the current session's latest confirmed transaction receipt, when present. |
+
 ## Send USDCx and claim notes
 
 A USDCx amount is a `bigint` in base units. One USDCx equals `1_000_000n`. Show the returned review, including the fee, before authorizing a payment.

@@ -5,7 +5,7 @@ import type { AccountSelection, MidenNetwork, MidenPilotWallet, OperationUpdate,
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
 export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
-export type { HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot } from './miden/wallet.ts';
+export type { AccountAsset, AccountSnapshot, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './miden/private-notes.ts';
 
 export const midenTestnet = Object.freeze({
@@ -17,7 +17,7 @@ export const midenTestnet = Object.freeze({
 });
 
 export type MidenSession = Pick<MidenPilotWallet,
-  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'getHistory' | 'prepareSend' |
+  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getHistory' | 'prepareSend' |
   'importPrivateNote' | 'prepareClaim' | 'cancelReview' | 'authorize' | 'retryProof' | 'getOperationStatus' | 'close'
 >;
 
