@@ -65,6 +65,24 @@ Guardian supplies the domain, types and message. The wallet must produce a recov
 
 Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
 
+### Next.js App Router
+
+Render the wallet action in a Client Component. Load the SDK inside the click handler, using the provider and abort signal from the host's current wallet selection. This keeps the server-rendered page available while the browser loads Miden on demand. [Next.js Client Components](https://nextjs.org/docs/app/api-reference/directives/use-client) · [Loading libraries on demand](https://nextjs.org/docs/app/guides/lazy-loading)
+
+```tsx
+'use client'
+import type { Eip1193Provider, MidenSession } from '@gotty/miden'
+import type { Address } from 'viem'
+
+// Call from an onClick in the component that owns the existing wallet connection.
+export async function openMiden(
+  address: Address, provider: Eip1193Provider, signal: AbortSignal,
+): Promise<MidenSession> {
+  const { connectMiden, fromEip1193 } = await import('@gotty/miden')
+  return connectMiden({ wallet: fromEip1193({ address, provider }), signal })
+}
+```
+
 ## Recover or choose an account
 
 The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, stable 0.20.x release, v2 session support and the native testnet asset.
