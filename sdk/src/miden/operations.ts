@@ -3,25 +3,8 @@ import { GuardianHttpError, type DeltaStatus, type GuardianHttpClient } from '@o
 import { PilotError } from './errors.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
 
-/** JSON-safe identity of a reviewed operation. Contains no note, amount, signature or proof. */
-export type OperationHandle = Readonly<{
-  version: 1;
-  network: 'testnet';
-  guardianCommitment: string;
-  accountId: string;
-  proposalId: string;
-  nonce: number;
-  scanFrom: number;
-  approvalExpiresAt?: number;
-  txId?: string;
-  txExpiresAt?: number;
-}>;
-
-export type Receipt = { proposalId: string; txId?: string; block?: number };
-export type OperationStatus =
-  | { status: 'confirmed'; receipt: Receipt }
-  | { status: 'pending' | 'unknown' | 'replaced' | 'expired' };
-export type OperationUpdate = (handle: OperationHandle, signal: AbortSignal) => void | Promise<void>;
+import type { OperationHandle, OperationStatus } from './types.ts';
+export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './types.ts';
 
 type DeltaEvidence = { proposalId: string; status: DeltaStatus['status']; txId?: string };
 type ChainEvidence = { block?: number; scannedThrough: number; tip: number };

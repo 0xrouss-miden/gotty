@@ -1,8 +1,7 @@
 import type { VaultAsset } from '@miden-sdk/miden-sdk';
 
-export type AccountAsset =
-  | { kind: 'fungible'; issuerId: string; amount: bigint }
-  | { kind: 'nonFungible'; issuerId: string; vaultKey: string; value: string };
+import type { AccountAsset } from './types.ts';
+export type { AccountAsset } from './types.ts';
 
 export function describeAsset(asset: VaultAsset): AccountAsset {
   const issuerId = asset.faucetId().toString();

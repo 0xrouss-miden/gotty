@@ -6,21 +6,19 @@ import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type His
 import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
-import { describeAsset, type AccountAsset } from './assets.ts';
+import { describeAsset } from './assets.ts';
 import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
-import { AccountObserver, type WatchAccountOptions as WatchOptions } from './observer.ts';
-import { inspectOperation, readOperationHandle,
-  type OperationHandle, type OperationStatus, type OperationUpdate, type Receipt } from './operations.ts';
+import { AccountObserver } from './observer.ts';
+import { inspectOperation, readOperationHandle } from './operations.ts';
+import { importPrivateP2id } from './private-notes.ts';
+import type {
+  AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateNoteDisclosure,
+  PrivateNoteFile, PrivateNoteImport, Receipt, SavePrivateNoteFile, WatchOptions,
+} from './types.ts';
 
-import {
-  importPrivateP2id, type ConfirmPrivateDisclosure, type PrivateNoteDisclosure, type PrivateNoteFile,
-  type PrivateNoteImport, type SavePrivateNoteFile,
-} from './private-notes.ts';
-
-export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './operations.ts';
-export type { AccountAsset } from './assets.ts';
+export type { AccountAsset, OperationHandle, OperationStatus, OperationUpdate, Receipt } from './types.ts';
 export type { AccountSelection } from './accounts.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 

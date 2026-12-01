@@ -21,6 +21,10 @@ async function serveConsumer(dir, signal) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
     '--prefer-offline', `./gotty-miden-${version}.tgz`], { cwd: dir, signal });
+  await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
+  await exec(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
+    '--skipLibCheck', 'false', '--module', 'esnext', '--moduleResolution', 'bundler', '--target', 'es2022',
+    '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts'], { cwd: dir, signal });
   await writeFile(join(dir, 'index.html'), '<!doctype html><script type="module" src="/wallet.js"></script>');
   await copyFile(new URL('./wallet.js', import.meta.url), join(dir, 'wallet.js'));
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },

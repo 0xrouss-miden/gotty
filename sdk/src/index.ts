@@ -6,7 +6,7 @@ export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provide
 export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { AccountAsset, AccountSnapshot, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
-export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './miden/private-notes.ts';
+export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './miden/types.ts';
 
 export const midenTestnet = Object.freeze({
   guardianUrl: 'https://guardian-testnet.openzeppelin.com',

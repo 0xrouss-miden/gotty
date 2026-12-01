@@ -2,12 +2,8 @@ import { whileActive } from '../lifetime.ts';
 import type { createAccountAuthority } from './authority.ts';
 import { AccountConflictError, GuardianSessionEndedError } from './errors.ts';
 
-export interface WatchAccountOptions<T> {
-  onSnapshot: (snapshot: T) => void;
-  onError?: (error: unknown) => void;
-  intervalMs?: number;
-  signal?: AbortSignal;
-}
+import type { WatchOptions as WatchAccountOptions } from './types.ts';
+export type { WatchOptions as WatchAccountOptions } from './types.ts';
 
 type Listener<T> = Pick<WatchAccountOptions<T>, 'onSnapshot' | 'onError'> & {
   intervalMs: number;

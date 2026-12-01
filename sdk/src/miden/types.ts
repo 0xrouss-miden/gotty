@@ -1,0 +1,56 @@
+export type AccountAsset =
+  | { kind: 'fungible'; issuerId: string; amount: bigint }
+  | { kind: 'nonFungible'; issuerId: string; vaultKey: string; value: string };
+
+/** JSON-safe identity of a reviewed operation. Contains no note, amount, signature or proof. */
+export type OperationHandle = Readonly<{
+  version: 1;
+  network: 'testnet';
+  guardianCommitment: string;
+  accountId: string;
+  proposalId: string;
+  nonce: number;
+  scanFrom: number;
+  approvalExpiresAt?: number;
+  txId?: string;
+  txExpiresAt?: number;
+}>;
+
+export type Receipt = { proposalId: string; txId?: string; block?: number };
+export type OperationStatus =
+  | { status: 'confirmed'; receipt: Receipt }
+  | { status: 'pending' | 'unknown' | 'replaced' | 'expired' };
+export type OperationUpdate = (handle: OperationHandle, signal: AbortSignal) => void | Promise<void>;
+
+export type PrivateNoteDisclosure = Readonly<{
+  action: 'send' | 'claim';
+  accountId: string;
+  recipientId: string;
+  faucetId: string;
+  amount: bigint;
+  noteId?: string;
+  guardian: { url: string; receives: 'payment-details-and-salt' | 'full-input-note' };
+  prover: { url: string; receives: 'transaction-witness' };
+  rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'output-note-id' | 'input-note-id-if-needed' };
+  validators: { receives: 'transaction-inputs' };
+}>;
+export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+
+export type PrivateNoteFile = Readonly<{
+  proposalId: string;
+  noteId: string;
+  senderId: string;
+  recipientId: string;
+  faucetId: string;
+  amount: bigint;
+  bytes: Uint8Array;
+}>;
+export type SavePrivateNoteFile = (file: PrivateNoteFile, signal: AbortSignal) => Promise<void>;
+export type PrivateNoteImport = Readonly<{ noteId: string; status: 'awaiting-inclusion' | 'imported' | 'consumed' }>;
+
+export interface WatchOptions<T> {
+  onSnapshot: (snapshot: T) => void;
+  onError?: (error: unknown) => void;
+  intervalMs?: number;
+  signal?: AbortSignal;
+}

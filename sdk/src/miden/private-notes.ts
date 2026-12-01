@@ -4,31 +4,8 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { PilotError } from './errors.ts';
 
-export type PrivateNoteDisclosure = Readonly<{
-  action: 'send' | 'claim';
-  accountId: string;
-  recipientId: string;
-  faucetId: string;
-  amount: bigint;
-  noteId?: string;
-  guardian: { url: string; receives: 'payment-details-and-salt' | 'full-input-note' };
-  prover: { url: string; receives: 'transaction-witness' };
-  rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'output-note-id' | 'input-note-id-if-needed' };
-  validators: { receives: 'transaction-inputs' };
-}>;
-export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
-
-export type PrivateNoteFile = Readonly<{
-  proposalId: string;
-  noteId: string;
-  senderId: string;
-  recipientId: string;
-  faucetId: string;
-  amount: bigint;
-  bytes: Uint8Array;
-}>;
-export type SavePrivateNoteFile = (file: PrivateNoteFile, signal: AbortSignal) => Promise<void>;
-export type PrivateNoteImport = Readonly<{ noteId: string; status: 'awaiting-inclusion' | 'imported' | 'consumed' }>;
+import type { PrivateNoteImport } from './types.ts';
+export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './types.ts';
 
 export async function importPrivateP2id(
   client: MidenClient, rpc: Pick<RpcClient, 'getNotesById'>, recipientId: string, faucetId: string,
