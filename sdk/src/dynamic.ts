@@ -7,7 +7,7 @@ import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
 import { isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
 import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
-import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
+import { BaseError, createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 
@@ -43,16 +43,18 @@ export function fromDynamicWallet(options: {
   const userId = client.user?.id;
   if (!userId) throw new PilotError('Sign in to Dynamic before connecting to Miden.');
   const embedded = isWaasWalletAccount({ walletAccount: wallet });
-  const { id, verifiedCredentialId } = wallet;
+  const { id, verifiedCredentialId, walletProviderKey } = wallet;
   if (!isAddress(wallet.address)) throw new Error('Invalid EVM address.');
   const address = wallet.address;
+  const externalLifetime = new AbortController();
   function assertActive() {
+    externalLifetime.signal.throwIfAborted();
     requireDynamicUser(client, userId);
     if (!embedded && isUserMissingMfaAuth(client)) {
       throw new PilotError('Complete Dynamic multi-factor authentication before connecting to Miden.');
     }
     const selected = verifiedEvmWallets(client).some(current => current.verifiedCredentialId === verifiedCredentialId &&
-      current.address.toLowerCase() === address.toLowerCase() && current.id === id);
+      current.address.toLowerCase() === address.toLowerCase() && current.id === id && current.walletProviderKey === walletProviderKey);
     if (!selected) throw new DOMException('The connected wallet changed.', 'AbortError');
   }
 
@@ -96,12 +98,48 @@ export function fromDynamicWallet(options: {
 
   assertActive();
   let embeddedClient: Awaited<ReturnType<typeof createWalletClientForWalletAccount>> | undefined;
-  async function checkExternalAddress() {
-    const { addresses } = await getConnectedAddresses({ walletProviderKey: wallet.walletProviderKey }, client)
-      .catch(() => { throw new PilotError('Reconnect your wallet by signing out and signing in again.'); });
-    if (!addresses.some(connected => connected.toLowerCase() === address.toLowerCase())) {
-      throw new PilotError('Select the account you signed in with in your wallet and try again.');
+  function disconnectExternalWallet() {
+    externalLifetime.abort(new DOMException('The selected Dynamic wallet disconnected.', 'AbortError'));
+  }
+  function checkExternalFailure(error: unknown, readingAccounts: boolean) {
+    const lostAccess = (cause: unknown) => typeof cause === 'object' && cause !== null && 'code' in cause &&
+      (cause.code === 4900 || (readingAccounts && cause.code === 4100));
+    if (error instanceof BaseError ? error.walk(lostAccess) : lostAccess(error)) {
+      disconnectExternalWallet();
+      externalLifetime.signal.throwIfAborted();
     }
+  }
+  function observeExternalAddresses(addresses: string[]) {
+    if (!addresses.some(connected => connected.toLowerCase() === address.toLowerCase())) disconnectExternalWallet();
+  }
+  function subscribeExternalDisconnect(disconnect: () => void) {
+    const events = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client).events;
+    // Each binding owns its callbacks, including when several bindings share an adapter.
+    const onAccountsChanged = ({ addresses }: { addresses: string[] }) => observeExternalAddresses(addresses);
+    const onDisconnected = () => disconnectExternalWallet();
+    const signal = externalLifetime.signal;
+    if (signal.aborted) disconnect();
+    else {
+      signal.addEventListener('abort', disconnect, { once: true });
+      events?.on('accountsChanged', onAccountsChanged);
+      events?.on('disconnected', onDisconnected);
+    }
+    return () => {
+      signal.removeEventListener('abort', disconnect);
+      events?.off('accountsChanged', onAccountsChanged);
+      events?.off('disconnected', onDisconnected);
+    };
+  }
+  async function checkExternalAddress(signal: AbortSignal) {
+    const { addresses } = await getConnectedAddresses({ walletProviderKey }, client)
+      .catch((error: unknown) => {
+        signal.throwIfAborted();
+        checkExternalFailure(error, true);
+        throw new PilotError('Could not read the accounts connected to your Dynamic wallet. Try again.', { cause: error });
+      });
+    signal.throwIfAborted();
+    observeExternalAddresses(addresses);
+    externalLifetime.signal.throwIfAborted();
   }
   async function signTypedData(data: TypedDataDefinition, signal: AbortSignal) {
     const check = () => { signal.throwIfAborted(); assertActive(); };
@@ -114,7 +152,7 @@ export function fromDynamicWallet(options: {
       check();
       signature = await embeddedClient.signTypedData(data);
     } else {
-      await checkExternalAddress();
+      await checkExternalAddress(signal);
       const provider = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client);
       if (!isEvmWalletProvider(provider) || !provider.request) {
         throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
@@ -127,18 +165,22 @@ export function fromDynamicWallet(options: {
       check();
       signature = await walletClient.signTypedData(data);
       check();
-      await checkExternalAddress();
+      await checkExternalAddress(signal);
     }
     check();
     onSignature?.();
     return signature;
   }
-  return fromTypedDataSigner({ address, assertActive, async signTypedData(data, signal) {
-    try { return await signTypedData(data, signal); }
-    catch (error) {
-      signal.throwIfAborted();
-      if (error instanceof UserRejectedError) throw new WalletRequestError('wallet_request_rejected', error.code, error);
-      throw error;
-    }
-  } });
+  return fromTypedDataSigner({
+    address, assertActive, subscribeDisconnect: embedded ? undefined : subscribeExternalDisconnect,
+    async signTypedData(data, signal) {
+      try { return await signTypedData(data, signal); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!embedded) checkExternalFailure(error, false);
+        if (error instanceof UserRejectedError) throw new WalletRequestError('wallet_request_rejected', error.code, error);
+        throw error;
+      }
+    },
+  });
 }
