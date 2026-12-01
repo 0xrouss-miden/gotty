@@ -184,6 +184,10 @@ test('apps can distinguish wallet refusal and unsupported RPCs through either co
     }
     failure = undefined;
     assert.ok(await binding.signer.signCommitment(commitment));
+    failure = Object.assign(new Error('Disconnected'), { code: 4900 });
+    await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+    assert.equal(binding.signal.aborted, true);
     binding.close();
+    failure = undefined;
   }
 });

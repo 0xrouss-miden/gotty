@@ -148,6 +148,10 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
         active.throwIfAborted();
         if (error instanceof WalletRequestError) throw error;
         const code = rpcCode(error);
+        if (code === 4900) {
+          disconnect();
+          throw signal.reason;
+        }
         if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
         if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
         throw error;
