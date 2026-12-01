@@ -52,9 +52,11 @@ The host controls login, wallet changes and logout. The panel aborts its binding
 
 ## Verification
 
-On December 2, 2026, both examples passed a clean npm install, TypeScript checking, and a production build against the `@gotty/miden@0.2.1` archive. The build used placeholder public IDs so both host integrations appeared in the output. The tested host versions were Reown AppKit 2.0.0, Privy React Auth 3.52.1 and viem 2.58.8, with Node 22.23.3 and npm 10.9.9.
+On December 2, 2026, both examples passed a clean npm install, TypeScript checking, and a production build against the `@gotty/miden@0.2.1` archive. The build used placeholder public IDs so both host integrations appeared in the output. The tested host versions were Reown AppKit 2.0.0, Privy React Auth 3.52.1 and viem 2.58.8. The initial check used Node 22.23.3 and npm 10.9.9. The final archive check used Node 26.12.0 and npm 11.20.0.
 
 In a fresh Chrome profile with external services blocked, Reown found a test EIP-6963 wallet in its real connection dialog. Connecting it left Miden WASM unloaded. Clicking **Connect to Miden** requested one typed-data signature. Declining it left the Ethereum wallet connected and allowed another Miden connection attempt. Privy's host bundle initialized and waited for its app configuration. Neither initial page requested a Miden service or its WASM module.
+
+With the Miden testnet services enabled, the Reown AppKit example opened the same injected test signer used in the Dynamic sandbox demo. Guardian recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` with **8.999748 USDCx**. The wallet signed key discovery, account lookup and the session grant. Disconnecting from Reown released the local Miden database. [Dynamic recovery of the same account](../demo/README.md#sdk-021-with-two-active-sessions)
 
 A separate Chromium check held Privy's selected wallet fixed in React and used a fixture provider and Miden session. Account changes and disconnects cleared an open payment review, balance and account choice. A Guardian revocation preserved the balance for the same wallet. A later account change also cleared that retained balance, including during reconnection.
 
