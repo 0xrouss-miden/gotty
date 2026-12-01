@@ -24,13 +24,18 @@ async function getSelectedSigner(wallet: ConnectedWallet, lifetime: AbortControl
   const client = createWalletClient({ account: address, transport: custom(provider, { retryCount: 0 }) });
   const checkAccounts = watchWalletSelection(provider, address, lifetime);
 
-  return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal) => {
-    checkAccounts(await client.getAddresses());
+  async function checkSelected(signingSignal: AbortSignal) {
+    const accounts = await client.getAddresses();
     signingSignal.throwIfAborted();
+    checkAccounts(accounts);
+    signingSignal.throwIfAborted();
+  }
+
+  return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal) => {
+    await checkSelected(signingSignal);
     const signature = await client.signTypedData({ ...data, account: address });
     signingSignal.throwIfAborted();
-    checkAccounts(await client.getAddresses());
-    signingSignal.throwIfAborted();
+    await checkSelected(signingSignal);
     return signature;
   } });
 }
