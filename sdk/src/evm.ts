@@ -37,11 +37,24 @@ export function fromTypedDataSigner({ address, signTypedData, assertActive }: Ty
 }
 
 // viem and other hosts may wrap a provider error in one or more Error.cause records.
-function rpcCode(error: unknown): number | undefined {
+function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined {
   let cause = error;
   for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
     if ('name' in cause && cause.name === 'AbortError') return;
-    if ('code' in cause && typeof cause.code === 'number') return cause.code;
+    if ('code' in cause) {
+      if (typeof cause.code === 'number') return cause.code;
+      const info = 'info' in cause ? cause.info : undefined;
+      const detail = typeof info === 'object' && info !== null && 'error' in info ? info.error : undefined;
+      if (cause.code === 'ACTION_REJECTED') {
+        if (!('reason' in cause) || cause.reason !== 'rejected') return;
+        return typeof detail === 'object' && detail !== null && 'code' in detail && detail.code === 4001
+          ? 4001 : 'ACTION_REJECTED';
+      }
+      if ((cause.code === 'UNKNOWN_ERROR' || cause.code === 'UNSUPPORTED_OPERATION') && detail) {
+        cause = detail;
+        continue;
+      }
+    }
     cause = 'cause' in cause ? cause.cause : undefined;
   }
 }
@@ -124,9 +137,9 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
         return await whileActive(active, () => sign(data, active));
       } catch (error) {
         active.throwIfAborted();
-        const code = rpcCode(error);
         if (error instanceof WalletRequestError) throw error;
-        if (code === 4001) throw new WalletRequestError('wallet_request_rejected', code, error);
+        const code = rpcCode(error);
+        if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
         if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
         throw error;
       }

@@ -135,6 +135,10 @@ test('apps can distinguish wallet refusal and unsupported RPCs through either co
   const account = privateKeyToAccount(generatePrivateKey());
   const rejected = new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(new Error('Declined')) });
   const unavailable = new MethodNotFoundRpcError(new Error('Unavailable'), { method: 'eth_signTypedData_v4' });
+  const ethersDeclined = Object.assign(new Error('Declined'), {
+    code: 'ACTION_REJECTED', reason: 'rejected', info: { error: { code: 4001 } },
+  });
+  const ethersPending = Object.assign(new Error('Prompt already open'), { code: 'ACTION_REJECTED', reason: 'pending' });
   const limited = Object.assign(new Error('Try later'), { code: 429 });
   let failure: unknown;
   const sign: SignTypedData = data => {
@@ -150,14 +154,17 @@ test('apps can distinguish wallet refusal and unsupported RPCs through either co
     for (const [cause, code, providerCode] of [
       [rejected, 'wallet_request_rejected', 4001],
       [unavailable, 'wallet_method_unsupported', -32601],
+      [ethersDeclined, 'wallet_request_rejected', 4001],
       [{ code: 4200 }, 'wallet_method_unsupported', 4200],
     ] as const) {
       failure = cause;
       await assert.rejects(async () => binding.signer.signCommitment(commitment),
         { name: 'WalletRequestError', code, providerCode, cause });
     }
-    failure = limited;
-    await assert.rejects(async () => binding.signer.signCommitment(commitment), error => error === limited);
+    for (const unrelated of [limited, ethersPending]) {
+      failure = unrelated;
+      await assert.rejects(async () => binding.signer.signCommitment(commitment), error => error === unrelated);
+    }
     failure = undefined;
     assert.ok(await binding.signer.signCommitment(commitment));
     binding.close();
