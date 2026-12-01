@@ -275,10 +275,12 @@ export class MidenPilotWallet {
     this.signal.removeEventListener('abort', this.#onAbort);
     this.#closing = (async () => {
       await this.#task?.catch(() => undefined);
-      void this.multisigs.endSession().catch(() => false);
       await releaseStore(this.client, this.store);
     })();
     this.authority.close();
+    // Logout signs with this device's captured grant and can run while a WASM request drains.
+    void this.multisigs.endSession().catch(() => false);
+    this.multisigs.guardianClient.setSession(null);
     this.onClose?.();
     return this.#closing;
   }

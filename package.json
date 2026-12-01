@@ -12,11 +12,14 @@
     "preview": "npm run preview --workspace ./demo --",
     "check": "tsc --noEmit",
     "test": "npm test --workspace ./sdk",
+    "test:browser": "node --test sdk/tests/browser/approval.test.mjs",
     "pack:sdk": "npm pack --workspace ./sdk --pack-destination ./sdk",
     "pack:integration": "npm pack --workspace ./sdk"
   },
   "devDependencies": {
     "@types/node": "22.19.7",
-    "typescript": "5.9.3"
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3",
+    "vite": "6.4.4"
   }
 }

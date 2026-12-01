@@ -37,6 +37,14 @@ The client checks Guardian’s environment, release line, and session protocol. 
 
 ## Testnet evidence
 
+### SDK 0.2.1 with two active sessions
+
+A standalone Vite app installed the private SDK archive. Two isolated Chrome profiles opened the milestone 1 sender simultaneously in this app. One used an EIP-1193 provider with the sender as its second exposed account. The other used a typed-data callback. Both recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242`, **8.999748 USDCx** and canonical nonce **2**. The EVM wallet signed two different delegated public keys. Guardian acknowledged logout for the first profile while a balance refresh was still blocked. The second refreshed again with the same balance and nonce and zero additional EVM prompts.
+
+The browser fixture held a testnet transaction signature until the app canceled the review. The previous pilot attempted an approval upload, which the fixture intercepted before transmission. Version 0.2.1 made zero upload attempts. Two separate fault-injection checks advanced the local clock into the grant expiry margin and supplied a Guardian `session_revoked` response. Both ended the Miden session with the corresponding typed reason, left the host login active, and requested zero additional wallet signatures. [Runnable cancellation check](../README.md#browser-regression-on-testnet) · [Session API](../sdk/README.md#use-the-same-account-on-two-devices)
+
+The production demo also signed in to the Dynamic sandbox with an injected EIP-6963 test wallet. After a controlled revocation response, it displayed a reconnect action without requesting a signature. Selecting **Reconnect to Miden** recovered the same account and balance. Sign-out then cleared the account and its local Miden database.
+
 ### SDK 0.2.0 with existing EVM wallets
 
 An independent Vite app installed the private 0.2.0 archive with npm. The app ran with only the common SDK peers and its Vite toolchain. With a fresh Chrome profile for each connection, an EIP-1193 provider and a viem signing callback both recovered the milestone 1 sender at `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` with **8.999748 USDCx**. The callback also recovered the recipient with **0.999874 USDCx**. Both accounts returned the same previously confirmed payment note in their respective histories. Ending the host session or disconnecting the provider invalidated the session and released its Miden store. [Original payment note](https://testnet.midenscan.com/note/0x3c0a9040f888b66f9948a0c49d861235b5ac3de960498e44fadeae5c10c5057c)

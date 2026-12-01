@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { chromium } from 'playwright-core';
+import { build, preview } from 'vite';
+import { privateKeyToAccount } from 'viem/accounts';
+
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+async function serveConsumer(dir, signal) {
+  const { version } = JSON.parse(await readFile(join(root, 'sdk/package.json'), 'utf8'));
+  const npm = process.env.npm_execpath;
+  if (!npm) throw new Error('Run this check with npm run test:browser.');
+  await exec(process.execPath, [npm, 'pack', '--workspace', './sdk', '--pack-destination', dir], { cwd: root, signal });
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
+    '--prefer-offline', `./gotty-miden-${version}.tgz`], { cwd: dir, signal });
+  await writeFile(join(dir, 'index.html'), '<!doctype html><script type="module" src="/wallet.js"></script>');
+  await copyFile(new URL('./wallet.js', import.meta.url), join(dir, 'wallet.js'));
+  await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
+    resolve: { dedupe: ['@miden-sdk/miden-sdk'] }, build: { target: 'esnext' } });
+  return preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
+}
+
+test('cancelReview discards a late wallet signature before Guardian can receive the approval', { timeout: 240_000 }, async t => {
+  const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
+  const accountId = process.env.GOTTY_TESTNET_ACCOUNT_ID;
+  const recipient = process.env.GOTTY_TESTNET_RECIPIENT;
+  if (!key || !accountId || !recipient) throw new Error('Set the three GOTTY_TESTNET fixture variables listed in README.md.');
+  delete process.env.GOTTY_TESTNET_SIGNER_KEY;
+  let signer;
+  try { signer = privateKeyToAccount(key); }
+  catch { throw new Error('GOTTY_TESTNET_SIGNER_KEY must be a valid test signer private key.'); }
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'gotty-browser-'));
+  let browser, server;
+  const stop = () => { void browser?.close().catch(() => undefined); };
+  t.signal.addEventListener('abort', stop, { once: true });
+  try {
+    server = await serveConsumer(dir, t.signal);
+    t.signal.throwIfAborted();
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    browser = await chromium.launch(process.env.GOTTY_CHROME_PATH ? { executablePath: process.env.GOTTY_CHROME_PATH } : { channel: 'chrome' });
+    const page = await browser.newPage();
+    const writes = [];
+    // Intercept the side effects even if the regression returns.
+    await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTransaction/, async route => {
+      const request = route.request();
+      if (new URL(request.url()).pathname === '/delta/proposal' && request.method() !== 'PUT') return route.continue();
+      writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      await route.abort();
+    });
+    const prompt = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    let reviewedId;
+    await page.exposeBinding('signForTest', async ({ frame }, data) => {
+      assert.equal(new URL(frame.url()).origin, origin);
+      if (data.primaryType === 'MidenTransaction') {
+        assert.ok(reviewedId);
+        assert.equal(data.message.txSummaryHash.toLowerCase(), reviewedId.toLowerCase());
+        prompt.resolve();
+        await answer.promise;
+      } else {
+        assert.ok(['Guardian Request', 'Guardian Lookup', 'Guardian Key Discovery', 'Guardian Session'].includes(data.domain.name));
+      }
+      return signer.signTypedData(data);
+    });
+    await page.goto(origin);
+    await page.waitForFunction(() => Boolean(window.fixture));
+    reviewedId = await page.evaluate(([address, id, to]) => window.fixture.prepare(address, id, to), [signer.address, accountId, recipient]);
+    const result = page.evaluate(() => window.fixture.approve().then(() => 'approved', error => error.name));
+    await Promise.race([prompt.promise, result.then(value => { throw new Error(`Authorization ended before the wallet prompt: ${value}`); })]);
+    await page.evaluate(() => window.fixture.cancel());
+    answer.resolve();
+    assert.equal(await result, 'AbortError');
+    assert.equal(await page.evaluate(() => window.fixture.refresh()), false);
+    assert.deepEqual(writes, []);
+    await page.evaluate(() => window.fixture.close());
+  } finally {
+    t.signal.removeEventListener('abort', stop);
+    await browser?.close();
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

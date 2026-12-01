@@ -107,10 +107,11 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, () => lifetime.abort(new DOMException('The connected wallet changed or disconnected.', 'AbortError')))
       : wallet.signTypedData.bind(wallet);
-    const signer = await connectGuardianSigner(wallet.address, (data, operation) => {
+    const signTypedData = (data: TypedDataDefinition, operation?: AbortSignal) => {
       const active = operation ? AbortSignal.any([signal, operation]) : signal;
       return whileActive(active, () => sign(data, active));
-    }, assertActive);
+    };
+    const signer = await whileActive(signal, () => connectGuardianSigner(wallet.address, signTypedData, assertActive));
     assertActive();
     return { signer, signal, assertActive, close };
   } catch (error) {

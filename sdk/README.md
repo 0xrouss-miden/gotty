@@ -30,6 +30,8 @@ export default defineConfig({
 
 Pass the address selected in the host app. Create a lifetime for that selection and abort it on logout, a wallet switch or component teardown. A Reown or Privy integration can supply its connected Ethereum provider. [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider)
 
+The runnable Reown example uses its existing provider. The Privy example wraps a viem signing callback for the wallet the user selected. Both use the same balance, transfer and note-claim interface. [Example apps and setup](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+
 ```ts
 import { connectMiden, fromEip1193 } from '@gotty/miden'
 
