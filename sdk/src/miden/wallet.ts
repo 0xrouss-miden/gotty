@@ -3,12 +3,16 @@ import {
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
-import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
+import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
+import { inspectOperation, readOperationHandle,
+  type OperationHandle, type OperationStatus, type OperationUpdate, type Receipt } from './operations.ts';
+
+export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './operations.ts';
 
 export type { AccountSelection } from './accounts.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
@@ -24,22 +28,17 @@ export type MidenPilotConfig = MidenNetwork;
 
 export type NoteToClaim = { id: string; sender: string; amount: bigint };
 type Intent = { kind: 'send'; recipient: string; amount: bigint } | { kind: 'claim'; note: NoteToClaim };
-export type Review = Readonly<{ id: string; amount: bigint; fee: bigint; expiresAt: number | undefined } & (
+export type Review = Readonly<{ id: string; operation: OperationHandle; amount: bigint; fee: bigint; expiresAt: number | undefined } & (
   { kind: 'send'; recipient: string } | { kind: 'claim'; noteId: string }
 )>;
 
 type Attempt = {
-  nonce: number;
-  proposalId: string;
+  operation: OperationHandle;
   scanFrom: number;
-  approvalExpiresAt?: number;
   execution?: TransactionExecution;
   canRetryProof: boolean;
-  txId?: string;
-  expiration?: number;
 };
 
-export type Receipt = { proposalId: string; txId?: string; block?: number };
 export type Snapshot = {
   balance: bigint;
   notes: NoteToClaim[];
@@ -147,6 +146,7 @@ export class MidenPilotWallet {
     readonly recovered: boolean,
     private readonly progress: Progress,
     private readonly onClose?: () => void,
+    private readonly onOperationUpdate?: OperationUpdate,
   ) {
     this.id = account.accountId;
     this.address = testnetAddress(this.id);
@@ -158,7 +158,7 @@ export class MidenPilotWallet {
 
   static async open(
     config: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
-    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void } = {},
+    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate } = {},
   ) {
     const authority = createAccountAuthority(source, assertHost, options.signal);
     const { signer, signal, assertActive: assertSession } = authority;
@@ -252,7 +252,7 @@ export class MidenPilotWallet {
       if (!supportsSigner(account, signer)) {
         throw new PilotError('The selected account requires a different signing policy.');
       }
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose);
+      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose, options.onOperationUpdate);
       if (wallet.recovered) await wallet.#recoverPublicNotes();
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
@@ -313,6 +313,17 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Read an operation saved by this app, including from an earlier browser session. */
+  getOperationStatus(saved: OperationHandle): Promise<OperationStatus> {
+    return whileActive(this.signal, async () => {
+      this.#active();
+      const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+      const { result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, operation.scanFrom);
+      this.#active();
+      return result;
+    });
+  }
+
   prepareSend(input: { to: string; amount: bigint }): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
   prepareSend(input: string | { to: string; amount: bigint }, amount?: string): Promise<Review> {
@@ -348,6 +359,8 @@ export class MidenPilotWallet {
       const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
+      await this.#saveOperation(review.operation, signal);
+      check();
       const { pending, nonce } = await this.#sync();
       if (nonce + 1 !== proposal.nonce) throw new AccountConflictError('account_state_changed');
       if (pending) throw new AccountConflictError('account_busy');
@@ -375,8 +388,7 @@ export class MidenPilotWallet {
       check();
       this.#review = undefined;
       const attempt: Attempt = {
-        nonce: proposal.nonce, proposalId: proposal.id, scanFrom: height,
-        canRetryProof: false, approvalExpiresAt: review.expiresAt,
+        operation: review.operation, scanFrom: review.operation.scanFrom, canRetryProof: false,
       };
       this.#attempt = attempt;
       this.#receipt = undefined;
@@ -384,7 +396,7 @@ export class MidenPilotWallet {
       const request = await this.account.createTransactionProposalRequest(proposal.id);
       check();
       attempt.execution = await this.client.transactions.executeRequest(this.id, request);
-      await this.#proveAndSubmit(attempt, check, progress);
+      await this.#proveAndSubmit(attempt, signal, progress);
     });
   }
 
@@ -394,23 +406,35 @@ export class MidenPilotWallet {
       const attempt = this.#attempt;
       if (!attempt?.canRetryProof) throw new PilotError('This proof is no longer eligible for retry. Refresh the transaction status.');
       progress('proving');
-      await this.#proveAndSubmit(attempt, () => { this.#active(); signal.throwIfAborted(); }, progress);
+      await this.#proveAndSubmit(attempt, AbortSignal.any([this.signal, signal]), progress);
     });
   }
 
-  async #proveAndSubmit(attempt: Attempt, check: () => void, progress: Progress): Promise<void> {
+  async #saveOperation(operation: OperationHandle, signal: AbortSignal): Promise<void> {
+    const save = this.onOperationUpdate;
+    if (save) await whileActive(signal, () => save(operation, signal));
+  }
+
+  async #proveAndSubmit(attempt: Attempt, signal: AbortSignal, progress: Progress): Promise<void> {
+    const check = () => { this.#active(); signal.throwIfAborted(); };
     const execution = attempt.execution;
     if (!execution) throw new Error('Execute the transaction locally before proving it.');
     check();
     const proof = await execution.prove({ prover: TransactionProver.newRemoteProver(this.config.proverUrl, 35_000n) });
     check();
     const expiration = proof.proof.expirationBlockNumber();
-    if (await this.client.getSyncHeight() >= expiration) throw new PilotError('The proof expired before submission.');
+    const operation = Object.freeze({ ...attempt.operation, txId: execution.id.toHex(), txExpiresAt: expiration });
+    await this.#saveOperation(operation, signal);
+    check();
+    // Saving a checkpoint can take long enough for an otherwise valid proof to expire.
+    const tip = await this.#rpc.getBlockHeaderByNumber();
+    try {
+      if (tip.blockNum() >= expiration) throw new PilotError('The proof expired before submission.');
+    } finally { tip.free(); }
     check();
     progress('submitting');
     check();
-    attempt.expiration = expiration;
-    attempt.txId = execution.id.toHex();
+    attempt.operation = operation;
     attempt.execution = undefined;
     attempt.canRetryProof = false;
     const submission = await proof.submit();
@@ -511,7 +535,13 @@ export class MidenPilotWallet {
     const details = intent.kind === 'send'
       ? { kind: 'send' as const, recipient: testnetAddress(intent.recipient) }
       : { kind: 'claim' as const, noteId: intent.note.id };
-    const review = Object.freeze({ ...details, id: proposal.id, amount, fee, expiresAt: summaryApprovalExpirationBlockNum(summary) });
+    const expiresAt = summaryApprovalExpirationBlockNum(summary);
+    const operation: OperationHandle = Object.freeze({
+      version: 1, network: 'testnet', guardianCommitment: this.account.guardianCommitment.toLowerCase(),
+      accountId: this.id, proposalId: proposal.id, nonce: proposal.nonce,
+      scanFrom: summaryBoundBlockNum(summary), approvalExpiresAt: expiresAt,
+    });
+    const review = Object.freeze({ ...details, id: proposal.id, amount, fee, expiresAt, operation });
     this.#review = { proposal, review, intent, lifetime: new AbortController() };
     return review;
   }
@@ -532,36 +562,22 @@ export class MidenPilotWallet {
     const attempt = this.#attempt;
     if (!attempt) return;
     const tip = await this.client.getSyncHeight();
-    if (attempt.txId && attempt.scanFrom <= tip) {
-      const records = await this.#rpc.syncTransactions(attempt.scanFrom, tip, [AccountId.fromHex(this.id)]);
-      const record = records.find(item => item.id().toHex() === attempt.txId);
-      if (record) {
-        this.#receipt = { proposalId: attempt.proposalId, txId: attempt.txId, block: record.blockNum() };
-        this.#attempt = undefined;
-        return;
-      }
-      attempt.scanFrom = tip + 1;
-    }
-    const delta = await this.multisigs.guardianClient.getDelta(this.id, attempt.nonce).catch(error => {
-      if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return undefined;
-      throw error;
-    });
-    const sameProposal = delta && summaryFrom(delta.deltaPayload.txSummary.data).toCommitment().toHex() === attempt.proposalId;
-    const deltaStatus = delta?.status.status;
-    if (sameProposal && deltaStatus === 'canonical') {
-      this.#receipt = { proposalId: attempt.proposalId, txId: attempt.txId };
+    const operation = attempt.operation;
+    const { delta, chain, result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, tip);
+    if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
+    if (result.status === 'confirmed') {
+      this.#receipt = result.receipt;
       this.#attempt = undefined;
-      return;
-    }
-    const expiry = attempt.expiration ?? attempt.approvalExpiresAt;
-    if (expiry !== undefined && tip >= expiry) {
-      this.#expired = true;
+    } else if (result.status === 'expired' || result.status === 'replaced') {
+      this.#expired = result.status === 'expired';
       this.#attempt = undefined;
-    } else if (deltaStatus === 'canonical' || (!attempt.txId && (!sameProposal || deltaStatus === 'discarded'))) {
+    } else if (!operation.txId && delta !== undefined && (delta?.proposalId !== operation.proposalId || delta.status === 'discarded' ||
+        (operation.approvalExpiresAt !== undefined && tip >= operation.approvalExpiresAt))) {
+      // This client did not broadcast. Future prepares still check the authoritative queue.
       this.#attempt = undefined;
     } else {
-      attempt.canRetryProof = Boolean(attempt.execution && !attempt.txId && sameProposal &&
-        deltaStatus === 'candidate' && canonicalNonce + 1 === attempt.nonce);
+      attempt.canRetryProof = Boolean(attempt.execution && !operation.txId && delta?.proposalId === operation.proposalId &&
+        delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce);
     }
   }
 }

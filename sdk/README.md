@@ -116,7 +116,7 @@ if (await confirmWithUser(review)) {
 }
 ```
 
-On the recipient, call `session.refresh()` to list `notes`, then `session.prepareClaim(note.id)` and use the same review and authorization flow. Guardian receives the note data when the SDK prepares a claim. Call `retryProof()` when the snapshot reports `retryProof`. The current session keeps the submission attempt in memory. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+On the recipient, call `session.refresh()` to list `notes`, then `session.prepareClaim(note.id)` and use the same review and authorization flow. Guardian receives the note data when the SDK prepares a claim. Call `retryProof()` when the snapshot reports `retryProof`. The open session tracks its in-memory proof for retries. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
@@ -134,6 +134,46 @@ if (first.nextCursor) {
   appendHistory(next.entries)
 }
 ```
+
+## Recover an operation after a reload
+
+Each send or claim review exposes a JSON-safe `review.operation`. Pass `onOperationUpdate` to `connectMiden` to save it before the wallet is asked to approve. The SDK calls the same hook with the exact transaction ID and proof expiry before broadcasting. It awaits each save. If storage rejects, authorization or submission stops at that checkpoint.
+
+```ts
+import { connectMiden, type OperationHandle } from '@gotty/miden'
+
+const session = await connectMiden({
+  wallet,
+  signal: lifetime.signal,
+  onOperationUpdate(handle) {
+    // Separate keys preserve the richer checkpoint across tabs and retries.
+    const key = ['gotty', handle.network, handle.guardianCommitment, handle.accountId,
+      handle.proposalId, handle.txId ?? 'review'].join('/')
+    localStorage.setItem(key, JSON.stringify(handle))
+  },
+})
+
+// After reopening the same account, read a checkpoint selected from your app's journal.
+const entry = localStorage.getItem(checkpointKey)
+if (entry) {
+  const operation: OperationHandle = JSON.parse(entry)
+  const result = await session.getOperationStatus(operation)
+  if (result.status === 'confirmed') showReceipt(result.receipt)
+  else showOperationStatus(result.status)
+}
+```
+
+These records identify private account activity. Keep them within the user's app storage and accept only handles your app saved from the SDK. No note bytes, amounts, recipients, signatures or proofs are included. A separate device needs access to a saved handle to query that operation. A saved review handle alone is enough to recognize its eventual canonical Guardian delta. The enriched checkpoint also permits an exact Miden RPC transaction lookup.
+
+| Status | Evidence |
+| --- | --- |
+| `confirmed` | Guardian's canonical summary matches the proposal commitment, or Miden RPC includes the tracked transaction for this account. The receipt includes a transaction ID and block only when RPC finds that exact ID. |
+| `pending` | Guardian still knows the matching delta as pending, candidate or retained for reconciliation. |
+| `replaced` | A different proposal became canonical at this account nonce. |
+| `expired` | RPC scanned the exact transaction's inclusion window through its proof expiry and did not find it. Guardian returned no matching canonical or live delta. |
+| `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
+
+Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
 
 ## Dynamic adapter
 

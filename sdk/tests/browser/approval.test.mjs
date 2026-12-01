@@ -58,9 +58,11 @@ test('cancelReview discards a late wallet signature before Guardian can receive 
     const prompt = Promise.withResolvers();
     const answer = Promise.withResolvers();
     let reviewedId;
+    let allowApproval = false;
     await page.exposeBinding('signForTest', async ({ frame }, data) => {
       assert.equal(new URL(frame.url()).origin, origin);
       if (data.primaryType === 'MidenTransaction') {
+        assert.ok(allowApproval, 'No wallet approval before the app persists the operation');
         assert.ok(reviewedId);
         assert.equal(data.message.txSummaryHash.toLowerCase(), reviewedId.toLowerCase());
         prompt.resolve();
@@ -73,8 +75,16 @@ test('cancelReview discards a late wallet signature before Guardian can receive 
     await page.goto(origin);
     await page.waitForFunction(() => Boolean(window.fixture));
     reviewedId = await page.evaluate(([address, id, to]) => window.fixture.prepare(address, id, to), [signer.address, accountId, recipient]);
+    const saveFailure = await page.evaluate(() => window.fixture.approve().then(() => 'approved', error => error.message));
+    assert.equal(saveFailure, 'Journal is unavailable');
+    allowApproval = true;
+    await page.evaluate(() => window.fixture.enableJournal());
     const result = page.evaluate(() => window.fixture.approve().then(() => 'approved', error => error.name));
     await Promise.race([prompt.promise, result.then(value => { throw new Error(`Authorization ended before the wallet prompt: ${value}`); })]);
+    const journal = await page.evaluate(() => JSON.parse(sessionStorage.getItem('test-operation')));
+    assert.equal(journal.proposalId, reviewedId);
+    assert.equal(journal.accountId, accountId);
+    assert.equal(journal.txId, undefined);
     await page.evaluate(() => window.fixture.cancel());
     answer.resolve();
     assert.equal(await result, 'AbortError');
