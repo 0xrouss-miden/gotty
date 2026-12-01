@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { sendEmailOTP, verifyOTP, type DynamicClient } from '@dynamic-labs-sdk/client';
 import { Fingerprint, KeyRound, Shield, WalletCards } from 'lucide-react';
-import type { StepUpChallenge } from '@gotty/miden-dynamic/dynamic';
+import type { StepUpChallenge } from '@gotty/miden/dynamic';
 import { describeError, ErrorMessage, Modal } from './shared.tsx';
 import { WalletLogin } from './wallet-login.tsx';
 

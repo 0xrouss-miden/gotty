@@ -10,13 +10,15 @@
   },
   "dependencies": {
     "@dynamic-labs-sdk/client": "1.53.0",
+    "@dynamic-labs-sdk/evm": "1.53.0",
     "@dynamic-labs-sdk/react-hooks": "1.53.0",
-    "@gotty/miden-dynamic": "0.1.2",
+    "@gotty/miden": "0.2.0",
     "@tanstack/react-query": "5.90.12",
     "lucide-react": "0.562.0",
     "qrcode.react": "4.2.0",
     "react": "19.2.7",
-    "react-dom": "19.2.7"
+    "react-dom": "19.2.7",
+    "viem": "2.47.5"
   },
   "devDependencies": {
     "@types/react": "19.2.9",

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { recoverTypedDataAddress, type TypedDataDefinition } from 'viem';
 import { connectGuardianSigner, type SignTypedData } from '../src/signer.ts';
+import { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider } from '../src/index.ts';
 
 const commitment = `0x01${'00'.repeat(31)}`;
 
@@ -31,15 +33,71 @@ test('Guardian rejects a replacement wallet and a modified transaction signature
   await assert.rejects(signer.signCommitment(commitment), /different key/);
 });
 
-test('the bridge discards a signature if the identity changes while the wallet is signing', async () => {
+test('ending the host session cancels an outstanding typed-data approval', async () => {
   const selected = privateKeyToAccount(generatePrivateKey());
   const lifetime = new AbortController();
-  let revokeAfterSignature = false;
-  const signer = await connectGuardianSigner(selected.address, async data => {
-    const signature = await selected.signTypedData(data);
-    if (revokeAfterSignature) lifetime.abort();
-    return signature;
-  }, () => lifetime.signal.throwIfAborted());
-  revokeAfterSignature = true;
-  await assert.rejects(signer.signCommitment(commitment), { name: 'AbortError' });
+  let sign: SignTypedData = selected.signTypedData;
+  const wallet = fromTypedDataSigner({ address: selected.address, signTypedData: data => sign(data) });
+  const binding = await connectEvmSigner({ wallet, signal: lifetime.signal });
+  let finish!: () => void;
+  const inWallet = new Promise<void>(opened => {
+    sign = async data => {
+      opened();
+      await new Promise<void>(approved => { finish = approved; });
+      return selected.signTypedData(data);
+    };
+  });
+  const pending = Promise.resolve(binding.signer.signCommitment(commitment));
+  await inWallet;
+  lifetime.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  finish();
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+});
+
+test('the provider signs for the host-selected account and a primary-account switch closes the binding', async () => {
+  const selected = privateKeyToAccount(generatePrivateKey());
+  const primary = privateKeyToAccount(generatePrivateKey()).address;
+  const events = new EventEmitter();
+  let accounts = [primary, selected.address];
+  const provider: Eip1193Provider = {
+    on: events.on.bind(events),
+    removeListener: events.removeListener.bind(events),
+    async request(request) {
+      if (request.method === 'eth_accounts') return accounts;
+      assert.equal(request.method, 'eth_signTypedData_v4');
+      const [address, json] = request.params;
+      assert.equal(address, selected.address);
+      return selected.signTypedData(JSON.parse(json));
+    },
+  };
+  const wallet = fromEip1193({ provider, address: selected.address });
+  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+  assert.equal(binding.signer.address, selected.address);
+  const signature = await binding.signer.signCommitment(commitment);
+  assert.equal(typeof signature, 'string');
+  accounts = [selected.address, primary];
+  events.emit('accountsChanged', accounts);
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+  assert.equal(events.listenerCount('accountsChanged') + events.listenerCount('disconnect'), 0);
+});
+
+test('a provider without events cannot return an approval after revoking the selected account', async () => {
+  const selected = privateKeyToAccount(generatePrivateKey());
+  let accounts = [selected.address];
+  let signs = 0;
+  const provider: Eip1193Provider = {
+    async request(request) {
+      if (request.method === 'eth_accounts') return accounts;
+      const signature = await selected.signTypedData(JSON.parse(request.params[1]));
+      if (++signs === 2) accounts = [];
+      return signature;
+    },
+  };
+  const wallet = fromEip1193({ provider, address: selected.address });
+  const signal = new AbortController().signal;
+  const binding = await connectEvmSigner({ wallet, signal });
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+  await assert.rejects(connectEvmSigner({ wallet, signal }), { name: 'AbortError' });
+  assert.equal(signs, 2);
 });

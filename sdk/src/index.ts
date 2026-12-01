@@ -1,0 +1,45 @@
+import { connectEvmSigner, type EvmWallet } from './evm.ts';
+import type { AccountSelection, MidenNetwork, MidenPilotWallet, Progress } from './miden/wallet.ts';
+
+export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
+export { AccountSelectionRequiredError, PilotError } from './miden/errors.ts';
+export { formatAmount, parseAmount } from './miden/amount.ts';
+export type { MidenNetwork, NoteToClaim, Progress, Receipt, Review, Snapshot } from './miden/wallet.ts';
+
+export const midenTestnet = Object.freeze({
+  guardianUrl: 'https://guardian-testnet.openzeppelin.com',
+  rpcUrl: 'https://rpc.testnet.miden.io',
+  proverUrl: 'https://tx-prover.testnet.miden.io',
+  tokenId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0',
+  noteTransportUrl: 'https://transport.testnet.miden.io',
+});
+
+export type MidenSession = Pick<MidenPilotWallet,
+  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'prepareSend' |
+  'prepareClaim' | 'cancelReview' | 'authorize' | 'retryProof' | 'close'
+>;
+
+export interface ConnectMidenOptions extends AccountSelection {
+  wallet: EvmWallet;
+  signal: AbortSignal;
+  network?: MidenNetwork;
+  onProgress?: Progress;
+}
+
+export async function connectMiden({
+  wallet, signal, network = midenTestnet, onProgress, accountId, selectAccount,
+}: ConnectMidenOptions): Promise<MidenSession> {
+  const config = { ...network };
+  const binding = await connectEvmSigner({ wallet, signal });
+  try {
+    const { MidenPilotWallet } = await import('./miden/wallet.ts');
+    const session = await MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
+      accountId, selectAccount, signal: binding.signal, onClose: binding.close,
+    });
+    binding.assertActive();
+    return session;
+  } catch (error) {
+    binding.close();
+    throw error;
+  }
+}

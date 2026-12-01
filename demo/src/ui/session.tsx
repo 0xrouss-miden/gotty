@@ -3,12 +3,12 @@ import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-
 import { refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
-import { embeddedEvmWallet, ensureEmbeddedWallet, externalEvmWallet, openDynamicSigner, type StepUpChallenge } from '@gotty/miden-dynamic/dynamic';
-import { PilotError } from '@gotty/miden-dynamic/miden/errors';
-import type { MidenPilotWallet, Review, Snapshot } from '@gotty/miden-dynamic/miden';
+import { embeddedEvmWallet, ensureEmbeddedWallet, externalEvmWallet } from '../dynamic.ts';
+import { connectMiden, parseAmount, PilotError, type MidenSession, type Review, type Snapshot } from '@gotty/miden';
+import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
-import { AccessLayout, describeError, ErrorMessage, Header } from './shared.tsx';
+import { AccessLayout, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
 
 const labels = {
   wallet: 'Preparing your EVM wallet…',
@@ -44,7 +44,9 @@ function Diagnostics({ metrics }: { metrics: Metrics }) {
   </details>;
 }
 
-type Verification = { challenge: StepUpChallenge; finish: () => void; cancel: () => void };
+type WalletPrompt =
+  | { kind: 'verification'; challenge: StepUpChallenge; finish: () => void; cancel: () => void }
+  | { kind: 'accounts'; ids: readonly string[]; choose: (id: string) => void; cancel: () => void };
 
 export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   user: User; deviceRequired: boolean; initialMetrics?: Metrics; onLogout: () => void;
@@ -57,17 +59,17 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const { data: walletAccounts } = useGetWalletAccounts();
   const selectedWallet = walletAccounts && (externalCredentialId ? externalEvmWallet(client, externalCredentialId) : embeddedEvmWallet(client));
   const walletId = selectedWallet?.id;
-  const binding = useRef<{ lifetime: AbortController; wallet?: MidenPilotWallet; walletId?: string } | null>(null);
+  const binding = useRef<{ lifetime: AbortController; wallet?: MidenSession; walletId?: string } | null>(null);
   const operation = useRef<AbortController | null>(null);
   const activeStage = useRef<Stage | undefined>(undefined);
-  const [wallet, setWallet] = useState<MidenPilotWallet>();
+  const [wallet, setWallet] = useState<MidenSession>();
   const [evmAddress, setEvmAddress] = useState('');
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
   const [panel, setPanel] = useState<'send' | 'receive'>();
   const [review, setReview] = useState<Review>();
-  const [verification, setVerification] = useState<Verification>();
+  const [prompt, setPrompt] = useState<WalletPrompt>();
 
   const stop = useCallback(() => {
     const current = binding.current;
@@ -77,16 +79,27 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, []);
 
   useEffect(() => stop, [stop]);
-  useEffect(() => {
-    const previous = binding.current?.walletId;
-    if (!deviceRequired && (!previous || previous === walletId || walletAccounts === undefined)) return;
+  const clearWallet = useCallback(() => {
     stop();
     setWallet(undefined);
     setEvmAddress('');
     setSnapshot(undefined);
     setPanel(undefined);
     setReview(undefined);
-  }, [deviceRequired, walletAccounts, walletId, stop]);
+  }, [stop]);
+
+  useEffect(() => {
+    const previous = binding.current?.walletId;
+    if (deviceRequired || (previous && walletAccounts !== undefined && previous !== walletId)) clearWallet();
+  }, [deviceRequired, walletAccounts, walletId, clearWallet]);
+
+  useEffect(() => {
+    if (!wallet) return;
+    const ended = () => { if (binding.current?.wallet === wallet) clearWallet(); };
+    if (wallet.signal.aborted) ended();
+    else wallet.signal.addEventListener('abort', ended, { once: true });
+    return () => wallet.signal.removeEventListener('abort', ended);
+  }, [wallet, clearWallet]);
 
   const changeStage = useCallback((next?: Stage) => {
     activeStage.current = next;
@@ -100,23 +113,22 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setError(describeError(failure, fallback));
   }, [metrics]);
 
-  function requestStepUp(challenge: StepUpChallenge, lifetime: AbortSignal): Promise<void> {
+  function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {
     const signal = operation.current ? AbortSignal.any([lifetime, operation.current.signal]) : lifetime;
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
-      function settle(success: boolean) {
+      const clear = () => {
         signal.removeEventListener('abort', cancel);
-        setVerification(undefined);
-        if (success) resolve();
-        else reject(new DOMException('Verification canceled', 'AbortError'));
-      }
-      const cancel = () => settle(false);
+        setPrompt(current => current === next ? undefined : current);
+      };
+      const cancel = () => { clear(); reject(new DOMException('Action canceled', 'AbortError')); };
+      const next = makePrompt(value => { clear(); resolve(value); }, cancel);
       signal.addEventListener('abort', cancel, { once: true });
-      setVerification({ challenge, finish: () => settle(true), cancel });
+      setPrompt(next);
     });
   }
 
-  const readSnapshot = useCallback(async (connected: MidenPilotWallet) => {
+  const readSnapshot = useCallback(async (connected: MidenSession) => {
     const next = await connected.refresh();
     if (binding.current?.wallet !== connected) return;
     if (next.receipt) metrics.firstOperationMs ??= performance.now() - metrics.startedAt;
@@ -152,14 +164,20 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       current.walletId = selected.id;
       setEvmAddress(selected.address);
       changeStage('identity');
-      const { signer, assertActive } = await openDynamicSigner({
-        client, userId, wallet: selected, signal,
-        onStepUp: challenge => requestStepUp(challenge, signal),
+      const evmWallet = fromDynamicWallet({
+        client, wallet: selected,
+        onStepUp: (challenge, lifetime) => requestInput<void>(lifetime, (finish, cancel) => ({ kind: 'verification', challenge, finish, cancel })),
         onSignature: () => { metrics.signatures += 1; },
       });
-      const { MidenPilotWallet } = await import('@gotty/miden-dynamic/miden');
-      const recoveryStarted = performance.now();
-      const connected = await MidenPilotWallet.open(midenConfig, signer, assertActive, changeStage);
+      let recoveryStarted = performance.now();
+      const connected = await connectMiden({
+        wallet: evmWallet, network: midenConfig, signal,
+        selectAccount: (ids, lifetime) => requestInput<string>(lifetime, (choose, cancel) => ({ kind: 'accounts', ids, choose, cancel })),
+        onProgress: next => {
+          if (next === 'guardian') recoveryStarted = performance.now();
+          changeStage(next);
+        },
+      });
       if (signal.aborted) {
         await connected.close();
         return;
@@ -170,7 +188,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       changeStage('sync');
       await readSnapshot(connected);
     } catch (failure) {
-      if (!current.wallet) stop();
+      if (!current.wallet && binding.current === current) stop();
       report(failure, 'Unable to connect your account. Try again.');
     } finally { changeStage(); }
   }
@@ -186,7 +204,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     finally { changeStage(); }
   }
 
-  async function prepare(action: (connected: MidenPilotWallet) => Promise<Review>) {
+  async function prepare(action: (connected: MidenSession) => Promise<Review>) {
     if (!wallet || activeStage.current) return;
     changeStage('prepare');
     setError(undefined);
@@ -213,9 +231,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     try {
       if (approvedReview) {
         metrics.authorizations += 1;
-        await wallet.authorize(approvedReview.id, controller.signal, changeStage);
+        await wallet.authorize(approvedReview.id, controller.signal);
       } else {
-        await wallet.retryProof(controller.signal, changeStage);
+        await wallet.retryProof(controller.signal);
       }
     } catch (failure) { report(failure, 'The transaction was interrupted. Checking its status before retrying.'); }
     finally {
@@ -256,9 +274,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       <Diagnostics metrics={metrics} />
       {panel === 'receive' && <ReceiveDialog address={wallet.address} close={() => setPanel(undefined)} refresh={() => void refresh()} />}
       {panel === 'send' && <SendDialog close={() => { setPanel(undefined); setError(undefined); }}
-        prepare={(address, amount) => void prepare(connected => connected.prepareSend(address, amount))} busy={Boolean(stage)} error={error} />}
+        prepare={(address, amount) => void prepare(connected => connected.prepareSend({ to: address, amount: parseAmount(amount) }))} busy={Boolean(stage)} error={error} />}
       {review && <ReviewDialog review={review} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
-    {verification && <StepUp challenge={verification.challenge} finish={verification.finish} cancel={verification.cancel} />}
+    {prompt?.kind === 'verification' && <StepUp challenge={prompt.challenge} finish={prompt.finish} cancel={prompt.cancel} />}
+    {prompt?.kind === 'accounts' && <Modal title="Choose a Miden account" onClose={prompt.cancel}>
+      <div className="form-stack">{prompt.ids.map(id =>
+        <button className="button secondary" key={id} onClick={() => prompt.choose(id)}><code>{id}</code></button>
+      )}</div>
+    </Modal>}
   </>;
 }

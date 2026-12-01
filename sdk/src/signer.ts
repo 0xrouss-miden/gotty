@@ -1,7 +1,7 @@
-import { Eip712Signer, type Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
-import type { Address, Hex, TypedDataDefinition } from 'viem';
-
-export type SignTypedData = (data: TypedDataDefinition) => Promise<Hex>;
+import type { Eip712Signer, Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
+import type { Address, TypedDataDefinition } from 'viem';
+import type { SignTypedData } from './evm.ts';
+export type { SignTypedData } from './evm.ts';
 
 export async function connectGuardianSigner(
   address: Address,
@@ -26,5 +26,7 @@ export async function connectGuardianSigner(
       return signature;
     },
   };
+  const { Eip712Signer } = await import('@openzeppelin/miden-multisig-client');
+  assertActive();
   return Eip712Signer.connect(provider);
 }

@@ -37,6 +37,14 @@ The client checks Guardian’s environment, release line, and session protocol. 
 
 ## Testnet evidence
 
+### SDK 0.2.0 with existing EVM wallets
+
+An independent Vite app installed the private 0.2.0 archive with npm. The app ran with only the common SDK peers and its Vite toolchain. With a fresh Chrome profile for each connection, an EIP-1193 provider and a viem signing callback both recovered the milestone 1 sender at `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` with **8.999748 USDCx**. The callback also recovered the recipient with **0.999874 USDCx**. Both accounts returned the same previously confirmed payment note in their respective histories. Ending the host session or disconnecting the provider invalidated the session and released its Miden store. [Original payment note](https://testnet.midenscan.com/note/0x3c0a9040f888b66f9948a0c49d861235b5ac3de960498e44fadeae5c10c5057c)
+
+The production demo also signed in to the Dynamic sandbox using an injected EIP-6963 test wallet for the sender. The UI recovered the same Miden address and balance, displayed the receive dialog, and returned to sign-in with its Miden store released after logout. Miden WASM loaded after sign-in when the user selected **Connect to Miden**.
+
+A separate browser test supplemented the sender's live Guardian lookup with two locally generated account states. The chooser offered the two accounts that the EVM key could sign for alone, filtered out the account requiring two signers, and recovered the account selected by the app.
+
 ### Guardian 0.20.0 on 1 December 2026
 
 Two dedicated EVM test signers exercised the pilot's browser wallet API on the public Guardian 0.20.0 server with v2 sessions and Miden JS 0.17.8. The 0.19.0 OpenZeppelin SDKs created the sender using the pilot's account derivation and claimed a 10 USDCx faucet note. The sender's confirmed balance was **9.999874 USDCx**. In a fresh browser profile with empty IndexedDB, the 0.20.0 pilot recovered the same Miden address, balance and account nonce (`1`).

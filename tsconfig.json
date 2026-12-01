@@ -4,7 +4,10 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "paths": { "@gotty/miden-dynamic/*": ["./sdk/src/*"] },
+    "paths": {
+      "@gotty/miden": ["./sdk/src/index.ts"],
+      "@gotty/miden/*": ["./sdk/src/*"]
+    },
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "jsx": "react-jsx",

@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl, tokenSymbol } from '../config.ts';
-import { formatAmount } from '@gotty/miden-dynamic/miden/amount';
-import type { MidenPilotWallet, Review, Snapshot } from '@gotty/miden-dynamic/miden';
+import { formatAmount, type MidenSession, type Review, type Snapshot } from '@gotty/miden';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const amountText = (value: bigint) => `${formatAmount(value)} ${tokenSymbol}`;
@@ -19,7 +18,7 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
 }
 
 type DashboardProps = {
-  wallet: MidenPilotWallet;
+  wallet: MidenSession;
   evmAddress: string;
   snapshot?: Snapshot;
   busy: boolean;

@@ -1,13 +1,13 @@
-import type { MidenPilotConfig } from '@gotty/miden-dynamic/miden';
+import { midenTestnet, type MidenNetwork } from '@gotty/miden';
 
 export const environmentId = import.meta.env.VITE_DYNAMIC_ENVIRONMENT_ID?.trim() ?? '';
 
-export const midenConfig: MidenPilotConfig = {
-  guardianUrl: import.meta.env.VITE_GUARDIAN_URL || 'https://guardian-testnet.openzeppelin.com',
-  rpcUrl: import.meta.env.VITE_MIDEN_RPC_URL || 'https://rpc.testnet.miden.io',
-  proverUrl: import.meta.env.VITE_MIDEN_PROVER_URL || 'https://tx-prover.testnet.miden.io',
-  tokenId: import.meta.env.VITE_MIDEN_TOKEN_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0',
-  noteTransportUrl: import.meta.env.VITE_MIDEN_NOTE_TRANSPORT_URL || undefined,
+export const midenConfig: MidenNetwork = {
+  guardianUrl: import.meta.env.VITE_GUARDIAN_URL || midenTestnet.guardianUrl,
+  rpcUrl: import.meta.env.VITE_MIDEN_RPC_URL || midenTestnet.rpcUrl,
+  proverUrl: import.meta.env.VITE_MIDEN_PROVER_URL || midenTestnet.proverUrl,
+  tokenId: import.meta.env.VITE_MIDEN_TOKEN_ID || midenTestnet.tokenId,
+  noteTransportUrl: import.meta.env.VITE_MIDEN_NOTE_TRANSPORT_URL || midenTestnet.noteTransportUrl,
 };
 
 export const faucetUrl = import.meta.env.VITE_MIDEN_FAUCET_URL || 'https://faucet.testnet.miden.io';

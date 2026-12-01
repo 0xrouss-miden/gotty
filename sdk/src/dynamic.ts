@@ -1,17 +1,14 @@
 import {
-  authenticatePasskeyMFA, authenticateTotpMfaDevice, checkStepUpAuth, clearDeviceRegistrationRedirectParams,
-  completeDeviceRegistration, createDynamicClient, detectDeviceRegistrationRedirect, getDeviceRegistrationTokenFromUrl,
-  getConnectedAddresses, getWalletAccounts, isDeviceRegistrationRequired, isUserMissingMfaAuth,
-  refreshAuth, sendEmailOTP, TokenScope, verifyOTP, waitForClientInitialized,
-  type DynamicClient,
+  authenticatePasskeyMFA, authenticateTotpMfaDevice, checkStepUpAuth, getConnectedAddresses, getWalletAccounts,
+  isDeviceRegistrationRequired, isUserMissingMfaAuth, sendEmailOTP, TokenScope, verifyOTP, type DynamicClient,
 } from '@dynamic-labs-sdk/client';
 import { getWalletProviderFromWalletAccount } from '@dynamic-labs-sdk/client/core';
-import { createWaasWalletAccounts, getChainsMissingWaasWalletAccounts, isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
-import { addEvmExtension, isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
+import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
+import { isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
 import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
-import { addEvmWindowInjectedExtension } from '@dynamic-labs-sdk/evm/window-injected';
-import { createWalletClient, custom, isAddress } from 'viem';
+import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
+import { fromTypedDataSigner } from './evm.ts';
 import { PilotError } from './miden/errors.ts';
 
 export type StepUpChallenge = {
@@ -20,139 +17,77 @@ export type StepUpChallenge = {
   verify: (code: string) => Promise<void>;
 };
 
-export function createPilotDynamic(environmentId: string) {
-  const client = createDynamicClient({
-    environmentId,
-    metadata: { name: 'Gotty', universalLink: window.location.origin },
-  });
-  addEvmExtension(client);
-  addEvmWindowInjectedExtension(client);
-  void waitForClientInitialized(client).then(() => {
-    const extensions = [import('@dynamic-labs-sdk/evm/metamask').then(({ addMetaMaskEvmExtension }) => addMetaMaskEvmExtension(client))];
-    if (client.projectSettings?.sdk.walletConnect?.projectId) {
-      extensions.push(import('@dynamic-labs-sdk/evm/wallet-connect').then(({ addWalletConnectEvmExtension }) => addWalletConnectEvmExtension(client)));
-    }
-    return Promise.all(extensions);
-  }).catch(error => console.debug('Dynamic mobile wallets:', error));
-  return client;
-}
-
-function verifiedEvmWallets(client: DynamicClient) {
+export function verifiedEvmWallets(client: DynamicClient) {
   const credentialIds = new Set(client.user?.verifiedCredentials.map(credential => credential.id));
   return getWalletAccounts(client)
     .filter(isEvmWalletAccount)
     .filter(wallet => wallet.verifiedCredentialId && credentialIds.has(wallet.verifiedCredentialId));
 }
 
-export function embeddedEvmWallet(client: DynamicClient) {
-  return verifiedEvmWallets(client)
-    .filter(walletAccount => isWaasWalletAccount({ walletAccount }))
-    .sort((a, b) => a.address.toLowerCase().localeCompare(b.address.toLowerCase()))[0];
-}
-
-export function externalEvmWallet(client: DynamicClient, credentialId: string) {
-  return verifiedEvmWallets(client).find(wallet => wallet.verifiedCredentialId === credentialId &&
-    !isWaasWalletAccount({ walletAccount: wallet }));
-}
-
-function activeUser(client: DynamicClient, userId: string) {
+export function requireDynamicUser(client: DynamicClient, userId: string | undefined) {
   const user = client.user;
-  if (user?.id !== userId || !client.token || (client.sessionExpiresAt?.getTime() ?? Infinity) <= Date.now()) {
+  if (!user || user.id !== userId || !client.token || (client.sessionExpiresAt?.getTime() ?? Infinity) <= Date.now()) {
     throw new DOMException('Your Dynamic session ended.', 'AbortError');
   }
   if (isDeviceRegistrationRequired(user)) throw new Error('Verify this device using the link in your Dynamic email.');
   return user;
 }
 
-export async function ensureEmbeddedWallet(client: DynamicClient, userId: string, signal: AbortSignal) {
-  const provision = async () => {
-    signal.throwIfAborted();
-    activeUser(client, userId);
-    // Refresh account credentials before attempting creation, including after a lost response in another tab.
-    await refreshAuth(client);
-    signal.throwIfAborted();
-    activeUser(client, userId);
-    if (getChainsMissingWaasWalletAccounts(client).includes('EVM')) {
-      await createWaasWalletAccounts({ chains: ['EVM'] }, client);
-    }
-    signal.throwIfAborted();
-    activeUser(client, userId);
-    const wallet = embeddedEvmWallet(client);
-    if (!wallet || !isAddress(wallet.address)) throw new Error('Dynamic has no embedded EVM wallet for this session.');
-    return wallet;
-  };
-  return navigator.locks
-    ? navigator.locks.request(`gotty-dynamic-wallet:${userId}`, { signal }, provision)
-    : provision();
-}
-
-export async function completeDeviceRedirect(client: DynamicClient): Promise<boolean> {
-  const url = window.location.href;
-  if (!detectDeviceRegistrationRedirect({ url })) return false;
-  const deviceToken = getDeviceRegistrationTokenFromUrl({ url });
-  try {
-    if (!deviceToken) throw new Error('The device verification link is invalid.');
-    await completeDeviceRegistration({ deviceToken }, client);
-    return true;
-  } finally {
-    clearDeviceRegistrationRedirectParams();
-  }
-}
-
-export async function openDynamicSigner(options: {
+export function fromDynamicWallet(options: {
   client: DynamicClient;
-  userId: string;
   wallet: EvmWalletAccount;
-  signal: AbortSignal;
-  onStepUp: (challenge: StepUpChallenge) => Promise<void>;
-  onSignature: () => void;
+  onStepUp?: (challenge: StepUpChallenge, signal: AbortSignal) => Promise<void>;
+  onSignature?: () => void;
 }) {
-  const { client, userId, wallet, signal, onStepUp, onSignature } = options;
-  const address = wallet.address;
+  const { client, wallet, onStepUp, onSignature } = options;
+  const userId = client.user?.id;
+  if (!userId) throw new PilotError('Sign in to Dynamic before connecting to Miden.');
   const embedded = isWaasWalletAccount({ walletAccount: wallet });
-  const credentialId = wallet.verifiedCredentialId;
-  if (!isAddress(address)) throw new Error('Invalid EVM address.');
+  const { id, verifiedCredentialId } = wallet;
+  if (!isAddress(wallet.address)) throw new Error('Invalid EVM address.');
+  const address = wallet.address;
   function assertActive() {
-    signal.throwIfAborted();
-    activeUser(client, userId);
+    requireDynamicUser(client, userId);
     if (!embedded && isUserMissingMfaAuth(client)) {
       throw new PilotError('Complete Dynamic multi-factor authentication before connecting to Miden.');
     }
-    const selected = embedded ? embeddedEvmWallet(client) : credentialId && externalEvmWallet(client, credentialId);
-    if (!selected || selected.id !== wallet.id) throw new DOMException('The connected wallet changed.', 'AbortError');
+    const selected = verifiedEvmWallets(client).some(current => current.verifiedCredentialId === verifiedCredentialId &&
+      current.address.toLowerCase() === address.toLowerCase() && current.id === id);
+    if (!selected) throw new DOMException('The connected wallet changed.', 'AbortError');
   }
 
-  async function verifyEmbeddedSignature() {
+  async function verifyEmbeddedSignature(signal: AbortSignal, check: () => void) {
     const scope = TokenScope.Walletsign;
     const { isRequired, credentials, defaultCredentialId } = await checkStepUpAuth({ scope }, client);
-    assertActive();
+    check();
     if (isRequired) {
+      if (!onStepUp) throw new PilotError('This Dynamic wallet requires an onStepUp handler for signature verification.');
       const supported = credentials.filter(credential => ['email', 'passkey', 'totp'].includes(credential.format));
       const credential = supported.find(entry => entry.id === defaultCredentialId) ?? supported[0];
       const requestedScopes = [scope];
       if (credential?.format === 'passkey') {
         await onStepUp({ method: 'passkey', verify: async () => {
-          assertActive();
+          check();
           await authenticatePasskeyMFA({ requestedScopes }, client);
-        } });
+        } }, signal);
       } else if (credential?.format === 'totp') {
         await onStepUp({ method: 'totp', verify: async code => {
-          assertActive();
+          check();
           await authenticateTotpMfaDevice({ code, requestedScopes }, client);
-        } });
+        } }, signal);
       } else if (credential?.format === 'email') {
-        const email = activeUser(client, userId).email;
+        const email = requireDynamicUser(client, userId).email;
         if (!email) throw new Error('Dynamic requires a verified email address to authorize the signature.');
         let verification: Awaited<ReturnType<typeof sendEmailOTP>> | undefined;
         await onStepUp({
           method: 'email',
-          send: async () => { assertActive(); verification = await sendEmailOTP({ email, purpose: scope }, client); },
+          send: async () => { check(); verification = await sendEmailOTP({ email, purpose: scope }, client); },
           verify: async code => {
-            assertActive();
+            check();
             if (!verification) throw new Error('Request a code to continue.');
             await verifyOTP({ otpVerification: verification, verificationToken: code, requestedScopes }, client);
           },
-        });
+        }, signal);
       } else {
         throw new Error('Dynamic has no supported verification method for this signature.');
       }
@@ -160,23 +95,26 @@ export async function openDynamicSigner(options: {
   }
 
   assertActive();
-  const { connectGuardianSigner } = await import('./signer.ts');
   let embeddedClient: Awaited<ReturnType<typeof createWalletClientForWalletAccount>> | undefined;
-  const signer = await connectGuardianSigner(address, async data => {
-    assertActive();
+  async function checkExternalAddress() {
+    const { addresses } = await getConnectedAddresses({ walletProviderKey: wallet.walletProviderKey }, client)
+      .catch(() => { throw new PilotError('Reconnect your wallet by signing out and signing in again.'); });
+    if (!addresses.some(connected => connected.toLowerCase() === address.toLowerCase())) {
+      throw new PilotError('Select the account you signed in with in your wallet and try again.');
+    }
+  }
+  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal) {
+    const check = () => { signal.throwIfAborted(); assertActive(); };
+    check();
     let signature;
     if (embedded) {
-      await verifyEmbeddedSignature();
-      assertActive();
+      await verifyEmbeddedSignature(signal, check);
+      check();
       embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
-      assertActive();
+      check();
       signature = await embeddedClient.signTypedData(data);
     } else {
-      const { addresses } = await getConnectedAddresses({ walletProviderKey: wallet.walletProviderKey }, client)
-        .catch(() => { throw new PilotError('Reconnect your wallet by signing out and signing in again.'); });
-      if (!addresses.some(connected => connected.toLowerCase() === address.toLowerCase())) {
-        throw new PilotError('Select the account you signed in with in your wallet and try again.');
-      }
+      await checkExternalAddress();
       const provider = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client);
       if (!isEvmWalletProvider(provider) || !provider.request) {
         throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
@@ -186,12 +124,14 @@ export async function openDynamicSigner(options: {
         account: address,
         transport: custom({ request: provider.request.bind(provider) }),
       });
-      assertActive();
+      check();
       signature = await walletClient.signTypedData(data);
+      check();
+      await checkExternalAddress();
     }
-    assertActive();
-    onSignature();
+    check();
+    onSignature?.();
     return signature;
-  }, assertActive);
-  return { signer, assertActive };
+  }
+  return fromTypedDataSigner({ address, assertActive, signTypedData });
 }

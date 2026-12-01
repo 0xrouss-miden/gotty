@@ -4,10 +4,15 @@ import { defineConfig } from 'vite';
 export default defineConfig(({ command }) => ({
   build: { target: 'esnext' },
   worker: { format: 'es' },
-  optimizeDeps: { exclude: ['@gotty/miden-dynamic', '@miden-sdk/miden-sdk', '@openzeppelin/miden-multisig-client'] },
+  optimizeDeps: {
+    exclude: ['@gotty/miden', '@miden-sdk/miden-sdk', '@openzeppelin/miden-multisig-client'],
+    // Discover the optional signing modules before the first wallet prompt to avoid a dev-server reload.
+    include: ['@openzeppelin/guardian-client', '@dynamic-labs-sdk/client/core', '@dynamic-labs-sdk/evm/core',
+      '@dynamic-labs-sdk/evm/viem', 'react/jsx-dev-runtime'],
+  },
   resolve: {
     alias: command === 'serve'
-      ? { '@gotty/miden-dynamic': fileURLToPath(new URL('../sdk/src', import.meta.url)) }
+      ? { '@gotty/miden': fileURLToPath(new URL('../sdk/src', import.meta.url)) }
       : undefined,
     dedupe: ['@miden-sdk/miden-sdk'],
   },

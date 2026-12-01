@@ -6,13 +6,13 @@ Propongo una primera versión en TypeScript para navegador y testnet. El primer 
 
 ## Punto de partida
 
-El piloto con una wallet embebida de Dynamic ya documenta un cobro del faucet, un envío, el cobro del destinatario y una nueva transferencia tras recuperar la cuenta en otro perfil de navegador. El puente de firma ya acepta una dirección, una función `signTypedData` y una comprobación de sesión. El paquete instalable es privado, se distribuye como `.tgz` y exige Dynamic como dependencia de la app. [Evidencia en testnet](../demo/README.md#testnet-evidence) · [Puente de firma](./src/signer.ts) · [Manifiesto del paquete](./package.json)
+El piloto con una wallet embebida de Dynamic ya documenta un cobro del faucet, un envío, el cobro del destinatario y una nueva transferencia tras recuperar la cuenta en otro perfil de navegador. El puente de firma ya acepta una dirección, una función `signTypedData` y una comprobación de sesión. La versión 0.1.2 se distribuía como un `.tgz` privado con Dynamic como dependencia obligatoria. Desde la 0.2.0, Dynamic es opcional. [Evidencia en testnet](../demo/README.md#testnet-evidence) · [Puente de firma](./src/signer.ts) · [Manifiesto del paquete](./package.json)
 
 El piloto 0.1.0 rechazaba el servidor público cuando este pasó a Guardian `0.20.0`. El hito 1 se verificó con el paquete 0.1.1, ambos clientes de OpenZeppelin `0.20.0`, sesiones v2 y Miden JS `0.17.8`. [Comprobación del piloto](./src/miden/wallet.ts) · [Notas de la versión 0.20.0](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0)
 
-## API propuesta
+## API del segundo hito
 
-Un paquete npm, con el nombre provisional `@gotty/miden`, ofrecería dos entradas al mismo flujo. `fromEip1193` acepta el proveedor y la dirección seleccionada. `fromTypedDataSigner` acepta esa dirección y una función de firma, por ejemplo la de un cliente viem. React y los SDK de los conectores pertenecen a los ejemplos o a adaptadores opcionales. La app proporciona una señal que se cancela al cambiar de wallet o cerrar su sesión.
+El paquete privado `@gotty/miden` ofrece dos entradas al mismo flujo. `fromEip1193` acepta el proveedor y la dirección seleccionada. `fromTypedDataSigner` acepta esa dirección y una función de firma, por ejemplo la de un cliente viem. React y los SDK de los conectores pertenecen a los ejemplos o a adaptadores opcionales. La app proporciona una señal que se cancela al cambiar de wallet o cerrar su sesión.
 
 ```ts
 import { connectMiden, fromEip1193, midenTestnet } from '@gotty/miden'
@@ -31,8 +31,8 @@ const review = await session.prepareSend({
 
 // La app muestra el importe, el destino y la comisión antes de pedir la firma.
 if (await ui.confirmTransfer(review)) {
-  const operation = await session.authorize(review.id)
-  ui.showReceipt(await operation.waitForConfirmation())
+  await session.authorize(review.id)
+  ui.showStatus(await session.refresh()) // Volver a consultar mientras pending sea true.
 } else {
   session.cancelReview(review.id)
 }
@@ -53,7 +53,7 @@ El requisito común es una firma ECDSA recuperable que corresponda a la direcci�
 ## Hitos y criterios de aceptación
 
 1. **Restablecer el piloto. Completado el 1 de diciembre de 2026.** El piloto recuperó en un perfil limpio la dirección y los 9,999874 USDCx de una cuenta financiada con el cliente 0.19.0. El emisor envió 1 USDCx y el destinatario cobró la misma nota en testnet. [Transacciones y saldos verificados](../demo/README.md#guardian-0200-on-1-december-2026)
-2. **Extraer el SDK y convertir la demo en su primer consumidor.** El puente EVM, el adaptador de Dynamic y la lógica de cuenta ya viven en `sdk/`. La web de `demo/` los importa por las entradas públicas del paquete. Falta ofrecer la conexión EIP-1193 con las dependencias comunes, dejar el aprovisionamiento de wallets en la app y permitirle elegir un ID cuando Guardian devuelva varias cuentas compatibles. La derivación del piloto debe seguir recuperando las cuentas del hito 1.
+2. **Extraer el SDK y convertir la demo en su primer consumidor. Completado el 1 de diciembre de 2026.** La demo usa `connectMiden` con el adaptador opcional de Dynamic y gestiona el login y el aprovisionamiento. La app puede elegir entre las cuentas compatibles de Guardian. En una instalación Vite del archivo 0.2.0 sin Dynamic ni React, EIP-1193 y `signTypedData` recuperaron por separado la misma cuenta del hito 1 y su saldo de 8,999748 USDCx. [API de integración](./README.md) · [Validación en testnet](../demo/README.md#sdk-020-with-existing-evm-wallets)
 3. **Probar la portabilidad y los fallos reales.** Ejecutar la matriz anterior. Recuperar la misma dirección Miden usando una clave externa con dos conectores en el mismo Guardian. Invalidar una firma pendiente si cambia la identidad. Exponer errores tipados para rechazo, sesión caducada y método incompatible. Tras perder la respuesta de envío o recargar la página, consultar la propuesta o transacción original en Guardian y RPC antes de reintentar. La prueba debe mostrar un único pago confirmado. La app debe poder distinguir una operación pendiente, confirmada o caducada.
 4. **Distribuir una beta de testnet.** Entregar una versión npm etiquetada `beta` con tipos, licencia acordada, tres ejemplos instalables, guía de migración desde el `.tgz` y matriz con las versiones y wallets probadas. Probar una instalación limpia en Vite y Next.js, con carga de Miden en el navegador al activar la funcionalidad. El WASM del piloto ocupa unos 20,6 MiB en disco. Como objetivo de adopción, dos equipos externos deberían poder obtener una dirección y confirmar su primer pago siguiendo la guía en menos de 30 minutos, con una cuenta de prueba financiada.
 

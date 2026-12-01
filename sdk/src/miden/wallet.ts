@@ -3,17 +3,21 @@ import {
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type Signer } from '@openzeppelin/guardian-client';
-import { MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
-import { parseAmount } from './amount.ts';
+import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
+import { chooseAccount, type AccountSelection } from './accounts.ts';
+import { parseAmount, validateAmount } from './amount.ts';
 import { PilotError } from './errors.ts';
 
-export interface MidenPilotConfig {
+export type { AccountSelection } from './accounts.ts';
+
+export interface MidenNetwork {
   guardianUrl: string;
   rpcUrl: string;
   proverUrl: string;
   tokenId: string;
   noteTransportUrl?: string;
 }
+export type MidenPilotConfig = MidenNetwork;
 
 export type NoteToClaim = { id: string; sender: string; amount: bigint };
 type Intent = { kind: 'send'; recipient: string; amount: bigint } | { kind: 'claim'; note: NoteToClaim };
@@ -44,7 +48,35 @@ export type Snapshot = {
   recoveryIncomplete: boolean;
 };
 
-type Progress = (stage: 'guardian' | 'recovery' | 'signing' | 'proving' | 'submitting' | 'confirming') => void;
+export type Progress = (stage: 'guardian' | 'recovery' | 'signing' | 'proving' | 'submitting' | 'confirming') => void;
+
+function supportsSigner(policy: Pick<Multisig, 'threshold' | 'signers'>, signer: Signer): boolean {
+  const [approver] = policy.signers;
+  return policy.threshold === 1 && policy.signers.length === 1 && approver.scheme === signer.scheme &&
+    approver.commitment.toLowerCase() === signer.commitment.toLowerCase();
+}
+
+async function recoverAccount(
+  client: MultisigClient, signer: Signer, ids: string[], selection: AccountSelection, signal: AbortSignal,
+): Promise<Multisig> {
+  let candidates = ids;
+  if (ids.length > 1 && selection.accountId === undefined) {
+    // Lookup returns only IDs. Inspect each policy before offering a choice, and import only the chosen account.
+    const compatible = await Promise.all(ids.map(async id => {
+      const state = await client.guardianClient.getState(id);
+      try {
+        const policy = AccountInspector.fromBase64(state.stateJson.data);
+        return Boolean(policy.guardianCommitment && policy.guardianScheme) && policy.numSigners === 1 && supportsSigner(policy, signer);
+      } catch {
+        return false; // An unsupported account layout cannot authorize this session.
+      }
+    }));
+    candidates = ids.filter((_, index) => compatible[index]);
+  }
+  const id = await chooseAccount(candidates, selection, signal);
+  signal.throwIfAborted();
+  return client.load(id, signer);
+}
 
 function summaryFrom(data: string): TransactionSummary {
   return TransactionSummary.deserialize(Uint8Array.from(atob(data), char => char.charCodeAt(0)));
@@ -94,7 +126,7 @@ export class MidenPilotWallet {
   #receipt?: Receipt;
   #expired = false;
   #task?: Promise<unknown>;
-  #closed = false;
+  #closing?: Promise<void>;
   #recoveryIncomplete = false;
   readonly #rpc: RpcClient;
 
@@ -106,6 +138,9 @@ export class MidenPilotWallet {
     private readonly store: string,
     private readonly assertSession: () => void,
     readonly recovered: boolean,
+    private readonly progress: Progress,
+    readonly signal: AbortSignal,
+    private readonly onClose?: () => void,
   ) {
     this.id = account.accountId;
     this.address = testnetAddress(this.id);
@@ -113,7 +148,11 @@ export class MidenPilotWallet {
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
   }
 
-  static async open(config: MidenPilotConfig, signer: Signer, assertSession: () => void, progress: Progress) {
+  static async open(
+    config: MidenPilotConfig, signer: Signer, assertSession: () => void, progress: Progress = () => {},
+    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void } = {},
+  ) {
+    const signal = options.signal ?? new AbortController().signal;
     assertSession();
     const client = await MidenClient.create({
       rpcUrl: config.rpcUrl,
@@ -156,15 +195,20 @@ export class MidenPilotWallet {
       guardian.setSigner(signer);
       const lookup = () => guardian.lookupAccountByKeyCommitment(signer.commitment);
       const { accounts: found } = await lookup();
-      found.sort((a, b) => a.accountId.localeCompare(b.accountId));
       assertSession();
 
       let account: Multisig;
       let recovered = found.length > 0;
+      const ids = [...new Set(found.map(match => match.accountId))];
+      const requested = options.accountId?.toLowerCase();
+      if (requested !== undefined && !ids.some(id => id.toLowerCase() === requested)) {
+        throw new PilotError('The selected Miden account is unavailable for this wallet.');
+      }
       if (found.length) {
         progress('recovery');
         await multisigs.startSession(signer, { ttlSeconds: 3600 });
-        account = await multisigs.load(found[0].accountId, signer);
+        assertSession();
+        account = await recoverAccount(multisigs, signer, ids, options, signal);
       } else {
         const { commitment } = await guardian.getPubkey(signer.scheme);
         // The seed builds a reproducible account ID. Authorization still requires the private signer.
@@ -193,13 +237,13 @@ export class MidenPilotWallet {
         if (recovered) account = await multisigs.load(account.accountId, signer);
       }
 
-      if (account.threshold !== 1 || account.signerCommitments.length !== 1 ||
-        account.signerCommitments[0].toLowerCase() !== signer.commitment.toLowerCase()) {
+      if (!supportsSigner(account, signer)) {
         throw new PilotError('The selected account requires a different signing policy.');
       }
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, assertSession, recovered);
+      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, assertSession, recovered, progress, signal, options.onClose);
       if (wallet.recovered) await wallet.#recoverPublicNotes();
       assertSession();
+      signal.addEventListener('abort', wallet.#onAbort, { once: true });
       return wallet;
     } catch (error) {
       await releaseStore(client, store);
@@ -208,16 +252,21 @@ export class MidenPilotWallet {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
+  #onAbort = () => { void this.close().catch(() => undefined); };
+
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
     this.#review = undefined;
     this.#attempt = undefined;
     this.#receipt = undefined;
-    await this.#task?.catch(() => undefined);
-    // An expired or unreachable server cannot keep a usable browser session key.
-    void this.multisigs.endSession().catch(() => false);
-    await releaseStore(this.client, this.store);
+    this.signal.removeEventListener('abort', this.#onAbort);
+    this.#closing = (async () => {
+      await this.#task?.catch(() => undefined);
+      void this.multisigs.endSession().catch(() => false);
+      await releaseStore(this.client, this.store);
+    })();
+    this.onClose?.();
+    return this.#closing;
   }
 
   refresh(): Promise<Snapshot> {
@@ -236,14 +285,13 @@ export class MidenPilotWallet {
     });
   }
 
-  prepareSend(recipient: string, amount: string): Promise<Review> {
+  prepareSend(input: { to: string; amount: bigint }): Promise<Review>;
+  prepareSend(recipient: string, amount: string): Promise<Review>;
+  prepareSend(input: string | { to: string; amount: bigint }, amount?: string): Promise<Review> {
     return this.#exclusive(async () => {
-      const recipientId = accountId(recipient.trim());
+      const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
-      let units: bigint;
-      try { units = parseAmount(amount); } catch (error) {
-        throw new PilotError((error as Error).message);
-      }
+      const units = typeof input === 'string' ? parseAmount(amount ?? '') : validateAmount(input.amount);
       return this.#prepare({ kind: 'send', recipient: recipientId, amount: units });
     });
   }
@@ -261,7 +309,7 @@ export class MidenPilotWallet {
     if (this.#review?.review.id === reviewId) this.#review = undefined;
   }
 
-  authorize(reviewId: string, signal: AbortSignal, progress: Progress): Promise<void> {
+  authorize(reviewId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     return this.#exclusive(async () => {
       const current = this.#review;
       if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
@@ -306,7 +354,7 @@ export class MidenPilotWallet {
     });
   }
 
-  retryProof(signal: AbortSignal, progress: Progress): Promise<void> {
+  retryProof(signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     return this.#exclusive(async () => {
       await this.#sync();
       const attempt = this.#attempt;
@@ -337,7 +385,7 @@ export class MidenPilotWallet {
   }
 
   #active(): void {
-    if (this.#closed) throw new DOMException('Session closed', 'AbortError');
+    if (this.#closing) throw new DOMException('Session closed', 'AbortError');
     this.assertSession();
   }
 
