@@ -1,0 +1,59 @@
+# Add Miden to an existing wallet app
+
+The Reown and Privy examples accept the Ethereum wallet selected by the host app. Both use the demo's public USDCx send and note-claim flow on Miden Testnet. The existing Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
+
+| Host | What Gotty receives | Integration |
+| --- | --- | --- |
+| Reown AppKit | The active `eip155` address and EIP-1193 provider from AppKit, passed to `fromEip1193`. | [Reown example](reown/host.tsx) · [AppKit hooks](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
+| Privy | A viem `signTypedData` callback bound to the selected `ConnectedWallet` and its Ethereum address, passed to `fromTypedDataSigner`. | [Privy example](privy/host.tsx) · [Privy providers](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) · [viem signing](https://viem.sh/docs/actions/wallet/signTypedData) |
+| Dynamic | A selected Dynamic wallet and a handler for additional verification when required. | [Dynamic integration](../demo/src/ui/session.tsx) · [Optional adapter](../sdk/README.md#dynamic-adapter) |
+
+In an existing app, keep its wallet provider and sign-in UI. Install the Gotty archive in that app, copy the binding for its connector, and call `connectMiden` from the user's **Connect to Miden** action. The standalone examples each initialize their own host so you can run them from a fresh checkout.
+
+## Run a connector
+
+Use Node 22.12 or later. From the repository root, build the private SDK package and install the examples' independent dependencies.
+
+```sh
+npm ci
+npm run pack:sdk
+cd examples
+npm ci
+cp .env.example .env.local
+```
+
+Set the public ID for the example you want to run in `examples/.env.local`. Vite includes these values in the browser bundle.
+
+- **Reown.** Set `VITE_REOWN_PROJECT_ID` to your Reown project ID. Allow your development origin in the project's settings. Run `npm run dev:reown`, open `/reown/`, and connect through AppKit. The example initializes the Ethers adapter on Sepolia. The EVM wallet signs Guardian EIP-712 messages for Miden. A mobile WalletConnect session must allow `eth_signTypedData_v4` for the chosen account. [AppKit installation](https://docs.reown.com/appkit/react/core/installation)
+- **Privy.** Set `VITE_PRIVY_APP_ID` to your Privy app ID, enable email and external wallet login, and allow your development origin. Run `npm run dev:privy` and open `/privy/`. The standalone host is configured to create an Ethereum embedded wallet for users who sign in without a wallet. With multiple connected wallets, select the one you want to use. [Privy setup](https://docs.privy.io/basics/react/quickstart)
+
+The development origin is normally `http://localhost:5173`. To test WalletConnect on another device, use your HTTPS test origin. Start Vite again after changing a public ID.
+
+The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
+
+```sh
+npm install --no-save --package-lock=false ../sdk/gotty-miden-0.2.1.tgz
+npm run build
+npm run preview
+```
+
+Both entry pages share a Vite configuration. Set the public IDs before a production build. [Vite configuration](vite.config.ts)
+
+## Try a payment
+
+1. Select **Connect to Miden** from an authenticated host wallet. If Guardian finds multiple compatible Miden accounts, choose one. The panel shows its Miden address and balance.
+2. Obtain a public testnet faucet note at that address. Select **Check status**, then **Review claim**. Preparing a claim sends the note data to Guardian. Check the recipient, amount and fee before selecting **Authorize with wallet**.
+3. Use a second wallet to obtain a recipient Miden address. In the funded account enter that address and an amount, then select **Review transfer**. Canceling the review returns to the form. Authorizing it submits the reviewed payment.
+4. Select **Check status** until the account reports confirmation. Open the transaction link when available. The recipient checks their own notes and claims the payment. Each claim has its own fee and confirmation.
+
+The panel imports the wallet SDK on **Connect to Miden**. It reads state on connection and when the user chooses **Check status**. It retains the previous balance when a refresh fails. An ambiguous submission asks the user to check the original operation before preparing another. The pilot tracks that attempt in the open session. After a reload, check account activity before repeating a payment. [Shared wallet panel](shared/WalletPanel.tsx) · [SDK integration reference](../sdk/README.md)
+
+The host controls login, wallet changes and logout. The panel aborts its binding when the selected address or provider changes or when the component unmounts. A Guardian grant ending leaves the host login available. Select **Reconnect to Miden** to reopen the same account. Two embedded wallets assigned to the same email can have different signing keys and Miden accounts. For a cross-connector recovery check, select the same external signing address and Miden testnet service in both apps.
+
+## Verification
+
+On December 2, 2026, both examples passed a clean npm install, TypeScript checking, and a production build against the `@gotty/miden@0.2.1` archive. The build used placeholder public IDs so both host integrations appeared in the output. The tested host versions were Reown AppKit 2.0.0, Privy React Auth 3.52.1 and viem 2.58.8, with Node 22.23.3 and npm 10.9.9.
+
+In a fresh Chrome profile with external services blocked, Reown found a test EIP-6963 wallet in its real connection dialog. Connecting it left Miden WASM unloaded. Clicking **Connect to Miden** requested one typed-data signature. Declining it left the Ethereum wallet connected and allowed another Miden connection attempt. Privy's host bundle initialized and waited for its app configuration. Neither initial page requested a Miden service or its WASM module.
+
+The live checks still to run are a transfer and claim through Reown with an extension and WalletConnect mobile, and through Privy with an embedded wallet and a selected external wallet. The Dynamic demo records its own testnet transactions and the settings used for those runs. [Dynamic testnet evidence](../demo/README.md#testnet-evidence)

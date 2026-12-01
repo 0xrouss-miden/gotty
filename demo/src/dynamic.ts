@@ -25,18 +25,18 @@ export function createPilotDynamic(environmentId: string) {
   return client;
 }
 
-export function embeddedEvmWallet(client: DynamicClient) {
+export function embeddedEvmWallets(client: DynamicClient) {
   return verifiedEvmWallets(client)
-    .filter(walletAccount => isWaasWalletAccount({ walletAccount }))
-    .sort((a, b) => a.address.toLowerCase().localeCompare(b.address.toLowerCase()))[0];
+    .filter(walletAccount => isWaasWalletAccount({ walletAccount }) && isAddress(walletAccount.address));
 }
 
-export function externalEvmWallet(client: DynamicClient, credentialId: string) {
+export function externalEvmWallet(client: DynamicClient, credentialId: string, address?: string) {
   return verifiedEvmWallets(client).find(wallet => wallet.verifiedCredentialId === credentialId &&
+    (!address || wallet.address.toLowerCase() === address.toLowerCase()) &&
     !isWaasWalletAccount({ walletAccount: wallet }));
 }
 
-export async function ensureEmbeddedWallet(client: DynamicClient, userId: string, signal: AbortSignal) {
+export async function ensureEmbeddedWallets(client: DynamicClient, userId: string, signal: AbortSignal) {
   const provision = async () => {
     signal.throwIfAborted();
     requireDynamicUser(client, userId);
@@ -49,9 +49,9 @@ export async function ensureEmbeddedWallet(client: DynamicClient, userId: string
     }
     signal.throwIfAborted();
     requireDynamicUser(client, userId);
-    const wallet = embeddedEvmWallet(client);
-    if (!wallet || !isAddress(wallet.address)) throw new Error('Dynamic has no embedded EVM wallet for this session.');
-    return wallet;
+    const wallets = embeddedEvmWallets(client);
+    if (!wallets.length) throw new Error('Dynamic has no embedded EVM wallet for this session.');
+    return wallets;
   };
   return navigator.locks
     ? navigator.locks.request(`gotty-dynamic-wallet:${userId}`, { signal }, provision)
