@@ -226,17 +226,17 @@ if (entry) {
 }
 ```
 
-These records identify private account activity. Keep them within the user's app storage and accept only handles your app saved from the SDK. No note bytes, amounts, recipients, signatures or proofs are included. A separate device needs access to a saved handle to query that operation. A saved review handle alone is enough to recognize its eventual canonical Guardian delta. The enriched checkpoint also permits an exact Miden RPC transaction lookup.
+These records identify private account activity. Keep them within the user's app storage and accept only handles your app saved from the SDK. No note bytes, amounts, recipients, signatures or proofs are included. A separate device needs access to a saved handle to query that operation. A saved review handle alone is enough to recognize its eventual canonical Guardian delta. The enriched checkpoint also permits an exact Miden RPC transaction lookup. An active session can recognize its own execution ID on chain before Guardian marks the delta canonical.
 
 | Status | Evidence |
 | --- | --- |
-| `confirmed` | Guardian's canonical summary matches the proposal commitment, or Miden RPC includes the tracked transaction for this account. The receipt includes a transaction ID and block only when RPC finds that exact ID. |
+| `confirmed` | Guardian's canonical summary matches the restored proposal. The receipt also includes a transaction ID and block when the saved ID matches the transaction ID reconstructed from the canonical account and note commitments, and Miden RPC reports that transaction for the same account. Older Guardian deltas can support a proposal-only receipt. |
 | `pending` | Guardian still knows the matching delta as pending, candidate or retained for reconciliation. |
 | `replaced` | A different proposal became canonical at this account nonce. |
 | `expired` | The saved proof missed its full inclusion window. Guardian's canonical account was still below the reviewed nonce and showed no live delta for the review. |
 | `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
 
-Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
+Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Miden transaction ID](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/transaction/transaction_id.rs) · [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
 
 ## Deliver a private payment
 

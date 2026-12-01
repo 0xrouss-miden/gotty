@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { FaucetType, MidenClient } from '@miden-sdk/miden-sdk';
 import { readOperationHandle, resolveOperation, type OperationHandle } from '../src/miden/operations.ts';
+import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
 
 const proposalId = '0x' + '11'.repeat(32);
 const other = '0x' + '22'.repeat(32);
@@ -23,13 +25,39 @@ test('restore binds the serialized operation to its account and Guardian before 
 });
 
 test('same-nonce operations and transaction hashes are distinguished in restored receipts', () => {
+  const included = { ...exhausted, block: 75 };
   assert.deepEqual(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }, exhausted), { status: 'replaced' });
   assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'canonical' }, exhausted),
     { status: 'confirmed', receipt: { proposalId } });
-  assert.deepEqual(resolveOperation(broadcast, null, { ...exhausted, block: 75 }),
+  assert.deepEqual(resolveOperation(broadcast, null, included), { status: 'unknown' });
+  assert.deepEqual(resolveOperation(broadcast, null, included, undefined, true),
     { status: 'confirmed', receipt: { proposalId, txId: broadcast.txId, block: 75 } });
-  assert.deepEqual(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }, { ...exhausted, block: 75 }),
-    { status: 'unknown' });
+  assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'candidate' }, included), { status: 'pending' });
+  assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'canonical', txId: broadcast.txId }, included),
+    { status: 'confirmed', receipt: { proposalId, txId: broadcast.txId, block: 75 } });
+  for (const txId of [other, undefined]) {
+    assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'canonical', txId }, included),
+      { status: 'confirmed', receipt: { proposalId } });
+  }
+  assert.deepEqual(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }, included), { status: 'unknown' });
+});
+
+test('canonical note and account commitments reproduce Miden execution IDs for a new and an existing account', async t => {
+  const client = await MidenClient.createMock();
+  t.after(() => client[Symbol.asyncDispose]());
+  await client.syncChain();
+  const recipient = await client.accounts.create();
+  const faucet = await client.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 4, maxSupply: 1_000_000n });
+  for (const nonce of [1, 2]) {
+    const { txId, result } = await client.transactions.mint({ account: faucet.id(), to: recipient.id(), amount: 1000n, type: 'private' });
+    const execution = result.executedTransaction();
+    const initial = execution.initialAccountHeader().to_commitment().toHex();
+    const final = execution.finalAccountHeader().to_commitment().toHex();
+    assert.equal(transactionIdFromDelta(nonce, initial, final, execution), txId.toHex());
+    assert.notEqual(transactionIdFromDelta(nonce, initial, initial, execution), txId.toHex());
+    await client.proveBlock();
+    await client.syncChain();
+  }
 });
 
 test('approval expiry or missing evidence cannot establish non-inclusion of a broadcast', () => {

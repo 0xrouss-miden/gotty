@@ -360,9 +360,10 @@ export class MidenPilotWallet {
   }
 
   /** Read an operation saved by this app, including from an earlier browser session. */
-  getOperationStatus(saved: OperationHandle): Promise<OperationStatus> {
+  async getOperationStatus(saved: OperationHandle): Promise<OperationStatus> {
+    this.#active();
+    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
     return this.#observer.read(async () => {
-      const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
       const { result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, operation.scanFrom);
       return result;
     });
@@ -656,7 +657,10 @@ export class MidenPilotWallet {
     if (!attempt) return;
     const tip = await this.client.getSyncHeight();
     const operation = attempt.operation;
-    const { delta, chain, result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, tip, canonicalNonce);
+    // Only this in-memory attempt observed execution.id directly before submitting.
+    const { delta, chain, result } = await inspectOperation(
+      operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, { tip, canonicalNonce },
+    );
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
       this.#receipt = result.receipt;
