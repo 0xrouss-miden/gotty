@@ -24,6 +24,7 @@ type DashboardProps = {
   busy: boolean;
   status?: string;
   error?: string;
+  noteNotice?: string;
   refresh: () => void;
   retryProof: () => void;
   send: () => void;
@@ -31,10 +32,10 @@ type DashboardProps = {
   claim: (id: string) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, refresh, retryProof, send, receive, claim }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, noteNotice, refresh, retryProof, send, receive, claim }: DashboardProps) {
   const history = (snapshot?.history ?? []).flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
-    const sent = entry.outputNotes.filter(note => note.tag === 'p2id' && note.noteType === 'public');
+    const sent = entry.outputNotes.filter(note => note.tag === 'p2id');
     return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
       .flatMap(({ note, incoming }) => {
         const asset = note.assets.find(item => item.assetId === wallet.tokenId);
@@ -50,6 +51,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, r
       <button className="button secondary" onClick={refresh} disabled={busy}><RefreshCw size={16} className={busy ? 'rotating' : ''} /> Refresh</button>
     </div>
     {error && <ErrorMessage>{error}</ErrorMessage>}
+    {noteNotice && <p className="notice info" role="status">{noteNotice}</p>}
     {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
     {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
     {snapshot?.expired && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
@@ -99,28 +101,43 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, r
   </main>;
 }
 
-export function ReceiveDialog({ address, close, refresh }: { address: string; close: () => void; refresh: () => void }) {
-  return <Modal title={`Receive ${tokenSymbol}`} onClose={close}>
+export function ReceiveDialog({ address, close, refresh, importFile, busy, error }: {
+  address: string; close: () => void; refresh: () => void; importFile: (file: File) => void; busy: boolean; error?: string;
+}) {
+  return <Modal title={`Receive ${tokenSymbol}`} onClose={busy ? undefined : close}>
     <div className="address-group address-box"><span>Your testnet address</span><code>{address}</code></div>
     <div className="modal-actions"><CopyButton value={address} />
       <a className="button primary" href={faucetUrl} target="_blank" rel="noreferrer">Open faucet <ExternalLink size={16} /></a>
     </div>
     <p className="muted">Paste this address into the faucet. Claim the public note when it arrives.</p>
-    <button className="text-button" onClick={() => { close(); refresh(); }}>Check for new notes</button>
+    <button className="text-button" disabled={busy} onClick={() => { close(); refresh(); }}>Check for new notes</button>
+    <div className="form-stack">
+      <label>Import private note file<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (file) importFile(file);
+      }} /></label>
+      {busy && <p role="status">Checking the note…</p>}
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+    </div>
   </Modal>;
 }
 
 export function SendDialog({ close, prepare, busy, error }: {
-  close: () => void; prepare: (address: string, amount: string) => void; busy: boolean; error?: string;
+  close: () => void; prepare: (address: string, amount: string, visibility: 'public' | 'private') => void; busy: boolean; error?: string;
 }) {
   const [address, setAddress] = useState('');
   const [amount, setAmount] = useState('');
+  const [visibility, setVisibility] = useState<'public' | 'private'>('public');
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    prepare(address, amount);
+    prepare(address, amount, visibility);
   }
   return <Modal title={`Send ${tokenSymbol}`} onClose={busy ? undefined : close}>
     <form className="form-stack" onSubmit={submit}>
+      <label>Note visibility<select value={visibility} disabled={busy} onChange={event => setVisibility(event.target.value === 'private' ? 'private' : 'public')}>
+        <option value="public">Public note</option><option value="private">Private note file</option>
+      </select></label>
       <label>Recipient address<input autoFocus placeholder="mtst1…" autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} required disabled={busy} /></label>
       <label>Amount ({tokenSymbol})<input inputMode="decimal" placeholder="0.00" autoComplete="off" value={amount} onChange={e => setAmount(e.target.value)} required disabled={busy} /></label>
       {error && <ErrorMessage>{error}</ErrorMessage>}
@@ -129,7 +146,7 @@ export function SendDialog({ close, prepare, busy, error }: {
   </Modal>;
 }
 
-export function ReviewDialog({ review, stage, authorize, cancel }: { review: Review; stage?: string; authorize: () => void; cancel?: () => void }) {
+export function ReviewDialog({ review, stage, authorize, cancel, error }: { review: Review; stage?: string; error?: string; authorize: () => void; cancel?: () => void }) {
   const send = review.kind === 'send';
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
     <dl className="review-details">
@@ -138,10 +155,13 @@ export function ReviewDialog({ review, stage, authorize, cancel }: { review: Rev
       <div><dt>Fee</dt><dd>{amountText(review.fee)}</dd></div>
       <div><dt>{send ? 'Total' : 'You’ll receive'}</dt><dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee)}</dd></div>
     </dl>
-    {send && <p className="muted">This transfer creates a public note for the recipient.</p>}
+    {send && <p className="muted">{review.visibility === 'private'
+      ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'
+      : 'This transfer creates a public note for the recipient.'}</p>}
+    {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
       {cancel && <button className="button secondary" onClick={cancel}>Cancel</button>}
-      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? 'Authorize with wallet'}</button>
+      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? (send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
     </div>
   </Modal>;
 }
