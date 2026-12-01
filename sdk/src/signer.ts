@@ -5,12 +5,13 @@ export type { SignTypedData } from './evm.ts';
 
 export async function connectGuardianSigner(
   address: Address,
-  signTypedData: SignTypedData,
+  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal) => ReturnType<SignTypedData>,
   assertActive: () => void,
 ): Promise<Eip712Signer> {
-  const provider: Eip1193SignerProvider = {
+  const provider = (operation?: AbortSignal): Eip1193SignerProvider => ({
     async request({ method, params }) {
       assertActive();
+      operation?.throwIfAborted();
       if (method === 'eth_requestAccounts') return [address];
       const [requestedAddress, payload] = params;
       if (
@@ -21,12 +22,19 @@ export async function connectGuardianSigner(
       }
 
       // The pinned Guardian SDK owns the domain, types, primary type and message.
-      const signature = await signTypedData(JSON.parse(payload) as TypedDataDefinition);
+      const signature = await signTypedData(JSON.parse(payload) as TypedDataDefinition, operation);
       assertActive();
+      operation?.throwIfAborted();
       return signature;
     },
-  };
+  });
   const { Eip712Signer } = await import('@openzeppelin/miden-multisig-client');
   assertActive();
-  return Eip712Signer.connect(provider);
+  const signer = await Eip712Signer.connect(provider());
+  return Object.assign(signer, {
+    // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
+    signCommitmentWithSignal(id: string, operation: AbortSignal) {
+      return new Eip712Signer(provider(operation), signer.publicKey, address).signCommitment(id);
+    },
+  });
 }

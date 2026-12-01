@@ -101,3 +101,32 @@ test('a provider without events cannot return an approval after revoking the sel
   await assert.rejects(connectEvmSigner({ wallet, signal }), { name: 'AbortError' });
   assert.equal(signs, 2);
 });
+
+test('provider disconnection and loss of account access invalidate the binding even without events', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  for (const [method, code, terminal] of [
+    ['eth_accounts', 4100, true], ['eth_accounts', 4900, true],
+    ['eth_signTypedData_v4', 4900, true], ['eth_signTypedData_v4', 4100, false],
+    ['eth_signTypedData_v4', 4001, false],
+  ] as const) {
+    let refused = false;
+    const error = Object.assign(new Error('Provider request refused'), { code });
+    const provider: Eip1193Provider = {
+      async request(request) {
+        if (refused && request.method === method) throw error;
+        if (request.method === 'eth_accounts') return [account.address];
+        return account.signTypedData(JSON.parse(request.params[1]));
+      },
+    };
+    const binding = await connectEvmSigner({
+      wallet: fromEip1193({ address: account.address, provider }), signal: new AbortController().signal,
+    });
+    refused = true;
+    await assert.rejects(async () => binding.signer.signCommitment(commitment));
+    assert.equal(binding.signal.aborted, terminal, `${method} error ${code}`);
+    refused = false;
+    if (terminal) assert.throws(binding.assertActive, { name: 'AbortError' });
+    else await binding.signer.signCommitment(commitment);
+    binding.close();
+  }
+});

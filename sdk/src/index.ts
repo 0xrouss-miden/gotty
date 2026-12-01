@@ -1,8 +1,9 @@
 import { connectEvmSigner, type EvmWallet } from './evm.ts';
+import { whileActive } from './lifetime.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
-export { AccountSelectionRequiredError, PilotError } from './miden/errors.ts';
+export { AccountSelectionRequiredError, GuardianSessionEndedError, PilotError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { MidenNetwork, NoteToClaim, Progress, Receipt, Review, Snapshot } from './miden/wallet.ts';
 
@@ -32,12 +33,12 @@ export async function connectMiden({
   const config = { ...network };
   const binding = await connectEvmSigner({ wallet, signal });
   try {
-    const { MidenPilotWallet } = await import('./miden/wallet.ts');
-    const session = await MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
-      accountId, selectAccount, signal: binding.signal, onClose: binding.close,
+    return await whileActive(binding.signal, async () => {
+      const { MidenPilotWallet } = await import('./miden/wallet.ts');
+      return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
+        accountId, selectAccount, signal: binding.signal, onClose: binding.close,
+      });
     });
-    binding.assertActive();
-    return session;
   } catch (error) {
     binding.close();
     throw error;

@@ -6,6 +6,8 @@ import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type Sig
 import { AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
+import { createAccountAuthority } from './authority.ts';
+import { whileActive } from '../lifetime.ts';
 import { PilotError } from './errors.ts';
 
 export type { AccountSelection } from './accounts.ts';
@@ -125,7 +127,7 @@ export class MidenPilotWallet {
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
-  #review?: { proposal: Proposal; review: Review; intent: Intent };
+  #review?: { proposal: Proposal; review: Review; intent: Intent; lifetime: AbortController };
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -140,10 +142,9 @@ export class MidenPilotWallet {
     private readonly account: Multisig,
     private readonly config: MidenPilotConfig,
     private readonly store: string,
-    private readonly assertSession: () => void,
+    private readonly authority: ReturnType<typeof createAccountAuthority>,
     readonly recovered: boolean,
     private readonly progress: Progress,
-    readonly signal: AbortSignal,
     private readonly onClose?: () => void,
   ) {
     this.id = account.accountId;
@@ -152,11 +153,15 @@ export class MidenPilotWallet {
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
   }
 
+  get signal(): AbortSignal { return this.authority.signal; }
+
   static async open(
-    config: MidenPilotConfig, signer: Signer, assertSession: () => void, progress: Progress = () => {},
+    config: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
     options: AccountSelection & { signal?: AbortSignal; onClose?: () => void } = {},
   ) {
-    const signal = options.signal ?? new AbortController().signal;
+    const authority = createAccountAuthority(source, assertHost, options.signal);
+    const { signer, signal, assertActive: assertSession } = authority;
+    const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
     assertSession();
     // The SDK opens IndexedDB before its first RPC, which can fail before it returns a client.
     const store = `gotty-${crypto.randomUUID()}`;
@@ -212,7 +217,7 @@ export class MidenPilotWallet {
       }
       if (found.length) {
         progress('recovery');
-        await multisigs.startSession(signer, { ttlSeconds: 3600 });
+        await multisigs.startSession(signer, grantOptions);
         assertSession();
         account = await recoverAccount(multisigs, signer, ids, options, signal);
       } else {
@@ -239,22 +244,24 @@ export class MidenPilotWallet {
           recovered = true;
         }
         assertSession();
-        await multisigs.startSession(signer, { ttlSeconds: 3600 });
+        await multisigs.startSession(signer, grantOptions);
         if (recovered) account = await multisigs.load(account.accountId, signer);
       }
 
       if (!supportsSigner(account, signer)) {
         throw new PilotError('The selected account requires a different signing policy.');
       }
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, assertSession, recovered, progress, signal, options.onClose);
+      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose);
       if (wallet.recovered) await wallet.#recoverPublicNotes();
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
       return wallet;
     } catch (error) {
+      const failure = signal.aborted ? signal.reason : error;
+      authority.close();
       void multisigs?.endSession().catch(() => false);
       await releaseStore(client, store);
-      throw error;
+      throw failure;
     }
   }
 
@@ -271,6 +278,7 @@ export class MidenPilotWallet {
       void this.multisigs.endSession().catch(() => false);
       await releaseStore(this.client, this.store);
     })();
+    this.authority.close();
     this.onClose?.();
     return this.#closing;
   }
@@ -312,14 +320,18 @@ export class MidenPilotWallet {
   }
 
   cancelReview(reviewId: string): void {
-    if (this.#review?.review.id === reviewId) this.#review = undefined;
+    if (this.#review?.review.id === reviewId) {
+      this.#review.lifetime.abort();
+      this.#review = undefined;
+    }
   }
 
-  authorize(reviewId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+  authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     return this.#exclusive(async () => {
       const current = this.#review;
       if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
       const { proposal, review, intent } = current;
+      const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
       const { pending, nonce } = await this.#sync();
@@ -333,7 +345,7 @@ export class MidenPilotWallet {
       progress('signing');
       let approved: Proposal | undefined;
       try {
-        approved = await this.account.signProposal(proposal.id);
+        approved = await this.authority.approve(proposal.id, signal, () => this.account.signProposal(proposal.id));
       } catch (error) {
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_already_signed') throw error;
         // On a lost response, reload the stored approval for this exact proposal.
@@ -345,6 +357,7 @@ export class MidenPilotWallet {
       }
       check();
       progress('proving');
+      check();
       this.#review = undefined;
       const attempt: Attempt = {
         nonce: proposal.nonce, proposalId: proposal.id, scanFrom: height,
@@ -379,11 +392,12 @@ export class MidenPilotWallet {
     const expiration = proof.proof.expirationBlockNumber();
     if (await this.client.getSyncHeight() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
+    progress('submitting');
+    check();
     attempt.expiration = expiration;
     attempt.txId = execution.id.toHex();
     attempt.execution = undefined;
     attempt.canRetryProof = false;
-    progress('submitting');
     const submission = await proof.submit();
     await submission.apply();
     this.#active();
@@ -391,22 +405,21 @@ export class MidenPilotWallet {
   }
 
   #active(): void {
-    if (this.#closing) throw new DOMException('Session closed', 'AbortError');
-    this.assertSession();
+    this.authority.assertActive();
   }
 
   async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
     this.#active();
     if (this.#task) throw new PilotError('A transaction is already in progress.');
-    const task = operation();
-    this.#task = task;
-    try {
-      const result = await task;
+    const task = Promise.resolve().then(async () => {
+      this.#active();
+      const result = await operation();
       this.#active();
       return result;
-    } finally {
-      this.#task = undefined;
-    }
+    }).finally(() => { this.#task = undefined; });
+    this.#task = task;
+    // Let the host leave immediately while close() waits for WASM to release its store.
+    return whileActive(this.signal, () => task);
   }
 
   async #recoverPublicNotes(): Promise<void> {
@@ -477,7 +490,7 @@ export class MidenPilotWallet {
       ? { kind: 'send' as const, recipient: testnetAddress(intent.recipient) }
       : { kind: 'claim' as const, noteId: intent.note.id };
     const review = Object.freeze({ ...details, id: proposal.id, amount, fee, expiresAt: summaryApprovalExpirationBlockNum(summary) });
-    this.#review = { proposal, review, intent };
+    this.#review = { proposal, review, intent, lifetime: new AbortController() };
     return review;
   }
 

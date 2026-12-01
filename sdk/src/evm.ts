@@ -35,7 +35,7 @@ export function fromTypedDataSigner({ address, signTypedData, assertActive }: Ty
   return { address, signTypedData, assertActive };
 }
 
-function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void): SignTypedData {
+function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void): TypedDataWallet['signTypedData'] {
   let primary: string | undefined;
   // The host may have selected any exposed account, including a non-primary one.
   function checkAccounts(accounts: unknown) {
@@ -58,16 +58,26 @@ function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal
     provider.on('accountsChanged', checkAccounts);
     if (!signal.aborted) provider.on('disconnect', disconnect);
   }
-  async function checkAuthorized() {
-    signal.throwIfAborted();
-    checkAccounts(await provider.request({ method: 'eth_accounts' }));
-    signal.throwIfAborted();
+  async function request(args: WalletRequest) {
+    try {
+      return await provider.request(args);
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
+      signal.throwIfAborted();
+      throw error;
+    }
   }
-  return async data => {
-    await checkAuthorized();
-    signal.throwIfAborted();
-    const signature = await provider.request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] });
-    await checkAuthorized();
+  async function checkAuthorized(active: AbortSignal) {
+    active.throwIfAborted();
+    checkAccounts(await request({ method: 'eth_accounts' }));
+    active.throwIfAborted();
+  }
+  return async (data, active) => {
+    await checkAuthorized(active);
+    active.throwIfAborted();
+    const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] });
+    await checkAuthorized(active);
     if (!isHex(signature)) throw new Error('The wallet returned an invalid EIP-712 signature.');
     return signature;
   };
@@ -96,8 +106,11 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
   try {
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, () => lifetime.abort(new DOMException('The connected wallet changed or disconnected.', 'AbortError')))
-      : (data: TypedDataDefinition) => wallet.signTypedData(data, signal);
-    const signer = await connectGuardianSigner(wallet.address, data => whileActive(signal, () => sign(data)), assertActive);
+      : wallet.signTypedData.bind(wallet);
+    const signer = await connectGuardianSigner(wallet.address, (data, operation) => {
+      const active = operation ? AbortSignal.any([signal, operation]) : signal;
+      return whileActive(active, () => sign(data, active));
+    }, assertActive);
     assertActive();
     return { signer, signal, assertActive, close };
   } catch (error) {

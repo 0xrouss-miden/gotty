@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.2.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.2.1.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -45,7 +45,7 @@ lifetime.abort()
 await session.close()
 ```
 
-The provider path reads `eth_accounts` and requests `eth_signTypedData_v4` for the selected address. It rechecks authorization when the signature returns. A primary-account switch, removal of the selected address or a provider disconnect invalidates the session when the provider emits those events. The app can observe `session.signal` and await `session.close()` to finish releasing its browser store. [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193)
+The provider path reads `eth_accounts` and requests `eth_signTypedData_v4` for the selected address. It rechecks authorization when the signature returns. A primary-account switch, removal of the selected address or a provider disconnect invalidates the session when the provider emits those events. A disconnect reported during a request or loss of permission to read the accounts also ends the binding. Declining an individual signature leaves the wallet connected. The host should also abort its signal when its own selection changes, including when a user selects another wallet with the same address. [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193)
 
 A wallet client that already exposes `signTypedData` can use the same connection. With viem, pass the selected account to the signing method.
 
@@ -59,7 +59,7 @@ const wallet = fromTypedDataSigner({
 const session = await connectMiden({ wallet, signal: lifetime.signal })
 ```
 
-Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback also receives the lifetime signal as a second argument for apps that manage a signing dialog. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
+Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
 ## Recover or choose an account
 
@@ -78,6 +78,25 @@ const session = await connectMiden({
 
 The chooser returns one of the offered IDs. With no chooser, ambiguous recovery throws `AccountSelectionRequiredError` with its `accountIds`. An unknown saved ID fails the connection. When the initial lookup is empty and the app supplied no ID, the SDK creates the pilot's deterministic account from the signer and Guardian commitments. Recovery scans for public notes. Refresh also fetches notes from Miden Note Transport.
 
+## Use the same account on two devices
+
+Open Miden on each device with the same EVM signing key and Guardian. Each connection registers a separate, in-memory delegation. Guardian grants it access to accounts that the EVM key cosigns on that Guardian, including accounts it may cosign later. Reads use the delegated key. Spending still requires the EVM wallet to sign the reviewed Miden transaction. Opening a second connection keeps the account's signer set, threshold and nonce intact. Calling `session.close()` discards this browser's session and requests revocation of its grant. The other device can keep using its own grant. [Guardian session scope](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts) · [Guardian session lifecycle](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/session/manager.ts)
+
+The SDK requests a one-hour grant, subject to the operator's limit. If a request encounters an expired, revoked or rejected grant, the Miden session ends. Its signal carries a `GuardianSessionEndedError` with code `guardian_session_ended` and reason `expired`, `revoked` or `rejected`. Guardian checks expiry shortly before the deadline. The host's EVM login remains available. Offer an explicit reconnect action using the same selected wallet and Miden account.
+
+```ts
+import { connectMiden, GuardianSessionEndedError } from '@gotty/miden'
+
+const onEnded = () => {
+  const reason = session.signal.reason
+  if (reason instanceof GuardianSessionEndedError && !lifetime.signal.aborted) {
+    showReconnectButton(() => connectMiden({ wallet, signal: lifetime.signal, accountId: session.id }))
+  }
+}
+if (session.signal.aborted) onEnded()
+else session.signal.addEventListener('abort', onEnded, { once: true })
+```
+
 ## Send USDCx and claim notes
 
 A USDCx amount is a `bigint` in base units. One USDCx equals `1_000_000n`. Show the returned review, including the fee, before authorizing a payment.
@@ -94,6 +113,8 @@ if (await confirmWithUser(review)) {
 ```
 
 On the recipient, call `session.refresh()` to list `notes`, then `session.prepareClaim(note.id)` and use the same review and authorization flow. Guardian receives the note data when the SDK prepares a claim. Call `retryProof()` when the snapshot reports `retryProof`. The current session keeps the submission attempt in memory. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+
+The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
 ## Dynamic adapter
 
@@ -113,4 +134,6 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.2.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+
+Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.2.1` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
