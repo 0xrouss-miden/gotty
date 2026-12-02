@@ -2,7 +2,7 @@ import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclo
   Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../miden/errors.ts';
-import { sameReviewedOperation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
+import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
 import { paymentFingerprint, readDappPayment, requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
@@ -91,7 +91,13 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
 
   async function getStatus(requestId: string, features: readonly string[]): Promise<PaymentRequestStatus> {
     if (active?.order.key.requestId === requestId) return visible(active.order.fingerprint, features) ? { status: 'pending' } : unknown;
-    const saved = await journal.get(keyFor(requestId));
+    let saved: SavedPayment | undefined;
+    try { saved = await journal.get(keyFor(requestId)); }
+    catch (error) {
+      check();
+      if (error instanceof UnavailableReservation && !visible(error.fingerprint, features)) return unknown;
+      throw error;
+    }
     check();
     return saved && visible(saved.fingerprint, features) ? statusOf(saved) : unknown;
   }

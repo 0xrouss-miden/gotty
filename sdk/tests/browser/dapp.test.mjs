@@ -310,6 +310,28 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.pending), { status: 'unknown' });
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
+    await t.test('losing a known payout reservation keeps its existence private from other grants', async () => fresh(async page => {
+      const partner = await sharePayoutHost(page, origins);
+      await beginClaim(partner, orders.approved);
+      await decide(page, 'claim-disclosure', true);
+      await decide(page, 'claim', true);
+      assert.equal((await partner.evaluate(() => window.payout)).value.status, 'included');
+      await page.evaluate(() => new Promise((resolve, reject) => {
+        const deletion = indexedDB.deleteDatabase('gotty-dapp-payments-v1');
+        deletion.onsuccess = resolve; deletion.onerror = () => reject(deletion.error);
+      }));
+      const read = () => partner.evaluate(id => window.merchant.status(id).then(state => state.status, error => error.code), orders.approved);
+      assert.equal(await read(), 'unavailable');
+      for (const grant of [['privateSwapFill'], false]) {
+        await page.evaluate(() => window.lab.grantAgain());
+        await beginConnect(partner, grant);
+        assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+        assert.equal(await read(), 'unknown');
+      }
+      await page.evaluate(() => { indexedDB.open = () => { throw new Error('The entire database is unavailable'); }; });
+      assert.equal(await read(), 'unavailable');
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
     await t.test('an Expected payout can be claimed when it appears, under its original request ID', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins);
       await page.evaluate(() => window.lab.payoutUnavailable('awaiting-inclusion'));

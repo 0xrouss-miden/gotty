@@ -227,6 +227,7 @@ window.lab = {
   askBeforePreparing() { askBeforePreparing = true; },
   enablePrivateSwaps() { privateSwaps = true; },
   enablePrivateClaims() { privateClaims = true; },
+  grantAgain() { stopSharing = shareFrame(); },
   payoutUnavailable(reason) { payoutUnavailable = reason; },
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },

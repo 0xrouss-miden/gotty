@@ -30,8 +30,14 @@ function matchesReservation(row: Row | undefined, reservation: Reservation): row
     (!operation.txId || (operation.txId === row.operation.txId && operation.txExpiresAt === row.operation.txExpiresAt));
 }
 
-const lostReservation = () => new Error('The saved checkout reservation is missing or has changed.');
-
+/** A known order's row was lost. Its fingerprint stays at the wallet origin. */
+export class UnavailableReservation extends Error {
+  readonly fingerprint: string;
+  constructor(fingerprint: string) {
+    super('The saved checkout reservation is missing or has changed.');
+    this.fingerprint = fingerprint;
+  }
+}
 function openJournal(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('gotty-dapp-payments-v1', 1);
@@ -72,7 +78,7 @@ export function createPaymentJournal(): PaymentJournal {
         request.onsuccess = () => {
           const row = request.result as Row | undefined;
           const reservation = byOrder.get(JSON.stringify(parts));
-          if (reservation && !matchesReservation(row, reservation)) return fail(lostReservation());
+          if (reservation && !matchesReservation(row, reservation)) return fail(new UnavailableReservation(reservation.fingerprint));
           if (row) result({ fingerprint: row.fingerprint, operation: row.operation, denied: row.denied });
         };
       });
@@ -103,17 +109,17 @@ export function createPaymentJournal(): PaymentJournal {
       if (!reservation) return; // Native wallet operations and orders won by another tab have their own checkpoints.
       const next = { ...handle };
       if (!sameReviewedOperation(next, reservation.operation) || (next.txId === undefined) !== (next.txExpiresAt === undefined)) {
-        throw lostReservation();
+        throw new UnavailableReservation(reservation.fingerprint);
       }
       await transaction('readwrite', undefined, (store, _result, fail) => {
         const read = store.get(keyParts(reservation.key));
         read.onsuccess = () => {
           const row = read.result as Row | undefined;
           if (signal.aborted) return fail(signal.reason);
-          if (!matchesReservation(row, reservation)) return fail(lostReservation());
+          if (!matchesReservation(row, reservation)) return fail(new UnavailableReservation(reservation.fingerprint));
           if (!next.txId) return;
           if (row.operation.txId) {
-            if (row.operation.txId !== next.txId || row.operation.txExpiresAt !== next.txExpiresAt) fail(lostReservation());
+            if (row.operation.txId !== next.txId || row.operation.txExpiresAt !== next.txExpiresAt) fail(new UnavailableReservation(reservation.fingerprint));
           } else store.put({ ...row, operation: next } satisfies Row);
         };
       });
