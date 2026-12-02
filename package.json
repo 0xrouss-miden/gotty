@@ -18,6 +18,7 @@
     "pack:integration": "npm pack --workspace ./sdk"
   },
   "devDependencies": {
+    "@miden-sdk/miden-wallet-adapter-base": "0.17.8",
     "@types/node": "22.19.7",
     "playwright-core": "1.65.1",
     "typescript": "5.9.3",
