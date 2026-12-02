@@ -1,12 +1,13 @@
 import type { MidenSession, Review } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
-import { AccountConflictError } from '../miden/errors.ts';
+import { AccountConflictError, ApprovalPublicationError } from '../miden/errors.ts';
 import type { PaymentDecision, PaymentJournal, PaymentRequestKey, SavedPayment } from './journal.ts';
 import { paymentFingerprint, readDappPayment } from './payment.ts';
 import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, readPaymentRequest,
   type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
 
-type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>;
+type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
+  & Partial<Pick<MidenSession, 'resumeSignedApproval'>>;
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
 export type PaymentApproval = Readonly<{ origin: string; requestId: string; review: PublicReview }>;
 export type RequestedPayment = Readonly<{ origin: string; requestId: string; sender: string; recipient: string; faucetId: string; amount: bigint }>;
@@ -17,6 +18,8 @@ export type PaymentFrameOptions = {
   journal: PaymentJournal;
   reviewRequest: (payment: RequestedPayment, signal: AbortSignal) => boolean | Promise<boolean>;
   confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => boolean | Promise<boolean>;
+  /** Ask the host user whether to reconcile an approval already signed in this session. */
+  confirmApprovalRetry?: (payment: PaymentApproval, signal: AbortSignal) => boolean | Promise<boolean>;
   signal: AbortSignal;
   onClose?: () => void;
 };
@@ -34,7 +37,7 @@ async function statusOf(session: CheckoutSession, saved?: SavedPayment): Promise
 }
 
 /** Call from the wallet host after the user chooses to share this address with this loaded frame. */
-export function attachPaymentFrame({ frame, expectedOrigin, session, reviewRequest, confirmPayment, journal, signal: hostSignal, onClose }: PaymentFrameOptions): () => void {
+export function attachPaymentFrame({ frame, expectedOrigin, session, reviewRequest, confirmPayment, confirmApprovalRetry, journal, signal: hostSignal, onClose }: PaymentFrameOptions): () => void {
   const origin = paymentOrigin(expectedOrigin);
   const peer = frame.contentWindow;
   if (!peer || !frame.isConnected || frame.ownerDocument.defaultView !== window || window.top !== window ||
@@ -117,16 +120,35 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, reviewReque
       } catch {
         throw new PaymentHostError('invalid_request');
       }
-      const approve = await whileActive(signal, () => confirmPayment(Object.freeze({ origin, requestId, review }), signal));
+      const approval = Object.freeze({ origin, requestId, review });
+      const approve = await whileActive(signal, () => confirmPayment(approval, signal));
       check();
       if (approve !== true) return await record({ denied: true }) ?? { status: 'denied' };
       const recorded = await record({ operation: review.operation });
       if (recorded) return recorded;
       check();
       try { await session.authorize(review.id, signal); }
-      catch {
+      catch (error) {
         check();
-        // The original approval or proof may have reached its destination. Only consult its saved handle.
+        if (error instanceof ApprovalPublicationError && error.proposalId === review.id && confirmApprovalRetry && session.resumeSignedApproval) {
+          const resume = await whileActive(signal, () => confirmApprovalRetry(approval, signal));
+          check();
+          if (resume === true) {
+            const saved = await journal.get(key);
+            check();
+            const held = saved?.operation, original = review.operation;
+            if (saved?.fingerprint !== fingerprint || !held || saved.denied || held.version !== original.version ||
+                held.network !== original.network || held.accountId !== original.accountId || held.guardianCommitment !== original.guardianCommitment ||
+                held.proposalId !== review.id || held.nonce !== original.nonce || held.scanFrom !== original.scanFrom ||
+                held.approvalExpiresAt !== original.approvalExpiresAt) throw new PaymentHostError('unavailable');
+            const status = await statusOf(session, saved);
+            check();
+            if (held.txId || status.status !== 'unknown') return status;
+            // Only the session that still holds this exact signed draft may continue. Never fall back to authorize.
+            try { await session.resumeSignedApproval(review.id, signal); }
+            catch { check(); }
+          }
+        }
       }
       check();
       return savedStatus(key);

@@ -1,4 +1,5 @@
 import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp';
+import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { sender, recipient, issuer, native } from './accounts.js';
 
 const params = new URL(location.href).searchParams;
@@ -9,10 +10,11 @@ const journal = createPaymentJournal();
 const barriers = new Set();
 const frame = document.querySelector('#partner');
 const details = document.querySelector('output');
-const effects = { requestReviews: [], prepares: [], authorizations: [], cancellations: [], prompts: [], statusReads: 0 };
+const effects = { requestReviews: [], prepares: [], authorizations: [], resumed: [], cancellations: [], prompts: [], statusReads: 0 };
 let outstanding;
 let respond;
 let loseFinalResponse = false;
+let interruptPublication = false, signedId;
 let reviewChanges;
 let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup;
@@ -44,6 +46,17 @@ document.querySelector('#yes').onclick = () => respond(true);
 document.querySelector('#no').onclick = () => respond(false);
 window.addEventListener('message', e => { if (typeof e.data?.fixtureBarrier === 'string') barriers.add(e.data.fixtureBarrier); });
 
+async function submitReviewedPayment(id, signal) {
+  const rows = chain(), txId = word(500 + rows.length);
+  await journal.onOperationUpdate({ ...outstanding.operation, txId, txExpiresAt: 60 }, signal);
+  signal.throwIfAborted();
+  rows.push({ proposalId: id, block: 29, txId });
+  localStorage.setItem('mock-chain', JSON.stringify(rows));
+  outstanding = undefined;
+  // The node accepted the synthetic transaction, but this document never sees the response.
+  if (loseFinalResponse) await new Promise(() => {});
+}
+
 const session = {
   id: sender.id, address: sender.address, signal: lifetime.signal, tokenId: native,
   async prepareSend(options) {
@@ -70,14 +83,17 @@ const session = {
     await journal.onOperationUpdate(outstanding.operation, signal);
     signal.throwIfAborted();
     effects.authorizations.push(id);
-    const rows = chain(), txId = word(500 + rows.length);
-    await journal.onOperationUpdate({ ...outstanding.operation, txId, txExpiresAt: 60 }, signal);
+    if (interruptPublication) {
+      signedId = id;
+      throw new ApprovalPublicationError(id, Error('The publication response was lost.'));
+    }
+    await submitReviewedPayment(id, signal);
+  },
+  async resumeSignedApproval(id, signal) {
     signal.throwIfAborted();
-    rows.push({ proposalId: id, block: 29, txId });
-    localStorage.setItem('mock-chain', JSON.stringify(rows));
-    outstanding = undefined;
-    // The node accepted the synthetic transaction, but this document never sees the response.
-    if (loseFinalResponse) await new Promise(() => {});
+    if (id !== signedId || id !== outstanding?.id) throw Error('A different approval was requested.');
+    effects.resumed.push(id);
+    await submitReviewedPayment(id, signal);
   },
   async getOperationStatus(handle) {
     effects.statusReads++;
@@ -105,7 +121,8 @@ function shareFrame() {
       effects.requestReviews.push(data.requestId);
       return askBeforePreparing ? prompt('request', data, signal) : true;
     },
-    confirmPayment: (data, s) => prompt('payment', data, s), signal: lifetime.signal,
+    confirmPayment: (data, s) => prompt('payment', data, s),
+    confirmApprovalRetry: (data, s) => prompt('resume', data, s), signal: lifetime.signal,
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
@@ -124,6 +141,7 @@ window.lab = {
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
   loseNextResponse() { loseFinalResponse = true; },
+  interruptSignedPublication() { interruptPublication = true; },
   pauseNextLookup() { holdLookup = true; },
   lookupHeld() { return Boolean(releaseLookup); },
   stopSharingAndReleaseLookup() { stopSharing(); holdLookup = false; releaseLookup(); releaseLookup = undefined; },

@@ -185,7 +185,7 @@ On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(no
 
 In 0.6, preparing a new send, claim or swap creates a local review. `authorize(review.id)` saves the operation handle, asks the selected EVM wallet to sign and publishes that same proposal and approval to Guardian. Closing a review, declining the signature, or failing to save the handle leaves a new proposal's slot free. Another device can recover proposals previously published to Guardian. A handle for an unpublished review can return `unknown` there. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
 
-If `authorize` throws `ApprovalPublicationError` with code `approval_publication_unknown`, the wallet already signed and Guardian's response is uncertain. Keep the matching review open so the user can choose **Resume approval**. Call `session.authorize(error.proposalId)` again on that session. The SDK reconciles the exact proposal and can submit the saved approval again using the original signature. For a private send, make the file-saving callback idempotent for that proposal and note ID. After a reload, use the saved handle to check status. [Operation recovery](#recover-an-operation-after-a-reload)
+If `authorize` throws `ApprovalPublicationError` with code `approval_publication_unknown`, the wallet already signed and Guardian's response is uncertain. Keep the matching review open so the user can choose **Resume signed approval**. Call `session.resumeSignedApproval(error.proposalId)` on that session. It requires the retained signed draft, checks Guardian for the exact approval and can publish the original signature again. If recovery would require another wallet prompt, it stops. For a private send, make the file-saving callback idempotent for that proposal and note ID. After a reload, use the saved handle to check status. [Operation recovery](#recover-an-operation-after-a-reload)
 
 A new account can claim its first testnet USDCx note and pay the fee from that note. Version 0.4.1 checks that the deployment uses the registered account's code and all its initial storage, including its signer policy. The review shows the incoming amount and fee before asking the wallet to authorize.
 
@@ -227,6 +227,7 @@ const stopSharing = attachPaymentFrame({
     if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
     return approved
   },
+  confirmApprovalRetry: (payment, signal) => ui.resumeSignedCheckout(payment, signal),
 })
 // Call stopSharing() when the user disconnects the checkout.
 ```
@@ -257,6 +258,8 @@ const latest = await host.getPaymentStatus(order.requestId)
 | `expired` or `replaced` | The original transaction expired or another operation took its nonce. |
 
 A status check that times out rejects with `PaymentHostError` and code `unavailable`. Check the same order again when the host is reachable. If the host replies `unknown` and the user wants to reopen an interrupted checkout, reuse the saved request ID and its original payment terms.
+
+The optional `confirmApprovalRetry` callback runs in the wallet host when Guardian cannot confirm publication of the signed approval. Show the original order, recipient, amount and fee. An explicit **Resume signed approval** in that same frame grant lets the SDK reconcile and continue once with the signature held in memory. Choosing **Check status only**, closing the frame or reloading leaves the saved order available for lookup. A merchant status query or repeat request cannot trigger this recovery.
 
 The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 

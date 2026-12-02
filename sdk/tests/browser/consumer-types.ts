@@ -4,8 +4,10 @@ import type { Address, EIP1193Provider, TypedDataDefinition } from 'viem';
 
 export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, signal: AbortSignal,
   reviewRequest: (request: RequestedPayment, signal: AbortSignal) => Promise<boolean>,
-  confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>) {
-  return attachPaymentFrame({ frame, expectedOrigin: 'https://checkout.example', session, journal: createPaymentJournal(), signal, reviewRequest, confirmPayment });
+  confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>,
+  confirmApprovalRetry: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>) {
+  return attachPaymentFrame({ frame, expectedOrigin: 'https://checkout.example', session, journal: createPaymentJournal(), signal,
+    reviewRequest, confirmPayment, confirmApprovalRetry });
 }
 
 // Typecheck an installed browser app without importing the WASM client or any wallet connector.

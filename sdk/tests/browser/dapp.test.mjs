@@ -283,6 +283,34 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const counts = await Promise.all(tabs.map(tab => tab.evaluate(() => window.lab.effects.authorizations.length)));
       assert.equal(counts[0] + counts[1], 1);
     }));
+    for (const decision of ['resume', 'status', 'close']) {
+      await t.test('interrupted signed approval in the host survives only an explicit resume: ' + decision, async () => fresh(async page => {
+        const { partner } = await start(page, origins);
+        await page.evaluate(() => window.lab.interruptSignedPublication());
+        await page.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(partner); await partner.evaluate(() => window.answer);
+        await beginPay(partner, orders.lost);
+        const approved = await decide(page, 'payment', true);
+        await page.locator('#choice[data-kind="resume"]').waitFor({ state: 'visible', timeout: 8000 });
+        assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.lost), { status: 'pending' });
+        assert.deepEqual(await page.evaluate(() => window.lab.effects.resumed), []);
+        if (decision === 'close') {
+          await page.evaluate(() => window.lab.revoke());
+          await page.locator('#choice').waitFor({ state: 'hidden' });
+          assert.equal((await partner.evaluate(() => window.payment)).value, undefined);
+        } else {
+          const retry = await decide(page, 'resume', decision === 'resume');
+          assert.deepEqual(retry, approved);
+          const expected = decision === 'resume' ? 'included' : 'unknown';
+          assert.equal((await partner.evaluate(() => window.payment)).value.status, expected);
+          assert.equal((await partner.evaluate(id => window.merchant.pay(id), orders.lost)).status, expected);
+        }
+        const effects = await page.evaluate(() => window.lab.effects);
+        assert.deepEqual(effects.authorizations, [approved.review.id]);
+        assert.deepEqual(effects.resumed, decision === 'resume' ? [approved.review.id] : []);
+        assert.equal(await page.evaluate(() => window.lab.observedOnChain()), decision === 'resume' ? 1 : 0);
+      }));
+    }
     await t.test('a reload after submission recovers the original order without another approval', async () => fresh(async page => {
       const first = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
