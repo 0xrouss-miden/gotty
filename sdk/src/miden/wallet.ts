@@ -12,6 +12,7 @@ import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
+import { reviewPayment } from './payment.ts';
 import { importPrivateP2id } from './private-notes.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateNoteDisclosure,
@@ -35,19 +36,27 @@ type Visibility = 'public' | 'private';
 export type NoteToClaim = { id: string; sender: string; amount: bigint; visibility: Visibility };
 export type FungibleNoteToClaim = NoteToClaim & { faucetId: string };
 export type NoteFaucets = 'all' | readonly string[];
-export type SendOptions = { to: string; amount: bigint } & (
+export type SendOptions = { to: string; amount: bigint; faucetId?: string } & (
   { visibility?: 'public' } |
   { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
 );
-type Intent = ({ kind: 'send'; recipient: string; amount: bigint } & (
+type Intent = ({ kind: 'send'; recipient: string; amount: bigint; faucetId: string } & (
   { visibility: 'public' } | { visibility: 'private'; saveNoteFile: SavePrivateNoteFile }
 )) |
-  { kind: 'claim'; note: NoteToClaim };
+  { kind: 'claim'; note: FungibleNoteToClaim };
 type ReviewDetails =
   { kind: 'send'; recipient: string; visibility: 'public' } |
   { kind: 'send'; recipient: string; visibility: 'private'; noteId: string } |
   { kind: 'claim'; noteId: string; visibility: Visibility };
-export type Review = Readonly<{ id: string; operation: OperationHandle; amount: bigint; fee: bigint; expiresAt: number | undefined } & ReviewDetails>;
+export type Review = Readonly<{
+  id: string;
+  operation: OperationHandle;
+  amount: bigint;
+  faucetId: string;
+  fee: bigint;
+  feeFaucetId: string;
+  expiresAt: number | undefined;
+} & ReviewDetails>;
 
 type Attempt = {
   operation: OperationHandle;
@@ -130,13 +139,15 @@ function accountId(input: string): string {
 
 function fungibleFaucet(input: string): string {
   const id = accountId(input);
+  const account = AccountId.fromHex(id);
   try {
-    // Miden validates the encoded account type, including asset callback flags.
-    new FungibleAsset(AccountId.fromHex(id), 1n);
+    // Constructing an asset checks that the account ID encodes a fungible faucet.
+    const asset = new FungibleAsset(account, 1n);
+    asset.free?.();
     return id;
   } catch {
     throw new PilotError('Choose a fungible faucet account on Miden Testnet.');
-  }
+  } finally { account.free?.(); }
 }
 
 function testnetAddress(id: string): string {
@@ -147,12 +158,12 @@ function canonicalWord(hex: string): string {
   return `0x${hex.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
 }
 
-function matches(proposal: Proposal, intent: Intent, tokenId: string): boolean {
+function matches(proposal: Proposal, intent: Intent): boolean {
   const meta = proposal.metadata;
   if (intent.kind === 'claim') {
     return meta.proposalType === 'consume_notes' && meta.noteIds.length === 1 && meta.noteIds[0] === intent.note.id;
   }
-  return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === tokenId &&
+  return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
     meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
     meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
 }
@@ -395,30 +406,35 @@ export class MidenPilotWallet {
       const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
       const units = typeof input === 'string' ? parseAmount(amount ?? '') : validateAmount(input.amount);
+      const faucetId = typeof input === 'string' || input.faucetId === undefined ? this.tokenId : fungibleFaucet(input.faucetId);
       if (typeof input !== 'string' && input.visibility === 'private') {
         const { saveNoteFile, confirmDisclosure } = input;
         if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
-        await this.#confirmPrivate('send', recipientId, units, confirmDisclosure);
-        return this.#prepare({ kind: 'send', recipient: recipientId, amount: units, visibility: 'private', saveNoteFile });
+        await this.#confirmPrivate('send', recipientId, faucetId, units, confirmDisclosure);
+        return this.#prepare({ kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'private', saveNoteFile });
       }
       if (typeof input !== 'string' && input.visibility !== undefined && input.visibility !== 'public') {
         throw new PilotError('Choose public or private note visibility.');
       }
-      return this.#prepare({ kind: 'send', recipient: recipientId, amount: units, visibility: 'public' });
+      return this.#prepare({ kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public' });
     });
   }
 
-  importPrivateNote(bytes: Uint8Array, expectedNoteId: string): Promise<PrivateNoteImport> {
+  importPrivateNote(bytes: Uint8Array, expectedNoteId: string, { faucetId: requested }: { faucetId?: string } = {}): Promise<PrivateNoteImport> {
     const copy = Uint8Array.from(bytes);
-    return this.#exclusive(() => importPrivateP2id(this.client, this.#rpc, this.id, this.tokenId, copy, expectedNoteId, this.signal));
+    return this.#exclusive(() => {
+      const faucetId = requested === undefined ? this.tokenId : fungibleFaucet(requested);
+      return importPrivateP2id(this.client, this.#rpc, this.id, faucetId, copy, expectedNoteId, this.signal);
+    });
   }
 
-  prepareClaim(noteId: string, options: { confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
+  prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
     return this.#exclusive(async () => {
+      const faucetId = requested === undefined ? this.tokenId : fungibleFaucet(requested);
       await this.client.syncChain();
-      const note = (await this.#notes()).find(item => item.id === noteId && item.faucetId === this.tokenId);
+      const note = (await this.#notes()).find(item => item.id === noteId && item.faucetId === faucetId);
       if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
-      if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.amount, options.confirmDisclosure, note.id);
+      if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.faucetId, note.amount, confirmDisclosure, note.id);
       return this.#prepare({ kind: 'claim', note });
     });
   }
@@ -465,7 +481,7 @@ export class MidenPilotWallet {
         check();
         approved = (await this.account.syncProposals()).find(item => item.id === proposal.id && item.signatures.length > 0);
       }
-      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved, intent, this.tokenId)) {
+      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }
       check();
@@ -548,12 +564,6 @@ export class MidenPilotWallet {
     this.#recoveryIncomplete = report.problems.length > 0 || Boolean(report.backfill?.retryable);
   }
 
-  async #balance(): Promise<bigint> {
-    const account = await this.client.accounts.get(this.id);
-    if (!account) throw new PilotError('Account unavailable. Try again in a moment.');
-    return account.vault().getBalance(AccountId.fromHex(this.tokenId));
-  }
-
   async #notes(): Promise<FungibleNoteToClaim[]> {
     const records = await this.client.notes.listAvailable({ account: this.id });
     const p2id = NoteScript.p2id().root().toHex();
@@ -581,9 +591,9 @@ export class MidenPilotWallet {
     });
   }
 
-  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure, noteId?: string) {
+  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure, noteId?: string) {
     const disclosure: PrivateNoteDisclosure = {
-      action, accountId: this.id, recipientId, faucetId: this.tokenId, amount, noteId,
+      action, accountId: this.id, recipientId, faucetId, amount, noteId,
       guardian: { url: this.config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
       prover: { url: this.config.proverUrl, receives: 'transaction-witness' },
       rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction',
@@ -597,43 +607,44 @@ export class MidenPilotWallet {
   }
 
   async #prepare(intent: Intent): Promise<Review> {
-    const { pending, nonce } = await this.#sync();
+    const { pending, nonce, local } = await this.#sync();
     if (pending) throw new AccountConflictError('account_busy');
     const amount = intent.kind === 'send' ? intent.amount : intent.note.amount;
-    if (intent.kind === 'send' && amount > await this.#balance()) throw new PilotError('Insufficient balance.');
+    const faucetId = intent.kind === 'send' ? intent.faucetId : intent.note.faucetId;
+    if (!local) throw new PilotError('Account unavailable. Try again in a moment.');
+    const balance = local.vault().getBalance(AccountId.fromHex(faucetId));
+    if (intent.kind === 'send' && amount > balance) throw new PilotError('Insufficient balance.');
     const height = await this.client.getSyncHeight();
     // Reuse an identical proposal if the previous response was lost. Expired reviews require a fresh summary.
     const existing = (await this.account.syncProposals()).find(proposal => {
-      if (proposal.nonce !== nonce + 1 || proposal.verification.status !== 'verified' || !matches(proposal, intent, this.tokenId)) return false;
+      if (proposal.nonce !== nonce + 1 || proposal.verification.status !== 'verified' || !matches(proposal, intent)) return false;
       return (summaryApprovalExpirationBlockNum(summaryFrom(proposal.txSummary)) ?? Infinity) > height + 2;
     });
     this.#active();
     const proposal = existing ?? (intent.kind === 'send'
-      ? await this.account.createP2idProposal(intent.recipient, this.tokenId, amount, {
+      ? await this.account.createP2idProposal(intent.recipient, faucetId, amount, {
         noteType: intent.visibility === 'private' ? NoteType.Private : NoteType.Public, approvalExpirationDelta: 32,
       })
       : await this.account.createConsumeNotesProposal([intent.note.id], { approvalExpirationDelta: 32 }));
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
-      summary.toCommitment().toHex() !== proposal.id || !matches(proposal, intent, this.tokenId)) {
+      summary.toCommitment().toHex() !== proposal.id || !matches(proposal, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
-    const vault = summary.accountDelta().vault();
-    const nativeTotal = (assets: ReturnType<typeof vault.addedFungibleAssets>) => assets
-      .filter(asset => asset.faucetId().toString() === this.tokenId)
-      .reduce((total, asset) => total + asset.amount(), 0n);
-    const change = nativeTotal(vault.addedFungibleAssets()) - nativeTotal(vault.removedFungibleAssets());
-    const fee = (intent.kind === 'send' ? -amount : amount) - change;
-    if (fee < 0n) throw new PilotError('The proposed balance change differs from the transaction amount.');
+    const noteId = intent.kind === 'send' ? await this.account.getP2idNoteId(proposal) : intent.note.id;
+    this.#active();
+    const fee = reviewPayment(summary, { kind: intent.kind, noteId, accountId: this.id, faucetId, amount, feeFaucetId: this.tokenId });
+    const nativeBalance = faucetId === this.tokenId ? balance : local.vault().getBalance(AccountId.fromHex(this.tokenId));
+    const nativeChange = faucetId === this.tokenId ? (intent.kind === 'send' ? -amount : amount) : 0n;
+    if (nativeBalance + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
     let file: PrivateNoteFile | undefined;
     let details: ReviewDetails;
     if (intent.kind === 'claim') {
       details = { kind: 'claim', noteId: intent.note.id, visibility: intent.note.visibility };
     } else if (intent.visibility === 'private') {
-      const noteId = await this.account.getP2idNoteId(proposal);
       const bytes = Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
       this.#active();
-      file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId: this.tokenId, amount, bytes };
+      file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId, amount, bytes };
       details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'private', noteId };
     } else {
       details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'public' };
@@ -644,7 +655,7 @@ export class MidenPilotWallet {
       accountId: this.id, proposalId: proposal.id, nonce: proposal.nonce,
       scanFrom: summaryBoundBlockNum(summary), approvalExpiresAt: expiresAt,
     });
-    const review = Object.freeze({ ...details, id: proposal.id, amount, fee, expiresAt, operation });
+    const review = Object.freeze({ ...details, id: proposal.id, amount, faucetId, fee, feeFaucetId: this.tokenId, expiresAt, operation });
     this.#review = { proposal, review, intent, file, lifetime: new AbortController() };
     return review;
   }
