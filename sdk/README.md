@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.7.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.8.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -192,6 +192,61 @@ A new account can claim its first testnet USDCx note and pay the fee from that n
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
 When another operation occupies the account, `AccountConflictError` carries the code `account_busy`. Refresh the account and wait for its pending operation to settle. If another device has advanced the account since review, the code is `account_state_changed`. Refresh and ask the user to review the updated operation.
+
+## Accept a payment request from a Miden dapp
+
+The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and testnet network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
+
+Create one host-side journal and pass its checkpoint hook to the existing session. If the host already saves operation updates, await both writes. A failed checkpoint stops the SDK before it broadcasts the payment.
+
+```ts
+import { connectMiden, fromEip1193 } from '@gotty/miden'
+import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp'
+
+const journal = createPaymentJournal()
+const session = await connectMiden({
+  wallet: fromEip1193({ provider, address }),
+  signal: walletLifetime.signal,
+  onOperationUpdate: journal.onOperationUpdate,
+})
+
+// In the host's share-address button handler, after the configured iframe has loaded.
+const stopSharing = attachPaymentFrame({
+  frame: checkoutIframe,
+  expectedOrigin: 'https://checkout.example',
+  session, journal, signal: walletLifetime.signal,
+  confirmPayment: ({ origin, requestId, review }, signal) =>
+    ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal),
+})
+// Call stopSharing() when the user disconnects the checkout.
+```
+
+The host displays the requesting origin, selected account, recipient, amount, asset issuer, and fee with its issuer. The browser supplies the origin and source window. A sibling frame cannot use that connection. A navigation, wallet switch, or disconnection ends the active grant. A merchant gets its own request status and, when independently verified, the transaction ID and block. The account snapshot, journal, EVM address, and EVM provider stay in the host.
+
+In the embedded dapp, use the official Miden 0.17.8 send transaction. The amount is a positive, safe JavaScript integer in the asset's base units. This entry supports public fungible P2ID payments on testnet. Private transfers, recalls and custom transactions have different review and delivery requirements. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
+
+```ts
+import { Transaction } from '@miden-sdk/miden-wallet-adapter-base'
+import { connectPaymentHost } from '@gotty/miden/dapp'
+
+const host = await connectPaymentHost({ hostOrigin: 'https://wallet.example', signal: pageLifetime.signal })
+const payment = Transaction.createSendTransaction(host.address, recipient, faucetId, 'public', 10_000)
+// Persist a unique request ID with the order before requesting payment.
+const status = await host.requestPayment(order.requestId, payment)
+// On reload, reconnect from the same origin and account to check this order.
+const latest = await host.getPaymentStatus(order.requestId)
+```
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | The host is processing this request or Guardian has a pending operation. |
+| `unknown` | The host cannot verify the result yet. Query the original request ID. |
+| `denied` | The user declined the payment review in the host. |
+| `confirmed` | Guardian confirmed the exact proposal. |
+| `included` | The host verified the saved transaction ID and its Miden block. The recipient can claim the P2ID note separately. |
+| `expired` or `replaced` | The original transaction expired or another operation took its nonce. |
+
+The IndexedDB journal is private to the wallet host's browser storage. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of its terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 
 ## Transfer another fungible token
 

@@ -1,6 +1,6 @@
 {
   "name": "@gotty/miden",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Connect an existing EVM wallet to a Guardian-backed Miden Testnet account",
   "type": "module",
@@ -13,6 +13,7 @@
   "files": ["dist"],
   "exports": {
     ".": "./dist/index.js",
+    "./dapp": "./dist/dapp.js",
     "./dynamic": "./dist/dynamic.js",
     "./signer": "./dist/signer.js",
     "./miden": "./dist/miden/index.js",
