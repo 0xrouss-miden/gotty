@@ -1,7 +1,9 @@
 import {
-  PAYMENT_PROTOCOL, PaymentHostError, isPaymentRequestId, paymentOrigin, readPaymentResponse,
-  type PaymentAccount, type PaymentRequestFrame, type PaymentRequestStatus,
+  PAYMENT_PROTOCOL, PaymentHostError, isPaymentRequestId, isPrivateSwapGrant, paymentOrigin, privateSwapFeatures, readPaymentResponse,
+  type PaymentAccount, type PaymentRequestFrame, type PaymentRequestStatus, type SwapPaymentAccount,
 } from './protocol.ts';
+import { copyPublicPayment } from './payment.ts';
+import { copyPrivateSwap } from './swap.ts';
 
 export { PaymentHostError } from './protocol.ts';
 export type { PaymentErrorCode, PaymentRequestStatus } from './protocol.ts';
@@ -11,24 +13,36 @@ export type PaymentHostConnection = PaymentAccount & {
   getPaymentStatus(requestId: string): Promise<PaymentRequestStatus>;
   close(): void;
 };
+export type SwapPaymentHostConnection = PaymentHostConnection & SwapPaymentAccount & {
+  requestSwapFill(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
+};
 
 type PendingPayment = {
-  method: 'requestPayment' | 'getPaymentStatus';
+  method: 'requestPayment' | 'getPaymentStatus' | 'requestSwapFill';
   requestId: string;
   timer: number;
   resolve(status: PaymentRequestStatus): void;
   reject(error: unknown): void;
 };
+type HostOptions = { hostOrigin: string; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
-export async function connectPaymentHost({ hostOrigin, signal }: { hostOrigin: string; signal: AbortSignal }): Promise<PaymentHostConnection> {
+export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<PaymentHostConnection>;
+/** The private method becomes available only after this host grants it for the selected account. */
+export function connectPaymentHost(options: HostOptions & { requiredFeatures: typeof privateSwapFeatures }): Promise<SwapPaymentHostConnection>;
+export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures }: HostOptions & {
+  requiredFeatures?: typeof privateSwapFeatures;
+}): Promise<PaymentHostConnection | SwapPaymentHostConnection> {
   signal.throwIfAborted();
+  if (requiredFeatures !== undefined && !isPrivateSwapGrant(requiredFeatures)) throw new PaymentHostError('invalid_request');
   const origin = paymentOrigin(hostOrigin);
   if (typeof window === 'undefined' || window.parent === window || window.origin === 'null' ||
       origin === paymentOrigin(window.location.origin)) throw new PaymentHostError('invalid_request');
   const host = window.parent;
-  const base = { protocol: PAYMENT_PROTOCOL, version: 1, nonce: crypto.randomUUID() } as const;
-  const connect: PaymentRequestFrame = { ...base, messageId: crypto.randomUUID(), type: 'request', method: 'connect' };
+  const helloFields = { protocol: PAYMENT_PROTOCOL, nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), type: 'request', method: 'connect' } as const;
+  const connect: PaymentRequestFrame = requiredFeatures === undefined
+    ? { ...helloFields, version: 1 } : { ...helloFields, version: 2, requiredFeatures: privateSwapFeatures };
+  const base = { protocol: PAYMENT_PROTOCOL, version: connect.version, nonce: connect.nonce } as const;
   const pending = new Map<string, PendingPayment>();
   let closed = false, connected = false;
   let retry: number, timeout: number;
@@ -65,9 +79,9 @@ export async function connectPaymentHost({ hostOrigin, signal }: { hostOrigin: s
   function close() { stop(true, new PaymentHostError('disconnected')); }
   function aborted() { stop(true, signal.reason); }
   function receive(event: MessageEvent) {
-    if (closed || event.source !== host || event.origin !== origin) return;
+    if (closed || event.source !== host || event.origin !== origin || (base.version === 2 && !event.isTrusted)) return;
     const reply = readPaymentResponse(event.data);
-    if (!reply || reply.nonce !== base.nonce) return;
+    if (!reply || reply.version !== base.version || reply.nonce !== base.nonce) return;
     if (reply.type === 'event') { stop(false, new PaymentHostError('disconnected')); return; }
     if (reply.method === 'connect') {
       if (connected || reply.messageId !== connect.messageId) return;
@@ -88,18 +102,30 @@ export async function connectPaymentHost({ hostOrigin, signal }: { hostOrigin: s
     if (connected || closed) return;
     try { host.postMessage(connect, origin); } catch { stop(false, new PaymentHostError('unavailable')); }
   }
-  function query(method: PendingPayment['method'], requestId: string, transaction?: unknown): Promise<PaymentRequestStatus> {
-    if (closed) return Promise.reject(new PaymentHostError('disconnected'));
-    if (!isPaymentRequestId(requestId)) return Promise.reject(new PaymentHostError('invalid_request'));
+  async function query(method: PendingPayment['method'], requestId: string, transaction?: unknown): Promise<PaymentRequestStatus> {
+    if (closed) throw new PaymentHostError('disconnected');
+    if (!isPaymentRequestId(requestId)) throw new PaymentHostError('invalid_request');
     const messageId = crypto.randomUUID();
     const fields = { ...base, messageId, type: 'request' as const, requestId };
-    const message: PaymentRequestFrame = method === 'requestPayment' ? { ...fields, method, transaction } : { ...fields, method };
+    let message: PaymentRequestFrame;
+    if (method === 'getPaymentStatus') {
+      message = { ...fields, method };
+    } else {
+      if (method === 'requestSwapFill' && base.version !== 2) throw new PaymentHostError('unsupported_feature');
+      let copy;
+      try { copy = method === 'requestSwapFill' ? copyPrivateSwap(transaction) : copyPublicPayment(transaction); }
+      catch { throw new PaymentHostError('invalid_request'); }
+      if (!copy) throw new PaymentHostError('invalid_request');
+      // Reading an app's transaction can run its getters, including one which closes the grant.
+      if (closed) throw new PaymentHostError('disconnected');
+      message = method === 'requestSwapFill' ? { ...fields, version: 2, method, transaction: copy } : { ...fields, method, transaction: copy };
+    }
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
         pending.delete(messageId);
         // A payment may have reached the host. A status check needs an actual reply from it.
-        if (method === 'requestPayment') resolve({ status: 'unknown' });
-        else reject(new PaymentHostError('unavailable'));
+        if (method === 'getPaymentStatus') reject(new PaymentHostError('unavailable'));
+        else resolve({ status: 'unknown' });
       }, 60_000);
       const item = { method, requestId, timer, resolve, reject };
       pending.set(messageId, item);
@@ -121,6 +147,9 @@ export async function connectPaymentHost({ hostOrigin, signal }: { hostOrigin: s
   const selected = await account;
   signal.throwIfAborted();
   if (closed) throw new PaymentHostError('disconnected');
-  return Object.freeze({ ...selected, requestPayment: (id: string, transaction: unknown) => query('requestPayment', id, transaction),
-    getPaymentStatus: (id: string) => query('getPaymentStatus', id), close });
+  const connection: PaymentHostConnection = { address: selected.address, network: selected.network,
+    requestPayment: (id, transaction) => query('requestPayment', id, transaction),
+    getPaymentStatus: id => query('getPaymentStatus', id), close };
+  return base.version === 1 ? Object.freeze(connection) : Object.freeze({ ...connection, features: privateSwapFeatures,
+    requestSwapFill: (id: string, transaction: unknown) => query('requestSwapFill', id, transaction) });
 }

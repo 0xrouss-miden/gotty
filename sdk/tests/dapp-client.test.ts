@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { connectPaymentHost } from '../src/dapp/client.ts';
-import { paymentReply, readPaymentRequest, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
+import { paymentDisconnect, paymentError, paymentReply, readPaymentRequest, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
 
 const merchant = 'https://shop.example', wallet = 'https://wallet.example';
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
 const transaction = { type: 'send', payload: { senderAddress: account.address, recipientAddress: '0x' + '23'.repeat(15),
   faucetId: '0x' + '34'.repeat(15), noteType: 'public', amount: 10, recallBlocks: undefined } };
+const offer = { type: 'consume', payload: { faucetId: transaction.payload.faucetId, noteId: '0x' + 'cd'.repeat(32),
+  noteType: 'private', amount: 10, noteBytes: btoa('private test offer') } };
 
 function merchantFrame(t: TestContext) {
   const child = new EventTarget();
   const sent: PaymentRequestFrame[] = [];
+  const posted: unknown[] = [];
   const parent = { postMessage(data: unknown, targetOrigin: string) {
     assert.equal(targetOrigin, wallet);
-    const request = readPaymentRequest(structuredClone(data));
+    const received = structuredClone(data);
+    posted.push(received);
+    const request = readPaymentRequest(received);
     assert.ok(request);
     sent.push(request);
   } };
@@ -22,10 +27,102 @@ function merchantFrame(t: TestContext) {
     parent, origin: merchant, location: new URL(merchant), setTimeout, clearTimeout, setInterval, clearInterval,
   }) });
   t.after(() => { if (old) Object.defineProperty(globalThis, 'window', old); else Reflect.deleteProperty(globalThis, 'window'); });
-  return { sent, receive(data: unknown, origin = wallet, source: object = parent) {
-    child.dispatchEvent(Object.assign(new Event('message'), { origin, source, data: structuredClone(data) }));
+  return { sent, posted, receive(data: unknown, origin = wallet, source: object = parent, trusted = true) {
+    const event = Object.assign(new Event('message'), { origin, source, data: structuredClone(data) });
+    child.dispatchEvent(Object.defineProperty(event, 'isTrusted', { value: trusted }));
   } };
 }
+
+test('the public payment method keeps a private offer and undeclared fields out of host messages', async t => {
+  const { sent, posted, receive } = merchantFrame(t);
+  const connecting = connectPaymentHost({ hostOrigin: wallet, signal: new AbortController().signal });
+  receive(paymentReply(sent[0], account));
+  const client = await connecting;
+  try {
+    for (const invalid of [offer, { ...transaction, payload: { ...transaction.payload, noteBytes: offer.payload.noteBytes } }]) {
+      const result = assert.rejects(client.requestPayment('order-27', invalid), { code: 'invalid_request' });
+      const last = sent.at(-1)!;
+      if (last.method === 'requestPayment') receive(paymentError(last, 'invalid_request'));
+      await result;
+    }
+    assert.deepEqual(posted, [sent[0]]);
+  } finally { client.close(); }
+});
+
+test('only the granted v2 session can send the offer and receive its result', async t => {
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const { sent, posted, receive } = merchantFrame(t);
+  const connecting = connectPaymentHost({ hostOrigin: wallet, signal: lifetime.signal, requiredFeatures: ['privateSwapFill'] });
+  const hello = sent[0];
+  assert.equal(hello.version, 2);
+  assert.equal(hello.method, 'connect');
+  assert.deepEqual(hello.requiredFeatures, ['privateSwapFill']);
+  assert.deepEqual(Object.keys(hello).sort(), ['protocol', 'version', 'nonce', 'messageId', 'type', 'method', 'requiredFeatures'].sort());
+  const grant = paymentReply(hello, { ...account, features: ['privateSwapFill'] });
+  assert.throws(() => paymentReply(hello, account), { code: 'invalid_request' });
+  let payloadReads = 0;
+  const fill = connecting.then(client => client.requestSwapFill('order-27', { type: 'consume', get payload() {
+    return payloadReads++ === 0 ? offer.payload : { ...offer.payload, noteBytes: btoa('another offer') };
+  } }));
+  receive({ ...grant, version: 1, result: account });
+  receive({ ...grant, result: account });
+  receive({ ...grant, result: { ...account, features: [] } });
+  receive({ ...grant, result: { ...account, features: ['privateSwapFill', 'unrequested'] } });
+  receive({ ...grant, nonce: crypto.randomUUID() });
+  receive({ ...grant, messageId: crypto.randomUUID() });
+  receive(grant, 'https://other.example');
+  receive(grant, wallet, {});
+  receive(grant, wallet, undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posted, [hello]);
+
+  receive(grant);
+  const client = await connecting;
+  assert.deepEqual(client.features, ['privateSwapFill']);
+  await assert.rejects(client.requestSwapFill('order-27', transaction), { code: 'invalid_request' });
+  await assert.rejects(client.requestPayment('order-27', offer), { code: 'invalid_request' });
+  const [, request] = sent;
+  assert.equal(request.method, 'requestSwapFill');
+  assert.equal(request.version, 2);
+  assert.deepEqual(request.transaction, offer);
+  const included = { status: 'included', txId: '0x' + 'ab'.repeat(32), block: 47 } as const;
+  const reply = paymentReply(request, included);
+  receive({ ...reply, version: 1, method: 'requestPayment', result: { status: 'denied' } });
+  receive({ ...reply, result: { ...included, noteBytes: offer.payload.noteBytes } });
+  receive(paymentDisconnect(hello.nonce));
+  receive(reply);
+  assert.deepEqual(await fill, included);
+
+  const payment = client.requestPayment('other-order', transaction);
+  const lookup = client.getPaymentStatus('order-27');
+  const [send, check] = sent.slice(-2);
+  assert.equal(send.method, 'requestPayment');
+  assert.equal(check.method, 'getPaymentStatus');
+  assert.equal(send.version, 2);
+  assert.equal(check.version, 2);
+  receive(paymentReply(send, { status: 'pending' }));
+  receive(paymentReply(check, included));
+  assert.deepEqual(await Promise.all([payment, lookup]), [{ status: 'pending' }, included]);
+  receive(paymentDisconnect(hello.nonce, 2));
+  await assert.rejects(client.requestSwapFill('order-27', offer), { code: 'disconnected' });
+  assert.equal(posted.length, 4);
+});
+
+test('a refused feature or a silent v1 host leaves only negotiation messages on the wire', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { sent, posted, receive } = merchantFrame(t);
+  const options = { hostOrigin: wallet, signal: new AbortController().signal, requiredFeatures: ['privateSwapFill'] as const };
+  const refused = assert.rejects(connectPaymentHost(options), { code: 'unsupported_feature' });
+  receive(paymentError(sent[0], 'unsupported_feature'));
+  await refused;
+  const silent = assert.rejects(connectPaymentHost(options), { code: 'unavailable' });
+  t.mock.timers.tick(8_000);
+  await silent;
+  assert.ok(posted.length > 2);
+  assert.ok(sent.every(message => message.version === 2 && ['connect', 'disconnect'].includes(message.method)));
+  assert.doesNotMatch(JSON.stringify(posted), /requestId|noteId|noteBytes|transaction/);
+});
 
 test('only the matching host response can settle an outstanding merchant payment or lookup', async t => {
   const { sent, receive } = merchantFrame(t);
