@@ -534,7 +534,9 @@ In a component, read `requestConsume` from `useWallet()`. Call it from the userâ
 import { ConsumeTransaction } from '@miden-sdk/miden-wallet-adapter-base'
 import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError } from '@gotty/miden/wallet-adapter'
 
-async function claimPayout(payout) {
+type Payout = { id: string; faucetId: string; noteId: string; baseUnits: bigint; originalBytes: Uint8Array }
+
+async function claimPayout(payout: Payout) {
   if (!requestConsume) return
   const units = Number(payout.baseUnits)
   if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('Check the payout amount.')

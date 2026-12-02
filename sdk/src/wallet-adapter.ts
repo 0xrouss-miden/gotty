@@ -36,12 +36,12 @@ export type GottyWalletAdapterOptions = {
 
 type PaymentStatus = Exclude<PaymentRequestStatus['status'], 'included'>;
 const statusMessage: Record<PaymentStatus, string> = {
-  pending: 'Payment is pending. Check this request for its transaction ID.',
+  pending: 'The transaction is pending. Check this request for its transaction ID.',
   confirmed: 'The proposal was confirmed. Check this request for its transaction ID.',
-  unknown: 'The payment outcome is unknown. Check this request before paying again.',
-  denied: 'The payment was declined.',
-  expired: 'The payment approval expired.',
-  replaced: 'The payment proposal was replaced.',
+  unknown: 'The transaction outcome is unknown. Check the original request before trying again.',
+  denied: 'The wallet declined the request.',
+  expired: 'The approval expired.',
+  replaced: 'The proposal was replaced.',
 };
 
 /** An invoice with a known request ID and no verified Miden transaction ID in this response. */
