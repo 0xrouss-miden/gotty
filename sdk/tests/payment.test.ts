@@ -9,10 +9,9 @@ import { reviewPayment } from '../src/miden/payment.ts';
 
 // The bindings only deserialize transaction summaries. Compose their read interface with real
 // note commitments and assets so the test can independently vary a proposed account effect.
-function summary(account: AccountId, inputs: Note[], outputs: Note[], added: FungibleAsset[], removed: FungibleAsset[], nftChanges = 0): TransactionSummary {
+function summary(inputs: Note[], outputs: Note[], added: FungibleAsset[], removed: FungibleAsset[], nftChanges = 0): TransactionSummary {
   return {
     accountDelta: () => ({
-      id: () => account, nonceDelta: () => ({ asInt: () => 1n }), storage: () => ({ isEmpty: () => true }),
       vault: () => ({
         numAssets: () => added.length + removed.length + nftChanges,
         addedFungibleAssets: () => added, removedFungibleAssets: () => removed,
@@ -48,7 +47,7 @@ test('the review binds the payment note and reconciles every issuer, including t
     faucetId: other.toString(), amount: 50n, feeFaucetId: native.toString() };
   const removals = [asset(other, 50n), asset(native, 7n)];
   const reviewSend = (outputs: Note[], removed = removals, nftChanges = 0) =>
-    reviewPayment(summary(owner, [], outputs, [], removed, nftChanges), send);
+    reviewPayment(summary([], outputs, [], removed, nftChanges), send);
 
   assert.equal(reviewSend([payment, realFee]), 7n);
   assert.equal(reviewSend([payment], [asset(other, 50n)]), 0n);
@@ -60,11 +59,11 @@ test('the review binds the payment note and reconciles every issuer, including t
   assert.throws(() => reviewSend([payment, realFee], removals, 1), /differ/);
 
   const claim = { ...send, kind: 'claim' as const };
-  assert.equal(reviewPayment(summary(owner, [payment], [realFee], [asset(other, 50n)], [asset(native, 7n)]), claim), 7n);
-  assert.throws(() => reviewPayment(summary(owner, [payment], [realFee], [asset(other, 43n)], []), claim), /differ/);
-  assert.throws(() => reviewPayment(summary(owner, [payment, payment], [realFee], [asset(other, 50n)], [asset(native, 7n)]), claim), /differ/);
+  assert.equal(reviewPayment(summary([payment], [realFee], [asset(other, 50n)], [asset(native, 7n)]), claim), 7n);
+  assert.throws(() => reviewPayment(summary([payment], [realFee], [asset(other, 43n)], []), claim), /differ/);
+  assert.throws(() => reviewPayment(summary([payment, payment], [realFee], [asset(other, 50n)], [asset(native, 7n)]), claim), /differ/);
   const nativePayment = transfer(native, 7n);
-  assert.equal(reviewPayment(summary(owner, [nativePayment], [realFee], [], []), {
+  assert.equal(reviewPayment(summary([nativePayment], [realFee], [], []), {
     ...claim, noteId: nativePayment.id().toString(), amount: 7n, faucetId: native.toString(),
   }), 7n);
 });
