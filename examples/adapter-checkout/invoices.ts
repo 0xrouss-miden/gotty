@@ -47,16 +47,33 @@ export function readInvoices(host: string, payer: string) {
   });
 }
 
-export function recordStatus(key: Key, status: PaymentRequestStatus, txId?: string) {
+export function readInvoice(key: Key) {
+  return withStore<Invoice | undefined>(false, (store, result) => {
+    const read = store.get([key.host, key.payer, key.id]);
+    read.onsuccess = () => result(read.result);
+  });
+}
+
+export function sameTerms(a: Invoice, b: Invoice) {
+  return a.id === b.id && a.host === b.host && a.payer === b.payer && a.title === b.title &&
+    a.recipient === b.recipient && a.faucetId === b.faucetId && a.amount === b.amount;
+}
+
+export function recordStatus(key: Invoice, status: PaymentRequestStatus, txId?: string) {
   return withStore<void>(true, store => {
     const query = store.get([key.host, key.payer, key.id]);
     query.onsuccess = () => {
       const invoice: Invoice | undefined = query.result;
-      if (!invoice) { store.transaction.abort(); return; }
+      if (!invoice || !sameTerms(invoice, key)) { store.transaction.abort(); return; }
       // A late timeout or read cannot replace a previously verified receipt.
       const transactionId = status.status === 'included' ? status.txId : txId ?? invoice.transactionId;
       if (invoice.transactionId && transactionId !== invoice.transactionId) { store.transaction.abort(); return; }
-      if (invoice.status.status !== 'included') store.put({ ...invoice, status, transactionId });
+      if (invoice.status.status === 'included') return;
+      if (transactionId && status.status !== 'included') {
+        store.put({ ...invoice, transactionId, status: { status: 'confirmed' } });
+      } else {
+        store.put({ ...invoice, transactionId, status });
+      }
     };
   });
 }

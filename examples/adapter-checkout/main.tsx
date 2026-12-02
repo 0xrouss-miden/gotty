@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AllowedPrivateData, PrivateDataPermission, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
 import { GottyPaymentStatusError, GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
-import { readInvoices, recordStatus, saveInvoice, type Invoice } from './invoices';
+import { readInvoice, readInvoices, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import '../shared/styles.css';
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
@@ -22,6 +22,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   const [selectedId, select] = useState<string>();
   const [ready, setReady] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [checkedUnknown, setCheckedUnknown] = useState<Invoice>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
@@ -44,6 +45,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   async function run(action: () => Promise<void>) {
     if (!live() || working.current) return;
     working.current = true;
+    setCheckedUnknown(undefined);
     setBusy(true);
     setError('');
     try { await action(); }
@@ -59,17 +61,11 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     if (live()) { setInvoices(rows); select(invoice.id); }
   }
 
-  async function pay() {
-    if (!requestTransaction || !recipient || !ready || (selected && !creating)) return;
-    const invoice: Invoice = { id: crypto.randomUUID(), host: hostOrigin, payer, title, recipient, faucetId,
-      amount, createdAt: Date.now(), status: { status: 'unknown' } };
-    await saveInvoice(invoice);
-    await refreshList(invoice);
-    if (!live()) return;
-    setCreating(false);
+  async function submit(invoice: Invoice) {
+    if (!requestTransaction || !live()) return;
     current.current = invoice;
     try {
-      const transfer = Transaction.createSendTransaction(payer, recipient, faucetId, 'public', amount);
+      const transfer = Transaction.createSendTransaction(invoice.payer, invoice.recipient, invoice.faucetId, 'public', invoice.amount);
       const txId = await requestTransaction(transfer);
       await recordStatus(invoice, { status: 'confirmed' }, txId);
       if (live()) await recordStatus(invoice, await adapter.getPaymentStatus(invoice.id));
@@ -85,21 +81,42 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     }
   }
 
+  async function pay() {
+    if (!requestTransaction || !recipient || !ready || (selected && !creating)) return;
+    const invoice: Invoice = { id: crypto.randomUUID(), host: hostOrigin, payer, title, recipient, faucetId,
+      amount, createdAt: Date.now(), status: { status: 'unknown' } };
+    await saveInvoice(invoice);
+    await refreshList(invoice);
+    if (!live()) return;
+    setCreating(false);
+    await submit(invoice);
+  }
+
+  async function check(invoice: Invoice) {
+    const status = await adapter.getPaymentStatus(invoice.id);
+    await recordStatus(invoice, status);
+    await refreshList(invoice);
+    if (live() && status.status === 'unknown') setCheckedUnknown(invoice);
+  }
+
   const showNew = ready && (creating || !selected);
-  const terminal = selected && ['included', 'expired', 'replaced', 'denied'].includes(selected.status.status);
+  const terminal = selected && (selected.transactionId || ['included', 'expired', 'replaced', 'denied'].includes(selected.status.status));
+  const resumable = selected && checkedUnknown && sameTerms(selected, checkedUnknown) && !selected.transactionId &&
+    selected.status.status === 'unknown';
+  const terms = showNew ? { title, recipient, faucetId, amount } : selected;
   return <section aria-label="Merchant invoice">
     {invoices.length > 0 && <label>Saved invoices
-      <select value={selectedId ?? ''} disabled={busy} onChange={event => { select(event.target.value); setCreating(false); setError(''); }}>
+      <select value={selectedId ?? ''} disabled={busy} onChange={event => { select(event.target.value); setCreating(false); setCheckedUnknown(undefined); setError(''); }}>
         {invoices.map(row => <option key={row.id} value={row.id}>{row.title} · {row.id}</option>)}
       </select>
     </label>}
-    {(showNew || selected) && <>
-      <h2>{showNew ? title : selected!.title}</h2>
+    {terms && <>
+      <h2>{terms.title}</h2>
       <dl>
         <dt>Paying Miden account</dt><dd><code>{payer}</code></dd>
-        <dt>Merchant recipient</dt><dd><code>{showNew ? recipient : selected!.recipient}</code></dd>
-        <dt>Asset issuer</dt><dd><code>{showNew ? faucetId : selected!.faucetId}</code></dd>
-        <dt>Price</dt><dd>{showNew ? amount : selected!.amount} base units</dd>
+        <dt>Merchant recipient</dt><dd><code>{terms.recipient}</code></dd>
+        <dt>Asset issuer</dt><dd><code>{terms.faucetId}</code></dd>
+        <dt>Price</dt><dd>{terms.amount} base units</dd>
       </dl>
     </>}
     {showNew && <button disabled={busy || !recipient || !requestTransaction} onClick={() => void run(pay)}>Pay for day pass</button>}
@@ -107,17 +124,16 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     {!showNew && selected && <>
       <dl>
         <dt>Invoice ID</dt><dd><code>{selected.id}</code></dd>
-        <dt>Payment status</dt><dd role="status">{selected.status.status}</dd>
+        <dt>Payment status</dt><dd role="status">{selected.transactionId && selected.status.status !== 'included' ? 'included (block unavailable)' : selected.status.status}</dd>
         {selected.transactionId && <><dt>Transaction ID</dt><dd><code>{selected.transactionId}</code></dd></>}
         {selected.status.status === 'included' && <><dt>Included in block</dt><dd>{selected.status.block}</dd></>}
       </dl>
       <div className="actions">
-        <button disabled={busy} onClick={() => void run(async () => {
-          await recordStatus(selected, await adapter.getPaymentStatus(selected.id));
-          await refreshList(selected);
-        })}>Check invoice status</button>
-        {terminal && <button className="secondary" disabled={busy} onClick={() => setCreating(true)}>Start another purchase</button>}
+        <button disabled={busy} onClick={() => void run(() => check(selected))}>Check invoice status</button>
+        {resumable && <button className="secondary" disabled={busy} onClick={() => void run(() => submit(selected))}>Resume this invoice</button>}
+        {terminal && <button className="secondary" disabled={busy} onClick={() => { setCreating(true); setCheckedUnknown(undefined); }}>Start another purchase</button>}
       </div>
+      {resumable && <p>If the wallet host’s records were cleared or changed, check wallet history before resuming this invoice.</p>}
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;
@@ -144,13 +160,18 @@ function App() {
   const current = useRef<Invoice>(undefined);
   const [adapters] = useState(() => [new GottyWalletAdapter({
     hostOrigin,
-    getRequestId(transaction, signal) {
+    async getRequestId(transaction, signal) {
       signal.throwIfAborted();
       const invoice = current.current;
       const terms = transaction.payload;
       if (!invoice || terms.senderAddress !== invoice.payer || terms.recipientAddress !== invoice.recipient ||
           terms.faucetId !== invoice.faucetId || terms.amount !== invoice.amount || terms.noteType !== 'public') {
         throw new Error('The transfer terms differ from the saved invoice.');
+      }
+      const saved = await readInvoice(invoice);
+      signal.throwIfAborted();
+      if (current.current !== invoice || !saved || !sameTerms(invoice, saved) || saved.transactionId || saved.status.status !== 'unknown') {
+        throw new Error('The saved invoice changed. Check its status before continuing.');
       }
       return invoice.id;
     },
