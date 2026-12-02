@@ -17,6 +17,7 @@ export type Invoice = {
 type Key = Pick<Invoice, 'host' | 'payer' | 'id'>;
 
 const payments = 'gotty-adapter-invoices-v1';
+export const privatePayments = 'gotty-adapter-testnet-private-invoices-v1';
 export const payouts = 'gotty-adapter-testnet-payouts-v1';
 export type Payout = Invoice & { noteId: string; digest: string };
 
@@ -28,6 +29,7 @@ async function withStore<T>(write: boolean, action: (store: IDBObjectStore, resu
         ? open.result.createObjectStore('invoices', { keyPath: ['host', 'payer', 'id'] })
         : open.transaction!.objectStore('invoices');
       if (event.oldVersion === 0) invoices.createIndex('byPayer', ['host', 'payer']);
+      if (database === privatePayments) invoices.createIndex('byRecipient', ['host', 'payer', 'recipient']);
       if (database === payouts) {
         if (invoices.indexNames.contains('byNote')) invoices.deleteIndex('byNote');
         invoices.createIndex('byNote', ['host', 'payer', 'noteId']);
@@ -47,22 +49,23 @@ async function withStore<T>(write: boolean, action: (store: IDBObjectStore, resu
   } finally { db.close(); }
 }
 
-export function saveInvoice(invoice: Invoice) {
-  return withStore<void>(true, store => { store.add(invoice); });
+export function saveInvoice(invoice: Invoice, database = payments) {
+  return withStore<void>(true, store => { store.add(invoice); }, database);
 }
 
-export function readInvoices<T extends Invoice = Invoice>(host: string, payer: string, database = payments) {
+export function readInvoices<T extends Invoice = Invoice>(host: string, payer: string, database = payments, recipient?: string) {
   return withStore<T[]>(false, (store, result) => {
-    const query = store.index('byPayer').getAll([host, payer]);
+    const query = recipient === undefined ? store.index('byPayer').getAll([host, payer])
+      : store.index('byRecipient').getAll([host, payer, recipient]);
     query.onsuccess = () => result((query.result as T[]).sort((a, b) => b.createdAt - a.createdAt));
   }, database);
 }
 
-export function readInvoice(key: Key) {
+export function readInvoice(key: Key, database = payments) {
   return withStore<Invoice | undefined>(false, (store, result) => {
     const read = store.get([key.host, key.payer, key.id]);
     read.onsuccess = () => result(read.result);
-  });
+  }, database);
 }
 
 export function sameTerms(a: Invoice, b: Invoice) {
@@ -81,8 +84,9 @@ export function recordStatus(key: Invoice, status: PaymentRequestStatus, txId?: 
       const transactionId = status.status === 'included' ? status.txId : txId ?? invoice.transactionId;
       if (invoice.transactionId && transactionId !== invoice.transactionId) { store.transaction.abort(); return; }
       if (invoice.status.status === 'included') return;
-      if (database === payouts && status.status === 'denied' && ['confirmed', 'expired', 'replaced'].includes(invoice.status.status)) return;
-      if (database === payouts && ['confirmed', 'denied', 'expired', 'replaced'].includes(invoice.status.status) &&
+      const privateOrder = database === payouts || database === privatePayments;
+      if (privateOrder && status.status === 'denied' && ['confirmed', 'expired', 'replaced'].includes(invoice.status.status)) return;
+      if (privateOrder && ['confirmed', 'denied', 'expired', 'replaced'].includes(invoice.status.status) &&
           (status.status === 'pending' || status.status === 'unknown') && !txId) return;
       if (transactionId && status.status !== 'included') {
         store.put({ ...invoice, transactionId, status: { status: 'confirmed' } });
@@ -132,8 +136,10 @@ export function reservePayout(payout: Payout, restoring: boolean, verifiedDenial
 }
 
 // The invoice is durable in IndexedDB. This tab remembers only which one was open.
-export function invoiceSelection(host: string, payer: string, id?: string, kind: 'payment' | 'payout' = 'payment'): string | null {
-  const key = JSON.stringify([kind === 'payout' ? 'gotty:adapter:selected-payout' : 'gotty:adapter:selected', host, payer]);
+export function invoiceSelection(host: string, payer: string, id?: string, kind: 'payment' | 'payout' = 'payment', privateRecipient?: string): string | null {
+  const key = privateRecipient === undefined
+    ? JSON.stringify([kind === 'payout' ? 'gotty:adapter:selected-payout' : 'gotty:adapter:selected', host, payer])
+    : JSON.stringify(['gotty:adapter:selected-private', host, payer, privateRecipient]);
   try {
     if (id !== undefined) sessionStorage.setItem(key, id);
     return sessionStorage.getItem(key);

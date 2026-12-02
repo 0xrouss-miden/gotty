@@ -90,6 +90,16 @@ export function listDeliveries(origin: string, account: string, signal: AbortSig
   });
 }
 
+export function readDelivery(origin: string, order: Order, signal: AbortSignal) {
+  return transaction<DeliveryRecord | undefined>('readonly', signal, (files, done) => {
+    const read = files.get([origin, order.account, order.id]);
+    read.onsuccess = () => {
+      const saved: StoredFile | undefined = read.result;
+      done(saved && { requestId: saved.requestId, noteId: saved.noteId, acknowledged: saved.acknowledged });
+    };
+  });
+}
+
 export async function downloadDelivery(origin: string, order: Order, signal: AbortSignal) {
   const saved = await transaction<StoredFile | undefined>('readonly', signal, (files, done) => {
     const read = files.get([origin, order.account, order.id]);
