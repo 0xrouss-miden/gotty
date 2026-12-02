@@ -1,6 +1,6 @@
 # Add Miden to an existing wallet app
 
-The Reown and Privy examples accept the Ethereum wallet selected by the host app. Both send public USDCx payments on Miden Testnet. They can also claim available private notes after the user reviews which services receive the note data. The existing Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
+The Reown and Privy examples use the Ethereum wallet selected by the host app to send USDCx, claim notes and fill private swap offers on Miden Testnet. Before preparing a private claim or swap, the user reviews which services receive the note data. The Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
 
 | Host | What Gotty receives | Integration |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, ex
 
 1. The maker saves `makerReturnFile` locally. Once the offer is confirmed, give the taker the binary `offerFile` and the original `offerId` through the intended private channel. Anyone holding the private offer details can fill it.
 2. The taker connects to Miden. In **Accept a private swap offer**, choose the file, enter the original ID and select **Review swap offer**. Compare both issuers and amounts with the order. The first prompt asks permission to share the private note with the services shown.
-3. In **Review swap fill**, check the maker, private return ID and network fee. **Authorize with wallet** signs the reviewed fill. Use **Check status** for its receipt. The panel saves the latest swap operation handle for the selected Ethereum and Miden account in this tab.
+3. In **Review swap fill**, check the maker, private return ID and network fee. **Authorize with wallet** signs the reviewed fill. Use **Check status** for its receipt, including after reloading the tab. The panel saves one swap operation handle per selected Ethereum and Miden account. It saves the proposal before asking the wallet to sign and the transaction ID before broadcasting. If a save fails, the panel stops at that step. To follow a different offer while a previous fill is unresolved, choose which one to track.
 4. The maker imports the saved return details with `makerClient.notes.import(NoteFile.deserialize(makerReturnFile))` and calls `makerClient.syncChain()`. Once the record at the confirmed fill’s `paybackNoteId` is authenticated and unspent, the maker calls `makerClient.transactions.consume({ account: makerId, notes: [paybackNoteId] })`. That claim has its own receipt and fee. [SDK integration and disclosure flow](../sdk/README.md#accept-a-private-swap-offer)
 
 ## Verification
