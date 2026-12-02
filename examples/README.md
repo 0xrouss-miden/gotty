@@ -100,6 +100,15 @@ In 0.17.8 the React adapter’s default entry imports the Miden client and start
 
 If you mistyped the amount or selected an invalid file, choose **Check payout status**. When the wallet reports **denied**, **Start a new claim for this note** lets you submit corrected terms. The earlier order stays in the list. An unresolved order keeps its original ID and file. If you want to close an unresolved, unsigned request, re-open the original file and decline the wallet’s disclosure when offered.
 
+### Pay a merchant privately with the Miden React WalletProvider
+
+Set `VITE_CHECKOUT_RECIPIENT` to the merchant's receiving Miden account in both the wallet host and the checkout. Run the two origins described above with Gotty 0.15 or later. A day pass costs 1,000 base units of the configured fungible asset. The default issuer is testnet USDCx.
+
+1. Connect the payer with Reown or Privy. Open the merchant checkout, choose **Pay a merchant privately with Miden WalletProvider** and share the Miden address. Choose **Connect payment host** in the frame. The host checks that both sides configured the same testnet recipient.
+2. Choose **Pay privately for day pass**. The app persists the purchase ID, then calls `useWallet().requestSend`. Review the origin, recipient, amount, fee and private services in the wallet host before approving. **Check invoice status** retrieves the funding receipt for this purchase.
+3. Use **Receive private note** for the funded purchase. Confirm the recipient and merchant in the host's delivery prompt. The demo commits the original to the merchant origin's IndexedDB in this browser before acknowledging it. **Download saved note** exports the merchant's copy for collection by its receiving account. After sign-out, reconnect the same payer and select the original invoice to download that copy.
+4. If the file was saved but delivery confirmation failed, reconnect the same account and grant, select the existing invoice and choose **Receive private note** again. The original funding hash and order ID stay with that invoice. Choose **Start another purchase** for another day pass. [Adapter API and recovery](../sdk/README.md#pay-a-merchant-privately-with-usewallet)
+
 ### Accept a funded private SWAP from the checkout
 
 The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.
@@ -132,7 +141,7 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.14.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.15.0.tgz
 npm test
 npm run build
 npm run preview
