@@ -13,6 +13,7 @@ import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
 import { testPublicOutput } from './public-output.mjs';
+import { testPrivateSendAdapter } from './adapter-private-send.mjs';
 import { testPayoutAdapter, testRawPayoutAdapter } from './adapter-payout.mjs';
 import { payoutId } from './dapp/payout.js';
 
@@ -230,6 +231,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       await connect.click();
       await partner.getByText(sender.address, { exact: true }).waitFor();
       assert.equal(await partner.evaluate(() => typeof window.checkoutWallet.requestConsume), 'undefined');
+      assert.equal(await partner.evaluate(() => 'receivePrivatePayment' in window.checkoutWallet.wallet.adapter), false);
       // Deterministic lifecycle events exercise the real provider even if the browser evicts the page from BFCache.
       await partner.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
@@ -251,6 +253,8 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       fresh(async page => testPayoutAdapter(page, origins, (await start(page, origins)).partner, decide)));
     await t.test('React negotiates the private grant and distinguishes another executor of a raw private Note', () =>
       fresh(async page => testRawPayoutAdapter(page, origins, (await start(page, origins)).partner, decide)));
+    await t.test('React reserves a private merchant payment once and redelivers its original after a lost acknowledgment', () =>
+      fresh(async page => testPrivateSendAdapter(page, origins, (await start(page, origins)).partner, decide)));
     await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
