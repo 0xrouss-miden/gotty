@@ -58,14 +58,17 @@ function matchesCode(delta: AccountDelta, storageBytes: number, vaultBytes: numb
 }
 
 /** A payment preserves the account's policy, including when its first claim deploys it. */
-export function verifyPaymentAccount(summary: TransactionSummary, account: Account, kind: 'send' | 'claim' | 'swap-fill'): void {
+export function verifyPaymentAccount(summary: TransactionSummary, account: Account, kind: 'send' | 'claim' | 'swap-fill'): void;
+export function verifyPaymentAccount(summary: TransactionSummary, accountId: string, kind: 'send'): void;
+export function verifyPaymentAccount(summary: TransactionSummary, account: Account | string, kind: 'send' | 'claim' | 'swap-fill'): void {
   const handles: { free(): void }[] = [];
   const own: Own = handle => { handles.push(handle); return handle; };
   const mismatch = () => { throw new PilotError('The proposed account state differs from the account being reviewed.'); };
   try {
     const delta = own(summary.accountDelta());
-    if (own(delta.id()).toString() !== own(account.id()).toString() || own(delta.nonceDelta()).asInt() !== 1n) mismatch();
-    const initial = account.isNew() ? account : undefined;
+    const accountId = typeof account === 'string' ? account : own(account.id()).toString();
+    if (own(delta.id()).toString() !== accountId || own(delta.nonceDelta()).asInt() !== 1n) mismatch();
+    const initial = typeof account !== 'string' && account.isNew() ? account : undefined;
     const storage = own(delta.storage());
     if (initial) {
       if (kind !== 'claim' || own(initial.nonce()).asInt() !== 0n || own(initial.vault()).assets().map(own).length ||

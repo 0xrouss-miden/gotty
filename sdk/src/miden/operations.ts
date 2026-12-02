@@ -28,25 +28,31 @@ export function readOperationHandle(input: OperationHandle, accountId: string, g
 }
 
 export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: OperationHandle,
-  inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T): Promise<T | null> {
+  inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T,
+  invalidEvidence: 'reject' | 'ignore' = 'reject'): Promise<T | null> {
   const delta = await guardian.getDelta(operation.accountId, operation.nonce).catch(error => {
     if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return null;
     throw error;
   });
   if (!delta) return null;
-  if (delta.accountId !== operation.accountId || delta.nonce !== operation.nonce) {
-    throw new PilotError('Guardian returned a delta for a different account or nonce.');
-  }
-  const bytes = Uint8Array.from(atob(delta.deltaPayload.txSummary.data), char => char.charCodeAt(0));
-  const summary = TransactionSummary.deserialize(bytes);
   try {
-    const commitment = summary.toCommitment();
-    try { return inspect(delta, summary, commitment.toHex()); }
-    finally { commitment.free?.(); }
-  } finally { summary.free?.(); }
+    if (delta.accountId !== operation.accountId || delta.nonce !== operation.nonce) {
+      throw new PilotError('Guardian returned a delta for a different account or nonce.');
+    }
+    const bytes = Uint8Array.from(atob(delta.deltaPayload.txSummary.data), char => char.charCodeAt(0));
+    const summary = TransactionSummary.deserialize(bytes);
+    try {
+      const commitment = summary.toCommitment();
+      try { return inspect(delta, summary, commitment.toHex()); }
+      finally { commitment.free?.(); }
+    } finally { summary.free?.(); }
+  } catch (error) {
+    if (invalidEvidence === 'ignore') return null;
+    throw error;
+  }
 }
 
-async function scanOperation(
+export async function scanOperation(
   rpc: RpcClient, operation: OperationHandle, from: number, tip: number,
 ): Promise<ChainEvidence> {
   const end = Math.min(tip, operation.txExpiresAt ?? tip);
@@ -54,6 +60,8 @@ async function scanOperation(
   const records = await rpc.syncTransactions(from, end, [AccountId.fromHex(operation.accountId)]);
   try {
     const record = records.find(item => {
+      const block = item.blockNum();
+      if (!isBlock(block) || block < from || block > end) return false;
       const id = item.id();
       try {
         if (id.toHex() !== operation.txId) return false;

@@ -17,20 +17,21 @@ import { describeAsset } from './assets.ts';
 import { createAccountAuthority, guardGuardianExecution, guardNotePreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from './errors.ts';
-import { noteHandleScope } from './note-file.ts';
+import { noteHandleScope, withNoteHandles } from './note-file.ts';
 import { AccountObserver } from './observer.ts';
-import { approvalReadError, buildLocalProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
+import { approvalReadError, buildLocalProposal, pendingPrivateP2idFile, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationDelta, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { authenticatePrivateClaim, checkClaimUnspent, checkPrivateClaimFileSize, importPrivateP2id, type VerifiedClaimInput } from './private-notes.ts';
+import { privateSendReceipt, readPrivateSendFile } from './private-send.ts';
 import { prepareSwapOffer, reviewSwapEffects, type VerifiedSwapOffer } from './swap.ts';
 import { buildSwapOfferProposal, isSwapCreation, restoreSwapOfferProposal } from './swap-maker.ts';
 import { importSwapReturn, readSwapBackupTerms } from './swap-return.ts';
 import type { SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateClaimOptions, PrivateClaimReview, PrivateNoteDisclosure,
-  PrivateNoteFile, PrivateNoteImport, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
+  PrivateNoteFile, PrivateNoteImport, PrivateSendReceipt, PrivateSendReceiptOptions, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
   SwapFillOptions, SwapFillReview, SwapOfferFiles, SwapOfferOptions, SwapOfferReview, WatchOptions,
 } from './types.ts';
 
@@ -55,6 +56,7 @@ export type SendOptions = {
   to: string;
   amount: bigint;
   faucetId?: string;
+  signal?: AbortSignal;
   /** Set to false to create a fresh proposal for a separate purchase with identical terms. */
   reusePendingProposal?: boolean;
 } & (
@@ -441,6 +443,25 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Verify that the selected payer funded this exact backup, including after a device change. */
+  async getPrivateSendReceipt({ operation: saved, file: backup, signal: caller }: PrivateSendReceiptOptions): Promise<PrivateSendReceipt | null> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const check = () => this.#active(signal);
+    check();
+    const operation = readOperationHandle({ ...saved }, this.id, this.account.guardianCommitment);
+    const file = readPrivateSendFile(backup, operation);
+    return whileActive(signal, () => this.#observer.read(async () => {
+      const attempt = this.#attempt;
+      const receipt = await privateSendReceipt(this.multisigs.guardianClient, this.#rpc, operation, file, this.tokenId, check);
+      check();
+      if (receipt && attempt?.operation.txId === receipt.txId) {
+        this.#recordConfirmation(attempt, { ...operation, txId: receipt.txId, txExpiresAt: operation.txExpiresAt ?? attempt.operation.txExpiresAt },
+          { proposalId: operation.proposalId, txId: receipt.txId, block: receipt.block });
+      }
+      return receipt;
+    }));
+  }
+
   /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */
   async verifySwapOfferCreation(saved: OperationHandle, noteId: string): Promise<boolean> {
     this.#active();
@@ -453,28 +474,46 @@ export class MidenPilotWallet {
 
   prepareSend(input: SendOptions): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
-  prepareSend(input: string | SendOptions, amount?: string): Promise<Review> {
+  async prepareSend(value: string | SendOptions, amount?: string): Promise<Review> {
+    const input = typeof value === 'string' ? value : { ...value };
+    const caller = typeof input === 'string' ? undefined : input.signal;
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const check = () => this.#active(signal);
+    check();
     const reusePendingProposal = typeof input === 'string' || input.reusePendingProposal !== false;
-    return this.#exclusive(async () => {
+    const scoped = caller !== undefined || !reusePendingProposal;
+    const prepare = async () => {
+      check();
+      if (this.#review?.lifetime.signal.aborted && !this.#review.draft.signed) this.cancelReview(this.#review.review.id);
+      if ((scoped && (this.#attempt || this.#review?.draft.signed)) || (caller && this.#review)) throw new AccountConflictError('account_busy');
       const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
       const units = typeof input === 'string' ? parseAmount(amount ?? '') : validateAmount(input.amount);
       const faucetId = typeof input === 'string' || input.faucetId === undefined ? this.tokenId : accountId(input.faucetId);
+      const retained = this.#review?.draft.publicationUnknown ? this.#review.intent : undefined;
+      if (retained && (retained.kind !== 'send' || retained.recipient !== recipientId || retained.faucetId !== faucetId ||
+          retained.amount !== units || retained.visibility !== (typeof input === 'string' ? 'public' : input.visibility ?? 'public'))) {
+        throw new AccountConflictError('account_busy');
+      }
       if (typeof input !== 'string' && input.visibility === 'private') {
         const { saveNoteFile, confirmDisclosure } = input;
         if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
-        await this.#confirmPrivate('send', recipientId, faucetId, units, confirmDisclosure);
+        await this.#confirmPrivate('send', recipientId, faucetId, units, confirmDisclosure, undefined, signal);
+        check();
         return this.#prepare({
           kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'private', saveNoteFile,
-        }, reusePendingProposal);
+        }, reusePendingProposal, caller);
       }
       if (typeof input !== 'string' && input.visibility !== undefined && input.visibility !== 'public') {
         throw new PilotError('Choose public or private note visibility.');
       }
       return this.#prepare({
         kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public',
-      }, reusePendingProposal);
-    });
+      }, reusePendingProposal, caller);
+    };
+    return whileActive(signal, () => this.#exclusive(() => scoped
+      ? this.authority.readOnly(() => guardNotePreparation(this.client, this.multisigs.guardianClient, check, prepare))
+      : prepare()));
   }
 
   importPrivateNote(bytes: Uint8Array, expectedNoteId: string, { faucetId: requested }: { faucetId?: string } = {}): Promise<PrivateNoteImport> {
@@ -986,7 +1025,8 @@ export class MidenPilotWallet {
     });
   }
 
-  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure, noteId?: string) {
+  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure,
+    noteId?: string, signal = this.signal) {
     const disclosure: PrivateNoteDisclosure = {
       action, accountId: this.id, recipientId, faucetId, amount, noteId,
       guardian: { url: this.config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
@@ -995,10 +1035,10 @@ export class MidenPilotWallet {
         noteLookup: action === 'send' ? 'output-note-id' : 'input-note-id-if-needed' },
       validators: { receives: 'transaction-inputs' },
     };
-    if (typeof confirm !== 'function' || await whileActive(this.signal, () => confirm(disclosure, this.signal)) !== true) {
+    if (typeof confirm !== 'function' || await whileActive(signal, () => confirm(disclosure, signal)) !== true) {
       throw new PilotError('Permission is required before sharing private note data with the selected providers.');
     }
-    this.#active();
+    this.#active(signal);
   }
 
   async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: StandardIntent, signal: AbortSignal): Promise<Proposal> {
@@ -1017,6 +1057,8 @@ export class MidenPilotWallet {
     this.#active(signal);
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
+    // A native reopen may recover the same published approval after a lost response.
+    const retainedId = intent.kind === 'send' && this.#review?.draft.publicationUnknown ? this.#review.review.id : undefined;
     let draft: ReviewedProposal | undefined;
     const candidates = reusePendingProposal ? await this.multisigs.guardianClient.getDeltaProposals(this.id) : [];
     this.#active(signal);
@@ -1025,12 +1067,16 @@ export class MidenPilotWallet {
       if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
           canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent)) continue;
       const data = delta.deltaPayload.txSummary.data;
-      const candidate = summaryFrom(data);
-      const expiry = summaryApprovalExpirationBlockNum(candidate);
-      if ((expiry ?? Infinity) <= height + 2 ||
-          (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) continue;
+      const id = withNoteHandles(own => {
+        const candidate = own(summaryFrom(data));
+        const expiry = summaryApprovalExpirationBlockNum(candidate);
+        if ((expiry ?? Infinity) <= height + 2 ||
+            (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) return;
+        return own(candidate.toCommitment()).toHex();
+      });
+      if (!id || (retainedId && retainedId !== id)) continue;
       try {
-        const proposal = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent, signal);
+        const proposal = await this.#loadMatchingProposal(id, delta.nonce, data, intent, signal);
         draft = { proposal, metadata, baseCommitment, published: true };
         break;
       } catch (error) {
@@ -1039,6 +1085,7 @@ export class MidenPilotWallet {
       }
     }
     this.#active(signal);
+    if (!draft && retainedId) throw new AccountConflictError('account_busy');
     draft ??= await buildLocalProposal(this.client, this.#rpc, this.account, this.authority.signer, nonce + 1, baseCommitment,
       intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, signal);
     const { proposal } = draft;
@@ -1085,7 +1132,7 @@ export class MidenPilotWallet {
   }
 
   #prepare(intent: VerifiedClaimIntent, reusePendingProposal: boolean | undefined, caller: AbortSignal | undefined): Promise<PrivateClaimReview>;
-  #prepare(intent: PaymentIntent, reusePendingProposal?: boolean): Promise<Review>;
+  #prepare(intent: PaymentIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review>;
   async #prepare(intent: PaymentIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     this.#active(signal);
@@ -1119,7 +1166,9 @@ export class MidenPilotWallet {
         ...(intent.authenticated && { senderId: intent.authenticated.senderId, recipientId: this.id }) };
     } else if (intent.visibility === 'private') {
       if (draft.noteFile && draft.noteFile.id !== noteId) throw new PilotError('The private note file has a different ID.');
-      const bytes = draft.noteFile?.bytes ?? Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
+      const bytes = draft.noteFile?.bytes ?? (caller
+        ? await pendingPrivateP2idFile(this.client, this.id, intent, summary, noteId, signal)
+        : Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal)));
       this.#active(signal);
       file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId, amount, bytes };
       details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'private', noteId };

@@ -1,16 +1,17 @@
-import { NoteDetails, NoteFile, NoteType, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
+import { NoteDetails, NoteFile, NoteType, type MidenClient, type RpcClient, type TransactionRequest, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, type DeltaObject, type GuardianHttpClient, type ProposalMetadata as WireMetadata,
   type ProposalSignature, type Signer,
 } from '@openzeppelin/guardian-client';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, CONSUME_NOTES_METADATA_VERSION_V2,
-  EcdsaFormat, executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum,
+  EcdsaFormat, executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum, summarySalt,
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
+import { noteHandleScope, withNoteHandles } from './note-file.ts';
 
 type Transfer = { recipient: string; faucetId: string; amount: bigint; visibility: 'public' | 'private' };
 type Terms = Transfer | { noteId: string };
@@ -24,6 +25,42 @@ export interface ReviewedProposal {
   signed?: Proposal;
   publicationUnknown?: boolean;
   noteFile?: { id: string; bytes: Uint8Array };
+}
+
+/** Export the specific private output committed by the summary without a note lookup. */
+function expectedPrivateP2id(request: TransactionRequest, summary: TransactionSummary, boundBlockNum: number) {
+  return withNoteHandles(own => {
+    const [note, extra] = request.expectedOutputOwnNotes().map(own);
+    const id = note && own(note.id()).toString();
+    const outputNotes = own(summary.outputNotes()).notes().map(own);
+    if (!note || !id || extra || own(note.metadata()).noteType() !== NoteType.Private ||
+        !outputNotes.some(output => own(output.id()).toString() === id)) {
+      throw new PilotError('The private note file differs from the reviewed output.');
+    }
+    const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
+    const tag = own(own(note.metadata()).tag());
+    const file = own(NoteFile.fromExpectedNote(details, tag, boundBlockNum));
+    return { id, bytes: Uint8Array.from(file.serialize()) };
+  });
+}
+
+/** Rebuild a previously published output under the caller’s grant, without the upstream RPC exporter’s retries. */
+export async function pendingPrivateP2idFile(client: MidenClient, sender: string, terms: Transfer,
+  summary: TransactionSummary, expectedId: string, signal: AbortSignal): Promise<Uint8Array> {
+  const scope = noteHandleScope(), { own } = scope;
+  try {
+    const boundBlockNum = summaryBoundBlockNum(summary);
+    signal.throwIfAborted();
+    const built = await buildP2idTransactionRequest(client, sender, terms.recipient, terms.faucetId, terms.amount, {
+      salt: own(summarySalt(summary)), noteType: NoteType.Private, boundBlockNum,
+    });
+    own(built.request);
+    own(built.salt);
+    signal.throwIfAborted();
+    const file = expectedPrivateP2id(built.request, summary, boundBlockNum);
+    if (file.id !== expectedId) throw new PilotError('The private note file differs from the reviewed output.');
+    return file.bytes;
+  } finally { scope.close(); }
 }
 
 export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, account: Multisig, signer: Signer,
@@ -89,19 +126,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
     }
     let noteFile: ReviewedProposal['noteFile'];
     if ('recipient' in terms && terms.visibility === 'private') {
-      // This newly built note cannot already be included. Export the specific output the VM reviewed
-      // without leaking a cancelled payment's note ID to the RPC.
-      const [note, extra] = built.request.expectedOutputOwnNotes().map(own);
-      const id = note && own(note.id()).toString();
-      const outputNotes = own(summary.outputNotes()).notes().map(own);
-      if (!note || !id || extra || own(note.metadata()).noteType() !== NoteType.Private ||
-          !outputNotes.some(output => own(output.id()).toString() === id)) {
-        throw new PilotError('The private note file differs from the reviewed output.');
-      }
-      const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
-      const tag = own(own(note.metadata()).tag());
-      const file = own(NoteFile.fromExpectedNote(details, tag, boundBlockNum));
-      noteFile = { id, bytes: Uint8Array.from(file.serialize()) };
+      noteFile = expectedPrivateP2id(built.request, summary, boundBlockNum);
     }
     return { proposal, baseCommitment, metadata: guardianMetadata, published: false, noteFile };
   } finally {
