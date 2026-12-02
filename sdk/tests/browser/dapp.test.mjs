@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import { build } from 'vite';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
+import { testPayoutImport } from './payout-import.mjs';
 import { payoutId } from './dapp/payout.js';
 
 const exec = promisify(execFile);
@@ -36,11 +37,12 @@ async function bundle(dir, signal) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
     archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8'], { cwd: dir, signal });
-  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
-    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html')] } } });
+    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
 }
 
 // A redirect through the expected origin keeps the same iframe WindowProxy while changing the document's origin.
@@ -150,6 +152,8 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
+    await t.test('a packaged wallet imports a private payout through the browser RPC and store', t =>
+      fresh(page => testPayoutImport(t, page, host.origin)));
     await t.test('a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
       const publicOnly = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
