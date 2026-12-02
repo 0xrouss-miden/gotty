@@ -90,6 +90,7 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
   const options: SwapReturnOptions = { noteId, offerFile, returnFile, confirmDisclosure: detail => {
     consents++;
     assert.deepEqual(detail, { action: 'swap-return', accountId: makerId, noteId,
+      offeredAsset: { faucetId: give.id().toString(), amount: 19n },
       expectedAsset: { faucetId: want.id().toString(), amount: 23n },
       rpc: { url: network.rpcUrl, receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' } });
     return true;

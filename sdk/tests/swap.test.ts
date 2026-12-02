@@ -526,7 +526,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       factory.mock.mockImplementation(async () => secondDevice);
       const second = await open();
       t.after(() => second.close());
-      const resume = () => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure: () => true });
+      const resume = () => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure(details) {
+        assert.deepEqual([details.offer, details.request], [pay, receive]);
+        return true;
+      } });
       const previous = creation.status;
       assert.equal(previous.status, 'pending');
       t.mock.method(guardianApi, 'getDelta', async () => {
@@ -539,6 +542,21 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) };
       });
       useLocalProver(t, secondDevice);
+      await t.test('rejects inconsistent maker backups before disclosure or remote lookup', async t => {
+        const files = backup!;
+        const disclose = t.mock.fn(() => true);
+        const sync = t.mock.method(secondDevice, 'syncChain');
+        const lookup = t.mock.method(guardianApi, 'getDeltaProposal');
+        for (const change of [
+          { offer: { ...files.offer, amount: files.offer.amount + 1n } },
+          { request: { ...files.request, faucetId: second.tokenId } },
+          { noteId: canceled.noteId },
+          { returnFile: files.offerFile },
+        ]) {
+          await assert.rejects(second.restoreSwapOffer({ operation: handles[0], files: { ...files, ...change }, confirmDisclosure: disclose }));
+        }
+        assert.deepEqual([disclose.mock.callCount(), sync.mock.callCount(), lookup.mock.callCount()], [0, 0, 0]);
+      });
       // Another recorded approval from this same wallet cannot authorize this offer.
       const entry = previous.cosignerSigs[0];
       assert.equal(entry.signature.scheme, 'ecdsa');

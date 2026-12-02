@@ -4,6 +4,7 @@ export type SwapReturnDisclosure = Readonly<{
   action: 'swap-return';
   accountId: string;
   noteId: string;
+  offeredAsset: SwapAsset;
   expectedAsset: SwapAsset;
   rpc: { url: string; receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' };
 }>;

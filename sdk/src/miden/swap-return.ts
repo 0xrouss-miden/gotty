@@ -7,11 +7,12 @@ import { PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 import { readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
+import type { SwapOfferFiles } from './types.ts';
 export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 
 type ReturnRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight' | 'syncNotes'>;
 
-function readFiles(makerId: string, options: SwapReturnOptions) {
+function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 'offerFile' | 'returnFile'>) {
   let offerFile: NoteFile, returnFile: NoteFile, id: NoteId;
   try {
     offerFile = NoteFile.deserialize(options.offerFile);
@@ -44,7 +45,22 @@ function readFiles(makerId: string, options: SwapReturnOptions) {
   const [asset, extra] = assets.fungibleAssets();
   if (!asset || extra || assets.nonFungibleAssets().length || asset.faucetId().toString() !== terms.pay.faucetId ||
       asset.amount() !== terms.pay.amount) throw new PilotError('The return file does not match the requested swap asset.');
-  return { offer, noteId, accountId: maker.toString(), expectedAsset: terms.pay, recipient, assets, tag };
+  return { offer, noteId, accountId: maker.toString(), offeredAsset: terms.receive, expectedAsset: terms.pay, recipient, assets, tag };
+}
+
+/** Reconstruct both legs from the maker's note files before asking permission to look up the approval. */
+export function readSwapBackupTerms(makerId: string, files: SwapOfferFiles): Pick<SwapOfferFiles, 'offer' | 'request'> {
+  const parsed = readFiles(makerId, files);
+  try {
+    const { offeredAsset: offer, expectedAsset: request } = parsed;
+    if (files.makerId !== parsed.accountId || files.offer.faucetId !== offer.faucetId || files.offer.amount !== offer.amount ||
+        files.request.faucetId !== request.faucetId || files.request.amount !== request.amount) {
+      throw new PilotError('The saved swap terms differ from the maker’s note files.');
+    }
+    return { offer, request };
+  } finally {
+    parsed.offer.free?.(); parsed.recipient.free?.(); parsed.assets.free?.();
+  }
 }
 
 function included(note: Note, proof: NoteInclusionProof, header: BlockHeader): boolean {
@@ -65,9 +81,9 @@ export async function importSwapReturn(
   options: SwapReturnOptions, signal: AbortSignal,
 ): Promise<SwapReturnImport> {
   signal.throwIfAborted();
-  const { offer, noteId, accountId, expectedAsset, recipient, assets, tag } = readFiles(makerId, options);
+  const { offer, noteId, accountId, offeredAsset, expectedAsset, recipient, assets, tag } = readFiles(makerId, options);
   const disclosure: SwapReturnDisclosure = {
-    action: 'swap-return', accountId, noteId, expectedAsset,
+    action: 'swap-return', accountId, noteId, offeredAsset, expectedAsset,
     rpc: { url: network.rpcUrl, receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' },
   };
   if (typeof options.confirmDisclosure !== 'function' ||
