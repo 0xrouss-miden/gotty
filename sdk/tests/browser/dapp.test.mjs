@@ -162,6 +162,25 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(e.prepares.map(p => p.amount), ['1000', '1000']);
       assert.deepEqual(e.prompts, ['payment', 'payment']);
     }));
+    await t.test('two wallet tabs sharing storage can fund the same merchant order only once', async () => fresh(async page => {
+      const tabs = [page, await page.context().newPage()];
+      const frames = await Promise.all(tabs.map(async tab => {
+        const { partner } = await start(tab, origins);
+        await tab.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(partner); await partner.evaluate(() => window.answer);
+        return partner;
+      }));
+      await Promise.all(frames.map(frame => beginPay(frame, orders.approved)));
+      // Simulate users willing to approve in BOTH tabs; the journal decides which prepare may spend.
+      const results = await Promise.all(tabs.map(async (tab, i) => {
+        const payment = frames[i].evaluate(() => window.payment);
+        await Promise.race([payment, tab.locator('#choice[data-kind="payment"] #yes').click({ timeout: 8000 })]);
+        return payment;
+      }));
+      assert(results.some(r => r.value?.status === 'included'));
+      const counts = await Promise.all(tabs.map(tab => tab.evaluate(() => window.lab.effects.authorizations.length)));
+      assert.equal(counts[0] + counts[1], 1);
+    }));
     await t.test('a reload after submission recovers the original order without another approval', async () => fresh(async page => {
       const first = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
