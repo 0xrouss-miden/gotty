@@ -194,3 +194,38 @@ test('a queued restore cannot disconnect a newer grant or announce an ordinarily
   assert.equal(disconnected.mock.callCount(), 2);
   assert.deepEqual(sent.map(message => message.method), ['connect', 'disconnect', 'connect', 'disconnect']);
 });
+
+test('an output wait for a missing invoice, a timeout or a revoked payer cannot reach the payment host', async t => {
+  const frame = merchantFrame(t);
+  const slow = deferred<undefined>();
+  const seen: AbortSignal[] = [];
+  const slowHash = '0x' + '34'.repeat(32);
+  const adapter = new GottyWalletAdapter({
+    hostOrigin: wallet,
+    getRequestId: () => { throw new Error('Reading an invoice must never reserve a payment.'); },
+    publicPaymentOutput: { findInvoice(txId, address, signal) {
+      assert.equal(address, payer.address);
+      seen.push(signal);
+      return txId === slowHash ? slow.promise : undefined;
+    } },
+  });
+  t.after(() => adapter.disconnect());
+  assert.equal(typeof adapter.waitForTransaction, 'function');
+  const connecting = adapter.connect(...scope);
+  const hello = frame.sent[0];
+  frame.receive(paymentReply(hello, { address: payer.address, network: 'testnet', features: ['publicPaymentOutput'] }));
+  await connecting;
+  const wait = adapter.waitForTransaction!;
+  const failure = (txHash: string, reason: string) => (error: unknown) => error instanceof WalletTransactionError &&
+    'txHash' in error && error.txHash === txHash && 'reason' in error && error.reason === reason;
+  await assert.rejects(wait(included.txId), failure(included.txId, 'unavailable'));
+  await assert.rejects(wait(slowHash, 10), failure(slowHash, 'timeout'));
+  assert.equal(seen.at(-1)?.aborted, true);
+  const stale = wait(slowHash);
+  frame.receive(paymentDisconnect(hello.nonce, 2));
+  await assert.rejects(stale, failure(slowHash, 'disconnected'));
+  assert.equal(seen.at(-1)?.aborted, true);
+  slow.resolve(undefined);
+  await nextTurn();
+  assert.deepEqual(frame.sent.map(message => message.method), ['connect']);
+});

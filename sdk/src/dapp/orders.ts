@@ -6,14 +6,11 @@ import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, ty
 import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
 import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
-import { isWordId, PaymentHostError, type PaymentRequestStatus, type PublicOutputResult, type PublicPaymentOutput } from './protocol.ts';
+import { isWordId, PaymentHostError, type PaymentRequestStatus, type PublicOutputResult } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
 
 type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
-  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt'>> & {
-    getPublicPaymentOutput?(query: Readonly<{ operation: OperationHandle; txId: string; recipientId: string; faucetId: string;
-      amount: bigint; signal?: AbortSignal }>): Promise<PublicPaymentOutput | null>;
-  };
+  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'>>;
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
 type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview | PrivateSendReview;
 type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;

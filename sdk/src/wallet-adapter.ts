@@ -1,23 +1,30 @@
-import type { MidenSendTransaction, MidenTransaction, TransactionType, WalletName } from '@miden-sdk/miden-wallet-adapter-base';
+import type { MidenSendTransaction, MidenTransaction, TransactionOutput, TransactionType, WalletName } from '@miden-sdk/miden-wallet-adapter-base';
 // Version 0.17.8 publishes a bundler entry but no Node entry. These modules also work during SSR.
 import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-adapter-base/dist/adapter.js';
 import { WalletConnectionError, WalletError, WalletNotConnectedError, WalletNotReadyError, WalletPrivateDataPermissionError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { bech32m, hex } from '@scure/base';
-import { connectPaymentHost, type ConnectedPaymentHost } from './dapp/client.ts';
+import { connectPaymentHost, type ConnectedPaymentHost, type PublicPaymentOutputHostConnection } from './dapp/client.ts';
 import { copyPublicPayment } from './dapp/payment.ts';
-import { isPaymentRequestId, paymentOrigin, PaymentHostError, type PaymentRequestStatus } from './dapp/protocol.ts';
+import { isPaymentRequestId, isWordId, paymentOrigin, PaymentHostError, type PaymentRequestStatus } from './dapp/protocol.ts';
 import { whileActive } from './lifetime.ts';
+import { deserializePaymentOutput } from './wallet-output.ts';
 
 export type { PaymentRequestStatus } from './dapp/protocol.ts';
 export type GottyPaymentTransaction = {
   readonly type: TransactionType.Send;
   readonly payload: Readonly<MidenSendTransaction & { noteType: 'public'; recallBlocks?: undefined }>;
 };
+export type GottyPaymentInvoice = Readonly<{ requestId: string; transaction: MidenTransaction }>;
+type FindInvoice = (txHash: string, payer: string, signal: AbortSignal) =>
+  GottyPaymentInvoice | undefined | Promise<GottyPaymentInvoice | undefined>;
+type AdapterConnection = ConnectedPaymentHost & Partial<Pick<PublicPaymentOutputHostConnection, 'getPublicPaymentOutput'>>;
 export type GottyWalletAdapterOptions = {
   hostOrigin: string;
   /** Persist or recover this invoice's ID before returning it. Distinct purchases can have identical terms. */
   getRequestId(transaction: GottyPaymentTransaction, signal: AbortSignal): string | Promise<string>;
+  /** Offer waitForTransaction for this merchant's public invoices, including after reload. */
+  publicPaymentOutput?: { findInvoice: FindInvoice };
 };
 
 type PaymentStatus = Exclude<PaymentRequestStatus['status'], 'included'>;
@@ -43,12 +50,34 @@ export class GottyPaymentStatusError extends WalletTransactionError {
   }
 }
 
+/** A read failed. The caller can keep its original transaction hash and retry the lookup. */
+export class GottyPaymentOutputError extends WalletTransactionError {
+  override name = 'GottyPaymentOutputError';
+  readonly txHash: string;
+  readonly reason: 'unavailable' | 'timeout' | 'disconnected';
+
+  constructor(txHash: string, reason: GottyPaymentOutputError['reason'], cause?: unknown) {
+    super({ unavailable: 'The public payment output is unavailable.', timeout: 'The payment output lookup timed out.',
+      disconnected: 'The wallet disconnected during the payment output lookup.' }[reason], cause);
+    this.txHash = txHash;
+    this.reason = reason;
+  }
+}
+
 // A v0.17 testnet AccountId address is a Bech32m type byte followed by the 15-byte account ID.
 function accountIdHex(address: string): string {
   if (/^0x[0-9a-f]{30}$/i.test(address)) return address.toLowerCase();
   const { prefix, bytes } = bech32m.decodeToBytes(address);
   if (prefix !== 'mtst' || bytes.length !== 16 || bytes[0] !== 0xe8) throw new PaymentHostError('invalid_request');
   return '0x' + hex.encode(bytes.subarray(1));
+}
+
+function invoiceTransaction(transaction: unknown, payer: string): GottyPaymentTransaction {
+  const payment = copyPublicPayment(transaction);
+  if (!payment || accountIdHex(payment.payload.senderAddress) !== accountIdHex(payer)) throw new PaymentHostError('invalid_request');
+  accountIdHex(payment.payload.recipientAddress);
+  accountIdHex(payment.payload.faucetId);
+  return Object.freeze({ type: payment.type as TransactionType.Send, payload: Object.freeze({ ...payment.payload, senderAddress: payer }) });
 }
 
 function asWalletError(error: unknown, Type: typeof WalletError) {
@@ -61,17 +90,26 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
   readonly icon: string = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"%3E%3Crect width="32" height="32" rx="6" fill="%23171919"/%3E%3Cpath d="M22 10a9 9 0 1 0 1 11v-6h-8v4h4v1a5 5 0 1 1 0-7z" fill="white"/%3E%3C/svg%3E';
   readonly publicKey = null;
   readonly supportedTransactionVersions = null;
+  // The official WalletProvider discovers optional operations using the `in` operator.
+  declare readonly waitForTransaction?: (txHash: string, timeout?: number) => Promise<TransactionOutput>;
   readonly #hostOrigin: string;
   #getRequestId: GottyWalletAdapterOptions['getRequestId'];
+  readonly #findInvoice?: FindInvoice;
+  readonly #includedInvoices = new Map<string, GottyPaymentInvoice>();
   #opening?: { controller: AbortController; result: Promise<void> };
-  #connection?: ConnectedPaymentHost;
+  #connection?: AdapterConnection;
   #restore?: AbortController;
 
-  constructor({ hostOrigin, getRequestId }: GottyWalletAdapterOptions) {
+  constructor({ hostOrigin, getRequestId, publicPaymentOutput }: GottyWalletAdapterOptions) {
     super();
     this.#hostOrigin = paymentOrigin(hostOrigin);
     if (typeof getRequestId !== 'function') throw new TypeError('Provide a durable invoice request ID callback.');
     this.#getRequestId = getRequestId;
+    if (publicPaymentOutput !== undefined) {
+      if (typeof publicPaymentOutput?.findInvoice !== 'function') throw new TypeError('Provide a lookup for the original public invoice.');
+      this.#findInvoice = publicPaymentOutput.findInvoice.bind(publicPaymentOutput);
+      this.waitForTransaction = (txHash, timeout) => this.#waitForTransaction(txHash, timeout);
+    }
   }
 
   get url() { return this.#hostOrigin; }
@@ -110,7 +148,10 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     // Observe the live grant before the payment client closes it on pagehide.
     window.addEventListener('pagehide', hide);
     try {
-      const connection = await connectPaymentHost({ hostOrigin: this.#hostOrigin, signal: controller.signal });
+      const options = { hostOrigin: this.#hostOrigin, signal: controller.signal };
+      const connection = this.#findInvoice
+        ? await connectPaymentHost({ ...options, requiredFeatures: ['publicPaymentOutput'] as const })
+        : await connectPaymentHost(options);
       opened = connection;
       controller.signal.throwIfAborted();
       connection.signal.throwIfAborted();
@@ -120,6 +161,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
         window.removeEventListener('pagehide', hide);
         if (this.#connection === connection) {
           this.#connection = undefined;
+          this.#includedInvoices.clear();
           this.emit('disconnect');
         }
       }, { once: true });
@@ -165,16 +207,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
   async #pay(transaction: unknown): Promise<string> {
     const connection = this.#requireConnection();
     try {
-      const payment = copyPublicPayment(transaction);
-      if (!payment || accountIdHex(payment.payload.senderAddress) !== accountIdHex(connection.address)) {
-        throw new PaymentHostError('invalid_request');
-      }
-      accountIdHex(payment.payload.recipientAddress);
-      accountIdHex(payment.payload.faucetId);
-      const invoice: GottyPaymentTransaction = Object.freeze({
-        type: payment.type as TransactionType.Send,
-        payload: Object.freeze({ ...payment.payload, senderAddress: connection.address }),
-      });
+      const invoice = invoiceTransaction(transaction, connection.address);
       const id = await whileActive(connection.signal, () => this.#getRequestId(invoice, connection.signal));
       connection.signal.throwIfAborted();
       if (!isPaymentRequestId(id)) throw new PaymentHostError('invalid_request');
@@ -189,7 +222,10 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
         if (error instanceof PaymentHostError && error.code === 'denied') throw new GottyPaymentStatusError(id, 'denied', error);
         throw error;
       }
-      if (result.status === 'included') return result.txId;
+      if (result.status === 'included') {
+        if (this.#findInvoice) this.#includedInvoices.set(result.txId.toLowerCase(), { requestId: id, transaction: invoice });
+        return result.txId;
+      }
       throw new GottyPaymentStatusError(id, result.status);
     } catch (reason) {
       const error = asWalletError(reason, WalletTransactionError);
@@ -206,7 +242,41 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     return status;
   }
 
-  #requireConnection(): ConnectedPaymentHost {
+  async #waitForTransaction(txId: string, timeout = 60_000): Promise<TransactionOutput> {
+    const connection = this.#requireConnection();
+    const hash = typeof txId === 'string' ? txId.toLowerCase() : undefined;
+    if (!isWordId(hash)) throw this.#report(new WalletTransactionError('Supply a Miden transaction ID.'));
+    if (!Number.isInteger(timeout) || timeout < 0 || timeout > 0x7fffffff) throw this.#report(new WalletTransactionError('Supply a valid timeout in milliseconds.'));
+    const lookup = this.#findInvoice;
+    const readOutput = connection.getPublicPaymentOutput?.bind(connection);
+    if (!lookup || !readOutput) throw this.#report(new GottyPaymentOutputError(hash, 'unavailable'));
+    if (timeout === 0) throw this.#report(new GottyPaymentOutputError(hash, 'timeout'));
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), timeout);
+    const signal = AbortSignal.any([connection.signal, deadline.signal]);
+    try {
+      const invoice = this.#includedInvoices.get(hash) ?? await whileActive(signal, () => lookup(hash, connection.address, signal));
+      signal.throwIfAborted();
+      const requestId = invoice?.requestId;
+      if (!invoice || !isPaymentRequestId(requestId)) throw new GottyPaymentOutputError(hash, 'unavailable');
+      const transaction = invoiceTransaction(invoice.transaction, connection.address);
+      const output = await whileActive(signal, () => readOutput(requestId, hash, transaction, signal));
+      signal.throwIfAborted();
+      if (!output || output.txId !== hash) throw new GottyPaymentOutputError(hash, 'unavailable');
+      const payment = transaction.payload;
+      const note = await deserializePaymentOutput(output, { payer: accountIdHex(connection.address),
+        recipient: accountIdHex(payment.recipientAddress), faucet: accountIdHex(payment.faucetId), amount: BigInt(payment.amount) }, signal);
+      if (signal.aborted) { note.free(); signal.throwIfAborted(); }
+      return { txHash: hash, outputNotes: [note] };
+    } catch (reason) {
+      const state = connection.signal.aborted ? 'disconnected' : deadline.signal.aborted ? 'timeout' : 'unavailable';
+      const error = reason instanceof GottyPaymentOutputError && reason.reason === state ? reason : new GottyPaymentOutputError(hash, state, reason);
+      if (this.#connection === connection) this.#report(error);
+      throw error;
+    } finally { clearTimeout(timer); }
+  }
+
+  #requireConnection(): AdapterConnection {
     if (!this.#connection) throw this.#report(new WalletNotConnectedError('Connect to the payment host first.'));
     return this.#connection;
   }

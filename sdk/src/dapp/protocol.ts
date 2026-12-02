@@ -40,7 +40,7 @@ type DeliveryMethod = 'getPrivatePaymentFile' | 'ackPrivatePaymentFile';
 type PrivateRequest = { [M in PrivateMethod]: { requestId: string; transaction: unknown; method: M } }[PrivateMethod];
 type FileRequest = { method: 'getPrivatePaymentFile'; requestId: string };
 type AckRequest = { method: 'ackPrivatePaymentFile'; requestId: string; noteId: string; digest: string };
-export type PublicPaymentOutput = Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
+export type { PublicPaymentOutput } from '../miden/types.ts';
 export type PublicOutputResult = { txId: string; block: number; noteId: string; noteBytes: string } | null;
 type OutputRequest = { method: 'getPublicPaymentOutput'; requestId: string; txId: string; transaction: unknown };
 type CancelOutput = { method: 'cancelPublicPaymentOutput'; requestId: string; txId: string };
