@@ -140,6 +140,16 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
     }));
+    await t.test('replacing a grant cannot share an account that the previous grant closed', async () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(partner);
+      assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+      const attached = await page.evaluate(() => window.lab.replaceGrantEndingSession());
+      await beginConnect(partner);
+      assert.deepEqual(await partner.evaluate(() => window.answer), { code: 'unavailable' });
+      assert.equal(attached, false);
+    }));
     await t.test('public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
@@ -174,6 +184,16 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(e.authorizations.length, 1);
       assert.deepEqual(e.prepares.map(p => p.amount), ['1000', '1000']);
       assert.deepEqual(e.prompts, ['payment', 'payment']);
+
+      // The order exists in IndexedDB. Revoking just the frame while reading it must leave the wallet idle.
+      await page.evaluate(() => window.lab.pauseNextLookup());
+      await partner.evaluate(id => {
+        window.lookup = window.merchant.status(id).then(r => r.status, err => err.code);
+      }, orders.approved);
+      await page.waitForFunction(() => window.lab.lookupHeld());
+      await page.evaluate(() => window.lab.stopSharingAndReleaseLookup());
+      assert.equal(await partner.evaluate(() => window.lookup), 'disconnected');
+      assert.equal(await page.evaluate(() => window.lab.effects.statusReads), e.statusReads);
     }));
     for (const [label, change] of [['recipient', { recipient: sender.address }], ['issuer', { faucetId: native }]]) {
       await t.test('a session wrapper returning a different ' + label + ' cannot reserve or prompt for the order', async () => fresh(async page => {

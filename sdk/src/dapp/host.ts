@@ -41,6 +41,9 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, confirmPaym
   const signal = AbortSignal.any([hostSignal, session.signal, lifetime.signal]);
   signal.throwIfAborted();
   frameGrants.get(frame)?.();
+  // The previous grant's onClose can end the wallet session or remove the frame.
+  signal.throwIfAborted();
+  if (!frame.isConnected || frame.contentWindow !== peer) throw new PaymentHostError('disconnected');
   let documentNonce: string | undefined;
   let closed = false;
   type Intent = NonNullable<ReturnType<typeof readDappPayment>>;
@@ -64,6 +67,12 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, confirmPaym
     signal.throwIfAborted();
   }
   const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
+
+  async function savedStatus(key: PaymentRequestKey) {
+    const saved = await journal.get(key);
+    check();
+    return statusOf(session, saved);
+  }
 
   async function pay(requestId: string, intent: Intent): Promise<PaymentRequestStatus> {
     const key = keyFor(requestId);
@@ -99,7 +108,7 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, confirmPaym
         // The original approval or proof may have reached its destination. Only consult its saved handle.
       }
       check();
-      return statusOf(session, await journal.get(key));
+      return savedStatus(key);
     } finally { session.cancelReview(review.id); }
   }
 
@@ -124,7 +133,7 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, confirmPaym
       check();
       const status: PaymentRequestStatus = message.method === 'requestPayment' ? await requestPayment(message.requestId, message.transaction)
         : active?.requestId === message.requestId ? { status: 'pending' }
-        : await statusOf(session, await journal.get(keyFor(message.requestId)));
+        : await savedStatus(keyFor(message.requestId));
       response = paymentReply(message, status);
     } catch (error) {
       const code = error instanceof PaymentHostError ? error.code : error instanceof AccountConflictError ? 'busy' : 'unavailable';
@@ -134,7 +143,8 @@ export function attachPaymentFrame({ frame, expectedOrigin, session, confirmPaym
   }
 
   function onMessage(event: MessageEvent) {
-    if (closed || !event.isTrusted || event.source !== peer || event.origin !== origin || !frame.isConnected) return;
+    if (closed || signal.aborted || !event.isTrusted || event.source !== peer || event.origin !== origin ||
+        !frame.isConnected || frame.contentWindow !== peer) return;
     const message = readPaymentRequest(event.data);
     if (!message) return;
     if (message.method === 'connect') {
