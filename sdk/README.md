@@ -375,6 +375,61 @@ if (await ui.confirmPayout(review, screenLifetime.signal)) {
 }
 ```
 
+## Use Miden's React WalletProvider in a checkout
+
+A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](../examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+
+In the merchant app, install the adapter's peer alongside your Miden React dependencies.
+
+```sh
+npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
+```
+
+Create one adapter per host origin and mount the official provider. Your app supplies a stable ID for the user's active invoice. Save the ID, payer, recipient, issuer and base units before sending the request. Two purchases of the same item have distinct IDs. The callback receives the public transfer and the connection’s abort signal, so your invoice store can verify the terms and stop when the wallet disconnects.
+
+```tsx
+import { GottyWalletAdapter } from '@gotty/miden/wallet-adapter'
+import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base'
+import { WalletProvider } from '@miden-sdk/miden-wallet-adapter-react'
+
+const adapter = new GottyWalletAdapter({
+  hostOrigin: config.walletOrigin,
+  getRequestId: (payment, signal) => invoices.idForSavedPurchase(payment, signal),
+})
+const wallets = [adapter]
+
+export function App() {
+  return <WalletProvider wallets={wallets} autoConnect={false} network={WalletAdapterNetwork.Testnet}
+    privateDataPermission={PrivateDataPermission.UponRequest} allowedPrivateData={AllowedPrivateData.None}>
+    <Checkout />
+  </WalletProvider>
+}
+```
+
+Use the provider's wallet selection and connect actions to choose Gotty. In the payment button’s handler, use the connected `address` and `requestTransaction` from `useWallet()`. `requestSend` also accepts the corresponding public send payload. Both return a Miden transaction ID once the host has verified its inclusion.
+
+```ts
+import { GottyPaymentStatusError } from '@gotty/miden/wallet-adapter'
+import { Transaction } from '@miden-sdk/miden-wallet-adapter-base'
+
+const tx = Transaction.createSendTransaction(address, invoice.recipient, invoice.faucetId, 'public', invoice.baseUnits)
+try {
+  const txId = await requestTransaction(tx)
+  await invoices.saveIncludedHash(invoice.id, txId)
+} catch (error) {
+  if (!(error instanceof GottyPaymentStatusError)) throw error
+  await invoices.saveStatus(error.requestId, error.status)
+}
+
+// From the status action, including after reload and reconnection with the original payer.
+const status = await adapter.getPaymentStatus(invoice.id)
+if (status.status === 'included') showReceipt(status.txId, status.block)
+```
+
+A pending payment, a proposal confirmation without a transaction hash, or an unknown outcome can be checked using the same invoice ID. The status error also distinguishes a denial, an expiry and a replaced proposal. Reading the invoice never starts a payment. Keep a previously verified hash if a later read is unavailable. After the host revokes the grant, the provider clears the connected address. A direct `connectPaymentHost` caller can observe the returned connection’s `signal` to do the same.
+
+The adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The official provider conditionally exposes other methods, including `waitForTransaction`, `signBytes` and private account reads. Check the method your dapp needs before rendering its action. The existing private payment and swap examples use separately granted checkout capabilities. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451) · [Miden transaction outputs](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/types.ts#L60-L66)
+
 ## Send a private payment to a merchant
 
 A checkout can request a private P2ID for one fungible asset. The paying wallet chooses the merchant origin **and its Miden recipient**. Configure the recipient from your merchant integration or an invoice your host has verified. The Miden adapter carries the selected payer, recipient, faucet and integer amount. [Official Miden transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L121-L138)
