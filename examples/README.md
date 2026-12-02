@@ -72,7 +72,7 @@ The maker confirms offer creation, then shares the **Download offer for taker** 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.8.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.9.0.tgz
 npm test
 npm run build
 npm run preview

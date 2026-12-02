@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.8.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.9.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
