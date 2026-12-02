@@ -2,6 +2,8 @@ import { PilotError } from './errors.ts';
 
 const DECIMALS = 6;
 const SCALE = 10n ** BigInt(DECIMALS);
+// Miden AssetAmount's largest positive value is (Goldilocks field modulus − 1) / 2.
+const MAX_ASSET_AMOUNT = 2n ** 63n - 2n ** 31n;
 
 export function parseAmount(input: string): bigint {
   const match = /^(\d{1,13})(?:[.,](\d{1,6}))?$/.exec(input.trim());
@@ -11,7 +13,7 @@ export function parseAmount(input: string): bigint {
 }
 
 export function validateAmount(amount: bigint): bigint {
-  if (typeof amount !== 'bigint' || amount <= 0n || amount >= 2n ** 63n) throw new PilotError('The amount is outside the allowed range.');
+  if (typeof amount !== 'bigint' || amount <= 0n || amount > MAX_ASSET_AMOUNT) throw new PilotError('The amount is outside the allowed range.');
   return amount;
 }
 
