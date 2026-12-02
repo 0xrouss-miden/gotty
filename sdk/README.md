@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.5.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.6.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -164,6 +164,7 @@ The watcher uses the existing Guardian grant. A transient read failure reaches `
 | `balance`, `notes` | Configured native fee-asset balance and claimable native payment notes. With `midenTestnet`, amounts use USDCx base units. |
 | `fungibleNotes` | Present when the app supplies `noteFaucets` on connection. Each single-fungible payment includes the issuing `faucetId` and its `amount` in base units. |
 | `pending`, `history`, `receipt` | Account availability, recent Guardian history and the current session's latest confirmed transaction receipt, when present. |
+| `retryProof`, `retrySubmission` | Whether the open session can retry proving, or can resend a previously proven transaction once. When present, `retrySubmission` identifies the transaction and its last valid block. |
 
 ## Send USDCx and claim notes
 
@@ -180,7 +181,9 @@ if (await confirmWithUser(review)) {
 }
 ```
 
-On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Ask the user for consent before sharing the private note with Guardian. Both claims then use the same review and authorization flow. Call `retryProof()` when the snapshot reports `retryProof`. The open session tracks its in-memory proof for retries. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+
+In 0.6, preparing a new send, claim or swap creates a local review. `authorize(review.id)` saves the operation handle, asks the selected EVM wallet to sign and publishes that same proposal and approval to Guardian. Closing a review, declining the signature, or failing to save the handle leaves a new proposal's slot free. Another device can recover proposals previously published to Guardian. A handle for an unpublished review can return `unknown` there. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
 
 A new account can claim its first testnet USDCx note and pay the fee from that note. Version 0.4.1 checks that the deployment uses the registered account's code and all its initial storage, including its signer policy. The review shows the incoming amount and fee before asking the wallet to authorize.
 
@@ -246,7 +249,7 @@ if (await ui.confirmSwap(review)) {
 }
 ```
 
-The disclosure callback runs before the SDK looks up or imports this offer. Show the host origin, selected account and services in that prompt. On consent the RPC receives the original note ID and sync queries. The SDK checks inclusion against its block and verifies the return recipient against the maker. To reuse an earlier draft it filters Guardian's proposal list locally and verifies only a matching draft. Preparing a new proposal shares the full input note with Guardian. On authorization the remote prover receives the witness and Miden RPC submits the proof with encrypted inputs for the validators. The public SWAP tag reveals a prefix of each issuer. [SWAP tag](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/src/note/swap.rs#L201-L237) · [Guardian consume proposal](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2135-L2182)
+The disclosure callback runs before the SDK looks up or imports this offer. Show the host origin, selected account and services in that prompt. On consent the RPC receives the original note ID and sync queries. The SDK checks inclusion against its block and verifies the return recipient against the maker. To reuse an earlier draft it filters Guardian's proposal list locally and verifies only a matching draft. For a new proposal, Guardian receives the full input note when the wallet approves publication. The remote prover then receives the witness. Miden RPC submits the proof with encrypted inputs for the validators. The public SWAP tag reveals a prefix of each issuer. [SWAP tag](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/src/note/swap.rs#L201-L237) · [Guardian consume proposal](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2135-L2182)
 
 The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 
@@ -303,12 +306,26 @@ These records identify private account activity. Keep them within the user's app
 
 Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Miden transaction ID](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/transaction/transaction_id.rs) · [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
 
+### Resend a transaction from the same session
+
+If the node could not acknowledge submission, call `refresh()`. When `retrySubmission` is present, show its ID and expiry and let the user choose whether to resend. The session checks Guardian, inclusion and expiry again, then resubmits the saved proof and its original execution result once. Both deliveries identify the same transaction and use the same approval. Closing or reloading the tab releases the proof. The saved operation handle remains available for status lookups. [Miden submission behavior](https://github.com/0xMiden/rust-sdk/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L799-L838)
+
+```ts
+const state = await session.refresh()
+const retry = state.retrySubmission
+if (retry && await ui.confirmResend(retry.txId, retry.txExpiresAt)) {
+  await session.retrySubmission(retry.txId)
+}
+```
+
+When `state.retryProof` is true, the remaining step is proof generation. A user can choose `session.retryProof()` to prove the existing execution and submit it. Keep status polling read-only and bind both retry actions to a user gesture.
+
 ## Deliver a private payment
 
 Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.
 
-- **Guardian and prover.** For a send, Guardian receives the recipient, faucet, amount and salt during proposal preparation. For a claim, Guardian receives the full input note. The configured remote prover receives the transaction witness when generating a proof. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
-- **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. The sender's client derives the target tag locally and looks up the output note ID when exporting. Recipient import also looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
+- **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. The configured remote prover receives the transaction witness when generating a proof. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
+- **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. For a new send, the SDK exports the private file from the reviewed output locally. Exporting an earlier Guardian draft can query its output note ID. Recipient import looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
 - **Submission and chain visibility.** The node receives the proven transaction and transaction inputs sealed to the validator set. Validators can decrypt those inputs. The transaction identifies the executing account. Private output IDs and metadata, including sender and tag, and spent-note nullifiers are visible on chain. [Miden submission](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L805-L848)
 
 ```ts
@@ -362,4 +379,4 @@ For external accounts, the adapter subscribes to Dynamic's account and disconnec
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.5.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.6.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.

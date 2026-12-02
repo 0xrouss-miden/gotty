@@ -52,7 +52,7 @@ The development origin is normally `http://localhost:5173`. To test WalletConnec
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.5.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.6.0.tgz
 npm test
 npm run build
 npm run preview
@@ -63,7 +63,7 @@ Both entry pages share a Vite configuration. Set the public IDs before a product
 ## Try a payment
 
 1. Select **Connect to Miden** from an authenticated host wallet. If Guardian finds multiple compatible Miden accounts, choose one. The panel shows its Miden address and balance.
-2. Obtain a public testnet faucet note at that address. Select **Check status**, then **Review claim**. Preparing a claim sends the note data to Guardian. Check the recipient, amount and fee before selecting **Authorize with wallet**.
+2. Obtain a public testnet faucet note at that address. Select **Check status**, then **Review claim**. Check the recipient, amount and fee before selecting **Authorize with wallet**. Approving a new claim shares the note with Guardian.
 3. Use a second wallet to obtain a recipient Miden address. In the funded account enter that address and an amount, then select **Review transfer**. Canceling the review returns to the form. Authorizing it submits the reviewed payment.
 4. Select **Check status** until the account reports confirmation. Open the transaction link when available. The recipient checks their own notes and claims the payment. Each claim has its own fee and confirmation.
 
@@ -99,6 +99,8 @@ const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, ex
 ### If a submitted fill stays pending
 
 Keep the operation handle and select **Check status**. A failed RPC response can follow an approval that Guardian has already recorded. A second profile with the same EVM wallet can check that handle after opening its own session. The offer's return ID becomes claimable only when the fill lands. [Operation status and receipts](../sdk/README.md#recover-an-operation-after-a-reload)
+
+If the original tab still holds the proof, **Check status** can offer **Resend this transaction** with the original ID and expiry. The SDK allows one more delivery of that proof from the open session after checking the chain again. [Resend from the same session](../sdk/README.md#resend-a-transaction-from-the-same-session)
 
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
