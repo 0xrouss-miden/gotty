@@ -183,6 +183,8 @@ Chromium independently recovered identical bytes using the recorded Guardian del
 
 The release passed 116 SDK tests, 45 packaged Chromium checks and three browser checks on testnet. In Chromium and WebKit, changing the requesting origin, payer or invoice prevented note delivery. The merchant downloaded Miden WASM once, on its first successful note decode. Fresh Vite builds covered Reown, Privy and both checkout pages. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx balance on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
+An empty ESM app downloaded the release from private GitHub. Both `npm install` and `npm ci` reproduced all 86 archive files byte for byte, first with the base SDK and then with the optional Miden wallet adapter peer at 0.17.8. The adapter exposed `waitForTransaction` only when the merchant supplied an invoice lookup. [Private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.13.0)
+
 ### A public purchase with Miden WalletProvider in 0.12.0
 
 A merchant on a second origin used the official Miden React `WalletProvider` and `useWallet` 0.17.8 to request a day pass for 0.001 USDCx. The payer opened an existing account through Reown AppKit and a separate WalletKit test wallet paired over the live WalletConnect relay. The merchant saved the invoice before wallet review. The browser test withheld the host's first `pending` response. After a full reload, the payer shared the account again and selected **Check invoice status**. That single read recovered the original invoice, transaction and block with zero additional spend signatures. [Run the React merchant](#use-the-miden-react-walletprovider-for-a-public-purchase)
