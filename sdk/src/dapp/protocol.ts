@@ -20,7 +20,7 @@ export type BothRequestedFeatures = typeof bothPrivateFeatures | readonly ['priv
 type FeatureOrders<F extends PaymentFeature, All extends PaymentFeature = F> = F extends unknown
   ? readonly [F] | readonly [F, ...FeatureOrders<Exclude<All, F>>] : never;
 export type RequestedFeatures = FeatureOrders<PaymentFeature>;
-type GrantedAccount = PaymentAccount & Readonly<{ features: RequestedFeatures }>;
+type GrantedAccount = PaymentAccount & Readonly<{ features: RequestedFeatures; expectedRecipientId?: string }>;
 export type SwapPaymentAccount = PaymentAccount & Readonly<{ features: typeof privateSwapFeatures }>;
 export type PaymentRequestStatus =
   | { status: 'pending' | 'unknown' | 'denied' | 'expired' | 'replaced' | 'confirmed' }
@@ -48,7 +48,7 @@ export type PrivateFileResult = { state: 'awaiting-funding' | 'unavailable' } | 
 export type PrivateAckResult = { state: 'acknowledged' | 'unavailable' };
 export type PaymentRequestFrame = { type: 'request' } & (
   | Header<1> & (PublicRequest | { method: 'connect' })
-  | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | OutputRequest | CancelOutput | { method: 'connect'; requiredFeatures: RequestedFeatures })
+  | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | OutputRequest | CancelOutput | { method: 'connect'; requiredFeatures: RequestedFeatures; expectedRecipientId?: string })
 );
 type PublicMethod = 'requestPayment' | 'getPaymentStatus';
 type Response<A, M extends string, E extends PaymentErrorCode, ErrorMethod extends string = M> =
@@ -116,9 +116,16 @@ export function canonicalFeatures(value: unknown): GrantedFeatures | undefined {
   const requested: unknown[] = keys.map(key => value[Number(key)]);
   return featureSets.find(set => set.length === length && set.every(feature => requested.includes(feature)));
 }
+function isFeatureGrant(value: Record<string, unknown>, featureKey: 'requiredFeatures' | 'features', fields: string[]) {
+  const features = canonicalFeatures(value[featureKey]);
+  if (!features) return false;
+  if (!Object.hasOwn(value, 'expectedRecipientId')) return exact(value, [...fields, featureKey]);
+  return exact(value, [...fields, featureKey, 'expectedRecipientId']) && features.some(feature => feature === 'privateP2idSend') &&
+    typeof value.expectedRecipientId === 'string' && value.expectedRecipientId.length === 32 && /^0x[0-9a-f]{30}$/.test(value.expectedRecipientId);
+}
 function isAccount(value: unknown, version: Version): value is PaymentAccount {
   return isRecord(value) && (version === 1 ? exact(value, ['address', 'network'])
-    : exact(value, ['address', 'network', 'features']) && !!canonicalFeatures(value.features)) && value.network === 'testnet' &&
+    : isFeatureGrant(value, 'features', ['address', 'network'])) && value.network === 'testnet' &&
     typeof value.address === 'string' && value.address.length <= 160 && value.address === value.address.trim() &&
     /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]+|0x[0-9a-f]{30})$/.test(value.address);
 }
@@ -168,7 +175,7 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
   switch (value.method) {
     case 'connect':
       if (value.version === 2) {
-        if (exact(value, [...common, 'requiredFeatures']) && canonicalFeatures(value.requiredFeatures)) return value as PaymentRequestFrame;
+        if (isFeatureGrant(value, 'requiredFeatures', common)) return value as PaymentRequestFrame;
         break;
       }
       if (exact(value, common)) return value as PaymentRequestFrame;
@@ -247,8 +254,11 @@ export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount 
     const account = { address: result.address, network: 'testnet' } as const;
     if (frame.version === 1) return { ...base, version: 1, type: 'result', method: 'connect', result: account };
     const features = canonicalFeatures(frame.requiredFeatures);
-    if (features && 'features' in result && canonicalFeatures(result.features) === features) {
-      return { ...base, version: 2, type: 'result', method: 'connect', result: { ...account, features } };
+    if (features && 'features' in result && canonicalFeatures(result.features) === features &&
+        result.expectedRecipientId === frame.expectedRecipientId) {
+      const pin = frame.expectedRecipientId;
+      return { ...base, version: 2, type: 'result', method: 'connect', result: { ...account, features,
+        ...(pin !== undefined && { expectedRecipientId: pin }) } };
     }
   }
   if ('requestId' in frame && frame.method !== 'getPrivatePaymentFile' && frame.method !== 'ackPrivatePaymentFile' &&

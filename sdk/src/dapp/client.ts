@@ -1,4 +1,5 @@
 import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { accountIdHex } from './account-id.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import {
   PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, isPaymentRequestId, isWordId,
@@ -29,6 +30,8 @@ export type PrivatePaymentDeliveryStatus = { state: 'awaiting-funding' | 'unavai
 /** Persist the original for this order before resolving. Repeated deliveries may contain the same note. */
 export type PersistPrivatePayment = (file: Readonly<{ noteId: string; bytes: Uint8Array }>, signal: AbortSignal) => void | Promise<void>;
 type SendMethod = {
+  /** Canonical recipient ID echoed by the host when requested at connect. */
+  readonly expectedRecipientId?: string;
   requestPrivatePayment(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
   receivePrivatePayment(requestId: string, persistOriginal: PersistPrivatePayment): Promise<PrivatePaymentDeliveryStatus>;
 };
@@ -67,22 +70,31 @@ type PendingPayment = {
 type HostOptions = { hostOrigin: string; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
-export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<ConnectedPaymentHost>;
+export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined; expectedRecipientId?: never }): Promise<ConnectedPaymentHost>;
+/** A requested recipient is available in canonical hex only after the host confirms its private-send permission for it. */
+export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F;
+  expectedRecipientId: 'privateP2idSend' extends F[number] ? string : never }): Promise<ConnectedPaymentHost<GrantedConnection<F>> & { readonly expectedRecipientId: string }>;
 /** Additional methods become available only after the host grants the complete requested set. */
-export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F }): Promise<ConnectedPaymentHost<GrantedConnection<F>>>;
-export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures }: HostOptions & {
-  requiredFeatures?: RequestedFeatures;
+export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F;
+  expectedRecipientId?: 'privateP2idSend' extends F[number] ? string : never }): Promise<ConnectedPaymentHost<GrantedConnection<F>>>;
+export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures, expectedRecipientId }: HostOptions & {
+  requiredFeatures?: RequestedFeatures; expectedRecipientId?: string;
 }): Promise<ConnectedPaymentHost> {
   signal.throwIfAborted();
   const features = canonicalFeatures(requiredFeatures);
   if (requiredFeatures !== undefined && !features) throw new PaymentHostError('invalid_request');
+  let pin: string | undefined;
+  if (expectedRecipientId !== undefined) {
+    if (!features?.some(feature => feature === 'privateP2idSend') || typeof expectedRecipientId !== 'string') throw new PaymentHostError('invalid_request');
+    try { pin = accountIdHex(expectedRecipientId); } catch { throw new PaymentHostError('invalid_request'); }
+  }
   const origin = paymentOrigin(hostOrigin);
   if (typeof window === 'undefined' || window.parent === window || window.origin === 'null' ||
       origin === paymentOrigin(window.location.origin)) throw new PaymentHostError('invalid_request');
   const host = window.parent;
   const helloFields = { protocol: PAYMENT_PROTOCOL, nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), type: 'request', method: 'connect' } as const;
   const connect: PaymentRequestFrame = features
-    ? { ...helloFields, version: 2, requiredFeatures: features } : { ...helloFields, version: 1 };
+    ? { ...helloFields, version: 2, requiredFeatures: features, ...(pin !== undefined && { expectedRecipientId: pin }) } : { ...helloFields, version: 1 };
   const base = { protocol: PAYMENT_PROTOCOL, version: connect.version, nonce: connect.nonce } as const;
   const granted: readonly PaymentFeature[] = features ?? [];
   const lifetime = new AbortController();
@@ -125,7 +137,15 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   function aborted() { stop(true, signal.reason); }
   function receive(event: MessageEvent) {
     if (closed || event.source !== host || event.origin !== origin || (base.version === 2 && !event.isTrusted)) return;
-    const reply = readPaymentResponse(event.data);
+    const data = event.data;
+    // A correlated reply with a missing or noncanonical recipient ends this handshake, even if its body is malformed.
+    if (!connected && base.version === 2 && data?.protocol === PAYMENT_PROTOCOL && data.version === 2 &&
+        data.nonce === connect.nonce && data.messageId === connect.messageId && data.type === 'result' &&
+        data.method === 'connect' && data.result?.expectedRecipientId !== pin) {
+      stop(true, new PaymentHostError('unsupported_feature'));
+      return;
+    }
+    const reply = readPaymentResponse(data);
     if (!reply || reply.version !== base.version || reply.nonce !== base.nonce) return;
     if (reply.type === 'event') { stop(false, new PaymentHostError('disconnected')); return; }
     if (reply.method === 'connect') {
@@ -270,7 +290,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     requestPayment: (id, transaction) => query('requestPayment', id, transaction),
     getPaymentStatus: id => query('getPaymentStatus', id), close };
   if (!features) return Object.freeze(connection);
-  return Object.freeze({ ...connection, features,
+  return Object.freeze({ ...connection, features, ...(pin !== undefined && { expectedRecipientId: pin }),
     ...(granted.includes('publicPaymentOutput') && { getPublicPaymentOutput }),
     ...(granted.includes('privateSwapFill') && { requestSwapFill: (id: string, tx: unknown) => query('requestSwapFill', id, tx) }),
     ...(granted.includes('privateP2idClaim') && { requestPrivateClaim: (id: string, tx: unknown) => query('requestPrivateClaim', id, tx) }),

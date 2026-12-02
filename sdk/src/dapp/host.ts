@@ -31,8 +31,9 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   if (!frame.isConnected || frame.contentWindow !== peer) throw new PaymentHostError('disconnected');
   const selectedId = session.id, selectedAddress = session.address;
   const outputReads = new Map<string, { requestId: string; txId: string; controller: AbortController }>();
-  let connection: { nonce: string; version: 1 | 2; features?: GrantedFeatures } | undefined;
+  let connection: { nonce: string; version: 1 | 2; features?: GrantedFeatures; expectedRecipientId?: string } | undefined;
   let closed = false;
+  let declinedUnpinned = false;
   const orders = checkoutOrders(options, origin, signal, check);
 
   const supported = { privateSwapFill: orders.supportsSwap, privateP2idClaim: orders.supportsPrivateClaim, privateP2idSend: orders.supportsPrivateSend,
@@ -147,14 +148,22 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     if (message.method === 'connect') {
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
       const features = message.version === 2 ? canonicalFeatures(message.requiredFeatures) : undefined;
-      if (message.version === 2 && (!features || (connection && connection.features !== features) ||
-          features.some(feature => !supported[feature]()))) {
-        peer?.postMessage(paymentError(message, 'unsupported_feature'), origin);
+      const pin = message.version === 2 ? message.expectedRecipientId : undefined;
+      const changed = connection ? connection.features !== features || connection.expectedRecipientId !== pin
+        : declinedUnpinned && pin !== undefined;
+      if (message.version === 2 && (!features || changed || features.some(feature => !supported[feature]()) ||
+          (pin !== undefined && !orders.matchesPrivateRecipient(pin)))) {
+        try { peer?.postMessage(paymentError(message, 'unsupported_feature'), origin); }
+        finally {
+          // Only a new host grant may switch between legacy and pinned negotiation after a refusal.
+          if (pin !== undefined || connection?.expectedRecipientId !== undefined) close();
+          else if (!connection) declinedUnpinned = true;
+        }
         return;
       }
-      connection = { nonce: message.nonce, version: message.version, features };
+      connection = { nonce: message.nonce, version: message.version, features, expectedRecipientId: pin };
       const account = { network: 'testnet', address: selectedAddress } as const;
-      peer?.postMessage(paymentReply(message, features ? { ...account, features } : account), origin);
+      peer?.postMessage(paymentReply(message, features ? { ...account, features, ...(pin !== undefined && { expectedRecipientId: pin }) } : account), origin);
     } else if (connection?.nonce === message.nonce && connection.version === message.version) {
       if (message.method === 'disconnect') close();
       else if (message.method === 'cancelPublicPaymentOutput') {

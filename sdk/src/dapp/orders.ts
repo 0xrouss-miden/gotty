@@ -1,3 +1,4 @@
+import { accountIdHex } from './account-id.ts';
 import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
@@ -316,6 +317,11 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
       typeof send.confirmDisclosure === 'function' && typeof send.confirmPayment === 'function' && typeof send.confirmDelivery === 'function';
   }
 
+  function matchesPrivateRecipient(expected: string): boolean {
+    if (!send) return false;
+    try { return accountIdHex(send.recipientId) === expected; } catch { return false; }
+  }
+
   async function privateOrder(requestId: string, feature: keyof typeof privateIntents, transaction: unknown) {
     const payload = copyPrivateConsume(transaction)?.payload;
     if (!payload) throw invalid();
@@ -496,7 +502,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   }
 
   return { getStatus, requestPayment, requestSwapFill, requestPrivateClaim, requestPrivatePayment, getPublicPaymentOutput,
-    supportsSwap, supportsPrivateClaim, supportsPrivateSend, supportsPublicPaymentOutput: () => !!outputReader,
+    supportsSwap, supportsPrivateClaim, supportsPrivateSend, matchesPrivateRecipient, supportsPublicPaymentOutput: () => !!outputReader,
     getPrivatePaymentFile(requestId: string) {
       if (active) throw new PaymentHostError('busy');
       return delivery.file(keyFor(requestId));

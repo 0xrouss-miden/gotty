@@ -24,7 +24,7 @@ const invoice = (requestId = 'purchase-1', txId = first.txId, bill: unknown = tr
   method: 'getPublicPaymentOutput', requestId, txId, transaction: bill,
 });
 
-function frameHost(t: TestContext, reader: ReadOutput, enabled = true) {
+function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2idSend?: PaymentFrameOptions['privateP2idSend']) {
   const host = new EventTarget(), frame = new EventTarget();
   const replies: PaymentResponseFrame[] = [];
   const waiting = new Map<string, (reply: PaymentResponseFrame) => void>();
@@ -43,14 +43,14 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true) {
   const rows = new Map<string, SavedPayment>([['purchase-1', { fingerprint, operation: { ...first } }],
     ['purchase-2', { fingerprint, operation: { ...second } }]]);
   const unexpected = () => assert.fail('A public output read must never initiate an approval, spend, general status lookup or storage write.');
-  const session = { ...payer, signal: life.signal, tokenId: issuer, getPublicPaymentOutput: reader,
+  const session = { ...payer, signal: life.signal, tokenId: issuer, getPublicPaymentOutput: reader, getPrivateSendReceipt: unexpected,
     authorize: unexpected, prepareSend: unexpected, cancelReview: unexpected, getOperationStatus: unexpected };
   const journal: PaymentFrameOptions['journal'] = {
     get: async key => key.origin === origin && key.accountId === payer.id && key.network === 'testnet' ? rows.get(key.requestId) : undefined,
     decide: unexpected, onOperationUpdate: unexpected,
   };
   const dispose = attachPaymentFrame({ frame: element as unknown as HTMLIFrameElement, expectedOrigin: origin,
-    publicPaymentOutput: enabled, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected, journal });
+    publicPaymentOutput: enabled, privateP2idSend, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected, journal });
   t.after(() => {
     dispose();
     if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else Reflect.deleteProperty(globalThis, 'window');
@@ -73,6 +73,41 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true) {
   }
   return { rows, session, replies, life, header, open, ask, send, journal };
 }
+
+test('the host binds the frozen private recipient before sharing an address or reading an invoice', async t => {
+  for (const mode of ['wrong first pin', 'remove pin', 'add pin', 'change pin', 'add pin after refusal'] as const) await t.test(mode, async t => {
+    const unexpected = () => assert.fail('A recipient negotiation must not start a financial operation.');
+    const permission = { recipientId: transaction.payload.recipientAddress, outbox: { get: unexpected, save: unexpected, acknowledge: unexpected },
+      confirmDisclosure: unexpected, confirmPayment: unexpected, confirmDelivery: unexpected };
+    const frame = frameHost(t, unexpected, false, permission);
+    permission.recipientId = issuer;
+    const journalRead = t.mock.method(frame.journal, 'get', unexpected);
+    const connect = (pin?: string) => frame.send(frame.header({ method: 'connect', requiredFeatures: ['privateP2idSend'],
+      ...(pin !== undefined && { expectedRecipientId: pin }) }));
+    if (mode === 'add pin after refusal') {
+      frame.send(frame.header({ method: 'connect', requiredFeatures: ['privateSwapFill', 'privateP2idSend'] }));
+      assert.equal(frame.replies[0]?.type, 'error');
+    } else if (mode !== 'wrong first pin') {
+      const pin = mode === 'add pin' ? undefined : recipient;
+      connect(pin);
+      connect(pin);
+      assert.deepEqual(frame.replies.map(r => r.type === 'result' && r.result), Array(2).fill({ address: payer.address,
+        network: 'testnet', features: ['privateP2idSend'], ...(pin !== undefined && { expectedRecipientId: pin }) }));
+    }
+    const before = frame.replies.length;
+    connect(mode === 'remove pin' ? undefined : mode.startsWith('add pin') ? recipient : issuer);
+    const rejection = frame.replies[before];
+    assert.ok(rejection?.type === 'error');
+    assert.equal(rejection.code, 'unsupported_feature');
+    assert.ok(!JSON.stringify(frame.replies.slice(before)).includes(payer.address));
+    const rejected = frame.replies.length;
+    connect();
+    frame.send(frame.header({ method: 'getPaymentStatus', requestId: 'purchase-1' }));
+    await nextTurn();
+    assert.equal(journalRead.mock.callCount(), 0);
+    assert.equal(frame.replies.length, rejected);
+  });
+});
 
 test('two legacy journal rows with identical public terms release only their own output, under a new grant', { timeout: 5000 }, async t => {
   const read = t.mock.fn<ReadOutput>(async ({ txId, operation, recipientId, faucetId, amount }) => {

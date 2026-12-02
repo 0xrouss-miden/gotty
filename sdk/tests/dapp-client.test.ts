@@ -398,6 +398,46 @@ test('private send combines with existing grants only when the host returns the 
   }
 });
 
+test('a pinned private send requires the same recipient in the first authenticated reply', async t => {
+  const { sent, receive } = merchantFrame(t);
+  const recipient = '0x1f54dec1b1066fc120cf25e9d6731a';
+  const address = 'mtst1aq04fhkpkyrxlsfqeuj7n4nnrg7fhlmu';
+  const features = ['privateP2idSend'] as const;
+  const signal = new AbortController().signal;
+  for (const [input, echo] of [[address, undefined], [address, account.address], [address, recipient.toUpperCase()], [address, recipient], [recipient.toUpperCase(), recipient]] as const) {
+    const opening = connectPaymentHost({ hostOrigin: wallet, signal, requiredFeatures: features, expectedRecipientId: input });
+    const hello = sent.at(-1)!;
+    receive({ protocol: hello.protocol, version: 2, nonce: hello.nonce, messageId: hello.messageId,
+      type: 'result', method: 'connect', result: { ...account, features, ...(echo !== undefined && { expectedRecipientId: echo }) } });
+    if (echo !== recipient) await assert.rejects(opening, { code: 'unsupported_feature' });
+    else {
+      const client = await opening;
+      assert.equal(client.expectedRecipientId, recipient);
+      client.close();
+    }
+    assert.equal(hello.method === 'connect' && hello.version === 2 && hello.expectedRecipientId, recipient);
+  }
+  assert.ok(sent.every(frame => frame.method === 'connect' || frame.method === 'disconnect'));
+  const count = sent.length;
+  const invalidFeature = { hostOrigin: wallet, signal, requiredFeatures: ['privateP2idClaim'] as const, expectedRecipientId: recipient };
+  await assert.rejects(connectPaymentHost(invalidFeature as never), { code: 'invalid_request' });
+  await assert.rejects(connectPaymentHost({ hostOrigin: wallet, signal, requiredFeatures: features, expectedRecipientId: 'mtst1bad' }), { code: 'invalid_request' });
+  assert.equal(sent.length, count);
+});
+
+test('a recipient is a canonical private-send grant field in v2 requests and replies', () => {
+  const grant = { protocol: 'gotty:payment', version: 2, method: 'connect', nonce: crypto.randomUUID(), messageId: crypto.randomUUID() };
+  const features = ['publicPaymentOutput', 'privateP2idSend'];
+  const pin = '0x1f54dec1b1066fc120cf25e9d6731a';
+  for (const [version, requested, expectedRecipientId, accepted] of [
+    [2, features, pin, true], [2, ['privateP2idClaim'], pin, false], [1, features, pin, false],
+    [2, features, pin.toUpperCase(), false], [2, features, undefined, false],
+  ] as const) {
+    assert.equal(!!readPaymentRequest({ ...grant, version, type: 'request', requiredFeatures: requested, expectedRecipientId }), accepted);
+    assert.equal(!!readPaymentResponse({ ...grant, version, type: 'result', result: { ...account, features: requested, expectedRecipientId } }), accepted);
+  }
+});
+
 test('private file and ACK envelopes enforce canonical encoding, limited size, and a dedicated v2 method', () => {
   const get: PaymentRequestFrame = { protocol: 'gotty:payment', version: 2, type: 'request', method: 'getPrivatePaymentFile',
     nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), requestId: 'delivery' };
