@@ -89,8 +89,8 @@ const restoredOfferText = {
   saved: 'Check status for the creation of your last swap offer.',
   pending: 'Creation of your last swap offer is pending.',
   unknown: 'The result of your last offer creation is still unknown.',
-  replaced: 'The approval to create this offer was replaced.',
-  expired: 'The approval to create this offer expired.',
+  replaced: 'Another proposal replaced this creation attempt.',
+  expired: 'The transaction to create this offer expired before inclusion.',
 };
 
 const units = (amount: bigint) => `${formatAmount(amount)} USDCx`;
