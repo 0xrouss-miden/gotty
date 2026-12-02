@@ -4,11 +4,11 @@ import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
-  MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
+  MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript,
   NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
-  buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
+  buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
   GuardianSession, MultisigClient, requestBoundBlockNum, WebCryptoSessionKey,
 } from '@openzeppelin/miden-multisig-client';
 import {
@@ -18,6 +18,7 @@ import {
 import { ApprovalPublicationError, PrivateClaimUnavailableError, connectMiden, fromTypedDataSigner, type MidenSession, type PrivateNoteFile, type SwapOfferFiles } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
+import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
 import type { OperationHandle, SwapFillOptions } from '../src/miden/types.ts';
 
@@ -922,8 +923,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         return blockHeader;
       });
       const scans = t.mock.method(rpc, 'syncTransactions', async (from: number, to: number, accounts: Array<ReturnType<typeof taker.id>>) => {
-        assert.deepEqual([from, to, accounts.map(a => a.toString())], [minimal.scanFrom, includedBlock, [accountId]]);
-        return [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock }];
+        assert.ok(from >= minimal.scanFrom && from <= to && to <= includedBlock);
+        assert.deepEqual(accounts.map(a => a.toString()), [accountId]);
+        return to < includedBlock ? [] : [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock }];
       });
       const expected = { txId: enriched.txId, block: includedBlock, noteId: file.noteId };
       const decline = { ...options, signal: new AbortController().signal, confirmDisclosure: () => false };
@@ -967,13 +969,17 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(await lookup(), null);
       scans.mock.mockImplementationOnce(async () => []);
       assert.equal(await lookup(), null);
-      const wrongProof = NoteFile.fromInputNote(InputNote.authenticated(created, otherProof));
-      assert.equal(await lookup({ ...file, bytes: Uint8Array.from(wrongProof.serialize()) }), null);
+      for (const proof of [otherProof, NoteInclusionProof.mockAtBlock(includedBlock)]) {
+        const wrongProof = NoteFile.fromInputNote(InputNote.authenticated(created, proof));
+        assert.equal(await lookup({ ...file, bytes: Uint8Array.from(wrongProof.serialize()) }), null);
+      }
       const mutable = { ...file, bytes: file.bytes.slice() };
       const waiting = lookup(mutable);
       mutable.bytes.fill(0);
       assert.deepEqual(await waiting, expected);
       assert.deepEqual(await lookup(full, enriched), expected);
+      assert.deepEqual(scans.mock.calls.at(-1)!.arguments.slice(0, 2), [includedBlock, includedBlock]);
+
       const searches = scans.mock.callCount(), canceled = new AbortController();
       activeRead.mock.mockImplementationOnce(async () => {
         canceled.abort();
@@ -984,6 +990,47 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(scans.mock.callCount(), searches);
       assert.equal(sign.mock.callCount(), 1);
       assert.equal(await next.notes.get(file.noteId), null);
+
+      await t.test('a historical receipt includes its last eligible block and pages an open-ended approval through cancellation', async () => {
+        const from = minimal.scanFrom, farTip = from + 100_000;
+        headers.mock.mockImplementation(async (block?: number) => block === undefined ? { blockNum: () => farTip } : reference);
+        const row = (id: string, block: number) => ({ id: () => Word.fromHex(id), accountId: () => taker.id(), blockNum: () => block });
+        const end = minimal.approvalExpiresAt!;
+        scans.mock.mockImplementationOnce(async (start, stop) => {
+          assert.deepEqual([start, stop], [from, end]);
+          return [row(enriched.txId!, end)];
+        });
+        // Even a minimal saved handle that omitted the expiry is bounded by the signed summary.
+        assert.deepEqual(await lookup(file, { ...minimal, approvalExpiresAt: undefined }), { ...expected, block: end });
+
+        const { request } = await buildP2idTransactionRequest(next, accountId, maker.id().toString(), file.faucetId, file.amount,
+          { noteType: NoteType.Private, boundBlockNum: from });
+        const summary = await executeForSummaryAtTip(next, accountId, request);
+        const [note] = request.expectedOutputOwnNotes();
+        const noteId = note.id().toString();
+        const legacy = { ...minimal, proposalId: summary.toCommitment().toHex(), approvalExpiresAt: undefined };
+        const backup = { ...file, proposalId: legacy.proposalId, noteId, bytes: Uint8Array.from(
+          NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), note.metadata().tag(), from).serialize()) };
+        const original = { ...canonical, deltaPayload: { ...canonical.deltaPayload,
+          txSummary: { data: Buffer.from(summary.serialize()).toString('base64') } } };
+        activeRead.mock.mockImplementation(async () => original);
+        const legacyTx = transactionIdFromDelta(legacy.nonce, original.prevCommitment, original.newCommitment, summary);
+        const stop = new AbortController();
+        const windows: number[][] = [];
+        const foundAt = from + 256;
+        scans.mock.mockImplementation(async (start, end) => {
+          windows.push([start, end]);
+          if (windows.length === 2) stop.abort();
+          return start <= foundAt && foundAt <= end ? [row(legacyTx, foundAt)] : [];
+        });
+        await assert.rejects(second.getPrivateSendReceipt({ operation: legacy, file: backup, signal: stop.signal }), { name: 'AbortError' });
+        await second.getHistory();
+        assert.deepEqual(windows, [[from, from + 127], [from + 128, from + 255]]);
+        const retried = await second.getPrivateSendReceipt({ operation: legacy, file: backup });
+        assert.deepEqual(retried, { txId: legacyTx, block: foundAt, noteId });
+        assert.deepEqual(windows.slice(2), [[from, from + 127], [from + 128, from + 255], [from + 256, from + 383]]);
+        assert.equal(sign.mock.callCount(), 1);
+      });
     });
 
     // Independent devices start at the same funded MockChain state. Only the submission transport and

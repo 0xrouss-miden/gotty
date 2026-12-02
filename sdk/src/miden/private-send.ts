@@ -41,12 +41,14 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
   check();
   const funding = await readOperationDelta(guardian, operation, (delta, summary, proposalId) => {
     if (proposalId !== operation.proposalId || delta.status.status !== 'canonical' || !delta.newCommitment) return null;
-    if (operation.approvalExpiresAt !== undefined && summaryApprovalExpirationBlockNum(summary) !== operation.approvalExpiresAt) return null;
+    const approvalExpiresAt = summaryApprovalExpirationBlockNum(summary);
+    if (operation.approvalExpiresAt !== undefined && approvalExpiresAt !== operation.approvalExpiresAt) return null;
     verifyPaymentAccount(summary, operation.accountId, 'send');
     reviewPayment(summary, { kind: 'send', accountId: operation.accountId, feeFaucetId,
       noteId: file.noteId, faucetId: file.faucetId, amount: file.amount });
     return {
       txId: transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary),
+      approvalExpiresAt,
       boundBlock: withNoteHandles(own => own(summary.blockCommitment()).toHex()),
     };
   }, 'ignore');
@@ -61,17 +63,30 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
   const header = await rpc.getBlockHeaderByNumber();
   try {
     check();
-    const { block } = await scanOperation(rpc, { ...operation, txId }, operation.scanFrom, header.blockNum());
-    check();
-    if (block === undefined) return null;
+    const tip = header.blockNum();
+    // Guarded multisig applies its signed positive approval expiry to the kernel after signature verification.
+    const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
+    const requested = { ...operation, txId };
     if (file.proof) {
-      if (file.proof.block !== block) return null;
+      const { block: height, root } = file.proof;
+      if (height < operation.scanFrom || height > end) return null;
+      const { block } = await scanOperation(rpc, requested, height, height);
+      check();
+      if (block === undefined) return null;
       const inclusion = await rpc.getBlockHeaderByNumber(block);
       try {
         check();
-        if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== file.proof.root) return null;
+        if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
       } finally { inclusion.free?.(); }
+      return Object.freeze({ noteId: file.noteId, txId, block });
     }
-    return Object.freeze({ noteId: file.noteId, txId, block });
+    // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
+    const pageSize = 128;
+    for (let from = operation.scanFrom; from <= end; from += pageSize) {
+      const { block } = await scanOperation(rpc, requested, from, Math.min(from + pageSize - 1, end));
+      check();
+      if (block !== undefined) return Object.freeze({ noteId: file.noteId, txId, block });
+    }
+    return null;
   } finally { header.free?.(); }
 }
