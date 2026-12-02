@@ -1,18 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
 import { PaymentHostError } from '@gotty/miden/dapp';
 import { acknowledgeDelivery, downloadDelivery, readDelivery, saveDelivery, type DeliveryRecord } from '../checkout/delivery';
 import { privatePayments, readInvoice, sameTerms, type Invoice } from './invoices';
-
-const lastDeliveryKey = (host: string, recipient: string) => JSON.stringify(['gotty:adapter:last-delivery', host, recipient]);
-
-async function checkInvoice(host: string, payer: string, id: string, recipient: string, signal: AbortSignal, expected?: Invoice) {
-  signal.throwIfAborted();
-  const saved = await readInvoice({ host, payer, id }, privatePayments);
-  signal.throwIfAborted();
-  if (!saved || saved.host !== host || saved.payer !== payer || saved.id !== id || saved.recipient !== recipient ||
-      (expected && !sameTerms(saved, expected))) throw new Error('The saved invoice does not match this merchant recipient and paying account.');
-}
 
 type Props = {
   adapter: GottyWalletAdapter;
@@ -32,6 +22,19 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
   const [file, setFile] = useState<DeliveryRecord>();
   const [message, setMessage] = useState('');
   const [ready, setReady] = useState(false);
+  const checkInvoice = useCallback(async (signal: AbortSignal) => {
+    try {
+      signal.throwIfAborted();
+      const saved = await readInvoice({ host, payer, id: invoice.id }, privatePayments);
+      signal.throwIfAborted();
+      if (!saved || saved.recipient !== recipient || !sameTerms(saved, invoice)) {
+        throw new Error('The saved invoice does not match this merchant recipient and paying account.');
+      }
+    } catch (failure) {
+      if (!signal.aborted) { setReady(false); setFile(undefined); }
+      throw failure;
+    }
+  }, [host, payer, recipient, invoice]);
 
   useEffect(() => {
     const scope = new AbortController();
@@ -40,11 +43,11 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
     adapter.on('disconnect', stop);
     setReady(false);
     setFile(undefined);
-    void checkInvoice(host, payer, id, recipient, scope.signal, invoice).then(() => readDelivery(host, { account: payer, id }, scope.signal)).then(saved => {
+    void checkInvoice(scope.signal).then(() => readDelivery(host, { account: payer, id }, scope.signal)).then(saved => {
       if (!scope.signal.aborted) { setFile(saved); setReady(true); }
     }).catch(() => { if (!scope.signal.aborted) setMessage('The saved invoice and its private delivery could not be verified in this browser.'); });
     return () => { scope.abort(); adapter.off('disconnect', stop); };
-  }, [adapter, host, id, invoice, payer, recipient]);
+  }, [adapter, checkInvoice, host, id, payer]);
 
   async function receive() {
     const scope = lifetime.current;
@@ -52,13 +55,11 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
     const order = { account: payer, id };
     setMessage('');
     try {
-      await checkInvoice(host, payer, id, recipient, scope.signal, invoice);
+      await checkInvoice(scope.signal);
       const delivery = await adapter.receivePrivatePayment(id, async (original, signal) => {
         const active = AbortSignal.any([signal, scope.signal]);
-        await checkInvoice(host, payer, id, recipient, active, invoice);
+        await checkInvoice(active);
         await saveDelivery(host, order, original, active);
-        // The merchant can download its durable copy after the paying wallet disconnects.
-        try { sessionStorage.setItem(lastDeliveryKey(host, recipient), JSON.stringify(order)); } catch { /* The invoice remains in IndexedDB. */ }
       });
       scope.signal.throwIfAborted();
       if (delivery.state === 'acknowledged') {
@@ -76,7 +77,7 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
       }
     } finally {
       if (!scope.signal.aborted) {
-        await checkInvoice(host, payer, id, recipient, scope.signal, invoice);
+        await checkInvoice(scope.signal);
         const saved = await readDelivery(host, order, scope.signal);
         if (!scope.signal.aborted) setFile(saved);
       }
@@ -95,41 +96,11 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
       {file && <button className="secondary" disabled={busy} onClick={() => void run(async () => {
         const signal = lifetime.current?.signal;
         if (!signal) return;
-        await checkInvoice(host, payer, id, recipient, signal, invoice);
+        await checkInvoice(signal);
         await downloadDelivery(host, { id, account: payer }, signal);
       })}>Download saved note</button>}
       {file?.acknowledged && invoice.transactionId && <button className="secondary" disabled={busy} onClick={startAnother}>Start another purchase</button>}
     </div>
     {message && <p role="status">{message}</p>}
   </section>;
-}
-
-export function LastMerchantNote({ host, recipient }: { host: string; recipient: string }) {
-  const [order] = useState<{ account: string; id: string } | undefined>(() => {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(lastDeliveryKey(host, recipient)) ?? 'null');
-      if (typeof saved?.account === 'string' && typeof saved.id === 'string') return { account: saved.account, id: saved.id };
-    } catch { /* The merchant may have no previous delivery in this tab. */ }
-  });
-  const [error, setError] = useState('');
-  const lifetime = useRef<AbortController>(undefined);
-  useEffect(() => {
-    const scope = new AbortController();
-    lifetime.current = scope;
-    return () => scope.abort();
-  }, []);
-
-  if (!order) return null;
-  async function download() {
-    const signal = lifetime.current?.signal;
-    if (!order || !signal || signal.aborted) return;
-    try {
-      await checkInvoice(host, order.account, order.id, recipient, signal);
-      await downloadDelivery(host, order, signal);
-    } catch { if (!signal.aborted) setError('The saved merchant note is unavailable in this browser.'); }
-  }
-  return <>
-    <button className="secondary" onClick={() => void download()}>Download last saved merchant note</button>
-    {error && <p role="alert">{error}</p>}
-  </>;
 }

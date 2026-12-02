@@ -5,7 +5,7 @@ import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react
 import { GottyPaymentStatusError, GottyWalletAdapter, type GottyPaymentTransaction, type GottyPrivatePaymentTransaction } from '@gotty/miden/wallet-adapter';
 import { invoiceSelection, privatePayments, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import { readDelivery } from '../checkout/delivery';
-import { InvoiceDelivery, LastMerchantNote } from './InvoiceDelivery';
+import { InvoiceDelivery } from './InvoiceDelivery';
 import { PayoutCheckout, type PayoutReservation } from './PayoutCheckout';
 import '../shared/styles.css';
 
@@ -192,7 +192,6 @@ function Checkout({ adapter, current, reservation }: Props & { reservation: RefO
         ? `${message(failure)} Use Gotty 0.15 or later on the wallet host and configure its merchant recipient as ${privateRecipient}.`
         : message(failure)));
     }}>Connect payment host</button>}
-    {!connected && privateRecipient && <LastMerchantNote host={hostOrigin} recipient={privateRecipient} />}
     {error && <p role="alert">{error}</p>}
   </>;
 }
@@ -257,7 +256,5 @@ function App() {
 createRoot(document.getElementById('root')!).render(<main>
   <header>Miden Testnet</header><h1>Wallet Adapter checkout</h1>
   {privateSend && !recipient ? <p role="alert">Set VITE_CHECKOUT_RECIPIENT to the merchant’s Miden account.</p>
-    : hostOrigin && window.parent !== window ? <App />
-    : <><p>Open this checkout from its configured wallet host.</p>
-      {hostOrigin && privateRecipient && <LastMerchantNote host={hostOrigin} recipient={privateRecipient} />}</>}
+    : hostOrigin && window.parent !== window ? <App /> : <p>Open this checkout from its configured wallet host.</p>}
 </main>);
