@@ -81,6 +81,26 @@ test('canceling while the delegated key signs an acknowledgment prevents its HTT
   assert.equal(guardian.getSession(), grant);
 });
 
+test('revoking a checkout discards HTTP authentication returned by its wallet fallback', async t => {
+  const { binding, guardian } = await connectedSigner();
+  t.after(() => binding.close());
+  const operation = new AbortController();
+  const fallback = t.mock.fn(async (...args: Parameters<NonNullable<typeof binding.signer.signRequest>>) => {
+    const signature = await binding.signer.signRequest!(...args);
+    operation.abort();
+    return signature;
+  });
+  const authority = createAccountAuthority({ ...binding.signer, signRequest: fallback }, binding.assertActive, binding.signal);
+  guardian.setSigner(authority.signer);
+  const transport = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected HTTP request'); });
+  await assert.rejects(authority.withExecutionSignal(operation.signal, () => guardGuardianExecution(guardian,
+    () => operation.signal.throwIfAborted(), () => guardian.pushDelta({ accountId, nonce: 1, prevCommitment: '0x' + '00'.repeat(32),
+      deltaPayload: { data: 'AA==' }, status: { status: 'candidate', timestamp: new Date().toISOString() } }))), { name: 'AbortError' });
+  assert.equal(fallback.mock.callCount(), 1);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.equal(binding.signal.aborted, false);
+});
+
 for (const reason of ['expired', 'revoked', 'rejected'] as const) {
   test(`an account watch ends once when its grant is ${reason}, without prompting the host wallet`, { timeout: 5000 }, async t => {
     const { authority, binding, guardian, host, signatures } = await connectedSigner();

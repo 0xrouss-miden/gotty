@@ -688,7 +688,8 @@ export class MidenPilotWallet {
       this.#receipt = undefined;
       this.#expired = false;
       const request = intent.kind === 'swap-offer' ? await this.#signedOfferRequest(proposal.id, intent.requestBytes, check)
-        : await this.account.createTransactionProposalRequest(proposal.id);
+        : await this.authority.withExecutionSignal(signal, () => guardGuardianExecution(this.multisigs.guardianClient, check,
+          () => this.account.createTransactionProposalRequest(proposal.id)));
       check();
       attempt.execution = await this.client.transactions.executeRequest(this.id, request);
       await this.#proveAndSubmit(attempt, signal, progress);

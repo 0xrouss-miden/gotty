@@ -37,6 +37,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
   let approval: { id: string; signal: AbortSignal } | undefined;
+  let executing: AbortSignal | undefined;
   let reading = 0;
 
   function assertActive() {
@@ -46,7 +47,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   }
 
   function guard<Args extends unknown[], T>(method: (...args: Args) => T | Promise<T>) {
-    return (...args: Args) => whileActive(signal, async () => {
+    return (...args: Args) => whileActive(executing ?? signal, async () => {
       assertActive();
       if (reading) throw new PilotError('This account read requires fresh Guardian authorization. Reconnect to Miden.');
       const result = await method.apply(source, args);
@@ -78,6 +79,13 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
   };
   return {
     signer, signal, assertActive,
+    /** A wallet-authenticated fallback for a built-in transaction shares the lifetime of that specific payment. */
+    async withExecutionSignal<T>(operation: AbortSignal, prepare: () => Promise<T>): Promise<T> {
+      operation.throwIfAborted();
+      const previous = executing;
+      executing = operation;
+      try { return await prepare(); } finally { executing = previous; }
+    },
     /** A Guardian request that falls back to the wallet must never dispatch a prompt during a read. */
     async readOnly<T>(read: () => Promise<T>): Promise<T> {
       assertActive();
