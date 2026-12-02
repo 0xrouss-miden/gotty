@@ -46,17 +46,18 @@ let storageReady = false;
 let busy = false;
 let filesReady = false;
 let savedFiles: DeliveryRecord[] = [];
+let localFileView: AbortController | undefined;
 let deliveryMessage = '';
 const receive = document.querySelector<HTMLButtonElement>('#receive-note')!;
 const savedList = document.getElementById('saved-notes')!;
 
-async function updateFiles(selected: PaymentHost, scope: AbortController) {
-  const files = await listDeliveries(hostOrigin, selected.address, scope.signal);
-  if (host !== selected || lifetime !== scope) return;
-  savedFiles = files;
-  filesReady = true;
+async function updateFiles(account: string, scope: AbortController, onlyOrder?: string) {
+  const files = await listDeliveries(hostOrigin, account, scope.signal);
+  if (scope.signal.aborted || (scope !== lifetime && scope !== localFileView)) return;
+  savedFiles = onlyOrder ? files.filter(file => file.requestId === onlyOrder) : files;
+  filesReady = scope === lifetime;
   savedList.replaceChildren();
-  for (const { requestId, noteId } of files) {
+  for (const { requestId, noteId } of savedFiles) {
     const item = document.createElement('li');
     const id = document.createElement('code');
     id.textContent = noteId;
@@ -66,15 +67,27 @@ async function updateFiles(selected: PaymentHost, scope: AbortController) {
     button.textContent = 'Download .miden file';
     button.setAttribute('aria-label', 'Download note ' + noteId);
     button.onclick = () => {
-      if (host !== selected || lifetime !== scope) return;
-      void downloadDelivery(hostOrigin, { id: requestId, account: selected.address }, scope.signal).catch(() => {
-        if (lifetime === scope) error.textContent = 'Could not open the saved private note in this browser.';
+      if (scope.signal.aborted) return;
+      void downloadDelivery(hostOrigin, { id: requestId, account }, scope.signal).catch(() => {
+        if (!scope.signal.aborted) error.textContent = 'Could not open the saved private note in this browser.';
       });
     };
     item.append(id, ' ', button);
     savedList.append(item);
   }
   render();
+}
+
+// A saved merchant file can be opened locally even when the payer is offline.
+async function openSavedOrder() {
+  if (!delivery || lifetime) return;
+  localFileView?.abort();
+  const view = new AbortController();
+  localFileView = view;
+  try {
+    const order = readPurchase();
+    if (order) await updateFiles(order.account, view, order.id);
+  } catch { /* The disconnected checkout can still start a wallet connection. */ }
 }
 
 const statusText = {
@@ -139,7 +152,7 @@ function render() {
   document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy || reselect || Boolean(privateMode && !privateOrderNonce(privateMode, mine.id));
   const saved = mine && savedFiles.find(f => f.requestId === mine.id);
   document.getElementById('delivery')!.hidden = !delivery || !mine;
-  document.getElementById('saved-deliveries')!.hidden = !delivery || !host || savedFiles.length === 0;
+  document.getElementById('saved-deliveries')!.hidden = !delivery || savedFiles.length === 0;
   document.getElementById('delivery-status')!.textContent = deliveryMessage || (saved?.acknowledged
     ? 'Note saved in this browser. The wallet host acknowledged delivery.' : saved
       ? 'Note saved in this browser. Check delivery with the wallet host.' : 'The wallet host can release the note after funding is included.');
@@ -156,6 +169,8 @@ function showTerms() {
 }
 
 function closeHost() {
+  localFileView?.abort();
+  localFileView = undefined;
   lifetime?.abort();
   host?.close();
   lifetime = undefined;
@@ -178,6 +193,10 @@ function closeHost() {
 
 connect.addEventListener('click', async () => {
   if (connect.disabled) return;
+  localFileView?.abort();
+  localFileView = undefined;
+  savedFiles = [];
+  savedList.replaceChildren();
   const attempt = new AbortController();
   lifetime = attempt;
   error.textContent = '';
@@ -198,7 +217,7 @@ connect.addEventListener('click', async () => {
       error.textContent = 'The saved purchase could not be read. Enable session storage or recover the earlier request before paying.';
     }
     if (delivery) {
-      try { await updateFiles(selected, attempt); }
+      try { await updateFiles(selected.address, attempt); }
       catch { if (!attempt.signal.aborted) error.textContent = 'Private notes cannot be saved in this browser. Enable IndexedDB to receive them.'; }
     }
     if (attempt.signal.aborted) return;
@@ -438,14 +457,14 @@ receive.addEventListener('click', async () => {
     }
   } finally {
     if (lifetime === scope) {
-      try { await updateFiles(selected, scope); }
+      try { await updateFiles(selected.address, scope); }
       catch { if (lifetime === scope) error.textContent = 'Could not read the private notes saved in this browser.'; }
       if (lifetime === scope) { busy = false; render(); }
     }
   }
 });
 
-disconnect.addEventListener('click', closeHost);
+disconnect.addEventListener('click', () => { closeHost(); void openSavedOrder(); });
 window.addEventListener('pagehide', closeHost);
 document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';
 if (delivery) {
@@ -469,3 +488,4 @@ recipient.readOnly = delivery || Boolean(initialRecipient);
 faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);
 showTerms();
 render();
+void openSavedOrder();
