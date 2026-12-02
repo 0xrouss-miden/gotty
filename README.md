@@ -4,22 +4,22 @@ Gotty connects an existing EVM signing wallet to a Miden account on testnet thro
 
 - [Demo](./demo/) — the React app with Dynamic sign-in, transfers and note claims. The walkthrough includes [confirmed testnet transactions](./demo/README.md#testnet-evidence).
 - [SDK](./sdk/) — the TypeScript client for EIP-1193 providers and typed-data signers, with an optional Dynamic adapter. Apps can read account state, send or claim fungible tokens, create or fill a private standard SWAP, and recover the return on another device. [Fungible payments](./sdk/README.md#transfer-another-fungible-token) · [Private swaps](./sdk/README.md#create-a-private-swap-offer) · [SDK plan](./sdk/PLAN.md)
-- [Reown and Privy examples](./examples/) use the host app’s selected wallet for payments and both sides of a private swap. [Run the swap example](./examples/README.md#try-a-private-swap)
+- [Reown and Privy examples](./examples/) use the selected wallet for payments and both sides of a private swap. A checkout on a second origin uses the official Miden adapter to request a public payment. [Run the checkout](./examples/README.md#request-a-payment-from-a-separate-checkout) · [Run the swap example](./examples/README.md#try-a-private-swap)
 
 ## Install the testnet SDK
 
-With read access to this repository, download the verified 0.7.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+With read access to this repository, download the verified 0.8.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
 
 ```sh
 mkdir -p vendor &&
-  gh release download sdk-v0.7.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.7.0.tgz --dir vendor &&
-  printf '%s\n' '0c58a3703c5fab63da2dd69b57068a1869cbc60c24e8cae7da9fbeaeb8218584  vendor/gotty-miden-0.7.0.tgz' \
+  gh release download sdk-v0.8.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.8.0.tgz --dir vendor &&
+  printf '%s\n' 'cb02cf8b381589e3bdcc725cd43f46263296f990a920d4084d370ad6f26ba341  vendor/gotty-miden-0.8.0.tgz' \
     | shasum -a 256 -c - &&
-  npm install ./vendor/gotty-miden-0.7.0.tgz
+  npm install ./vendor/gotty-miden-0.8.0.tgz
 ```
 
-Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.7.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.8.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Run the demo
 
