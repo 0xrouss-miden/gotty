@@ -147,6 +147,8 @@ The maker `0xb9a2ea7ab0d467413c70651465a4f9` started with 0.008748 USDCx. The ta
 
 The package also passed strict TypeScript in a standalone app. All 50 installed files matched the tarball in the Reown and Privy examples and in fresh Next.js 16.4.6 hosts. Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload, with zero submissions. The live swap used software wallets over the relay. The separate Privy login checks and their versions are recorded below. [Run both sides of the swap](#try-a-private-swap) · [Install the SDK](../README.md#install-the-testnet-sdk)
 
+An authenticated download from the private GitHub prerelease returned the same 58,107-byte archive and SHA-256 used in the testnet flow. An empty ESM app ran `npm install` and then `npm ci` from its lockfile. Both installed all 50 files byte for byte and imported the EIP-1193 and typed-data entry points. [Private release asset](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.7.0)
+
 ### Private SWAP through Reown
 
 The Reown example installed the 0.5.0 archive with SHA-256 `8fcff4701b2701bc44e7e21a63db5ce509d8ff8a816eadf93b29276fab2c6f94`. AppKit 2.0.0 paired with a WalletKit 1.7.0 test wallet over the live relay in Chrome 158. The maker used Miden JS 0.17.8. The taker first declined the disclosure and Guardian received zero proposals. The accepted offer exchanged **0.001 USDCx for 1 base unit** from faucet `0xe6fd88960759c91135fccf4cd13e3f`. Guardian 0.20.0 co-signed the fill.
