@@ -115,7 +115,8 @@ export async function importPrivateP2id(
   const scope = noteHandleScope(), { own } = scope;
   try {
     signal.throwIfAborted();
-    const [fetched] = (await rpc.getNotesById([own(NoteId.fromHex(noteId))])).map(own);
+    // The browser RPC takes ownership of the NoteId wrappers in the array.
+    const [fetched] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();
     if (!fetched) return { noteId, status: 'awaiting-inclusion' };
     const { note } = includedNote(bytes, noteId, recipientId, fetched, own);
@@ -155,7 +156,7 @@ export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRp
   signal.throwIfAborted();
   const scope = noteHandleScope(), { own } = scope;
   try {
-    const [fetched, extra] = (await rpc.getNotesById([own(NoteId.fromHex(noteId))])).map(own);
+    const [fetched, extra] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();
     if (!fetched) throw new PrivateClaimUnavailableError('awaiting-inclusion', noteId);
     if (extra) throw new PilotError('Miden returned multiple notes for the private payment.');
@@ -200,7 +201,8 @@ export async function storeAuthenticatedNote(
     if (previous) own(previous);
     signal.throwIfAborted();
     if (!previous?.isAuthenticated() && !previous?.isConsumed()) {
-      const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
+      // notes.import takes the NoteFile by value in the browser SDK.
+      const file = NoteFile.fromInputNote(own(InputNote.authenticated(note, proof)));
       const imported = await client.notes.import(file);
       signal.throwIfAborted();
       if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
