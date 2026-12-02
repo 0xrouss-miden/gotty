@@ -22,10 +22,10 @@ The current SDK targets Miden testnet with Guardian 0.20.0 and Miden JS 0.17.8. 
 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
-| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account through the live relay, make a purchase and recover its original receipt after a reload. | Chromium, Gotty 0.12.0. [Payment and receipt](#a-public-purchase-with-miden-walletprovider-in-0120) |
+| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account through the live relay, make a public purchase and fund a private payout. | Chromium, Gotty 0.12.0 and 0.14.0. [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) |
 | Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
 | Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
-| Privy with an external Ethereum wallet | Sign in with SIWE, select the receiving account and claim a payout. | Chromium, Gotty 0.10.0. [Private payout and claim](#private-payout-through-reown-and-privy-in-0100) |
+| Privy with an external Ethereum wallet | Sign in with SIWE, select the receiving account and claim a private payout through React's `useWallet().requestConsume`. | Chromium, Gotty 0.14.0. [Private payout and claim](#a-private-payout-with-miden-walletprovider-in-0140) |
 | Privy with an embedded Ethereum wallet | Claim the first USDCx and send 0.01 USDCx to a linked external account, which claimed the note. | Browser, Gotty 0.4.1. [Balances and receipts](#privy-embedded-and-external-wallets) |
 | Dynamic with an external Ethereum wallet | Recover the existing account and balance, then sign out. | Dynamic sandbox, EIP-6963 test wallet, Gotty 0.2.0. [External wallet run](../demo/README.md#sdk-020-with-existing-evm-wallets) |
 | Dynamic with an embedded wallet | Send, claim and send again after restoring the funded account in another browser profile. | Dynamic sandbox, device registration and MFA disabled. Signing with additional verification remains unverified. [Pilot transactions](../demo/README.md#earlier-pilot-runs) |
@@ -199,6 +199,21 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
 ## Verification
+
+### A private payout with Miden WalletProvider in 0.14.0
+
+A Reown AppKit user funded a private P2ID for 0.001 USDCx through the live WalletConnect relay. The sender saved the original note file before signing. Using its own signed output, the sender also reconstructed the serialized `Note` for the receiving app. In a separate browser profile, Privy authenticated the recipient's external Ethereum wallet with SIWE. The example used Miden React 0.17.8's `useWallet().requestConsume` to claim the serialized note. [Run the two-origin example](#claim-a-private-payout-with-the-miden-react-walletprovider)
+
+| Testnet operation | USDCx balance before | USDCx balance after | Network fee | Confirmation |
+| --- | ---: | ---: | ---: | --- |
+| Reown funds the private note | 9.122984 | 9.121858 | 0.000126 USDCx | [Block 1649409](https://testnet.midenscan.com/tx/0xf6b347649f1dc87d77f89d2eb7b46cf21f48fb3bee4d89fd72ee5d64f4fa9df4) |
+| Privy claims the same note | 0.018740 | 0.019614 | 0.000126 USDCx | [Block 1649433](https://testnet.midenscan.com/tx/0xf9be77fa460401d88ca01464e20fd57f65fb20bd654eb579d066d5444e3bf55f) |
+
+The merchant saved its request ID before sharing the bytes. Both wallets signed one spend each and kept their signer policies. The RPC confirmed both account commitments, Merkle inclusion of the private output and its nullifier in the claim block. Reown signed three account-opening messages. Privy signed one SIWE login and three opening messages on each of two visits. After a reload and a fresh access grant, the merchant recovered the original transaction and block from its request ID with zero additional spend signatures, proposals or file transmissions. [Sessions on two devices](../sdk/README.md#use-the-same-account-on-two-devices)
+
+In the local browser tests, entering 999 for a note worth 1,000 produced a durable rejection. Correcting it kept the first request ID and obtained one approval for the new request. When the original outcome was uncertain or the host had lost its journal, the example kept the original request. Chromium and WebKit also recovered the receipt after a reload and migrated the earlier payout records. With a 0.12 or 0.13 host, the example could claim a standard note file. A serialized `Note` required the 0.14 host. [Claim and recovery states](../sdk/README.md#claim-a-private-payout-with-usewallet)
+
+The package passed 118 SDK tests, 48 Chromium checks and three browser cancellation and storage checks on testnet. The Vite examples built all four routes, and both connection snippets in the SDK guide passed strict TypeScript checking. Next.js 16.4.6 hosts built with Turbopack and webpack. In each, a cold visit and a reload reached the wallet action with zero Miden service requests, WASM requests or signatures. Activating that action recovered the historical account with 8.999748 USDCx and three Guardian authentication signatures. These four reads submitted zero transactions. [First balance in an EVM app](../sdk/README.md#connect-an-existing-wallet)
 
 ### Reading a claimed public payment in 0.13.0
 
