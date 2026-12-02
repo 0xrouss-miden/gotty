@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { EvmWallet, MidenSession, OperationHandle, OperationStatus, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError, GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { createPaymentJournal } from '@gotty/miden/dapp';
+import { PaymentCheckout } from './PaymentCheckout';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
 import { makeBackup, readBackup, sameBytes } from './swapBackup';
@@ -19,12 +21,14 @@ type Binding = {
   busy: boolean;
   recoveryFile?: File;
   payment?: TrackedOperation;
+  checkoutProposals?: Set<string>;
   swapProposalId?: string;
   swapKind?: SwapKind;
   savedMaker?: SwapOfferFiles;
   previousSwapId?: string;
 };
 type View = {
+  checkoutOpen?: boolean;
   session?: MidenSession;
   snapshot?: Snapshot;
   review?: PanelReview;
@@ -96,6 +100,7 @@ const restoredOfferText = {
 
 const units = (amount: bigint) => `${formatAmount(amount)} USDCx`;
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request failed.';
+const checkoutJournal = createPaymentJournal();
 
 function Confirmation({ receipt, label = 'Confirmed' }: { receipt: Receipt; label?: string }) {
   return <p role="status">{label}{receipt.block === undefined ? ' by Guardian' : ` in block ${receipt.block}`}.
@@ -167,8 +172,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       signal.throwIfAborted();
       const session = await connectMiden({
         wallet, signal, accountId: chosenId.current,
-        onOperationUpdate(handle, operationSignal) {
+        async onOperationUpdate(handle, operationSignal) {
+          await checkoutJournal.onOperationUpdate(handle, operationSignal);
           operationSignal.throwIfAborted();
+          if (current.checkoutProposals?.has(handle.proposalId)) return;
           if (handle.proposalId !== current.swapProposalId) {
             current.payment = { handle };
             return;
@@ -593,12 +600,18 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       {view.picker.ids.map(id => <p key={id}><button className="secondary" onClick={() => view.picker?.choose(id)}><code>{id}</code></button></p>)}
     </section>}
     {!session && snapshot && <p>Your last known balance was {units(snapshot.balance)}. Reconnect to update it.</p>}
-    {session && <>
+    {session && view.checkoutOpen && <PaymentCheckout session={session} ethereumAddress={address} journal={checkoutJournal}
+      onApprove={proposalId => {
+        const current = binding.current;
+        if (current?.session === session) (current.checkoutProposals ??= new Set()).add(proposalId);
+      }} onClose={() => setView(v => ({ ...v, checkoutOpen: false }))} />}
+    {session && !view.checkoutOpen && <>
       <section>
         <h2>Your Miden account</h2>
         <p><code>{session.address}</code></p>
         <p>{snapshot ? units(snapshot.balance) : 'Balance unavailable'}</p>
         <div className="actions"><button className="secondary" disabled={busy || Boolean(review)} onClick={refresh}>Check status</button>
+          <button className="secondary" disabled={busy || Boolean(review)} onClick={() => setView(v => ({ ...v, checkoutOpen: true }))}>Open merchant checkout</button>
           <a href="https://faucet.testnet.miden.io" target="_blank" rel="noreferrer">Testnet faucet</a></div>
         {view.swapRejected && <p role="status">This wallet declined approval.{!view.swapReceipt && ' Another signer can complete a proposal that was already on Guardian. Check status for that result.'}</p>}
         {view.restoredSwap && view.restoredSwap !== 'confirmed' && <p role="status">{view.swapRejected && view.restoredSwap === 'unknown'

@@ -49,10 +49,18 @@ Set the public ID for the example you want to run in `examples/.env.local`. Vite
 
 The development origin is normally `http://localhost:5173`. To test WalletConnect on another device, use your HTTPS test origin. Start Vite again after changing a public ID.
 
+### Request a payment from a separate checkout
+
+Start Reown or Privy on `http://localhost:5173` and run `npm run dev:checkout` in a second terminal in `examples/`. The host embeds `http://localhost:5174/checkout/`. For a deployment, set `VITE_CHECKOUT_ORIGIN` to the merchant's HTTPS origin and `VITE_CHECKOUT_HOST_ORIGIN` to the separate wallet origin when building. Set `VITE_CHECKOUT_RECIPIENT` and `VITE_CHECKOUT_FAUCET_ID` to fix the recipient and asset. Without those settings the demo accepts both in the checkout, with the testnet USDCx issuer prefilled.
+
+1. Connect the selected Ethereum wallet to Miden. In the wallet, select **Open merchant checkout**, then **Share Miden address**. The frame receives the selected address and network when you choose **Connect payment host** inside it.
+2. Verify the merchant address and issuer. **Request payment** creates a public payment for 10,000 base units with Miden’s official `Transaction.createSendTransaction`. The wallet displays the requesting origin, request ID, recipient, paying account, asset and network fee. **Approve checkout payment** continues to the selected Ethereum wallet. **Deny payment** returns the decision to the checkout.
+3. Use **Check payment status** for the same purchase. If the frame reloads, share the address and connect it again. The checkout retains the ID in the tab's session storage. The host tracks it in IndexedDB by merchant origin, Miden network, account and request ID. A transaction ID and block establish inclusion of the public payment. The merchant claims the payment note separately and decides how to fulfill the order.
+
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.7.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.8.0.tgz
 npm test
 npm run build
 npm run preview
