@@ -101,6 +101,15 @@ This extension run used a placeholder Reown project ID. Reown's RPC returned HTT
 
 With the project's test ID and `@gotty/miden@0.4.1`, AppKit 2.0.0 displayed its pairing QR and connected to a separate Reown WalletKit 1.7.0 client through the live relay. The wallet approved the selected Ethereum account and signed Guardian's three opening requests. The example recovered the account and read 9.123992 USDCx. This run used a WalletKit test client and requested zero transaction signatures. [WalletConnect session methods](https://specs.walletconnect.com/2.0/specs/clients/sign/rpc-methods)
 
+The same AppKit example then paired with Reown's native Swift WalletApp 1.0 (184) on an iPhone 17 simulator running iOS 26.5. The pairing URI from AppKit’s QR opened WalletApp through its deep link. Both accounts approved Guardian Key Discovery, Lookup and Session inside WalletApp and recovered their existing Miden balances. In the first attempt the session prompt did not appear after Lookup. For the two completed recoveries, the test paused the browser after each approval until iOS dismissed the signing sheet. The send and claim used normal timing. [Swift WalletApp source used for the run](https://github.com/reown-com/reown-swift/tree/0789548040b691ee764891099fde959d4bff629a/Example/WalletApp)
+
+| Native wallet action | USDCx before | USDCx after | Confirmation |
+| --- | ---: | ---: | --- |
+| Send 0.01 USDCx | 0.874244 | 0.864118 | [Block 1632710](https://testnet.midenscan.com/tx/0x9840aea898526f94e4028bd5498529d9b3c8be1cc52279f7ca2f41217327a38a) |
+| Claim the same note | 9.123992 | 9.133866 | [Block 1632779](https://testnet.midenscan.com/tx/0x0890f87029e66db28808eea28ec7e8ee0fe3fbd28b98e89bf762b1bab75e1858) |
+
+The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested. The MetaMask Mobile 8.24.0 simulator test build opened the deep link, then requested wallet restoration. Its pairing and signatures remain unverified.
+
 ### Installation and browser checks
 
 Two Next.js App Router applications installed the 0.4.1 archive with Node 22.23.3, Next.js 16.4.6 and React 19.2.7. Each installation reproduced all 40 files from the archive. Turbopack and webpack both prerendered the wallet action with their default configuration. In Chrome 158, a cold visit and a reload reached the button with zero Miden service requests, WASM requests or wallet signatures. Clicking it loaded the WASM and recovered the selected account and its 8.999748 USDCx on each run. Webpack emitted a top-level `await` compatibility warning for older targets. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Client-side library loading](https://nextjs.org/docs/app/guides/lazy-loading#loading-external-libraries)
