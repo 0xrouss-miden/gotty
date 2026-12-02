@@ -12,5 +12,5 @@
     "noUnusedParameters": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["privy", "reown", "shared", "vite.config.ts"]
+  "include": ["checkout", "privy", "reown", "shared", "vite.config.ts"]
 }

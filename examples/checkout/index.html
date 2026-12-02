@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Merchant checkout · Miden Testnet</title>
+  </head>
+  <body>
+    <main>
+      <header>Miden Testnet</header>
+      <h1>Merchant checkout</h1>
+      <section aria-labelledby="wallet-title">
+        <h2 id="wallet-title">Payment host</h2>
+        <dl>
+          <dt>Trusted origin</dt><dd><code id="host-origin"></code></dd>
+          <dt>Paying account</dt><dd><code id="account">Disconnected</code></dd>
+        </dl>
+        <p id="connection" role="status"></p>
+        <div class="actions">
+          <button id="connect" type="button" disabled>Connect payment host</button>
+          <button id="disconnect" type="button" class="secondary" hidden>Disconnect</button>
+        </div>
+      </section>
+      <section aria-labelledby="purchase-title">
+        <h2 id="purchase-title">Public payment</h2>
+        <form id="purchase">
+          <p>Purchase price <strong id="price"></strong></p>
+          <label>Merchant’s testnet address
+            <input id="recipient" name="recipient" placeholder="mtst1…" autocomplete="off" spellcheck="false" required />
+          </label>
+          <label>Asset faucet ID
+            <input id="faucet" name="faucet" placeholder="mtst1…" autocomplete="off" spellcheck="false" required />
+          </label>
+          <button id="request" type="submit" disabled>Request payment</button>
+        </form>
+        <div id="tracking" hidden>
+          <dl><dt>Payment request ID</dt><dd><code id="request-id"></code></dd></dl>
+          <p id="payment-status" role="status"></p>
+          <div id="receipt" hidden><dl>
+            <dt>Transaction ID</dt><dd><code id="tx-id"></code></dd>
+            <dt>Included in block</dt><dd id="block"></dd>
+          </dl></div>
+          <div class="actions">
+            <button type="button" id="check" disabled>Check payment status</button>
+            <button type="button" id="new" class="secondary" hidden>Start another purchase</button>
+          </div>
+        </div>
+        <p id="error" role="alert"></p>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

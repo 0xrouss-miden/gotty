@@ -8,6 +8,7 @@
   "scripts": {
     "dev:reown": "vite --open /reown/",
     "dev:privy": "vite --open /privy/",
+    "dev:checkout": "vite --port 5174 --strictPort",
     "check": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.mjs",
     "build": "npm run check && vite build",
@@ -26,6 +27,7 @@
     "viem": "2.58.8"
   },
   "devDependencies": {
+    "@miden-sdk/miden-wallet-adapter-base": "0.17.8",
     "@types/node": "22.19.7",
     "@types/react": "19.2.9",
     "@types/react-dom": "19.2.3",

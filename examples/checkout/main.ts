@@ -1,0 +1,202 @@
+import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
+import '../shared/styles.css';
+
+type PaymentHost = Awaited<ReturnType<typeof import('@gotty/miden/dapp').connectPaymentHost>>;
+type PaymentStatus = Awaited<ReturnType<PaymentHost['getPaymentStatus']>>;
+type Purchase = { id: string; account: string; recipient: string; faucetId: string; amount: number };
+
+const price = 10_000;
+const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
+const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
+const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0';
+const purchaseKey = 'gotty:checkout:v1:testnet:' + hostOrigin;
+
+const form = document.querySelector<HTMLFormElement>('#purchase')!;
+const recipient = document.querySelector<HTMLInputElement>('#recipient')!;
+const faucet = document.querySelector<HTMLInputElement>('#faucet')!;
+const connect = document.querySelector<HTMLButtonElement>('#connect')!;
+const disconnect = document.querySelector<HTMLButtonElement>('#disconnect')!;
+const request = document.querySelector<HTMLButtonElement>('#request')!;
+const check = document.querySelector<HTMLButtonElement>('#check')!;
+const startAnother = document.querySelector<HTMLButtonElement>('#new')!;
+const error = document.getElementById('error')!;
+
+let host: PaymentHost | undefined;
+let lifetime: AbortController | undefined;
+let purchase: Purchase | undefined;
+let status: PaymentStatus | undefined;
+let storageReady = false;
+let busy = false;
+
+const statusText = {
+  unknown: 'The host has no verified result for this request. Check again with the same account.',
+  pending: 'Payment pending. You can check this request again.',
+  denied: 'Payment denied.',
+  expired: 'Payment request expired.',
+  replaced: 'Another operation replaced this payment.',
+  confirmed: 'Payment confirmed by the host. Check again for the transaction ID and block.',
+  included: 'The public payment transaction was included. Claiming its note is a separate transaction.',
+};
+
+function readPurchase(): Purchase | undefined {
+  const saved = sessionStorage.getItem(purchaseKey);
+  if (saved === null) return;
+  const value = JSON.parse(saved);
+  if (!value || typeof value.id !== 'string' || !value.id || typeof value.account !== 'string' || !value.account ||
+      typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
+      !Number.isSafeInteger(value.amount) || value.amount <= 0) throw new Error('Invalid saved purchase');
+  return value;
+}
+
+function terminalStatus() {
+  return status?.status === 'included' || status?.status === 'expired' || status?.status === 'denied' || status?.status === 'replaced';
+}
+
+function render() {
+  const mine = purchase && host?.address === purchase.account ? purchase : undefined;
+  const canRequest = Boolean(host && storageReady && !purchase && !busy);
+  document.getElementById('account')!.textContent = host?.address ?? 'Disconnected';
+  document.getElementById('price')!.textContent = (mine?.amount ?? price).toLocaleString('en-US') + ' base units';
+  const message = document.getElementById('connection')!;
+  if (!hostOrigin) message.textContent = 'Configure VITE_CHECKOUT_HOST_ORIGIN for this deployment.';
+  else if (window.parent === window) message.textContent = 'Open this checkout inside the payment host to connect.';
+  else if (host && purchase && !mine) message.textContent = 'Reconnect the account that started this purchase to check its status.';
+  else if (lifetime && !host) message.textContent = 'Waiting for the host to share the selected account…';
+  else message.textContent = host ? '' : 'Connect to request the selected testnet address from the host.';
+  connect.disabled = !hostOrigin || window.parent === window || Boolean(lifetime);
+  connect.hidden = Boolean(lifetime);
+  disconnect.hidden = !lifetime;
+  recipient.disabled = faucet.disabled = request.disabled = !canRequest;
+  request.hidden = Boolean(mine);
+  document.getElementById('tracking')!.hidden = !mine;
+  document.getElementById('request-id')!.textContent = mine?.id ?? '';
+  document.getElementById('payment-status')!.textContent = status ? statusText[status.status]
+    : busy ? 'Waiting for the payment host…' : 'A request was saved for this purchase. Check its current status.';
+  const receipt = status?.status === 'included' ? status : undefined;
+  document.getElementById('receipt')!.hidden = !receipt;
+  document.getElementById('tx-id')!.textContent = receipt?.txId ?? '';
+  document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
+  check.disabled = !mine || busy;
+  startAnother.hidden = !mine || !terminalStatus();
+  startAnother.disabled = busy;
+}
+
+function showTerms() {
+  const mine = purchase && host?.address === purchase.account ? purchase : undefined;
+  recipient.value = mine?.recipient ?? initialRecipient;
+  faucet.value = mine?.faucetId ?? initialFaucet;
+}
+
+function closeHost() {
+  lifetime?.abort();
+  host?.close();
+  lifetime = undefined;
+  host = undefined;
+  purchase = undefined;
+  status = undefined;
+  storageReady = false;
+  busy = false;
+  error.textContent = '';
+  showTerms();
+  render();
+}
+
+connect.addEventListener('click', async () => {
+  if (connect.disabled) return;
+  const attempt = new AbortController();
+  lifetime = attempt;
+  error.textContent = '';
+  render();
+  try {
+    const { connectPaymentHost } = await import('@gotty/miden/dapp');
+    attempt.signal.throwIfAborted();
+    const selected = await connectPaymentHost({ hostOrigin, signal: attempt.signal });
+    if (attempt.signal.aborted) { selected.close(); return; }
+    host = selected;
+    try {
+      purchase = readPurchase();
+      storageReady = true;
+    } catch {
+      error.textContent = 'The saved purchase could not be read. Enable session storage or recover the earlier request before paying.';
+    }
+    showTerms();
+  } catch {
+    if (attempt.signal.aborted) return;
+    closeHost();
+    error.textContent = 'The payment host did not share an account. You can connect again.';
+  }
+  render();
+});
+
+async function track(readResult: () => Promise<PaymentStatus>) {
+  const active = lifetime;
+  try {
+    const next = await readResult();
+    if (active === lifetime && status?.status !== 'included') status = next;
+  } catch {
+    if (active === lifetime) error.textContent = 'Could not get a payment result. Check this request again, or reconnect to the host.';
+  } finally {
+    if (active === lifetime) { busy = false; render(); }
+  }
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const selected = host;
+  if (!selected || !storageReady || purchase || busy) return;
+  recipient.value = recipient.value.trim();
+  faucet.value = faucet.value.trim();
+  if (!form.reportValidity()) return;
+
+  const order = { id: crypto.randomUUID(), account: selected.address, recipient: recipient.value, faucetId: faucet.value, amount: price };
+  const transaction = Transaction.createSendTransaction(selected.address, order.recipient, order.faucetId, 'public', order.amount);
+  error.textContent = '';
+  try {
+    // Two checkouts in the same tab share session storage.
+    purchase = readPurchase();
+    if (purchase) { showTerms(); render(); return; }
+    // Save the invoice before the host can receive it. A reload will only query this ID.
+    sessionStorage.setItem(purchaseKey, JSON.stringify(order));
+  } catch {
+    error.textContent = 'Could not save this purchase in the tab. Enable session storage before requesting payment.';
+    return;
+  }
+  purchase = order;
+  busy = true;
+  render();
+  void track(() => selected.requestPayment(order.id, transaction));
+});
+
+check.addEventListener('click', () => {
+  const selected = host;
+  const order = purchase;
+  if (!selected || !order || selected.address !== order.account || busy) return;
+  error.textContent = '';
+  busy = true;
+  render();
+  void track(() => selected.getPaymentStatus(order.id));
+});
+
+startAnother.addEventListener('click', () => {
+  if (!host || !purchase || host.address !== purchase.account || busy || !terminalStatus()) return;
+  try {
+    if (readPurchase()?.id === purchase.id) sessionStorage.removeItem(purchaseKey);
+    purchase = readPurchase();
+  } catch {
+    error.textContent = 'Could not clear the previous purchase from this tab.';
+    return;
+  }
+  status = undefined;
+  error.textContent = '';
+  showTerms();
+  render();
+});
+
+disconnect.addEventListener('click', closeHost);
+window.addEventListener('pagehide', closeHost);
+document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';
+recipient.readOnly = Boolean(initialRecipient);
+faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);
+showTerms();
+render();

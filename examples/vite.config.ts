@@ -5,7 +5,7 @@ export default defineConfig({
   build: {
     target: 'esnext',
     rollupOptions: {
-      input: ['reown', 'privy'].map(name => fileURLToPath(new URL(`./${name}/index.html`, import.meta.url))),
+      input: ['reown', 'privy', 'checkout'].map(name => fileURLToPath(new URL(`./${name}/index.html`, import.meta.url))),
     },
   },
   worker: { format: 'es' },
