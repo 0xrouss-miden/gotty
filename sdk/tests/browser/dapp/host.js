@@ -24,7 +24,7 @@ let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup, revokeAfterLookup = false;
 let askBeforePreparing = false;
 let privateSwaps = false;
-let privateClaims = false, payoutUnavailable;
+let privateClaims = false, payoutUnavailable, otherExecutor = false;
 let privateRecipient, saveOutput, loseFileAt;
 let publicOutput;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
@@ -77,7 +77,7 @@ async function submitReviewedPayment(id, signal, verify) {
   if (lostReservationAt !== 'unsaved transaction') await journal.onOperationUpdate(handle, signal);
   if (verify) await verify(handle, signal);
   signal.throwIfAborted();
-  const row = { proposalId: id, block: 29, txId };
+  const row = { proposalId: id, block: 29, txId: otherExecutor ? word(900 + rows.length) : txId };
   if (outstanding.kind === 'swap-fill') {
     row.swap = { pay: String(outstanding.pay.amount), receive: String(outstanding.receive.amount), fee: String(outstanding.fee) };
   }
@@ -161,8 +161,9 @@ const session = {
   },
   async preparePrivateClaim({ noteId, noteBytes, faucetId, amount, confirmDisclosure, signal, reusePendingProposal }) {
     if (outstanding || reusePendingProposal !== false || noteId !== payoutId) throw Error('Expected a separate review for this payout.');
-    const { NoteFile } = await import('@miden-sdk/miden-sdk');
-    const file = NoteFile.deserialize(noteBytes), note = file.note() ?? file.noteDetails();
+    const { Note, NoteFile } = await import('@miden-sdk/miden-sdk');
+    const file = noteBytes[0] === 0x0a ? NoteFile.deserialize(noteBytes) : undefined;
+    const note = file ? file.note() ?? file.noteDetails() : Note.deserialize(noteBytes);
     const [asset] = note.assets().fungibleAssets();
     if (asset.amount() !== amount || asset.faucetId().toString() !== faucetId) throw Error('Unexpected payout terms.');
     const rpcUrl = location.origin + '/mock-rpc';
@@ -232,7 +233,7 @@ function appUrl(origin, path = '/merchant.html') {
 async function load(child, url) {
   await new Promise(resolve => { child.addEventListener('load', resolve, { once: true }); child.src = url; });
 }
-function shareFrame() {
+function shareFrame(selected = session) {
   const hostJournal = { ...journal, async get(key) {
     const saved = await journal.get(key);
     if (holdLookup) await new Promise(resolve => { releaseLookup = resolve; });
@@ -243,7 +244,7 @@ function shareFrame() {
     }
     return saved;
   } };
-  return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, journal: hostJournal, publicPaymentOutput: !!publicOutput,
+  return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session: selected, journal: hostJournal, publicPaymentOutput: !!publicOutput,
     reviewRequest(data, signal) {
       effects.requestReviews.push(data.requestId);
       return askBeforePreparing ? prompt('request', data, signal) : true;
@@ -288,6 +289,8 @@ window.lab = {
   interruptPrivateFileAt(stage) { loseFileAt = stage; },
   savedDelivery(id) { return outbox.get({ origin: merchantOrigin, requestId: id, accountId: sender.id, network: 'testnet' }); },
   grantAgain() { stopSharing = shareFrame(); },
+  grantOtherAccount() { stopSharing = shareFrame({ ...session, ...recipient }); },
+  includeFromOtherExecutor() { otherExecutor = true; },
   payoutUnavailable(reason) { payoutUnavailable = reason; },
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
