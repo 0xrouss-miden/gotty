@@ -500,7 +500,7 @@ if (waitForTransaction) {
 }
 ```
 
-Import `GottyPaymentOutputError` from `@gotty/miden/wallet-adapter`. The error retains the hash and distinguishes `unavailable`, `timeout` and `disconnected`. Keep the purchase receipt and let the user retry reading its output. The timeout is in milliseconds and defaults to 60,000. Reading the output never requests a spend signature. Guardian receives the payer and operation nonce. The host uses the RPC to verify the transaction in its signed block window. The note ID and nullifier stay out of those RPC lookups.
+Import `GottyPaymentOutputError` from `@gotty/miden/wallet-adapter`. A failed read retains the hash passed to that call and distinguishes `unavailable`, `timeout` and `disconnected`. Keep the purchase receipt and let the user retry reading its output. Calling before connection raises the official `WalletNotConnectedError`. The caller's timeout is in milliseconds and defaults to 60,000. It covers the invoice lookup, the host request and note decoding. The host allows up to eight output reads at once per grant and bounds each exchange to 60 seconds, even if the caller sets a longer timeout. Reading the output never requests a spend signature. Guardian receives the payer and operation nonce. The host uses the RPC to verify the transaction in its signed block window. The note ID and nullifier stay out of those RPC lookups.
 
 A wallet app that owns the Miden session can read its own outgoing public P2ID directly. Save the operation from `onOperationUpdate` with its transaction ID and expiration block, together with the original payment terms. The result contains the block, transaction ID, note ID and serialized `Note` bytes. A `null` result leaves the payment available for a later lookup.
 

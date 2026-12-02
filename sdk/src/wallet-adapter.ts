@@ -7,7 +7,7 @@ import { bech32m, hex } from '@scure/base';
 import { connectPaymentHost, type ConnectedPaymentHost, type PublicPaymentOutputHostConnection } from './dapp/client.ts';
 import { copyPublicPayment } from './dapp/payment.ts';
 import { isPaymentRequestId, isWordId, paymentOrigin, PaymentHostError, type PaymentRequestStatus } from './dapp/protocol.ts';
-import { whileActive } from './lifetime.ts';
+import { createReadDeadline, whileActive } from './lifetime.ts';
 import { deserializePaymentOutput } from './wallet-output.ts';
 
 export type { PaymentRequestStatus } from './dapp/protocol.ts';
@@ -251,29 +251,43 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     const readOutput = connection.getPublicPaymentOutput?.bind(connection);
     if (!lookup || !readOutput) throw this.#report(new GottyPaymentOutputError(hash, 'unavailable'));
     if (timeout === 0) throw this.#report(new GottyPaymentOutputError(hash, 'timeout'));
-    const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), timeout);
+    const deadline = createReadDeadline(timeout, new GottyPaymentOutputError(hash, 'timeout'));
     const signal = AbortSignal.any([connection.signal, deadline.signal]);
+    const check = () => {
+      deadline.check();
+      signal.throwIfAborted();
+    };
     try {
       const invoice = this.#includedInvoices.get(hash) ?? await whileActive(signal, () => lookup(hash, connection.address, signal));
-      signal.throwIfAborted();
+      check();
       const requestId = invoice?.requestId;
       if (!invoice || !isPaymentRequestId(requestId)) throw new GottyPaymentOutputError(hash, 'unavailable');
       const transaction = invoiceTransaction(invoice.transaction, connection.address);
+      check();
       const output = await whileActive(signal, () => readOutput(requestId, hash, transaction, signal));
-      signal.throwIfAborted();
+      check();
       if (!output || output.txId !== hash) throw new GottyPaymentOutputError(hash, 'unavailable');
       const payment = transaction.payload;
       const note = await deserializePaymentOutput(output, { payer: accountIdHex(connection.address),
-        recipient: accountIdHex(payment.recipientAddress), faucet: accountIdHex(payment.faucetId), amount: BigInt(payment.amount) }, signal);
-      if (signal.aborted) { note.free(); signal.throwIfAborted(); }
-      return { txHash: hash, outputNotes: [note] };
-    } catch (reason) {
-      const state = connection.signal.aborted ? 'disconnected' : deadline.signal.aborted ? 'timeout' : 'unavailable';
-      const error = reason instanceof GottyPaymentOutputError && reason.reason === state ? reason : new GottyPaymentOutputError(hash, state, reason);
+        recipient: accountIdHex(payment.recipientAddress), faucet: accountIdHex(payment.faucetId), amount: BigInt(payment.amount) }, signal, check);
+      try {
+        check();
+        return { txHash: hash, outputNotes: [note] };
+      } catch (error) {
+        note.free();
+        throw error;
+      }
+    } catch (cause) {
+      let state: GottyPaymentOutputError['reason'] = 'unavailable';
+      if (connection.signal.aborted) {
+        state = 'disconnected';
+      } else {
+        try { deadline.check(); } catch { state = 'timeout'; }
+      }
+      const error = new GottyPaymentOutputError(hash, state, cause);
       if (this.#connection === connection) this.#report(error);
       throw error;
-    } finally { clearTimeout(timer); }
+    } finally { deadline.clear(); }
   }
 
   #requireConnection(): AdapterConnection {

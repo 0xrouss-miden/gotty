@@ -5,10 +5,12 @@ import { withNoteHandles } from './miden/note-file.ts';
 
 /** Load the merchant's WASM only after the wallet has returned the output of this invoice. */
 export async function deserializePaymentOutput(output: PublicPaymentOutput,
-  terms: { payer: string; recipient: string; faucet: string; amount: bigint }, signal: AbortSignal): Promise<Note> {
+  terms: { payer: string; recipient: string; faucet: string; amount: bigint }, signal: AbortSignal, check: () => void): Promise<Note> {
+  check();
   const miden = await whileActive(signal, () => import('@miden-sdk/miden-sdk/lazy'));
+  check();
   await whileActive(signal, () => miden.MidenClient.ready());
-  signal.throwIfAborted();
+  check();
   const note = miden.Note.deserialize(output.bytes);
   try {
     const matches = withNoteHandles(own => {
@@ -30,6 +32,7 @@ export async function deserializePaymentOutput(output: PublicPaymentOutput,
     if (!matches || canonical.length !== output.bytes.length || !canonical.every((byte, i) => byte === output.bytes[i])) {
       throw new Error('The output note does not match the public invoice.');
     }
+    check();
     return note;
   } catch (error) { note.free(); throw error; }
 }

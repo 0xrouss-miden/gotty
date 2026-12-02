@@ -6,7 +6,7 @@ import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-ada
 import { WalletNotConnectedError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { bech32m } from '@scure/base';
-import { GottyPaymentStatusError, GottyWalletAdapter, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
+import { GottyPaymentOutputError, GottyPaymentStatusError, GottyWalletAdapter, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
 import { paymentDisconnect, paymentReply } from '../src/dapp/protocol.ts';
 import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
 
@@ -18,12 +18,13 @@ const send: MidenSendTransaction = { senderAddress: payer.id, recipientAddress: 
 const scope = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
 const included = { status: 'included', txId: '0x' + 'ab'.repeat(32), block: 47 } as const;
 
-async function selectAdapter(t: TestContext, getRequestId: GottyWalletAdapterOptions['getRequestId']) {
-  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId });
+async function selectAdapter(t: TestContext, getRequestId: GottyWalletAdapterOptions['getRequestId'], publicPaymentOutput?: GottyWalletAdapterOptions['publicPaymentOutput']) {
+  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId, publicPaymentOutput });
   t.after(() => adapter.disconnect());
   const frame = merchantFrame(t);
   const connecting = adapter.connect(...scope);
-  frame.receive(paymentReply(frame.sent[0], { address: payer.address, network: 'testnet' }));
+  frame.receive(paymentReply(frame.sent[0], { address: payer.address, network: 'testnet',
+    ...(publicPaymentOutput && { features: ['publicPaymentOutput'] as const }) }));
   await connecting;
   return { ...frame, adapter };
 }
@@ -228,4 +229,26 @@ test('an output wait for a missing invoice, a timeout or a revoked payer cannot 
   slow.resolve(undefined);
   await nextTurn();
   assert.deepEqual(frame.sent.map(message => message.method), ['connect']);
+});
+
+test('a synchronous invoice lookup cannot send a payment output request after its deadline', async t => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const { adapter, sent } = await selectAdapter(t, () => 'saved', { findInvoice() {
+    now += 20; // Parsing an invoice can occupy the thread past the timeout before a timer gets a turn.
+    return { requestId: 'saved', transaction: { type: 'send', payload: send } as MidenTransaction };
+  } });
+  await assert.rejects(adapter.waitForTransaction!(included.txId, 5), (e: unknown) =>
+    e instanceof GottyPaymentOutputError && e.reason === 'timeout' && e.txHash === included.txId);
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+});
+
+test('the hash in a merchant lookup error cannot replace the hash passed to waitForTransaction', async t => {
+  const other = new GottyPaymentOutputError('0x' + 'cd'.repeat(32), 'unavailable');
+  const { adapter, sent } = await selectAdapter(t, () => 'saved', { findInvoice() { throw other; } });
+  let emitted: unknown;
+  adapter.once('error', error => { emitted = error; });
+  await assert.rejects(adapter.waitForTransaction!(included.txId), (error: unknown) =>
+    error instanceof GottyPaymentOutputError && error === emitted && error.txHash === included.txId && error.reason === 'unavailable');
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
