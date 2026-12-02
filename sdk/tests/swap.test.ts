@@ -860,6 +860,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     for (const mode of [
       'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
       'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'missing transaction reservation', 'rejected',
+      'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read',
     ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
         drafts.clear();
@@ -898,6 +899,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         });
         let deliveredId: string | undefined, landed: { id: string; block: number } | undefined;
         let indexed = true, head = header.blockNum(), spentAt: number | undefined;
+        let reservationAvailable = true, dropOnNextTip = false;
         t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async (id: Word, from: number) => {
           assert.equal(id.toHex(), note.nullifier().toHex());
           assert.ok(from <= head);
@@ -908,6 +910,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         async function mineBlock() { await local.proveBlock(); head++; }
         t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (requested?: number) => {
           if (requested !== undefined) return header;
+          if (dropOnNextTip) reservationAvailable = false;
           const current = head;
           return { blockNum: () => current };
         });
@@ -966,12 +969,17 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true });
         assert.equal(drafts.has(review.id), false);
         assert.equal(post.mock.callCount(), priorCreates);
-        let reservationAvailable = true;
         const verify = (handle: OperationHandle) => {
-          if (handle.txId && (!reservationAvailable || mode === 'missing transaction reservation')) throw new Error('Order lost its transaction');
+          if (!handle.txId || handle.txExpiresAt === undefined) return;
+          if (!reservationAvailable || mode === 'missing transaction reservation') throw new Error('Order lost its transaction');
+          if (mode === 'expires checking checkout' || (mode === 'expires checking checkout resend' && submissions > 0)) head = handle.txExpiresAt;
+          if (mode === 'reservation lost during height read') dropOnNextTip = true;
         };
+        const stoppedAtCheckpoint = mode === 'checkpoint failure' || mode === 'missing transaction reservation' ||
+          mode === 'expires checking checkout' || mode === 'reservation lost during height read';
         const reason = mode === 'apply failure' ? /local store failed/i : mode === 'checkpoint failure' ? /could not save/i :
-          mode === 'missing transaction reservation' ? /order lost its transaction/i :
+          mode === 'missing transaction reservation' || mode === 'reservation lost during height read' ? /order lost its transaction/i :
+          mode === 'expires checking checkout' ? /expired before submission/i :
           mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
         await assert.rejects(session.authorize(review.id, undefined, undefined, verify), reason);
         assert.equal(post.mock.callCount(), priorCreates + 1);
@@ -1100,12 +1108,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           await assert.rejects(reopened.retrySubmission(txId));
         } else if (mode === 'expired') {
           head = txExpiresAt;
+        } else if (mode === 'expires checking checkout resend') {
+          assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
+          await assert.rejects(session.retrySubmission(txId), /expired/i);
         }
         await assert.rejects(session.retrySubmission(txId));
         if (!session.signal.aborted) assert.equal((await session.refresh()).retrySubmission, undefined);
         assert.equal(walletAuth.mock.callCount(), 0);
         assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
-          [1, 1, mode === 'checkpoint failure' || mode === 'missing transaction reservation' ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
+          [1, 1, stoppedAtCheckpoint ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
             mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
       });
     }

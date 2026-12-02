@@ -738,7 +738,11 @@ export class MidenPilotWallet {
       });
     } else {
       const publish = () => publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check,
-        async () => { await validateState(true); await verify(); });
+        async () => {
+          if (verifyCheckpoint) await verify();
+          await validateState(true);
+          await verify();
+        });
       if (resuming) {
         approved = await publish();
       } else {
@@ -849,10 +853,12 @@ export class MidenPilotWallet {
         } finally { nullifier.free?.(); }
       }
       // The chain can advance during either check. Reuse the identical proof only within its lifetime.
-      if (needsCatchUp || attempt.inputNoteId) await checkTip();
+      const verify = attempt.verifyCheckpoint;
+      if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
+      check();
+      if (needsCatchUp || attempt.inputNoteId || verify) await checkTip();
       check();
       progress('submitting');
-      const verify = attempt.verifyCheckpoint;
       if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
       check();
       // Spend the single retry before crossing the network, including if its acknowledgement is lost.
@@ -889,11 +895,13 @@ export class MidenPilotWallet {
     const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.#saveOperation(operation, signal);
     check();
-    // Saving a checkpoint can take long enough for an otherwise valid proof to expire.
+    // A slow store can outlast the proof. A slow height lookup can outlast the reservation.
+    const verify = attempt.verifyCheckpoint;
+    if (verify) await whileActive(signal, () => verify(operation, signal));
+    check();
     if (await this.#rpcTip() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
     progress('submitting');
-    const verify = attempt.verifyCheckpoint;
     if (verify) await whileActive(signal, () => verify(operation, signal));
     check();
     attempt.operation = operation;
