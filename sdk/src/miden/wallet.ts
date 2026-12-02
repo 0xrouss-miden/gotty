@@ -431,7 +431,10 @@ export class MidenPilotWallet {
     this.#active();
     const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
     return this.#observer.read(async () => {
+      const attempt = this.#attempt;
       const { result } = await inspectOperation(operation, this.multisigs.guardianClient, this.#rpc, operation.scanFrom);
+      this.#active();
+      if (result.status === 'confirmed') this.#recordConfirmation(attempt, operation, result.receipt);
       return result;
     });
   }
@@ -1159,6 +1162,19 @@ export class MidenPilotWallet {
     return { nonce, pending, local, localCommitment, canonical, syncHeight: summary.blockNum() };
   }
 
+  #recordConfirmation(attempt: Attempt | undefined, operation: OperationHandle, receipt: Receipt): void {
+    if (!attempt || this.#attempt !== attempt) return;
+    const active = attempt.operation;
+    if (active.version !== operation.version || active.network !== operation.network ||
+        active.accountId !== operation.accountId || active.guardianCommitment !== operation.guardianCommitment ||
+        active.proposalId !== operation.proposalId || active.proposalId !== receipt.proposalId ||
+        active.nonce !== operation.nonce || active.scanFrom !== operation.scanFrom ||
+        active.approvalExpiresAt !== operation.approvalExpiresAt || active.txId !== operation.txId ||
+        active.txExpiresAt !== operation.txExpiresAt) return;
+    this.#receipt = { ...receipt };
+    this.#attempt = undefined;
+  }
+
   async #reconcile(canonical: { nonce: number; commitment: string }, localCommitment: string | undefined, forResubmission: boolean): Promise<void> {
     const attempt = this.#attempt;
     if (!attempt) return;
@@ -1173,8 +1189,7 @@ export class MidenPilotWallet {
     );
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
-      this.#receipt = result.receipt;
-      this.#attempt = undefined;
+      this.#recordConfirmation(attempt, operation, result.receipt);
     } else if (result.status === 'expired' || result.status === 'replaced') {
       this.#expired = result.status === 'expired';
       this.#attempt = undefined;

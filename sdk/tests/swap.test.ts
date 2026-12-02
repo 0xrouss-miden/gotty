@@ -90,6 +90,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
   const [makerReturn] = tx.result.futureNotes();
   // A second genuine leaf in the same block distinguishes a correct proof from merely a matching height.
   const second = await chain.transactions.mint({ account: offeredToken.id(), to: taker.id(), amount: 1n, type: 'private' });
+  const nextPayout = await chain.transactions.mint({ account: otherToken.id(), to: taker.id(), amount: 2n, type: 'private' });
   await advance(chain);
   const record = (await chain.notes.get(noteId))!;
   const proof = record.inclusionProof()!;
@@ -281,7 +282,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const post = t.mock.method(guardianApi, 'pushDeltaProposal', async ({ accountId, nonce, deltaPayload }: DeltaProposalRequest) => {
       const proposed = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(deltaPayload.txSummary.data, 'base64')));
       const id = proposed.toCommitment().toHex();
-      const delta: DeltaObject = drafts.get(id) ?? { accountId, nonce, deltaPayload, prevCommitment: commitment,
+      const delta: DeltaObject = drafts.get(id) ?? { accountId, nonce, deltaPayload, prevCommitment: deltaPayload.baseCommitment ?? commitment,
         status: { status: 'pending', timestamp: now, proposerId: signer.commitment,
           cosignerSigs: deltaPayload.signatures.map(entry => ({ ...entry, timestamp: now })) } };
       drafts.set(id, delta);
@@ -1003,6 +1004,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
         }
         if (mode === 'resend') {
+          assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'pending');
+          assert.equal((await session.getOperationStatus({ ...checkpoints[1], proposalId: otherDraft.id })).status, 'unknown');
           reservationAvailable = false;
           await assert.rejects(session.retrySubmission(txId), /order lost its transaction/i);
           assert.equal(submissions, 1);
@@ -1120,12 +1123,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
       });
     }
-    await t.test('an external private P2ID pays the selected Guardian account once after consent', async t => {
+    await t.test('successive private P2ID claims each need consent and an exact receipt releases the first attempt', async t => {
       const local = await openDevice(chain, accountFile);
       t.mock.method(MidenClient, 'create', async () => local);
       const payoutSigner = new EcdsaSigner(owner);
       const sign = t.mock.method(payoutSigner, 'signCommitment');
-      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, payoutSigner, () => {});
+      const saved: OperationHandle[] = [];
+      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, payoutSigner, () => {}, undefined,
+        { onOperationUpdate: handle => { saved.push(handle); } });
       t.after(() => wallet.close());
       t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
       const rpc = RpcClient.prototype;
@@ -1201,12 +1206,13 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       wallet.cancelReview(review.id);
       spent = undefined;
       const approved = await wallet.preparePrivateClaim(payout);
+      let expectedApproval = approved.id;
       const localGuardian = new EcdsaSigner(guardian);
       t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
         const summary = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(delta.deltaPayload.data, 'base64')));
-        assert.equal(summary.toCommitment().toHex(), approved.id);
+        assert.equal(summary.toCommitment().toHex(), expectedApproval);
         return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: localGuardian.publicKey,
-          ackSig: await localGuardian.signCommitment(approved.id) };
+          ackSig: await localGuardian.signCommitment(expectedApproval) };
       });
       useLocalProver(t, local);
       const balance = await local.accounts.getBalance(taker.id(), offeredToken.id());
@@ -1215,6 +1221,56 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(sign.mock.callCount(), 1);
       assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), balance + payout.amount);
       assert.equal((await local.notes.get(secondId))?.isConsumed(), true);
+
+      // A receipt check should release only this exact completed operation, without synchronizing another payout.
+      const handle = saved.at(-1)!;
+      const committed = (await local.transactions.list()).find(row => row.id().toHex() === handle.txId)!;
+      const updatedAccount = (await local.accounts.get(accountId))!;
+      const canonicalState = { ...state, commitment: updatedAccount.to_commitment().toHex(),
+        stateJson: { data: Buffer.from(updatedAccount.serialize()).toString('base64') } };
+      t.mock.method(guardianApi, 'getState', async () => canonicalState);
+      t.mock.method(guardianApi, 'getStateTail', async () => ({ state: canonicalState, queue: [], acceptsSubmissions: true }));
+      t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({
+        nonce: Number(updatedAccount.nonce().asInt()), commitment: canonicalState.commitment,
+      }));
+      let canonical = false;
+      t.mock.method(guardianApi, 'getDelta', async () => ({ ...drafts.get(approved.id)!, newCommitment: committed.finalAccountState().toHex(),
+        status: { status: canonical ? 'canonical' : 'candidate', timestamp: now } }));
+      t.mock.method(rpc, 'getBlockHeaderByNumber', async (n?: number) => n === undefined ? { blockNum: () => committed.blockNum() } : header);
+      t.mock.method(rpc, 'syncTransactions', async (from: number, to: number) => committed.blockNum() >= from && committed.blockNum() <= to ? [committed] : []);
+      const laterNote = nextPayout.result.executedTransaction().userOutputNotes()[0].intoFull()!;
+      const laterId = laterNote.id().toString();
+      const laterRecord = (await chain.notes.get(laterId))!;
+      const disclose = t.mock.fn(() => true);
+      const later = { ...payout, noteId: laterId, faucetId: otherToken.id().toString(), amount: 2n, confirmDisclosure: disclose,
+        noteBytes: Uint8Array.from(NoteFile.fromInputNote(laterRecord.toInputNote()).serialize()) };
+      assert.equal((await wallet.getOperationStatus(handle)).status, 'pending');
+      await assert.rejects(wallet.preparePrivateClaim(later), { code: 'account_busy' });
+      canonical = true;
+      assert.equal((await wallet.getOperationStatus({ ...handle, proposalId: earlierOffer.id })).status, 'unknown');
+      const firstReceipt = { status: 'confirmed', receipt: { proposalId: approved.id, txId: handle.txId, block: committed.blockNum() } };
+      assert.deepEqual(await wallet.getOperationStatus({ ...handle, scanFrom: handle.scanFrom - 1 }), firstReceipt);
+      await assert.rejects(wallet.preparePrivateClaim(later), { code: 'account_busy' });
+      assert.equal(disclose.mock.callCount(), 0);
+      assert.deepEqual(await wallet.getOperationStatus(handle), firstReceipt);
+      lookup.mock.mockImplementation(async (ids: NoteId[]) => {
+        assert.deepEqual(ids.map(id => id.toString()), [laterId]);
+        assert.equal(disclose.mock.callCount(), 1);
+        return [new FetchedNote(laterNote.id(), laterNote.metadata(), laterRecord.inclusionProof()!)];
+      });
+      checkSpent.mock.mockImplementation(async (n: Word, from: number) => {
+        assert.equal(n.toHex(), laterNote.nullifier().toHex());
+        assert.equal(from, block);
+        return undefined;
+      });
+      const secondReview = await wallet.preparePrivateClaim(later);
+      expectedApproval = secondReview.id;
+      assert.equal(secondReview.operation.nonce, approved.operation.nonce + 1);
+      await wallet.authorize(secondReview.id);
+      await advance(local);
+      assert.equal(sign.mock.callCount(), 2);
+      assert.equal(await local.accounts.getBalance(taker.id(), otherToken.id()), later.amount);
+      assert.equal((await local.notes.get(laterId))?.isConsumed(), true);
     });
 
   });
