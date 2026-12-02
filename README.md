@@ -14,7 +14,7 @@ With read access to this repository, download the verified 0.8.0 package into yo
 mkdir -p vendor &&
   gh release download sdk-v0.8.0 --repo 0xrouss-miden/gotty \
     --pattern gotty-miden-0.8.0.tgz --dir vendor &&
-  printf '%s\n' 'cb02cf8b381589e3bdcc725cd43f46263296f990a920d4084d370ad6f26ba341  vendor/gotty-miden-0.8.0.tgz' \
+  printf '%s\n' '7a1e12069b69116e23e304e3c26cdd105b8f0327aa027f8c0f653a9767c71bd7  vendor/gotty-miden-0.8.0.tgz' \
     | shasum -a 256 -c - &&
   npm install ./vendor/gotty-miden-0.8.0.tgz
 ```
