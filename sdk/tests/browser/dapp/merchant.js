@@ -29,6 +29,15 @@ window.merchant = {
     const transaction = Transaction.createSendTransaction(connection.address, recipient[encoding], issuer[encoding], 'public', amount);
     return connection.requestPayment(id, transaction);
   },
+  privatePay(id, to = recipient.address) {
+    return connection.requestPrivatePayment(id, Transaction.createSendTransaction(connection.address, to, issuer.id, 'private', 211));
+  },
+  receive(id, failSave = false) {
+    return connection.receivePrivatePayment(id, async ({ noteId, bytes }) => {
+      if (failSave) throw Error('Merchant storage is unavailable');
+      localStorage.setItem('test-delivery:' + id, JSON.stringify({ noteId, bytes: Array.from(bytes) }));
+    });
+  },
   status(id) { return connection.getPaymentStatus(id); },
   cancel() { lifetime.abort(); connection?.close(); },
   barrier(id) { window.parent.postMessage({ fixtureBarrier: id }, hostOrigin); },

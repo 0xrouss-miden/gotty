@@ -124,6 +124,27 @@ async function beginClaim(frame, id, options = {}) {
   }, [id, options]);
 }
 
+async function privateMerchant(page, origins) {
+  const { partner } = await start(page, origins);
+  await page.evaluate(() => window.lab.enablePrivateSends());
+  await page.getByRole('button', { name: 'Share Miden address' }).click();
+  await beginConnect(partner, ['privateP2idSend']);
+  assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+  return partner;
+}
+
+async function fundMerchant(page, partner, id) {
+  await partner.evaluate(id => { window.funding = window.merchant.privatePay(id); }, id);
+  await decide(page, 'send-disclosure', true);
+  return decide(page, 'private-payment', true);
+}
+
+async function collectMerchant(page, partner, id, allow = true, failSave = false) {
+  await partner.evaluate(([id, fail]) => { window.collection = window.merchant.receive(id, fail).catch(e => e.code ?? e.message); }, [id, failSave]);
+  const request = await decide(page, 'share-file', allow);
+  return { request, result: await partner.evaluate(() => window.collection) };
+}
+
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-')));
   const services = [];
@@ -154,6 +175,68 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     }
     await t.test('a packaged wallet imports a private payout through the browser RPC and store', t =>
       fresh(page => testPayoutImport(t, page, host.origin)));
+    await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
+      const partner = await privateMerchant(page, origins);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
+      assert.equal(await partner.evaluate(([id, to]) => window.merchant.privatePay(id, to).then(() => 'accepted', e => e.code),
+        [orders.approved, sender.id]), 'invalid_request');
+      const { review } = await fundMerchant(page, partner, orders.approved);
+      const paid = await partner.evaluate(() => window.funding);
+      assert.equal(paid.status, 'included');
+      assert.equal(review.recipient, recipient.id);
+      assert.equal(review.amount, '211');
+      assert.equal(review.fee, '126');
+      const stored = await page.evaluate(async id => {
+        const saved = await window.lab.savedDelivery(id);
+        return { noteId: saved.file.noteId, bytes: Array.from(saved.file.bytes), acknowledged: saved.acknowledged };
+      }, orders.approved);
+      assert.equal(stored.noteId, review.noteId);
+      assert.equal(stored.acknowledged, undefined);
+      assert.equal(await partner.evaluate(id => localStorage.getItem('test-delivery:' + id), orders.approved), null);
+      await page.evaluate(() => window.lab.interruptPrivateFileAt('unconfirmed'));
+      assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'awaiting-funding' });
+      const reopened = await privateMerchant(page, origins);
+      assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.approved), paid);
+      const declined = await collectMerchant(page, reopened, orders.approved, false);
+      assert.equal(declined.result, 'denied');
+      const failure = await collectMerchant(page, reopened, orders.approved, true, true);
+      assert.equal(failure.result, 'Merchant storage is unavailable');
+      assert.equal(await page.evaluate(async id => !!(await window.lab.savedDelivery(id)).acknowledged, orders.approved), false);
+      const accepted = await collectMerchant(page, reopened, orders.approved);
+      assert.deepEqual(accepted.result, { state: 'acknowledged' });
+      assert.deepEqual([accepted.request.noteId, accepted.request.txId, accepted.request.block], [stored.noteId, paid.txId, paid.block]);
+      assert.deepEqual(await reopened.evaluate(id => JSON.parse(localStorage.getItem('test-delivery:' + id)), orders.approved),
+        { noteId: stored.noteId, bytes: stored.bytes });
+      assert.equal(await page.evaluate(async id => (await window.lab.savedDelivery(id)).acknowledged, orders.approved), true);
+      assert.deepEqual(await reopened.evaluate(id => window.merchant.privatePay(id), orders.approved), paid);
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
+    }));
+    await t.test('losing a private payment file at the pre-signature checkpoint stops funding and delivery', async () => fresh(async page => {
+      const partner = await privateMerchant(page, origins);
+      await page.evaluate(() => window.lab.interruptPrivateFileAt('before-signature'));
+      await fundMerchant(page, partner, orders.approved);
+      assert.deepEqual(await partner.evaluate(() => window.funding), { status: 'unknown' });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
+    }));
+    await t.test('changing the recipient grant at the same origin hides its previous private invoice and file', async () => fresh(async page => {
+      const partner = await privateMerchant(page, origins);
+      await fundMerchant(page, partner, orders.approved);
+      const receipt = await partner.evaluate(() => window.funding);
+      async function changeRecipient(to) {
+        await page.evaluate(id => { window.lab.enablePrivateSends(id); window.lab.grantAgain(); }, to);
+        await beginConnect(partner, ['privateP2idSend']);
+        assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+      }
+      await changeRecipient(issuer.id);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), { status: 'unknown' });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
+      await changeRecipient(recipient.address);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), receipt);
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
     await t.test('a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
       const publicOnly = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();

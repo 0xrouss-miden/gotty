@@ -1,4 +1,4 @@
-import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp';
+import { attachPaymentFrame, createPaymentJournal, createPrivatePaymentOutbox } from '@gotty/miden/dapp';
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '@gotty/miden/miden/errors';
 import { sender, recipient, issuer, native } from './accounts.js';
 import { offerId } from './swap-offer.js';
@@ -9,6 +9,7 @@ const merchantOrigin = params.get('merchant');
 const thirdOrigin = params.get('third');
 const lifetime = new AbortController();
 const journal = createPaymentJournal();
+const outbox = createPrivatePaymentOutbox();
 const barriers = new Set();
 const frame = document.querySelector('#partner');
 const details = document.querySelector('output');
@@ -24,6 +25,7 @@ let holdLookup = false, releaseLookup;
 let askBeforePreparing = false;
 let privateSwaps = false;
 let privateClaims = false, payoutUnavailable;
+let privateRecipient, saveOutput, loseFileAt;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -79,6 +81,7 @@ async function submitReviewedPayment(id, signal, verify) {
     row.swap = { pay: String(outstanding.pay.amount), receive: String(outstanding.receive.amount), fee: String(outstanding.fee) };
   }
   if (outstanding.kind === 'claim') row.payout = { noteId: outstanding.noteId, amount: String(outstanding.amount), fee: String(outstanding.fee) };
+  if (outstanding.kind === 'send' && outstanding.visibility === 'private') row.privateOutput = outstanding.noteId;
   rows.push(row);
   localStorage.setItem('mock-chain', JSON.stringify(rows));
   outstanding = undefined;
@@ -86,9 +89,32 @@ async function submitReviewedPayment(id, signal, verify) {
   if (loseFinalResponse) await new Promise(() => {});
 }
 
+async function preparePrivatePayment(options) {
+  if (options.reusePendingProposal !== false || outstanding) throw Error('A checkout must prepare a new payment.');
+  const { amount, to, faucetId, signal } = options;
+  const granted = await options.confirmDisclosure({ action: 'send', accountId: sender.id, recipientId: to, faucetId, amount,
+    guardian: { url: 'https://guardian.invalid', receives: 'payment-details-and-salt' },
+    prover: { url: 'https://prover.invalid', receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+    rpc: { url: location.origin, receives: 'sync-queries-and-proven-transaction', noteLookup: 'output-note-id' } }, signal);
+  if (!granted) throw Error('Permission required to prepare a private payment.');
+  const M = await import('@miden-sdk/miden-sdk');
+  const target = M.AccountId.fromHex(to), operation = nextOperation(), id = operation.proposalId;
+  const storage = new M.NoteStorage(new M.FeltArray([target.suffix(), target.prefix(), new M.Felt(0n), new M.Felt(0n)]));
+  const receiver = new M.NoteRecipient(new M.Word(new BigUint64Array([1n, 2n, 3n, BigInt(operation.nonce)])), M.NoteScript.p2id(), storage);
+  const assets = new M.NoteAssets([new M.FungibleAsset(M.AccountId.fromHex(faucetId), amount)]);
+  const metadata = new M.NoteMetadata(M.AccountId.fromHex(sender.id), M.NoteType.Private, M.NoteTag.withAccountTarget(target));
+  const note = new M.Note(assets, metadata, receiver), noteId = note.id().toString();
+  const bytes = M.NoteFile.fromOutputNote(M.OutputNote.full(note)).serialize();
+  saveOutput = lifetime => options.saveNoteFile({ proposalId: id, noteId, senderId: sender.id, recipientId: to, faucetId, amount, bytes }, lifetime);
+  outstanding = { kind: 'send', visibility: 'private', id, recipient: to, noteId, faucetId, amount, fee: 126n, feeFaucetId: native, operation };
+  effects.prepares.push({ id, noteId });
+  return outstanding;
+}
+
 const session = {
   id: sender.id, address: sender.address, signal: lifetime.signal, tokenId: native,
   async prepareSend(options) {
+    if (options.visibility === 'private') return preparePrivatePayment(options);
     if (outstanding) throw Error('A previous payment is still in review.');
     if (options.visibility !== undefined && options.visibility !== 'public') throw Error('Unexpected note visibility.');
     if (![recipient.id, recipient.address].includes(options.to) || ![issuer.id, issuer.address].includes(options.faucetId)) throw Error('Unexpected recipient or issuer.');
@@ -154,6 +180,13 @@ const session = {
   async authorize(id, signal, _progress, verify) {
     signal?.throwIfAborted();
     if (outstanding?.id !== id) throw Error('Authorizing an unreviewed payment.');
+    if (outstanding.visibility === 'private' && outstanding.kind === 'send') {
+      await saveOutput(signal);
+      if (loseFileAt === 'before-signature') await new Promise((resolve, reject) => {
+        const request = indexedDB.deleteDatabase('gotty-private-payment-outbox-v1');
+        request.onsuccess = resolve; request.onerror = () => reject(request.error);
+      });
+    }
     await clearJournalAt('before signature');
     await journal.onOperationUpdate(outstanding.operation, signal);
     if (verify) await verify(outstanding.operation, signal);
@@ -179,6 +212,10 @@ const session = {
     const receipt = chain().find(row => row.proposalId === handle.proposalId);
     if (!receipt) return { status: 'unknown' };
     return { status: 'confirmed', receipt: receipt.txId === handle.txId ? receipt : { proposalId: handle.proposalId } };
+  },
+  async getPrivateSendReceipt({ operation, file }) {
+    const row = chain().find(row => row.proposalId === operation.proposalId && row.privateOutput === file.noteId);
+    return row && loseFileAt !== 'unconfirmed' ? { noteId: file.noteId, txId: row.txId, block: row.block } : null;
   },
 };
 function appUrl(origin, path = '/merchant.html') {
@@ -212,6 +249,12 @@ function shareFrame() {
       confirmClaim: (data, s) => prompt('claim', data, s),
       confirmApprovalRetry: (data, s) => prompt('claim-resume', data, s),
     } }),
+    ...(privateRecipient && { privateP2idSend: {
+      recipientId: privateRecipient, outbox,
+      confirmDisclosure: (data, s) => prompt('send-disclosure', data, s),
+      confirmPayment: (data, s) => prompt('private-payment', data, s),
+      confirmDelivery: (data, s) => prompt('share-file', data, s),
+    } }),
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
@@ -229,6 +272,9 @@ window.lab = {
   askBeforePreparing() { askBeforePreparing = true; },
   enablePrivateSwaps() { privateSwaps = true; },
   enablePrivateClaims() { privateClaims = true; },
+  enablePrivateSends(to = recipient.id) { privateRecipient = to; },
+  interruptPrivateFileAt(stage) { loseFileAt = stage; },
+  savedDelivery(id) { return outbox.get({ origin: merchantOrigin, requestId: id, accountId: sender.id, network: 'testnet' }); },
   grantAgain() { stopSharing = shareFrame(); },
   payoutUnavailable(reason) { payoutUnavailable = reason; },
   changeReview(terms) { reviewChanges = terms; },
