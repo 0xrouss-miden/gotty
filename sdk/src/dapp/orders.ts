@@ -81,9 +81,11 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
 
   async function statusOf(saved?: SavedPayment): Promise<PaymentRequestStatus> {
+    check();
     if (saved?.denied) return { status: 'denied' };
     if (!saved?.operation) return unknown;
     const state = await session.getOperationStatus(saved.operation);
+    check();
     if (state.status !== 'confirmed') return { status: state.status };
     const { proposalId, txId, block } = state.receipt;
     if (proposalId !== saved.operation.proposalId) return unknown;
@@ -115,7 +117,17 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
       throw error;
     }
     check();
-    return saved && await visible(key, saved.fingerprint, features) ? statusOf(saved) : unknown;
+    if (!saved) {
+      if (!send || !features.includes('privateP2idSend')) return unknown;
+      return await delivery.existing(key) ?? unknown;
+    }
+    if (!await visible(key, saved.fingerprint, features)) return unknown;
+    const status = await statusOf(saved);
+    if (status.status === 'confirmed' && saved.fingerprint.startsWith('privateP2idSend:')) {
+      const funded = await delivery.existing(key, saved.fingerprint);
+      if (funded?.status === 'included') return funded;
+    }
+    return status;
   }
 
   function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {

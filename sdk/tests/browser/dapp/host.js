@@ -13,7 +13,7 @@ const outbox = createPrivatePaymentOutbox();
 const barriers = new Set();
 const frame = document.querySelector('#partner');
 const details = document.querySelector('output');
-const effects = { requestReviews: [], prepares: [], authorizations: [], resumed: [], cancellations: [], prompts: [], statusReads: 0 };
+const effects = { requestReviews: [], prepares: [], authorizations: [], resumed: [], cancellations: [], prompts: [], statusReads: 0, fundingReads: [] };
 let outstanding;
 let respond;
 let loseFinalResponse = false;
@@ -21,7 +21,7 @@ let interruptPublication = false, signedId;
 let lostReservationAt;
 let reviewChanges;
 let stopSharing, endWalletOnClose = false;
-let holdLookup = false, releaseLookup;
+let holdLookup = false, releaseLookup, revokeAfterLookup = false;
 let askBeforePreparing = false;
 let privateSwaps = false;
 let privateClaims = false, payoutUnavailable;
@@ -214,6 +214,7 @@ const session = {
     return { status: 'confirmed', receipt: receipt.txId === handle.txId ? receipt : { proposalId: handle.proposalId } };
   },
   async getPrivateSendReceipt({ operation, file }) {
+    effects.fundingReads.push(operation.txId);
     const row = chain().find(row => row.proposalId === operation.proposalId && row.privateOutput === file.noteId);
     return row && loseFileAt !== 'unconfirmed' ? { noteId: file.noteId, txId: row.txId, block: row.block } : null;
   },
@@ -230,6 +231,11 @@ function shareFrame() {
   const hostJournal = { ...journal, async get(key) {
     const saved = await journal.get(key);
     if (holdLookup) await new Promise(resolve => { releaseLookup = resolve; });
+    if (revokeAfterLookup) {
+      revokeAfterLookup = false;
+      // Revoke between the completed journal read and the wallet's asynchronous permission check.
+      queueMicrotask(() => queueMicrotask(() => stopSharing()));
+    }
     return saved;
   } };
   return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, journal: hostJournal,
@@ -284,6 +290,7 @@ window.lab = {
   interruptSignedPublication() { interruptPublication = true; },
   loseReservationAt(step) { lostReservationAt = step; },
   pauseNextLookup() { holdLookup = true; },
+  revokeAfterNextLookup() { revokeAfterLookup = true; },
   lookupHeld() { return Boolean(releaseLookup); },
   stopSharingAndReleaseLookup() { stopSharing(); holdLookup = false; releaseLookup(); releaseLookup = undefined; },
   replaceGrantEndingSession() {

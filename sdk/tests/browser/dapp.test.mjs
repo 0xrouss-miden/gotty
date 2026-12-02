@@ -145,6 +145,36 @@ async function collectMerchant(page, partner, id, allow = true, failSave = false
   return { request, result: await partner.evaluate(() => window.collection) };
 }
 
+async function changeSavedOrder(page, origin, requestId, change) {
+  await page.evaluate(async ({ key, change }) => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('gotty-dapp-payments-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('payments', 'readwrite');
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        const store = tx.objectStore('payments');
+        if (change === 'forget') { store.delete(key); return; }
+        const read = store.get(key);
+        read.onsuccess = () => {
+          const row = read.result;
+          if (change === 'review') {
+            delete row.operation.txId;
+            delete row.operation.txExpiresAt;
+          } else {
+            row.operation.txId = '0x' + 'aa'.repeat(32);
+          }
+          store.put(row);
+        };
+      });
+    } finally { db.close(); }
+  }, { key: [origin, 'testnet', sender.id, requestId], change });
+}
+
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-')));
   const services = [];
@@ -236,6 +266,37 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       await changeRecipient(recipient.address);
       assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), receipt);
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
+    for (const change of ['forget', 'review']) {
+      await t.test('a recovered private receipt survives a changed journal: ' + change, async () => fresh(async page => {
+        const payer = await privateMerchant(page, origins);
+        await fundMerchant(page, payer, orders.approved);
+        const funded = await payer.evaluate(() => window.funding);
+        await changeSavedOrder(page, origins.merchant, orders.approved, change);
+        const restored = await privateMerchant(page, origins);
+        await page.evaluate(() => window.lab.interruptPrivateFileAt('unconfirmed'));
+        const status = () => restored.evaluate(id => window.merchant.status(id), orders.approved);
+        assert.deepEqual(await status(), { status: change === 'forget' ? 'unknown' : 'confirmed' });
+        await page.evaluate(() => window.lab.interruptPrivateFileAt(undefined));
+        assert.deepEqual(await status(), funded);
+        assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+        assert.equal(await restored.evaluate(id => localStorage.getItem('test-delivery:' + id), orders.approved), null);
+        assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+      }));
+    }
+    await t.test('a contradictory transaction checkpoint during delivery keeps the file at the payer', async () => fresh(async page => {
+      const payer = await privateMerchant(page, origins);
+      await fundMerchant(page, payer, orders.approved);
+      const funded = await payer.evaluate(() => window.funding);
+      const restored = await privateMerchant(page, origins);
+      await restored.evaluate(id => { window.collection = window.merchant.receive(id).catch(error => ({ state: error.code })); }, orders.approved);
+      await page.locator('#choice[data-kind="share-file"]').waitFor({ state: 'visible' });
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.fundingReads), [funded.txId]);
+      await changeSavedOrder(page, origins.merchant, orders.approved, 'different-tx');
+      await decide(page, 'share-file', true);
+      assert.deepEqual(await restored.evaluate(() => window.collection), { state: 'unavailable' });
+      assert.equal(await restored.evaluate(id => localStorage.getItem('test-delivery:' + id), orders.approved), null);
+      assert.equal(await page.evaluate(async id => Boolean((await window.lab.savedDelivery(id)).acknowledged), orders.approved), false);
     }));
     await t.test('a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
       const publicOnly = await start(page, origins);
@@ -588,6 +649,11 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       await page.waitForFunction(() => window.lab.lookupHeld());
       await page.evaluate(() => window.lab.stopSharingAndReleaseLookup());
       assert.equal(await partner.evaluate(() => window.lookup), 'disconnected');
+      assert.equal(await page.evaluate(() => window.lab.effects.statusReads), e.statusReads);
+      await page.evaluate(() => { window.lab.grantAgain(); window.lab.revokeAfterNextLookup(); });
+      await beginConnect(partner);
+      assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+      assert.equal(await partner.evaluate(id => window.merchant.status(id).then(r => r.status, err => err.code), orders.approved), 'disconnected');
       assert.equal(await page.evaluate(() => window.lab.effects.statusReads), e.statusReads);
     }));
     await t.test('declining a checkout request reveals no balance preflight and never prompts the EVM wallet', async () => fresh(async page => {

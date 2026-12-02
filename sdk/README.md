@@ -449,6 +449,8 @@ This read accepts the handle saved before the EVM signature. It validates the fi
 
 The default journal and outbox share rows across tabs in the same browser. To support simultaneous checkout on multiple devices, a host can supply an authenticated shared journal and outbox for its user. Their first reservation for an order or proposal must be atomic, and `save` must resolve after the original is durable. Restore from a trusted backup when the original browser data is gone. Opening an account on a fresh device recovers its on-chain state. Recovering a private file requires one of the retained copies. [Account sessions on two devices](#use-the-same-account-on-two-devices) · [Darwin's private file delivery](https://docs.darwin.market/developers/client-notes#the-durable-handoff)
 
+If a new device has the authenticated outbox and an empty journal, the same merchant can call `getPaymentStatus(invoice.id)` to verify funding. This also recovers the block when the journal has only the proposal confirmation. The wallet checks the granted recipient and any transaction ID and expiry recorded for that order. The status read returns the receipt without delivering the file or opening a wallet prompt. The merchant calls `receivePrivatePayment` separately to obtain its copy.
+
 ## Transfer another fungible token
 
 Identify the token by its issuing faucet account. Pass an amount as a positive `bigint` in that token's base units. The SDK accepts a testnet Bech32 address or a hex account ID as `faucetId` and returns the canonical hex ID in reviews. The chain charges the fee in the native asset identified by `session.tokenId`.
