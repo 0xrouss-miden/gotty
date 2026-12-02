@@ -12,4 +12,3 @@ export const midenConfig: MidenNetwork = {
 
 export const faucetUrl = import.meta.env.VITE_MIDEN_FAUCET_URL || 'https://faucet.testnet.miden.io';
 export const explorerUrl = 'https://testnet.midenscan.com';
-export const tokenSymbol = 'USDCx';

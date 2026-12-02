@@ -90,6 +90,9 @@ input::placeholder { color: #66776d; font-weight: 450; }
 .balance-card { color: white; border-color: #224233; padding: 27px;
   background: radial-gradient(ellipse at 92% -5%, #34684b, transparent 60%), linear-gradient(140deg, #1b3a2a, #11291f 75%); }
 .balance-label { display: flex; align-items: center; gap: 9px; color: #d8ead9; font-size: .96rem; }
+.balance-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.balance-heading select { width: auto; max-width: 100%; padding: 6px 10px; font-size: .86rem; }
+.balance-issuer { display: grid; gap: 3px; margin: -12px 0 18px; color: #d8ead9; font-size: .86rem; overflow-wrap: anywhere; }
 .balance-value { margin: 16px 0 25px; font-size: clamp(1.8rem, 4.2vw, 3.75rem); line-height: 1.12; font-weight: 775; letter-spacing: -.06em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-value span { font-size: .36em; color: #d3e9d5; letter-spacing: .03em; }
 .balance-actions { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -103,8 +106,8 @@ input::placeholder { color: #66776d; font-weight: 450; }
 .activity-row:last-child { padding-bottom: 0; }
 .activity-icon { width: 36px; height: 36px; flex: 0 0 auto; border-radius: 10px; display: grid; place-items: center; color: #35634a; background: #eef5ed; }
 .activity-text { min-width: 0; flex: 1; display: grid; gap: 4px; }
-.activity-text time, .activity-text code { font-size: .82rem; color: var(--muted); }
-.activity-amount { font-variant-numeric: tabular-nums; text-align: right; }
+.activity-text time, .activity-text code, .activity-text small { font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
+.activity-amount { max-width: 50%; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
 .empty { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--muted); font-size: .93rem; }
 .diagnostics { width: min(1120px, calc(100% - 56px)); margin: 20px auto 38px; color: var(--muted); font-size: .875rem; }
 .diagnostics summary { width: fit-content; cursor: pointer; }

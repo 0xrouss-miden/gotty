@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
-import { explorerUrl, faucetUrl, tokenSymbol } from '../config.ts';
-import { formatAmount, type MidenSession, type Review, type Snapshot } from '@gotty/miden';
+import { explorerUrl, faucetUrl } from '../config.ts';
+import type { AccountSnapshot, MidenSession, Review } from '@gotty/miden';
+import { amountText, displayAmount, isUsdcx } from '../assets.ts';
+import { ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
 
-const amountText = (value: bigint) => `${formatAmount(value)} ${tokenSymbol}`;
 const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
 
 function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
@@ -20,28 +21,38 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
 type DashboardProps = {
   wallet: MidenSession;
   evmAddress: string;
-  snapshot?: Snapshot;
+  snapshot?: AccountSnapshot;
   busy: boolean;
   status?: string;
   error?: string;
   noteNotice?: string;
   refresh: () => void;
   retryProof: () => void;
-  send: () => void;
+  send: (faucetId: string) => void;
   receive: () => void;
-  claim: (id: string) => void;
+  claim: (id: string, faucetId: string) => void;
 };
 
 export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, noteNotice, refresh, retryProof, send, receive, claim }: DashboardProps) {
+  const [selectedId, setSelectedId] = useState(wallet.tokenId);
+  const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
+  const balances = new Map([[wallet.tokenId, snapshot?.balance ?? 0n]]);
+  for (const asset of snapshot?.account.assets ?? []) {
+    if (asset.kind === 'fungible') balances.set(asset.issuerId, asset.amount);
+  }
+  for (const note of notes) {
+    if (!balances.has(note.faucetId)) balances.set(note.faucetId, 0n);
+  }
+  if (!balances.has(selectedId)) balances.set(selectedId, 0n);
+  const selectedBalance = balances.get(selectedId) ?? 0n;
+  const balance = displayAmount(selectedBalance, selectedId);
   const history = (snapshot?.history ?? []).flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
-    const sent = entry.outputNotes.filter(note => note.tag === 'p2id');
+    const sent = entry.outputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
-      .flatMap(({ note, incoming }) => {
-        const asset = note.assets.find(item => item.assetId === wallet.tokenId);
-        if (!asset?.amount) return [];
-        return [{ id: note.noteId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp }];
-      });
+      .flatMap(({ note, incoming }) => note.assets.flatMap(asset =>
+        asset.kind === 'fungible' && asset.amount !== undefined
+          ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp }] : []));
   });
   const writeDisabled = busy || !snapshot || snapshot.pending;
 
@@ -65,11 +76,16 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
 
     <div className="wallet-grid">
       <section className="balance-card" aria-label="Available balance">
-        <div className="balance-label"><WalletCards size={19} /> Available balance</div>
-        <div className="balance-value">{snapshot ? formatAmount(snapshot.balance) : '—'} <span>{tokenSymbol}</span></div>
+        <div className="balance-heading"><div className="balance-label"><WalletCards size={19} /> Available balance</div>
+          {balances.size > 1 && <select aria-label="Balance asset" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
+            {Array.from(balances.keys(), id => <option key={id} value={id}>{isUsdcx(id) ? 'USDCx' : id}</option>)}
+          </select>}
+        </div>
+        <div className="balance-value">{snapshot ? balance.value : '—'} <span>{balance.unit}</span></div>
+        {!isUsdcx(selectedId) && <div className="balance-issuer">Token issuer <code>{selectedId}</code></div>}
         <div className="balance-actions">
           <button className="button on-dark" onClick={receive}><ArrowDownLeft size={19} /> Receive</button>
-          <button className="button primary" onClick={send} disabled={writeDisabled}><ArrowUpRight size={19} /> Send</button>
+          <button className="button primary" onClick={() => send(selectedId)} disabled={writeDisabled || selectedBalance === 0n}><ArrowUpRight size={19} /> Send</button>
         </div>
       </section>
       <section className="panel account-card">
@@ -82,49 +98,47 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
 
     <div className="wallet-grid wallet-lists">
       <section className="panel">
-        <h2>Notes to claim {Boolean(snapshot?.notes.length) && <span className="count">{snapshot?.notes.length}</span>}</h2>
-        {snapshot?.notes.length ? <ul className="list-plain">{snapshot.notes.map(note => <li className="activity-row" key={note.id}>
+        <h2>Notes to claim {Boolean(notes.length) && <span className="count">{notes.length}</span>}</h2>
+        {notes.length ? <ul className="list-plain">{notes.map(note => <li className="activity-row" key={note.id}>
           <span className="activity-icon"><ArrowDownLeft size={19} /></span>
-          <div className="activity-text"><strong>{amountText(note.amount)}</strong><code title={note.sender}>{shorten(note.sender)}</code></div>
-          <button className="button secondary small" disabled={writeDisabled} onClick={() => claim(note.id)}>Claim</button>
+          <div className="activity-text"><strong>{amountText(note.amount, note.faucetId)}</strong>
+            {!isUsdcx(note.faucetId) && <small>Issuer <code>{note.faucetId}</code></small>}
+            <small>From <code title={note.sender}>{shorten(note.sender)}</code>{note.visibility === 'private' ? ' · Private' : ''}</small>
+          </div>
+          <button className="button secondary small" disabled={writeDisabled} onClick={() => claim(note.id, note.faucetId)}>Claim</button>
         </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot ? 'No pending notes.' : 'Checking for notes…'}</div>}
       </section>
       <section className="panel">
         <h2>Confirmed activity</h2>
-        {history.length ? <ul className="list-plain">{history.map(entry => <li className="activity-row" key={`${entry.id}-${entry.incoming}`}>
+        {history.length ? <ul className="list-plain">{history.map(entry => <li className="activity-row" key={`${entry.id}-${entry.incoming}-${entry.faucetId}`}>
           <span className="activity-icon">{entry.incoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}</span>
-          <div className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong><time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time></div>
-          <strong className="activity-amount">{entry.incoming ? '+' : '−'}{amountText(entry.amount)}</strong>
+          <div className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong>
+            {!isUsdcx(entry.faucetId) && <small>Issuer <code>{entry.faucetId}</code></small>}
+            <time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time></div>
+          <strong className="activity-amount">{entry.incoming ? '+' : '−'}{amountText(entry.amount, entry.faucetId)}</strong>
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
       </section>
     </div>
   </main>;
 }
 
-export function ReceiveDialog({ address, close, refresh, importFile, busy, error }: {
-  address: string; close: () => void; refresh: () => void; importFile: (file: File) => void; busy: boolean; error?: string;
+export function ReceiveDialog({ address, nativeFaucetId, close, refresh, importFile, busy, error }: {
+  address: string; nativeFaucetId: string; close: () => void; refresh: () => void;
+  importFile: (file: ReceivedNoteFile, expectedIssuer: string) => void; busy: boolean; error?: string;
 }) {
-  return <Modal title={`Receive ${tokenSymbol}`} onClose={busy ? undefined : close}>
+  return <Modal title="Receive a payment" onClose={busy ? undefined : close}>
     <div className="address-group address-box"><span>Your testnet address</span><code>{address}</code></div>
     <div className="modal-actions"><CopyButton value={address} />
-      <a className="button primary" href={faucetUrl} target="_blank" rel="noreferrer">Open faucet <ExternalLink size={16} /></a>
+      <a className="button primary" href={faucetUrl} target="_blank" rel="noreferrer">Open testnet faucet <ExternalLink size={16} /></a>
     </div>
-    <p className="muted">Paste this address into the faucet. Claim the public note when it arrives.</p>
+    <p className="muted">Share this address with the sender. The testnet faucet sends the asset used to pay fees.</p>
     <button className="text-button" disabled={busy} onClick={() => { close(); refresh(); }}>Check for new notes</button>
-    <div className="form-stack">
-      <label>Import private note file<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) importFile(file);
-      }} /></label>
-      {busy && <p role="status">Checking the note…</p>}
-      {error && <ErrorMessage>{error}</ErrorMessage>}
-    </div>
+    <ImportNoteForm nativeFaucetId={nativeFaucetId} importFile={importFile} busy={busy} error={error} />
   </Modal>;
 }
 
-export function SendDialog({ close, prepare, busy, error }: {
-  close: () => void; prepare: (address: string, amount: string, visibility: 'public' | 'private') => void; busy: boolean; error?: string;
+export function SendDialog({ faucetId, close, prepare, busy, error }: {
+  faucetId: string; close: () => void; prepare: (address: string, amount: string, visibility: 'public' | 'private') => void; busy: boolean; error?: string;
 }) {
   const [address, setAddress] = useState('');
   const [amount, setAmount] = useState('');
@@ -133,27 +147,39 @@ export function SendDialog({ close, prepare, busy, error }: {
     event.preventDefault();
     prepare(address, amount, visibility);
   }
-  return <Modal title={`Send ${tokenSymbol}`} onClose={busy ? undefined : close}>
+  const usdcx = isUsdcx(faucetId);
+  return <Modal title={usdcx ? 'Send USDCx' : 'Send token'} onClose={busy ? undefined : close}>
     <form className="form-stack" onSubmit={submit}>
+      {!usdcx && <div className="address-group address-box"><span>Token issuer</span><code>{faucetId}</code></div>}
       <label>Note visibility<select value={visibility} disabled={busy} onChange={event => setVisibility(event.target.value === 'private' ? 'private' : 'public')}>
         <option value="public">Public note</option><option value="private">Private note file</option>
       </select></label>
       <label>Recipient address<input autoFocus placeholder="mtst1…" autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} required disabled={busy} /></label>
-      <label>Amount ({tokenSymbol})<input inputMode="decimal" placeholder="0.00" autoComplete="off" value={amount} onChange={e => setAmount(e.target.value)} required disabled={busy} /></label>
+      <label>{usdcx ? 'Amount (USDCx)' : 'Amount in whole base units'}
+        <input inputMode={usdcx ? 'decimal' : 'numeric'} placeholder={usdcx ? '0.00' : '100'} autoComplete="off"
+          value={amount} onChange={e => setAmount(e.target.value)} required disabled={busy} />
+      </label>
       {error && <ErrorMessage>{error}</ErrorMessage>}
       <button className="button primary" disabled={busy}>{busy ? 'Preparing…' : 'Review transfer'}</button>
     </form>
   </Modal>;
 }
 
-export function ReviewDialog({ review, stage, authorize, cancel, error }: { review: Review; stage?: string; error?: string; authorize: () => void; cancel?: () => void }) {
+export function ReviewDialog({ review, accountAddress, stage, authorize, cancel, error }: {
+  review: Review; accountAddress: string; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
+}) {
   const send = review.kind === 'send';
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
     <dl className="review-details">
-      <div><dt>Amount</dt><dd>{amountText(review.amount)}</dd></div>
-      <div className="long-detail"><dt>{send ? 'Recipient' : 'Note ID'}</dt><dd><code>{send ? review.recipient : review.noteId}</code></dd></div>
-      <div><dt>Fee</dt><dd>{amountText(review.fee)}</dd></div>
-      <div><dt>{send ? 'Total' : 'You’ll receive'}</dt><dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee)}</dd></div>
+      <div><dt>Amount</dt><dd>{amountText(review.amount, review.faucetId)}</dd></div>
+      <div className="long-detail"><dt>Token issuer</dt><dd><code>{review.faucetId}</code></dd></div>
+      <div className="long-detail"><dt>Recipient</dt><dd><code>{send ? review.recipient : accountAddress}</code></dd></div>
+      {!send && <div className="long-detail"><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></div>}
+      <div><dt>Network fee</dt><dd>{amountText(review.fee, review.feeFaucetId)}</dd></div>
+      {!isUsdcx(review.feeFaucetId) && review.feeFaucetId !== review.faucetId &&
+        <div className="long-detail"><dt>Fee asset issuer</dt><dd><code>{review.feeFaucetId}</code></dd></div>}
+      {review.feeFaucetId === review.faucetId && <div><dt>{send ? 'Total debit' : 'Net balance change'}</dt>
+        <dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee, review.faucetId)}</dd></div>}
     </dl>
     {send && <p className="muted">{review.visibility === 'private'
       ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'

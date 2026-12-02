@@ -1,28 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PilotError, type PrivateNoteDisclosure } from '@gotty/miden';
+import { amountText } from '../assets.ts';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const maxFileSize = 8 * 1024 * 1024;
 export const noteFilename = (id: string) => `miden-note-${id}.json`;
 
-export function noteDocument(noteId: string, bytes: Uint8Array) {
+export function noteDocument(noteId: string, bytes: Uint8Array, faucetId: string) {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  const file = new Blob([JSON.stringify({ version: 1, noteId, bytes: btoa(binary) })], { type: 'application/json' });
+  const file = new Blob([JSON.stringify({ version: 1, noteId, faucetId, bytes: btoa(binary) })], { type: 'application/json' });
   if (file.size > maxFileSize) throw new PilotError('The private note exceeds the demo’s 8 MiB file limit.');
   return file;
 }
 
-export async function readNoteDocument(file: File) {
+export interface ReceivedNoteFile { noteId: string; bytes: Uint8Array; claimedFaucetId?: string }
+
+export async function readNoteDocument(file: File): Promise<ReceivedNoteFile> {
   if (file.size > maxFileSize) throw new PilotError('Choose a Gotty private payment note file under 8 MiB.');
   try {
     const data = JSON.parse(await file.text());
     if (data.version !== 1 || typeof data.noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(data.noteId) ||
-        typeof data.bytes !== 'string' || !data.bytes.length) throw new Error();
-    return { noteId: data.noteId as string, bytes: Uint8Array.from(atob(data.bytes), char => char.charCodeAt(0)) };
+        typeof data.bytes !== 'string' || !data.bytes.length ||
+        (data.faucetId !== undefined && (typeof data.faucetId !== 'string' || !/^0x[0-9a-f]{30}$/i.test(data.faucetId)))) throw new Error();
+    return { noteId: data.noteId, bytes: Uint8Array.from(atob(data.bytes), char => char.charCodeAt(0)), claimedFaucetId: data.faucetId?.toLowerCase() };
   } catch {
     throw new PilotError('Choose the original Gotty JSON file containing the private note and its ID.');
   }
+}
+
+export function ImportNoteForm({ nativeFaucetId, importFile, busy, error }: {
+  nativeFaucetId: string; importFile: (file: ReceivedNoteFile, expectedIssuer: string) => void; busy: boolean; error?: string;
+}) {
+  const [note, setNote] = useState<ReceivedNoteFile>();
+  const [expectedIssuer, setExpectedIssuer] = useState(nativeFaucetId);
+  const [fileError, setFileError] = useState<string>();
+  const selection = useRef(0);
+
+  async function selectFile(file: File) {
+    const current = ++selection.current;
+    setNote(undefined);
+    setFileError(undefined);
+    try {
+      const next = await readNoteDocument(file);
+      if (current !== selection.current) return;
+      setExpectedIssuer(next.claimedFaucetId && next.claimedFaucetId !== nativeFaucetId ? '' : nativeFaucetId);
+      setNote(next);
+    } catch (failure) {
+      if (current === selection.current) setFileError(failure instanceof Error ? failure.message : 'Unable to read this note file.');
+    }
+  }
+
+  return <form className="form-stack" onSubmit={event => {
+    event.preventDefault();
+    if (note && expectedIssuer.trim()) importFile(note, expectedIssuer.trim());
+  }}>
+    <label>Import private note file<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (file) void selectFile(file);
+    }} /></label>
+    {note && <>
+      <dl className="review-details">
+        <div className="long-detail"><dt>Note ID in file</dt><dd><code>{note.noteId}</code></dd></div>
+        {note.claimedFaucetId && <div className="long-detail"><dt>Issuer stated in file (unverified)</dt><dd><code>{note.claimedFaucetId}</code></dd></div>}
+      </dl>
+      <label>Expected token issuer
+        <input value={expectedIssuer} onChange={event => setExpectedIssuer(event.target.value)} placeholder="0x… or mtst1…" autoComplete="off" required disabled={busy} />
+        <small>Confirm this ID with the sender. Import verifies the note against this issuer.</small>
+      </label>
+      <button className="button primary" disabled={busy || !expectedIssuer.trim()}>{busy ? 'Checking the note…' : 'Verify and import'}</button>
+    </>}
+    {(fileError || error) && <ErrorMessage>{fileError || error}</ErrorMessage>}
+  </form>;
 }
 
 interface SaveHandle { createWritable(): Promise<FileSystemWritableFileStream> }
@@ -55,6 +105,9 @@ export function DisclosureDialog({ data, accept, cancel }: {
   const service = (url: string) => new URL(url).origin;
   return <Modal title={data.action === 'send' ? 'Prepare private payment' : 'Prepare private claim'} onClose={cancel}>
     <dl className="review-details">
+      <div><dt>Amount</dt><dd>{amountText(data.amount, data.faucetId)}</dd></div>
+      <div className="long-detail"><dt>Token issuer</dt><dd><code>{data.faucetId}</code></dd></div>
+      <div className="long-detail"><dt>Recipient</dt><dd><code>{data.recipientId}</code></dd></div>
       <div className="long-detail"><dt>Guardian</dt><dd>{service(data.guardian.url)} receives {data.guardian.receives === 'full-input-note'
         ? 'the full private note you are claiming.' : 'the payment details and note salt.'}</dd></div>
       <div className="long-detail"><dt>Remote prover</dt><dd>{service(data.prover.url)} receives the transaction witness to generate the proof.</dd></div>

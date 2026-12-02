@@ -3,10 +3,11 @@ import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-
 import { refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
+import { parseAssetAmount } from '../assets.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../dynamic.ts';
-import { connectMiden, GuardianSessionEndedError, parseAmount, PilotError, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type Review, type Snapshot } from '@gotty/miden';
+import { connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type Review } from '@gotty/miden';
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
-import { chooseNoteFile, DisclosureDialog, noteDocument, readNoteDocument, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
+import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations } from './operation-journal.tsx';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
@@ -84,10 +85,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const activeStage = useRef<Stage | undefined>(undefined);
   const [wallet, setWallet] = useState<MidenSession>();
   const [evmAddress, setEvmAddress] = useState('');
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<AccountSnapshot>();
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
-  const [panel, setPanel] = useState<'send' | 'receive'>();
+  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' }>();
   const [review, setReview] = useState<Review>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
@@ -195,7 +196,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   async function saveNoteFile(file: PrivateNoteFile, signal: AbortSignal) {
     const target = saving.current;
     if (!target || target.id !== file.proposalId) throw new PilotError('Choose a file for the reviewed private payment.');
-    const document = noteDocument(file.noteId, file.bytes);
+    const document = noteDocument(file.noteId, file.bytes, file.faucetId);
     if (target.handle) await writeNoteFile(target.handle, document, signal);
     else await requestInput<void>(signal, (finish, cancel) => ({ kind: 'download', document, noteId: file.noteId, finish, cancel }));
     signal.throwIfAborted();
@@ -203,7 +204,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setNoteNotice('Private note file saved. Share it with the recipient after this payment confirms.');
   }
 
-  async function importNote(file: File) {
+  async function importNote({ noteId, bytes }: ReceivedNoteFile, faucetId: string) {
     const current = binding.current;
     const connected = current?.wallet;
     if (!connected || activeStage.current) return;
@@ -211,9 +212,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setNoteNotice(undefined);
     setError(undefined);
     try {
-      const { noteId, bytes } = await readNoteDocument(file);
-      current.lifetime.signal.throwIfAborted();
-      const result = await connected.importPrivateNote(bytes, noteId);
+      const result = await connected.importPrivateNote(bytes, noteId, { faucetId });
       if (binding.current !== current) return;
       setNoteNotice({
         imported: 'Private note imported. Select Claim to review it.',
@@ -264,7 +263,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       });
       let recoveryStarted = performance.now();
       const connected = await connectMiden({
-        wallet: evmWallet, network: midenConfig, signal, accountId: target?.accountId, onOperationUpdate: saveOperation,
+        wallet: evmWallet, network: midenConfig, signal, accountId: target?.accountId, onOperationUpdate: saveOperation, noteFaucets: 'all',
         selectAccount: (ids, lifetime) => requestInput<string>(AbortSignal.any([signal, lifetime]),
           (choose, cancel) => ({ kind: 'accounts', ids, choose, cancel })),
         onProgress: next => {
@@ -426,21 +425,23 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       {reconnect && !externalCredential && verifiedWallets().length > 1 &&
         <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
-      <Dashboard wallet={wallet} evmAddress={evmAddress} snapshot={snapshot} busy={Boolean(stage)}
+      <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={snapshot} busy={Boolean(stage)}
         status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()} retryProof={() => void submit()}
-        send={() => { setError(undefined); setPanel('send'); }} receive={() => { setError(undefined); setPanel('receive'); }}
-        claim={id => void prepare(connected => connected.prepareClaim(id, { confirmDisclosure }))} />
+        send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
+        receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
+        claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
       <SavedOperations wallet={wallet} busy={Boolean(stage)} />
       <Diagnostics metrics={metrics} />
-      {panel === 'receive' && <ReceiveDialog address={wallet.address} close={() => setPanel(undefined)} refresh={() => void refresh()} importFile={file => void importNote(file)} busy={Boolean(stage)} error={error} />}
-      {panel === 'send' && <SendDialog close={() => { setPanel(undefined); setError(undefined); }}
+      {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
+        refresh={() => void refresh()} importFile={importNote} busy={Boolean(stage)} error={error} />}
+      {panel?.kind === 'send' && <SendDialog faucetId={panel.faucetId} close={() => { setPanel(undefined); setError(undefined); }}
         prepare={(address, amount, visibility) => void prepare(connected => {
-          const payment = { to: address, amount: parseAmount(amount) };
+          const payment = { to: address, amount: parseAssetAmount(amount, panel.faucetId), faucetId: panel.faucetId };
           return visibility === 'private'
             ? connected.prepareSend({ ...payment, visibility, confirmDisclosure, saveNoteFile })
             : connected.prepareSend(payment);
         })} busy={Boolean(stage)} error={error} />}
-      {review && <ReviewDialog review={review} error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
+      {review && <ReviewDialog review={review} accountAddress={wallet.address} error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
