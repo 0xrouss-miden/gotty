@@ -10,13 +10,21 @@ export function AssetAmount({ asset, tokenId }: { asset: Asset; tokenId: string 
     <br /><code>{asset.faucetId}</code></>;
 }
 
-function SwapTerms({ terms, tokenId, accountId }: { terms: SwapFillDisclosure | SwapFillReview; tokenId: string; accountId: string }) {
+type TermsProps = { terms: SwapFillDisclosure | SwapFillReview; tokenId: string };
+
+export function SwapAssetTerms({ terms, tokenId }: TermsProps) {
   return <>
-    <dt>Requesting site</dt><dd><code>{window.location.origin}</code></dd>
-    <dt>Spending Miden account</dt><dd><code>{accountId}</code></dd>
     <dt>You pay</dt><dd><AssetAmount asset={terms.pay} tokenId={tokenId} /></dd>
     <dt>You receive</dt><dd><AssetAmount asset={terms.receive} tokenId={tokenId} /></dd>
     <dt>Offer note ID</dt><dd><code>{terms.noteId}</code></dd>
+  </>;
+}
+
+function SwapTerms({ terms, tokenId, accountId }: TermsProps & { accountId: string }) {
+  return <>
+    <dt>Requesting site</dt><dd><code>{window.location.origin}</code></dd>
+    <dt>Spending Miden account</dt><dd><code>{accountId}</code></dd>
+    <SwapAssetTerms terms={terms} tokenId={tokenId} />
   </>;
 }
 
@@ -37,19 +45,34 @@ export function SwapOfferForm({ disabled, prepare }: { disabled: boolean; prepar
   </section>;
 }
 
+export function SwapProviders({ disclosure }: { disclosure: SwapFillDisclosure }) {
+  return <>
+    <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full private SWAP input note when you approve a new proposal.</dd>
+    <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize the fill.</dd>
+    <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> looks up the input note ID, receives sync queries, and receives the proven transaction on submission.</dd>
+    <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
+  </>;
+}
+
 export function SwapConsent({ disclosure, tokenId, decide }: { disclosure: SwapFillDisclosure; tokenId: string; decide(accept: boolean): void }) {
   return <section aria-labelledby="swap-consent-title">
     <h2 id="swap-consent-title" tabIndex={-1} ref={focusHeading}>Share private swap details</h2>
     <p>These terms come from the selected file. The next review shows the verified offer and its network fee.</p>
     <dl><SwapTerms terms={disclosure} tokenId={tokenId} accountId={disclosure.accountId} />
-      <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full private SWAP input note when you approve a new proposal.</dd>
-      <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize the fill.</dd>
-      <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> looks up the input note ID, receives sync queries, and receives the proven transaction on submission.</dd>
-      <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
+      <SwapProviders disclosure={disclosure} />
     </dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel swap</button>
       <button onClick={() => decide(true)}>Continue to swap review</button></div>
   </section>;
+}
+
+export function SwapSettlement({ review, tokenId }: { review: SwapFillReview; tokenId: string }) {
+  return <>
+    <dt>Offer maker</dt><dd><code>{review.makerId}</code></dd>
+    <dt>Private P2ID return to maker</dt><dd><code>{review.paybackNoteId}</code></dd>
+    <dt>Network fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={tokenId} /></dd>
+    {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}
+  </>;
 }
 
 export function SwapReviewTerms({ review, tokenId }: { review: SwapFillReview; tokenId: string }) {
@@ -57,10 +80,7 @@ export function SwapReviewTerms({ review, tokenId }: { review: SwapFillReview; t
     <h2 id="operation-review-title" tabIndex={-1} ref={focusHeading}>Review swap fill</h2>
     <dl>
       <SwapTerms terms={review} tokenId={tokenId} accountId={review.operation.accountId} />
-      <dt>Offer maker</dt><dd><code>{review.makerId}</code></dd>
-      <dt>Private P2ID return to maker</dt><dd><code>{review.paybackNoteId}</code></dd>
-      <dt>Network fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={tokenId} /></dd>
-      {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}
+      <SwapSettlement review={review} tokenId={tokenId} />
     </dl>
   </>;
 }

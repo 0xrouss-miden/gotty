@@ -1,19 +1,27 @@
+import type { PaymentHostConnection, PaymentRequestStatus, SwapPaymentHostConnection } from '@gotty/miden/dapp';
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
+import { readSwapOffer } from './swap';
 import '../shared/styles.css';
 
-type PaymentHost = Awaited<ReturnType<typeof import('@gotty/miden/dapp').connectPaymentHost>>;
-type PaymentStatus = Awaited<ReturnType<PaymentHost['getPaymentStatus']>>;
-type Purchase = { id: string; account: string; recipient: string; faucetId: string; amount: number };
+type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection;
+type PaymentStatus = PaymentRequestStatus;
+type OrderHandle = { id: string; account: string };
+type Purchase = OrderHandle & { recipient: string; faucetId: string; amount: number };
+type Order = Purchase | OrderHandle;
+const isPurchase = (order: Order): order is Purchase => 'recipient' in order;
 
 const price = 10_000;
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
 const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0';
-const purchaseKey = 'gotty:checkout:v1:testnet:' + hostOrigin;
+const swapMode = new URLSearchParams(location.search).get('mode') === 'swap';
+const purchaseKey = (swapMode ? 'gotty:checkout:swap:v1:testnet:' : 'gotty:checkout:v1:testnet:') + hostOrigin;
 const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;
 
 const form = document.querySelector<HTMLFormElement>('#purchase')!;
+const swapForm = document.querySelector<HTMLFormElement>('#swap-offer')!;
+const swapFields = document.querySelector<HTMLFieldSetElement>('#swap-fields')!;
 const recipient = document.querySelector<HTMLInputElement>('#recipient')!;
 const faucet = document.querySelector<HTMLInputElement>('#faucet')!;
 const connect = document.querySelector<HTMLButtonElement>('#connect')!;
@@ -26,9 +34,9 @@ const error = document.getElementById('error')!;
 
 let host: PaymentHost | undefined;
 let lifetime: AbortController | undefined;
-let purchase: Purchase | undefined;
+let purchase: Order | undefined;
 let status: PaymentStatus | undefined;
-let checkedUnknown: Purchase | undefined;
+let checkedUnknown: Order | undefined;
 let storageReady = false;
 let busy = false;
 
@@ -39,15 +47,19 @@ const statusText = {
   expired: 'Payment request expired.',
   replaced: 'Another operation replaced this payment.',
   confirmed: 'Payment confirmed by the host. Check again for the transaction ID and block.',
-  included: 'The public payment transaction was included. Claiming its note is a separate transaction.',
+  included: swapMode ? 'The swap fill was included. The maker can claim the return separately.'
+    : 'The public payment transaction was included. Claiming its note is a separate transaction.',
 };
 
-function readPurchase(): Purchase | undefined {
+function readPurchase(): Order | undefined {
   const saved = sessionStorage.getItem(purchaseKey);
   if (saved === null) return;
   const value = JSON.parse(saved);
-  if (!value || typeof value.id !== 'string' || !value.id || typeof value.account !== 'string' || !value.account ||
-      typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
+  if (!value || typeof value.id !== 'string' || !value.id || typeof value.account !== 'string' || !value.account) {
+    throw new Error('Invalid saved order');
+  }
+  if (swapMode) return { id: value.id, account: value.account };
+  if (typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
       !Number.isSafeInteger(value.amount) || value.amount <= 0) throw new Error('Invalid saved purchase');
   return value;
 }
@@ -60,7 +72,7 @@ function render() {
   const mine = purchase && host?.address === purchase.account ? purchase : undefined;
   const canRequest = Boolean(host && storageReady && !purchase && !busy);
   document.getElementById('account')!.textContent = host?.address ?? 'Disconnected';
-  document.getElementById('price')!.textContent = (mine?.amount ?? price).toLocaleString('en-US') + ' base units';
+  document.getElementById('price')!.textContent = (mine && isPurchase(mine) ? mine.amount : price).toLocaleString('en-US') + ' base units';
   const message = document.getElementById('connection')!;
   if (!hostOrigin) message.textContent = 'Configure VITE_CHECKOUT_HOST_ORIGIN for this deployment.';
   else if (window.parent === window) message.textContent = 'Open this checkout inside the payment host to connect.';
@@ -70,6 +82,9 @@ function render() {
   connect.disabled = !hostOrigin || window.parent === window || Boolean(lifetime);
   connect.hidden = Boolean(lifetime);
   disconnect.hidden = !lifetime;
+  form.hidden = swapMode;
+  swapForm.hidden = !swapMode || Boolean(mine);
+  swapFields.disabled = !canRequest;
   recipient.disabled = faucet.disabled = request.disabled = !canRequest;
   request.hidden = Boolean(mine);
   document.getElementById('tracking')!.hidden = !mine;
@@ -81,15 +96,15 @@ function render() {
   document.getElementById('tx-id')!.textContent = receipt?.txId ?? '';
   document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
   check.disabled = !mine || busy;
-  document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy;
+  document.getElementById('resume-action')!.hidden = swapMode || !mine || checkedUnknown !== mine || busy;
   startAnother.hidden = !mine || !terminalStatus();
   startAnother.disabled = busy;
 }
 
 function showTerms() {
   const mine = purchase && host?.address === purchase.account ? purchase : undefined;
-  recipient.value = mine?.recipient ?? initialRecipient;
-  faucet.value = mine?.faucetId ?? initialFaucet;
+  recipient.value = mine && isPurchase(mine) ? mine.recipient : initialRecipient;
+  faucet.value = mine && isPurchase(mine) ? mine.faucetId : initialFaucet;
 }
 
 function closeHost() {
@@ -97,6 +112,7 @@ function closeHost() {
   host?.close();
   lifetime = undefined;
   host = undefined;
+  swapForm.reset();
   purchase = undefined;
   status = undefined;
   checkedUnknown = undefined;
@@ -116,7 +132,9 @@ connect.addEventListener('click', async () => {
   try {
     const { connectPaymentHost } = await import('@gotty/miden/dapp');
     attempt.signal.throwIfAborted();
-    const selected = await connectPaymentHost({ hostOrigin, signal: attempt.signal });
+    const options = { hostOrigin, signal: attempt.signal };
+    const selected = swapMode ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
+      : await connectPaymentHost(options);
     if (attempt.signal.aborted) { selected.close(); return; }
     host = selected;
     try {
@@ -129,7 +147,8 @@ connect.addEventListener('click', async () => {
   } catch {
     if (attempt.signal.aborted) return;
     closeHost();
-    error.textContent = 'The payment host did not share an account. You can connect again.';
+    error.textContent = swapMode ? 'The wallet host did not grant private SWAP access. Select the private checkout in the host and reconnect.'
+      : 'The payment host did not share an account. You can connect again.';
   }
   render();
 });
@@ -159,7 +178,8 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
         } else {
           if (saved) sessionStorage.removeItem(purchaseKey);
           purchase = undefined;
-          error.textContent = 'The host rejected the payment details before wallet approval. Check the recipient and asset issuer.';
+          error.textContent = swapMode ? 'The wallet host rejected the offer. Check the file, offer ID and asset terms.'
+            : 'The host rejected the payment details before wallet approval. Check the recipient and asset issuer.';
         }
         status = undefined;
       } catch {
@@ -176,19 +196,7 @@ function sendOrder(selected: PaymentHost, order: Purchase) {
   return selected.requestPayment(order.id, transaction);
 }
 
-form.addEventListener('submit', event => {
-  event.preventDefault();
-  const selected = host;
-  if (!selected || !storageReady || purchase || busy) return;
-  recipient.value = recipient.value.trim();
-  faucet.value = faucet.value.trim();
-  if (!form.reportValidity()) return;
-  if (!testnetId.test(recipient.value) || !testnetId.test(faucet.value)) {
-    error.textContent = 'Enter a Miden testnet address (mtst1…) or 15-byte hexadecimal account ID for the recipient and asset issuer.';
-    return;
-  }
-
-  const order = { id: crypto.randomUUID(), account: selected.address, recipient: recipient.value, faucetId: faucet.value, amount: price };
+function submitOrder(order: Order, submit: () => Promise<PaymentStatus>) {
   error.textContent = '';
   try {
     // Two checkouts in the same tab share session storage.
@@ -201,7 +209,47 @@ form.addEventListener('submit', event => {
     return;
   }
   purchase = order;
-  void track('new', () => sendOrder(selected, order));
+  void track('new', submit);
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const selected = host;
+  if (swapMode || !selected || !storageReady || purchase || busy) return;
+  recipient.value = recipient.value.trim();
+  faucet.value = faucet.value.trim();
+  if (!form.reportValidity()) return;
+  if (!testnetId.test(recipient.value) || !testnetId.test(faucet.value)) {
+    error.textContent = 'Enter a Miden testnet address (mtst1…) or 15-byte hexadecimal account ID for the recipient and asset issuer.';
+    return;
+  }
+
+  const order = { id: crypto.randomUUID(), account: selected.address, recipient: recipient.value, faucetId: faucet.value, amount: price };
+  submitOrder(order, () => sendOrder(selected, order));
+});
+
+swapForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const selected = host;
+  const active = lifetime;
+  if (!swapMode || !selected || !('requestSwapFill' in selected) || !active || !storageReady || purchase || busy || !swapForm.reportValidity()) return;
+  const data = new FormData(swapForm);
+  busy = true;
+  error.textContent = '';
+  render();
+  try {
+    const transaction = await readSwapOffer(data, testnetId);
+    if (active.signal.aborted || host !== selected) return;
+    const order = { id: crypto.randomUUID(), account: selected.address };
+    busy = false;
+    swapForm.reset();
+    submitOrder(order, () => selected.requestSwapFill(order.id, transaction));
+  } catch (failure) {
+    if (active.signal.aborted || host !== selected) return;
+    error.textContent = failure instanceof Error ? failure.message : 'Could not read the selected offer.';
+  } finally {
+    if (active === lifetime && !purchase) { busy = false; render(); }
+  }
 });
 
 check.addEventListener('click', () => {
@@ -214,10 +262,10 @@ check.addEventListener('click', () => {
 resume.addEventListener('click', () => {
   const selected = host;
   const order = purchase;
-  if (!selected || !order || checkedUnknown !== order || selected.address !== order.account || busy) return;
+  if (!selected || !order || !isPurchase(order) || checkedUnknown !== order || selected.address !== order.account || busy) return;
   try {
     const saved = readPurchase();
-    if (saved?.id !== order.id || saved.account !== order.account || saved.recipient !== order.recipient ||
+    if (!saved || !isPurchase(saved) || saved.id !== order.id || saved.account !== order.account || saved.recipient !== order.recipient ||
         saved.faucetId !== order.faucetId || saved.amount !== order.amount) {
       throw new Error('Saved purchase changed');
     }
@@ -248,6 +296,10 @@ startAnother.addEventListener('click', () => {
 disconnect.addEventListener('click', closeHost);
 window.addEventListener('pagehide', closeHost);
 document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';
+if (swapMode) {
+  document.getElementById('purchase-title')!.textContent = 'Accept a private SWAP offer';
+  startAnother.textContent = 'Start another swap';
+}
 recipient.readOnly = Boolean(initialRecipient);
 faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);
 showTerms();

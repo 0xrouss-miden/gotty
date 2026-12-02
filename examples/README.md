@@ -60,6 +60,15 @@ Start Reown or Privy on `http://localhost:5173` and run `npm run dev:checkout` i
 
 If a status check returns **unknown**, **Resume this request** reopens the original ID and terms. The host checks any recorded decision before offering a fresh review. Check your payment history first if the host’s saved data changed or was cleared, because a new authorization could pay twice.
 
+### Accept a funded private SWAP from the checkout
+
+The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.
+
+1. Open the merchant checkout in Reown or Privy. In **Checkout permission**, select **Allow private SWAP offers** before sharing the address. Inside the frame, select **Connect payment host**. This checkout requires the `privateSwapFill` feature.
+2. Select the maker’s `.miden` offer (up to 64 KiB), enter its note ID, and enter the issuer and base-unit amount the offer pays to the taker. **Share offer with wallet host** hands that file to the selected host through Miden’s `Transaction.createConsumeTransaction`.
+3. In the wallet, check the requesting origin, both assets and the services shown under **Share private swap details**. Continue to verify the offer. Then review the maker, private return note and native fee before **Approve swap fill** opens the EVM prompt. If the approval publication is interrupted, the original host session can offer **Resume signed approval** for that proposal.
+4. To recover the receipt after a reload, choose the private checkout again, share the same account, reconnect and select **Check payment status**. The frame saves the order ID and selected account in tab session storage. Files and offer terms stay out of that record. Inclusion identifies the taker’s fill. The maker can claim the return separately.
+
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh

@@ -33,6 +33,24 @@
           </label>
           <button id="request" type="submit" disabled>Request payment</button>
         </form>
+        <form id="swap-offer" hidden>
+          <fieldset id="swap-fields" disabled>
+            <legend>Funded maker offer</legend>
+            <label>Private SWAP offer file (.miden, up to 64 KiB)
+              <input type="file" name="offerFile" accept=".miden" required />
+            </label>
+            <label>Original offer note ID
+              <input name="noteId" placeholder="0x…" autocomplete="off" spellcheck="false" required />
+            </label>
+            <label>Issuer of the asset you receive
+              <input name="receiveFaucetId" placeholder="mtst1… or 0x…" autocomplete="off" spellcheck="false" required />
+            </label>
+            <label>Amount you receive in base units
+              <input name="receiveAmount" inputmode="numeric" pattern="[1-9][0-9]*" required />
+            </label>
+            <button type="submit">Share offer with wallet host</button>
+          </fieldset>
+        </form>
         <div id="tracking" hidden>
           <dl><dt>Payment request ID</dt><dd><code id="request-id"></code></dd></dl>
           <p id="payment-status" role="status"></p>
