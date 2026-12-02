@@ -52,7 +52,7 @@ The development origin is normally `http://localhost:5173`. To test WalletConnec
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=false ../sdk/gotty-miden-0.5.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.5.0.tgz
 npm test
 npm run build
 npm run preview
@@ -136,6 +136,8 @@ The same AppKit example then paired with Reown's native Swift WalletApp 1.0 (184
 The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested. The MetaMask Mobile 8.24.0 simulator test build opened the deep link, then requested wallet restoration. Its pairing and signatures remain unverified.
 
 ### Installation and browser checks
+
+Two clean Next.js 16.4.6 installations reproduced all 42 files from the 0.5.0 archive. Both Turbopack and webpack prerendered the host's wallet action. Chrome 158 requested zero Miden services, WASM files or signatures before activation. Activating the wallet after a cold load and after a reload recovered **8.999748 USDCx** with three Guardian signatures each time. The four recoveries submitted zero transactions. The same archive passed the ethers signer test and production builds of both Vite hosts. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
 Two Next.js App Router applications installed the 0.4.1 archive with Node 22.23.3, Next.js 16.4.6 and React 19.2.7. Each installation reproduced all 40 files from the archive. Turbopack and webpack both prerendered the wallet action with their default configuration. In Chrome 158, a cold visit and a reload reached the button with zero Miden service requests, WASM requests or wallet signatures. Clicking it loaded the WASM and recovered the selected account and its 8.999748 USDCx on each run. Webpack emitted a top-level `await` compatibility warning for older targets. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Client-side library loading](https://nextjs.org/docs/app/guides/lazy-loading#loading-external-libraries)
 
