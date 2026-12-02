@@ -1,0 +1,235 @@
+import type { MidenSession, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
+import { whileActive } from '../lifetime.ts';
+import { ApprovalPublicationError } from '../miden/errors.ts';
+import type { PaymentDecision, PaymentJournal, PaymentRequestKey, SavedPayment } from './journal.ts';
+import { paymentFingerprint, readDappPayment, requestFingerprint } from './payment.ts';
+import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
+import { copyPrivateSwap } from './swap.ts';
+
+type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
+  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill'>>;
+type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
+type CheckoutReview = PublicReview | SwapFillReview;
+type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;
+type Confirm<T> = (request: T, signal: AbortSignal) => boolean | Promise<boolean>;
+export type PaymentApproval = Approval<PublicReview>;
+export type RequestedPayment = Readonly<{ origin: string; requestId: string; sender: string; recipient: string; faucetId: string; amount: bigint }>;
+export type SwapFillApproval = Approval<SwapFillReview>;
+export type RequestedSwapDisclosure = Readonly<{ origin: string; requestId: string; disclosure: SwapFillDisclosure }>;
+export type PrivateSwapFillPermission = {
+  confirmDisclosure: Confirm<RequestedSwapDisclosure>;
+  confirmSwapFill: Confirm<SwapFillApproval>;
+  confirmApprovalRetry?: Confirm<SwapFillApproval>;
+};
+export type CheckoutOptions = {
+  session: CheckoutSession;
+  journal: PaymentJournal;
+  reviewRequest: Confirm<RequestedPayment>;
+  confirmPayment: Confirm<PaymentApproval>;
+  /** Ask the host user whether to reconcile an approval already signed in this session. */
+  confirmApprovalRetry?: Confirm<PaymentApproval>;
+  privateSwapFill?: PrivateSwapFillPermission;
+};
+
+const privatePrefix = 'privateSwapFill:';
+const digest = /^[0-9a-f]{64}$/;
+const unknown = { status: 'unknown' } as const;
+type Order = { key: PaymentRequestKey; fingerprint: string };
+const invalid = () => new PaymentHostError('invalid_request');
+const sameAsset = (a: SwapAsset, b: SwapAsset) => a.amount === b.amount && a.faucetId === b.faucetId;
+
+/** Storage and authorization for the orders placed under one host grant. */
+export function checkoutOrders(options: CheckoutOptions, origin: string, signal: AbortSignal, check: () => void) {
+  const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
+  const permission = options.privateSwapFill && Object.freeze({ ...options.privateSwapFill });
+  let active: { order: Order; result: Promise<PaymentRequestStatus> } | undefined;
+  const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
+
+  async function statusOf(saved?: SavedPayment): Promise<PaymentRequestStatus> {
+    if (saved?.denied) return { status: 'denied' };
+    if (!saved?.operation) return unknown;
+    const state = await session.getOperationStatus(saved.operation);
+    if (state.status !== 'confirmed') return { status: state.status };
+    const { proposalId, txId, block } = state.receipt;
+    if (proposalId !== saved.operation.proposalId) return unknown;
+    return txId && saved.operation.txId === txId && block !== undefined ? { status: 'included', txId, block } : { status: 'confirmed' };
+  }
+
+  function visible(fingerprint: string, allowSwap: boolean) {
+    return typeof fingerprint === 'string' && (digest.test(fingerprint) ||
+      (allowSwap && fingerprint.startsWith(privatePrefix) && digest.test(fingerprint.slice(privatePrefix.length))));
+  }
+
+  async function getStatus(requestId: string, allowSwap: boolean): Promise<PaymentRequestStatus> {
+    if (active?.order.key.requestId === requestId) return visible(active.order.fingerprint, allowSwap) ? { status: 'pending' } : unknown;
+    const saved = await journal.get(keyFor(requestId));
+    check();
+    return saved && visible(saved.fingerprint, allowSwap) ? statusOf(saved) : unknown;
+  }
+
+  function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {
+    check();
+    if (active) {
+      if (active.order.key.requestId !== order.key.requestId) throw new PaymentHostError('busy');
+      if (active.order.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
+      return active.result;
+    }
+    const start = async () => {
+      const prior = await journal.get(order.key);
+      check();
+      if (!prior) return review();
+      if (prior.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
+      return statusOf(prior);
+    };
+    const result = start().finally(() => { active = undefined; });
+    active = { order, result };
+    return result;
+  }
+
+  async function record(order: Order, decision: PaymentDecision): Promise<PaymentRequestStatus | undefined> {
+    check();
+    const reserved = await journal.decide(order.key, order.fingerprint, decision);
+    check();
+    if (reserved) return;
+    const winner = await journal.get(order.key);
+    check();
+    if (winner?.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
+    return statusOf(winner);
+  }
+
+  async function deny(order: Order): Promise<PaymentRequestStatus> {
+    return await record(order, { denied: true }) ?? { status: 'denied' };
+  }
+
+  async function savedStatus(order: Order): Promise<PaymentRequestStatus> {
+    const saved = await journal.get(order.key);
+    check();
+    return saved?.fingerprint === order.fingerprint ? statusOf(saved) : unknown;
+  }
+
+  async function resume(order: Order, review: CheckoutReview): Promise<PaymentRequestStatus> {
+    const saved = await journal.get(order.key);
+    check();
+    const held = saved?.operation, original = review.operation;
+    if (saved?.fingerprint !== order.fingerprint || !held || saved.denied || held.version !== original.version ||
+        held.network !== original.network || held.accountId !== original.accountId || held.guardianCommitment !== original.guardianCommitment ||
+        held.proposalId !== review.id || held.nonce !== original.nonce || held.scanFrom !== original.scanFrom ||
+        held.approvalExpiresAt !== original.approvalExpiresAt) throw new PaymentHostError('unavailable');
+    const state = await statusOf(saved);
+    check();
+    if (held.txId || state.status !== 'unknown') return state;
+    // The session checks that it still holds the exact signed draft. No fallback to authorize.
+    try { await session.resumeSignedApproval!(review.id, signal); }
+    catch { check(); }
+    return savedStatus(order);
+  }
+
+  async function approve<R extends CheckoutReview>(order: Order, review: R, confirm: Confirm<Approval<R>>,
+    retry?: Confirm<Approval<R>>): Promise<PaymentRequestStatus> {
+    if (review.operation.accountId !== session.id || review.operation.network !== 'testnet' ||
+        review.operation.proposalId !== review.id || typeof review.fee !== 'bigint' || review.fee < 0n) throw invalid();
+    const approval = Object.freeze({ origin, requestId: order.key.requestId, review });
+    const chosen = await whileActive(signal, () => confirm(approval, signal));
+    check();
+    if (chosen !== true) return deny(order);
+    const prior = await record(order, { operation: review.operation });
+    if (prior) return prior;
+    check();
+    try { await session.authorize(review.id, signal); }
+    catch (error) {
+      check();
+      if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
+        const chosen = await whileActive(signal, () => retry(approval, signal));
+        check();
+        if (chosen === true) return resume(order, review);
+      }
+    }
+    check();
+    return savedStatus(order);
+  }
+
+  async function requestPayment(requestId: string, transaction: unknown) {
+    const intent = readDappPayment(transaction, session);
+    if (!intent) throw invalid();
+    const { accountId } = await import('../miden/address.ts');
+    check();
+    try { intent.to = accountId(intent.to); intent.faucetId = accountId(intent.faucetId); }
+    catch { throw invalid(); }
+    const order = { key: keyFor(requestId), fingerprint: await paymentFingerprint(intent) };
+    return place(order, async () => {
+      const inspect = await whileActive(signal, () => reviewRequest(Object.freeze({ origin, requestId, sender: session.id,
+        recipient: intent.to, faucetId: intent.faucetId, amount: intent.amount }), signal));
+      check();
+      if (inspect !== true) return deny(order);
+      const prepared = await session.prepareSend({ ...intent, reusePendingProposal: false });
+      const review = Object.freeze({ ...prepared, operation: Object.freeze({ ...prepared.operation }) });
+      try {
+        check();
+        if (review.kind !== 'send' || review.visibility !== 'public' || review.amount !== intent.amount) throw invalid();
+        try {
+          if (accountId(review.recipient) !== intent.to || accountId(review.faucetId) !== intent.faucetId ||
+              accountId(review.feeFaucetId) !== accountId(session.tokenId)) throw invalid();
+        } catch { throw invalid(); }
+        return await approve(order, review, confirmPayment, confirmApprovalRetry);
+      } finally { session.cancelReview(review.id); }
+    });
+  }
+
+  function supportsSwap(): boolean {
+    return typeof session.prepareSwapFill === 'function' && typeof permission?.confirmDisclosure === 'function' &&
+      typeof permission.confirmSwapFill === 'function';
+  }
+
+  async function requestSwapFill(requestId: string, transaction: unknown) {
+    if (!permission || !supportsSwap()) throw new PaymentHostError('unsupported_feature');
+    const offer = copyPrivateSwap(transaction)?.payload;
+    if (!offer) throw invalid();
+    const { accountId } = await import('../miden/address.ts');
+    check();
+    let issuer: string;
+    try { issuer = accountId(offer.faucetId); } catch { throw invalid(); }
+    const { amount, noteId, noteBytes } = offer;
+    const fingerprint = privatePrefix + await requestFingerprint(['miden:testnet:swap:private', noteId, issuer, String(amount), noteBytes]);
+    const order = { key: keyFor(requestId), fingerprint };
+    return place(order, async () => {
+      const { inspectCheckoutSwap } = await import('../miden/checkout-swap.ts');
+      check();
+      const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
+      let terms: ReturnType<typeof inspectCheckoutSwap>;
+      try { terms = inspectCheckoutSwap(bytes, noteId, session.id); } catch { throw invalid(); }
+      if (!sameAsset(terms.receive, { faucetId: issuer, amount: BigInt(amount) })) throw invalid();
+      let asked = false, allowed: boolean | undefined;
+      let prepared: SwapFillReview;
+      try {
+        prepared = await session.prepareSwapFill!({ noteId, noteBytes: bytes, signal, reusePendingProposal: false,
+          async confirmDisclosure(disclosure, preparation) {
+            check();
+            if (asked || disclosure.action !== 'swap-fill' || disclosure.noteId !== noteId ||
+                disclosure.accountId !== session.id || !sameAsset(terms.pay, disclosure.pay) || !sameAsset(terms.receive, disclosure.receive)) throw invalid();
+            asked = true;
+            const lifetime = AbortSignal.any([preparation, signal]);
+            allowed = (await whileActive(lifetime, () => permission.confirmDisclosure(Object.freeze({ origin, requestId, disclosure }), lifetime))) === true;
+            return allowed;
+          } });
+      } catch (error) {
+        check();
+        if (allowed === false) return deny(order);
+        throw error;
+      }
+      const review = Object.freeze({ ...prepared, pay: Object.freeze({ ...prepared.pay }), receive: Object.freeze({ ...prepared.receive }),
+        operation: Object.freeze({ ...prepared.operation }) });
+      try {
+        check();
+        if (allowed === false) return await deny(order);
+        if (allowed !== true || review.kind !== 'swap-fill' || review.noteId !== noteId || review.paybackVisibility !== 'private' ||
+            !sameAsset(terms.pay, review.pay) || !sameAsset(terms.receive, review.receive) ||
+            !terms.verifyReturn(review.makerId, review.paybackNoteId)) throw invalid();
+        try { if (accountId(review.feeFaucetId) !== accountId(session.tokenId)) throw invalid(); }
+        catch { throw invalid(); }
+        return await approve(order, review, permission.confirmSwapFill, permission.confirmApprovalRetry);
+      } finally { session.cancelReview(review.id); }
+    });
+  }
+
+  return { getStatus, requestPayment, requestSwapFill, supportsSwap };
+}

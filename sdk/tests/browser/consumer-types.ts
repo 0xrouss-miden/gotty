@@ -1,13 +1,19 @@
 import { connectMiden, fromEip1193, fromTypedDataSigner, type MidenSession } from '@gotty/miden';
-import { attachPaymentFrame, createPaymentJournal, type PaymentApproval, type RequestedPayment } from '@gotty/miden/dapp';
+import { attachPaymentFrame, connectPaymentHost, createPaymentJournal, type PaymentApproval, type RequestedPayment,
+  type PrivateSwapFillPermission } from '@gotty/miden/dapp';
 import type { Address, EIP1193Provider, TypedDataDefinition } from 'viem';
 
 export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, signal: AbortSignal,
   reviewRequest: (request: RequestedPayment, signal: AbortSignal) => Promise<boolean>,
   confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>,
-  confirmApprovalRetry: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>) {
+  confirmApprovalRetry: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>, privateSwapFill?: PrivateSwapFillPermission) {
   return attachPaymentFrame({ frame, expectedOrigin: 'https://checkout.example', session, journal: createPaymentJournal(), signal,
-    reviewRequest, confirmPayment, confirmApprovalRetry });
+    reviewRequest, confirmPayment, confirmApprovalRetry, privateSwapFill });
+}
+
+export async function fillFromMarketplace(hostOrigin: string, signal: AbortSignal, id: string, transaction: unknown) {
+  const connection = await connectPaymentHost({ hostOrigin, signal, requiredFeatures: ['privateSwapFill'] });
+  return connection.requestSwapFill(id, transaction);
 }
 
 // Typecheck an installed browser app without importing the WASM client or any wallet connector.

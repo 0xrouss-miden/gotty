@@ -263,6 +263,50 @@ The optional `confirmApprovalRetry` callback runs in the wallet host when Guardi
 
 The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 
+## Let a dapp request a private swap fill
+
+A marketplace can ask the holder of a connected EVM wallet to accept a funded Miden SWAP offer. The maker has already set the price and the private P2ID return. The marketplace shares the offer file and its original note ID with the wallet host. The maker keeps the separate return file. [Create and share an offer](#create-a-private-swap-offer)
+
+In the wallet's share dialog, let the user choose whether this origin may request private swaps. If they agree, supply the additional permission to `attachPaymentFrame` alongside the public checkout callbacks. Use the same host journal and the same session-scoped proposal map as in the public example.
+
+```ts
+const privateSwapFill = {
+  confirmDisclosure: ({ origin, requestId, disclosure }, signal) =>
+    ui.confirmPrivateDisclosure({ origin, requestId, disclosure }, signal),
+  async confirmSwapFill({ origin, requestId, review }, signal) {
+    const approved = await ui.confirmSwap({ origin, requestId, review }, signal)
+    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
+    return approved
+  },
+  confirmApprovalRetry: (payment, signal) => ui.resumeSignedCheckout(payment, signal),
+} satisfies import('@gotty/miden/dapp').PrivateSwapFillPermission
+
+attachPaymentFrame({ ...publicCheckout, privateSwapFill })
+```
+
+In the marketplace frame, require the feature before reading the customer's selected file. The capability request contains only the feature name and the connection identifiers. If a 0.9 host declines the feature, the client rejects with `unsupported_feature`. A 0.8 host cannot answer the private handshake, which times out with `unavailable`. The app can still offer its public checkout through a separate user action.
+
+```ts
+const host = await connectPaymentHost({
+  hostOrigin, signal: lifetime.signal, requiredFeatures: ['privateSwapFill'],
+})
+if (file.size > 64 * 1024) throw new Error('Choose a single offer file of at most 64 KiB.')
+const units = Number(order.receiveAmount)
+if (!Number.isSafeInteger(units) || units < 1) throw new Error('Unsupported offer amount.')
+const transaction = Transaction.createConsumeTransaction(
+  order.receiveFaucetId, order.noteId, 'private', units, new Uint8Array(await file.arrayBuffer()),
+)
+const status = await host.requestSwapFill(order.requestId, transaction)
+// After reload, reconnect with the same account and private capability to query the receipt.
+const latest = await host.getPaymentStatus(order.requestId)
+```
+
+The adapter's faucet and amount describe what the taker **receives**. The host checks both legs against the standard offer. Before any lookup of this private note, the host displays both assets and the data each service will receive. Guardian gets the input note when the approval is published. A remote prover gets the transaction witness. The RPC and validators receive the inputs described in the disclosure. The final review shows the maker, what leaves and enters the taker's vault, the private return note ID and the fee. The host already has the file the marketplace chose to send. A marketplace that knows the offer and taker's shared address can correlate the return. [Miden consume transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts) · [SWAP contract](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/swap.masm)
+
+A lookup or note import that has already started can finish when the user closes the frame. The imported offer may remain in the local Miden wallet. Revoking the grant stops subsequent preparation and approval.
+
+Use the same order ID and original offer file across retries. The host stores a fingerprint and the operation handle. Under a public-only grant, a 0.9 host returns `unknown` for a private order. An `included` receipt belongs to the selected taker's transaction. Seeing that somebody consumed the offer is insufficient to identify that taker. The maker separately verifies and claims the return, even from a new device. [Recover the maker's return](#recover-the-return-on-another-device)
+
 ## Transfer another fungible token
 
 Identify the token by its issuing faucet account. Pass an amount as a positive `bigint` in that token's base units. The SDK accepts a testnet Bech32 address or a hex account ID as `faucetId` and returns the canonical hex ID in reviews. The chain charges the fee in the native asset identified by `session.tokenId`.
