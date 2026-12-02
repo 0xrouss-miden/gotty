@@ -385,6 +385,19 @@ In the merchant app, install the adapter's peer alongside your Miden React depen
 npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
 ```
 
+The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](../examples/vite.config.ts)
+
+```ts
+// vite.config.ts for the merchant origin
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  resolve: {
+    alias: [{ find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' }],
+  },
+})
+```
+
 Create one adapter per host origin and mount the official provider. Your app supplies a stable ID for the user's active invoice. Save the ID, payer, recipient, issuer and base units before sending the request. Two purchases of the same item have distinct IDs. The callback receives the public transfer and the connection’s abort signal, so your invoice store can verify the terms and stop when the wallet disconnects.
 
 ```tsx
