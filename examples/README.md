@@ -173,6 +173,19 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### A public purchase with Miden WalletProvider in 0.12.0
+
+A merchant on a second origin used the official Miden React `WalletProvider` and `useWallet` 0.17.8 to request a day pass for 0.001 USDCx. The payer opened an existing account through Reown AppKit and a separate WalletKit test wallet paired over the live WalletConnect relay. The merchant saved the invoice before wallet review. The browser test withheld the host's first `pending` response. After a full reload, the payer shared the account again and selected **Check invoice status**. That single read recovered the original invoice, transaction and block with zero additional spend signatures. [Run the React merchant](#use-the-miden-react-walletprovider-for-a-public-purchase)
+
+| Testnet operation | Account nonce | USDCx before | USDCx after | Fee in USDCx | Receipt |
+| --- | --- | ---: | ---: | ---: | --- |
+| Reown pays the merchant | 15 → 16 | 9.124110 | 9.122984 | 0.000126 | [Block 1647899](https://testnet.midenscan.com/tx/0x26543e829b82f332fc98df8e8be4d19cbcdf2a31c59faed17bda95399f1a9a47) |
+| Privy claims the same public note | 9 → 10 | 0.017866 | 0.018740 | 0.000126 | [Block 1647926](https://testnet.midenscan.com/tx/0x51c865690e1513b067f77e411aa43d3704b1d643f6e8830618fdb4da4b085842) |
+
+The recipient signed in to Privy with an external Ethereum wallet in a separate browser profile. Each account signed one spend and retained its Guardian signer policy. The payer signed six opening messages across the initial session and reload. The recipient signed one SIWE login and three opening messages. An independent RPC read verified the account transactions, public account commitments, Merkle inclusion of the payment note and consumption in the claim block. Chromium did not retain the claim submission's HTTP or gRPC status. The chain and the recipient's authenticated vault confirmed the claim. [Account sessions on two devices](../sdk/README.md#use-the-same-account-on-two-devices)
+
+Chromium and WebKit also exercised two identical purchases, a switch of payer during payment and a lost response using a simulated ledger. The two purchases kept distinct IDs and hashes. The checkout downloaded zero WASM bytes through payment, while the wallet downloaded Miden's 21,587,350-byte module on use. Chromium restored the original document with Back and cleared its revoked account. WebKit reloaded the page during navigation and passed the persisted-event regression separately. The SDK passed 103 tests, the packaged checkout passed 44 Chromium checks, and three browser checks on testnet verified cancellation and storage failure. Fresh Vite examples built all four routes. Next.js 16.4.6 hosts built with Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Testnet browser checks](../README.md#browser-regression-on-testnet)
+
 ### Private merchant payment through Privy and Reown in 0.11.0
 
 A Privy user paid a merchant 0.001 USDCx through the two-origin checkout. Privy React Auth 3.52.1 authenticated the existing payer with SIWE and an external Ethereum test wallet. The payer’s original note file was durable before the EVM spend prompt. After the merchant committed the file to its IndexedDB, the test interrupted the first acknowledgement before it reached the wallet host. On reload, the same order recovered its funding transaction and block. The merchant downloaded the original and acknowledged a second delivery of identical bytes. That recovery made zero new proposals and requested zero spend signatures. [Run the merchant checkout](#pay-a-merchant-privately-and-deliver-its-note)
