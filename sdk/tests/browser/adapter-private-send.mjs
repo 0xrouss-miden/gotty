@@ -79,7 +79,7 @@ export async function testPrivateSendAdapter(page, origins, frame, decide) {
     window.lab.grantAgain();
   });
   await frame.getByRole('button', { name: 'Connect wallet' }).click();
-  await frame.waitForFunction(() => window.connectFailure);
+  await frame.waitForFunction(() => window.connectFailure || window.checkoutWallet?.connected);
   assert.equal(await frame.evaluate(() => window.checkoutWallet.connected), false);
   assert.deepEqual(await frame.evaluate(async id => {
     let files = 0;
