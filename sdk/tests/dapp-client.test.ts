@@ -3,36 +3,13 @@ import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { connectPaymentHost } from '../src/dapp/client.ts';
 import { paymentDisconnect, paymentError, paymentReply, privateAckReply, privateFileReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
+import { merchantFrame, deferred, wallet } from './helpers/payment-frame.ts';
 
-const merchant = 'https://shop.example', wallet = 'https://wallet.example';
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
 const transaction = { type: 'send', payload: { senderAddress: account.address, recipientAddress: '0x' + '23'.repeat(15),
   faucetId: '0x' + '34'.repeat(15), noteType: 'public', amount: 10, recallBlocks: undefined } };
 const offer = { type: 'consume', payload: { faucetId: transaction.payload.faucetId, noteId: '0x' + 'cd'.repeat(32),
   noteType: 'private', amount: 10, noteBytes: btoa('private test offer') } };
-
-function merchantFrame(t: TestContext) {
-  const child = new EventTarget();
-  const sent: PaymentRequestFrame[] = [];
-  const posted: unknown[] = [];
-  const parent = { postMessage(data: unknown, targetOrigin: string) {
-    assert.equal(targetOrigin, wallet);
-    const received = structuredClone(data);
-    posted.push(received);
-    const request = readPaymentRequest(received);
-    assert.ok(request);
-    sent.push(request);
-  } };
-  const old = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(child, {
-    parent, origin: merchant, location: new URL(merchant), setTimeout, clearTimeout, setInterval, clearInterval,
-  }) });
-  t.after(() => { if (old) Object.defineProperty(globalThis, 'window', old); else Reflect.deleteProperty(globalThis, 'window'); });
-  return { sent, posted, receive(data: unknown, origin = wallet, source: object = parent, trusted = true) {
-    const event = Object.assign(new Event('message'), { origin, source, data: structuredClone(data) });
-    child.dispatchEvent(Object.defineProperty(event, 'isTrusted', { value: trusted }));
-  } };
-}
 
 test('the public payment method keeps a private offer and undeclared fields out of host messages', async t => {
   const { sent, posted, receive } = merchantFrame(t);
@@ -287,11 +264,6 @@ test('host replies exclude private fields and remain safe if the original result
 
 const privateSend = { ...transaction, payload: { ...transaction.payload, noteType: 'private' } };
 const original = { state: 'ready' as const, noteId: offer.payload.noteId, noteBytes: btoa('merchant original') };
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 async function grantSend(t: TestContext) {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());

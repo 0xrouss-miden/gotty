@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { test, type TestContext } from 'node:test';
+import type { MidenSendTransaction, MidenTransaction } from '@miden-sdk/miden-wallet-adapter-base';
+import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-adapter-base/dist/adapter.js';
+import { WalletNotConnectedError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
+import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
+import { bech32m } from '@scure/base';
+import { GottyPaymentStatusError, GottyWalletAdapter, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
+import { paymentDisconnect, paymentReply } from '../src/dapp/protocol.ts';
+import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
+
+// Independently generated AccountId / Address pairs from the browser MockChain fixture.
+const payer = { id: '0x9aa0b2fbbbf70d416310f9553d4772', address: 'mtst1azd2pvhmh0ms6strzru42028wgcddq9t' };
+const recipient = 'mtst1aq04fhkpkyrxlsfqeuj7n4nnrg7fhlmu';
+const faucet = 'mtst1aqznwjaw5uy8h5g7r6rqav9knq3r3uw6';
+const send: MidenSendTransaction = { senderAddress: payer.id, recipientAddress: recipient, faucetId: faucet, noteType: 'public', amount: 10 };
+const scope = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
+const included = { status: 'included', txId: '0x' + 'ab'.repeat(32), block: 47 } as const;
+
+async function selectAdapter(t: TestContext, getRequestId: GottyWalletAdapterOptions['getRequestId']) {
+  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId });
+  t.after(() => adapter.disconnect());
+  const frame = merchantFrame(t);
+  const connecting = adapter.connect(...scope);
+  frame.receive(paymentReply(frame.sent[0], { address: payer.address, network: 'testnet' }));
+  await connecting;
+  return { ...frame, adapter };
+}
+
+test('official selection requires a supported public grant, reflects its address and releases on host revocation', async t => {
+  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId: () => 'invoice' });
+  assert.ok(adapter instanceof BaseWalletAdapter);
+  assert.equal(adapter.readyState, WalletReadyState.Unsupported);
+  const { sent, receive } = merchantFrame(t);
+  assert.equal(adapter.readyState, WalletReadyState.Loadable);
+  assert.equal(adapter.connected, false);
+  // WalletProvider discovers these capabilities with the `in` operator, including the prototype.
+  for (const method of ['waitForTransaction', 'signBytes', 'requestAssets', 'requestConsume', 'requestPrivateNotes']) {
+    assert.equal(method in adapter, false);
+  }
+  await assert.rejects(adapter.connect(PrivateDataPermission.Auto, scope[1], scope[2]), { name: 'WalletPrivateDataPermissionError' });
+  await assert.rejects(adapter.connect(scope[0], scope[1], AllowedPrivateData.Assets), { name: 'WalletPrivateDataPermissionError' });
+  await assert.rejects(adapter.connect(scope[0], WalletAdapterNetwork.Localnet), { name: 'WalletConnectionError' });
+  assert.equal(sent.length, 0);
+  const events: unknown[] = [];
+  adapter.on('connect', (address, allowed) => events.push([address, allowed, adapter.connecting]));
+  adapter.on('disconnect', () => events.push('disconnect'));
+  const first = adapter.connect(...scope), second = adapter.connect(...scope);
+  assert.equal(adapter.connecting, true);
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+  const hello = sent[0];
+  assert.equal(hello.version, 1);
+  receive(paymentReply(hello, { address: payer.address, network: 'testnet' }));
+  await Promise.all([first, second]);
+  assert.equal(adapter.address, payer.address);
+  assert.equal(adapter.connected, true);
+  assert.equal(adapter.publicKey, null);
+  assert.deepEqual(events, [[payer.address, AllowedPrivateData.None, false]]);
+  receive(paymentDisconnect(hello.nonce));
+  await adapter.disconnect();
+  assert.equal(adapter.address, null);
+  assert.deepEqual(events, [[payer.address, AllowedPrivateData.None, false], 'disconnect']);
+  await assert.rejects(adapter.getPaymentStatus('invoice'), WalletNotConnectedError);
+  Object.defineProperty(window, 'parent', { configurable: true, value: window });
+  assert.equal(adapter.readyState, WalletReadyState.Unsupported);
+  await assert.rejects(adapter.connect(...scope), { name: 'WalletNotReadyError' });
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+});
+
+test('only a supported send from the selected account can reserve an invoice and reach the host', async t => {
+  let currentInvoice = 'order:001', reservations = 0;
+  const { sent, receive, adapter } = await selectAdapter(t, (invoice, signal) => {
+    reservations++;
+    assert.equal(signal.aborted, false);
+    assert.equal(invoice.payload.senderAddress, payer.address);
+    assert.ok(Object.isFrozen(invoice) && Object.isFrozen(invoice.payload));
+    return currentInvoice;
+  });
+  const invalidType = bech32m.encode('mtst', bech32m.toWords(Uint8Array.from([0xe7, ...new Uint8Array(15)])));
+  for (const payload of [
+    { ...send, senderAddress: recipient }, { ...send, senderAddress: payer.address.slice(0, -1) + 'x' },
+    { ...send, recipientAddress: recipient.slice(0, -1) + 'x' }, { ...send, faucetId: invalidType },
+    { ...send, noteType: 'private' as const }, { ...send, recallBlocks: 4 }, { ...send, amount: 2 ** 53 },
+    { ...send, noteBytes: 'unexpected' },
+  ]) await assert.rejects(adapter.requestSend(payload), WalletTransactionError);
+  for (const type of ['custom', 'consume']) {
+    await assert.rejects(adapter.requestTransaction({ type, payload: send } as MidenTransaction), WalletTransactionError);
+  }
+  assert.equal(reservations, 0);
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+
+  const mutable = { ...send };
+  const first = adapter.requestSend(mutable);
+  mutable.amount = 99;
+  await nextTurn();
+  const original = sent.at(-1)!;
+  assert.equal(original.method, 'requestPayment');
+  assert.equal(original.requestId, currentInvoice);
+  assert.deepEqual(original.transaction, { type: 'send', payload: { ...send, senderAddress: payer.address, recallBlocks: undefined } });
+  receive(paymentReply(original, { status: 'confirmed' }));
+  await assert.rejects(first, error => error instanceof WalletTransactionError && error instanceof GottyPaymentStatusError &&
+    error.requestId === currentInvoice && error.status === 'confirmed');
+  const lookup = adapter.getPaymentStatus(currentInvoice);
+  const check = sent.at(-1)!;
+  assert.equal(check.method, 'getPaymentStatus');
+  assert.equal(check.requestId, original.requestId);
+  receive(paymentReply(check, included));
+  assert.deepEqual(await lookup, included);
+
+  for (const invoice of ['order:001', 'order:002']) {
+    currentInvoice = invoice;
+    const paying = adapter.requestTransaction({ type: 'send', payload: { ...send, senderAddress: payer.address } } as MidenTransaction);
+    await nextTurn();
+    const request = sent.at(-1)!;
+    assert.equal(request.method, 'requestPayment');
+    assert.equal(request.requestId, invoice);
+    assert.deepEqual(request.transaction, original.transaction);
+    const receipt = invoice === 'order:001' ? included : { ...included, txId: '0x' + 'cd'.repeat(32) };
+    receive(paymentReply(request, receipt));
+    assert.equal(await paying, receipt.txId);
+  }
+});
+
+test('host closure during invoice storage cannot spend and a lost reply preserves the original invoice for lookup', async t => {
+  const saved = deferred<string>();
+  let invoiceSignal: AbortSignal | undefined;
+  const { receive, sent, adapter } = await selectAdapter(t, (_, signal) => {
+    invoiceSignal = signal;
+    return saved.promise;
+  });
+  const saving = adapter.requestSend(send);
+  assert.equal(invoiceSignal?.aborted, false);
+  receive(paymentDisconnect(sent[0].nonce));
+  assert.equal(invoiceSignal?.aborted, true);
+  await assert.rejects(saving, WalletTransactionError);
+  saved.resolve('stable-order');
+  await nextTurn();
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+  const reconnect = adapter.connect(...scope);
+  const hello = sent.at(-1)!;
+  receive(paymentReply(hello, { address: payer.id, network: 'testnet' }));
+  await reconnect;
+  const paying = adapter.requestSend({ ...send, senderAddress: payer.address });
+  await nextTurn();
+  const request = sent.at(-1)!;
+  assert.equal(request.method, 'requestPayment');
+  assert.equal(request.requestId, 'stable-order');
+  receive(paymentDisconnect(hello.nonce));
+  await assert.rejects(paying, error => error instanceof GottyPaymentStatusError && error.requestId === 'stable-order' && error.status === 'unknown');
+  receive(paymentReply(request, included));
+  assert.equal(adapter.address, null);
+  assert.equal(sent.filter(message => message.method === 'requestPayment').length, 1);
+});
+
+test('a failed or invalid invoice checkpoint cannot send and a subsequent payment preserves the host decision', async t => {
+  let invoice = '';
+  const { adapter, sent, receive } = await selectAdapter(t, () => {
+    if (!invoice) throw new Error('Storage quota reached');
+    return invoice;
+  });
+  await assert.rejects(adapter.requestSend(send), /Storage quota reached/);
+  invoice = 'not a wire invoice ID';
+  await assert.rejects(adapter.requestSend(send), WalletTransactionError);
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+  const errors: unknown[] = [];
+  adapter.on('error', error => errors.push(error));
+  for (const status of ['pending', 'unknown', 'denied', 'expired', 'replaced'] as const) {
+    invoice = 'checkout.' + status;
+    const request = adapter.requestSend(send);
+    await nextTurn();
+    receive(paymentReply(sent.at(-1)!, { status }));
+    await assert.rejects(request, error => error instanceof GottyPaymentStatusError &&
+      error.requestId === invoice && error.status === status && errors.at(-1) === error);
+  }
+});
