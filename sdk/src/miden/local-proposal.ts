@@ -49,6 +49,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
       const record = await client.notes.get(terms.noteId);
       if (!record || record.isConsumed()) throw new PilotError('The input note is no longer available.');
       own(record);
+      signal.throwIfAborted();
       const note = own(record.toNote());
       if (!record.isAuthenticated()) {
         // The private-claim disclosure already ran. Authenticate only this input, as the upstream consume builder does.
@@ -62,6 +63,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
       }
       const noteIds = [terms.noteId];
       const notes = [noteToBase64(note)];
+      signal.throwIfAborted();
       built = await buildConsumeNotesTransactionRequestFromNotes(client, [note], options);
       metadata = { proposalType: 'consume_notes', description: 'Consume 1 note(s)', noteIds,
         metadataVersion: CONSUME_NOTES_METADATA_VERSION_V2, notes };
@@ -70,7 +72,9 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
     }
     own(built.request);
     own(built.salt);
+    signal.throwIfAborted();
     const summary = own(await executeForSummaryAtTip(client, accountId, built.request));
+    signal.throwIfAborted();
     const boundBlockNum = summaryBoundBlockNum(summary);
     const requiredSignatures = account.getEffectiveThreshold(metadata.proposalType);
     const salt = built.salt.toHex();

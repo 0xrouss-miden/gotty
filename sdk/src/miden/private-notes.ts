@@ -60,6 +60,7 @@ export async function storeAuthenticatedNote(
   client: MidenClient, note: Note, proof: NoteInclusionProof, signal: AbortSignal,
 ): Promise<PrivateNoteImport> {
   const noteId = note.id().toString();
+  signal.throwIfAborted();
   await client.syncChain();
   signal.throwIfAborted();
   const previous = await client.notes.get(noteId);
@@ -69,6 +70,7 @@ export async function storeAuthenticatedNote(
     if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
     signal.throwIfAborted();
     await client.syncChain();
+    signal.throwIfAborted();
   }
   const record = await client.notes.get(noteId);
   signal.throwIfAborted();

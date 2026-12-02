@@ -99,6 +99,10 @@ export type SwapFillOptions = {
   noteId: string;
   noteBytes: Uint8Array;
   confirmDisclosure: (details: SwapFillDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  /** End this preparation and its review when the host withdraws the order's permission. */
+  signal?: AbortSignal;
+  /** Set to false for a new order. By default an existing matching proposal can be recovered. */
+  reusePendingProposal?: boolean;
 };
 
 export type SwapFillReview = Readonly<{

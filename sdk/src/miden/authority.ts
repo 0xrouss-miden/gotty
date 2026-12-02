@@ -8,28 +8,40 @@ type AccountSigner = Signer & {
   signCommitmentWithSignal?(id: string, signal: AbortSignal): Promise<string>;
 };
 
-/** Run inside this account's exclusive operation. Guardian 0.20 checks getSession again after
- * signing the HTTP request, immediately before fetch, including when a queued write retries. */
-export async function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>): Promise<T> {
-  const methods = ['getSession', 'signDeltaProposal', 'pushDelta'] as const;
-  const originals = methods.map(name => ({ name, own: Object.getOwnPropertyDescriptor(guardian, name) }));
+/** These methods belong to one account client, reserved by its enclosing exclusive operation. */
+async function guardCalls<T>(methods: readonly (readonly [object, string])[], check: () => void, execute: () => Promise<T>): Promise<T> {
+  const originals = methods.map(([target, name]) => ({ target, name, own: Object.getOwnPropertyDescriptor(target, name) }));
   try {
-    for (const name of methods) {
-      const method = guardian[name];
-      Object.defineProperty(guardian, name, { configurable: true, writable: true, value: (...args: unknown[]) => {
+    for (const [target, name] of methods) {
+      const method = Reflect.get(target, name);
+      Object.defineProperty(target, name, { configurable: true, writable: true, value: (...args: unknown[]) => {
         check();
-        const result = Reflect.apply(method, guardian, args);
+        const result = Reflect.apply(method, target, args);
+        if (result instanceof Promise) return result.finally(check);
         check();
         return result;
       } });
     }
     return await execute();
   } finally {
-    for (const { name, own } of originals) {
-      if (own) Object.defineProperty(guardian, name, own);
-      else Reflect.deleteProperty(guardian, name);
+    for (const { target, name, own } of originals) {
+      if (own) Object.defineProperty(target, name, own);
+      else Reflect.deleteProperty(target, name);
     }
   }
+}
+
+/** Guardian 0.20 checks getSession after signing the HTTP request, immediately before fetch and on retries. */
+export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>): Promise<T> {
+  return guardCalls([[guardian, 'getSession'], [guardian, 'signDeltaProposal'], [guardian, 'pushDelta']], check, execute);
+}
+
+/** Guardian 0.20 composes multiple Miden calls inside a single import or preview helper. */
+export function guardSwapPreparation<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, prepare: () => Promise<T>): Promise<T> {
+  return guardCalls([
+    [guardian, 'getSession'], [client, 'getSyncHeight'], [client, 'syncChain'], [client, 'feeAwareTransactionRequestBuilder'],
+    [client.accounts, 'get'], [client.accounts, 'insert'], [client.notes, 'get'], [client.notes, 'import'], [client.transactions, 'preview'],
+  ], check, prepare);
 }
 
 /** Guardian can request a wallet signature in the same call that detects a lost grant. */

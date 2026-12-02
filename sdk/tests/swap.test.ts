@@ -289,6 +289,90 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const session = await MidenPilotWallet.open({ ...network, tokenId: (await device.feeFaucetId()).toString() },
       signer, () => {}, () => {}, { onOperationUpdate: () => { if (!allowJournal) throw new Error('Journal unavailable'); } });
     t.after(() => session.close());
+    for (const boundary of ['disclosure', 'offer lookup', 'account preflight', 'proposal listing', 'preview height', 'local preview'] as const) {
+      await t.test(`ending a private fill during ${boundary} stops the review at that boundary`, async t => {
+        const local = await openDevice(chain, accountFile);
+        t.mock.method(MidenClient, 'create', async () => local);
+        const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, signer, () => {}, () => {});
+        t.after(() => wallet.close());
+        const grant = new AbortController();
+        let reached!: () => void, release!: () => void;
+        const started = new Promise<void>(resolve => { reached = resolve; });
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        async function pause(at: typeof boundary) {
+          if (at === boundary) { reached(); await pending; }
+        }
+        const lookup = t.mock.method(RpcClient.prototype, 'getNotesById', async () => { await pause('offer lookup'); return [rpcNote]; });
+        const block = t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => header);
+        const tail = guardianApi.getStateTail;
+        t.mock.method(guardianApi, 'getStateTail', async function (this: GuardianHttpClient, id: string) {
+          await pause('account preflight'); return tail.call(this, id);
+        });
+        const list = t.mock.method(guardianApi, 'getDeltaProposals', async () => { await pause('proposal listing'); return [...drafts.values()]; });
+        const exported = t.mock.method(guardianApi, 'getDeltaProposal');
+        let built = false;
+        const build = local.feeAwareTransactionRequestBuilder.bind(local);
+        t.mock.method(local, 'feeAwareTransactionRequestBuilder', async (...args: Parameters<typeof build>) => {
+          const result = await build(...args);
+          built = true;
+          return result;
+        });
+        const height = local.getSyncHeight.bind(local);
+        t.mock.method(local, 'getSyncHeight', async () => { if (built) await pause('preview height'); return height(); });
+        const preview = local.transactions.preview.bind(local.transactions);
+        const executed = t.mock.method(local.transactions, 'preview', async (...args: Parameters<typeof preview>) => {
+          await pause('local preview'); return preview(...args);
+        });
+        t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+        const fill = wallet.prepareSwapFill({
+          noteId, noteBytes: full, signal: grant.signal, reusePendingProposal: boundary !== 'local preview' && boundary !== 'preview height',
+          confirmDisclosure: async () => { await pause('disclosure'); return true; },
+        });
+        await started;
+        grant.abort();
+        try {
+          const outcome = await Promise.race([fill.catch(error => error), new Promise(resolve => setImmediate(() => resolve('still waiting')))]);
+          assert.equal((outcome as Error).name, 'AbortError');
+        } finally { release(); await fill.catch(() => {}); }
+        // Account reads queue behind the native work, even after the caller received its abort.
+        await wallet.getHistory();
+        assert.equal(lookup.mock.callCount(), boundary === 'disclosure' ? 0 : 1);
+        const imported = boundary !== 'disclosure' && boundary !== 'offer lookup';
+        assert.equal(block.mock.callCount(), imported ? 1 : 0);
+        assert.equal(list.mock.callCount(), boundary === 'proposal listing' ? 1 : 0);
+        assert.equal(exported.mock.callCount(), 0);
+        assert.equal(executed.mock.callCount(), boundary === 'local preview' ? 1 : 0);
+        assert.equal(Boolean(await local.notes.get(noteId)), imported);
+      });
+    }
+
+    await t.test('a new order for the same offer keeps a distinct approval and its originating grant', async t => {
+      const local = await openDevice(chain, accountFile);
+      t.mock.method(MidenClient, 'create', async () => local);
+      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, signer, () => {}, () => {});
+      t.after(() => wallet.close());
+      t.mock.method(RpcClient.prototype, 'getNotesById', async () => [rpcNote]);
+      const before = listings.mock.callCount();
+      const grant = new AbortController();
+      const order = { noteId, noteBytes: full, confirmDisclosure: () => true, signal: grant.signal, reusePendingProposal: false };
+      const preparing = wallet.prepareSwapFill(order);
+      order.reusePendingProposal = true;
+      const purchase = await preparing;
+      assert.equal(listings.mock.callCount(), before);
+      assert.notEqual(purchase.id, earlierOffer.id);
+      assert.equal(purchase.operation.nonce, earlierOffer.nonce);
+      assert.equal(purchase.noteId, noteId);
+      assert.equal(purchase.paybackNoteId, expectedReturn.id().toString());
+      grant.abort();
+      await assert.rejects(wallet.authorize(purchase.id), { name: 'AbortError' });
+      assert.equal(approvals.mock.callCount(), 0);
+      wallet.cancelReview(purchase.id);
+      // The unscoped wallet can still recover the older order for the same authenticated offer.
+      const recovered = await wallet.prepareSwapFill({ noteId, noteBytes: full, confirmDisclosure: () => true });
+      assert.equal(recovered.id, earlierOffer.id);
+      assert.equal(listings.mock.callCount(), before + 1);
+      wallet.cancelReview(recovered.id);
+    });
     await t.test('distinct purchases get fresh proposals while an ordinary send recovers the signed transfer', async t => {
       const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n };
       const existing = await previous.createP2idProposal(payment.to, payment.faucetId, payment.amount, {
@@ -556,6 +640,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
 
       loseWriteAndRead = true;
       await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+      await assert.rejects(wallet.prepareSwapFill({ noteId, noteBytes: full, reusePendingProposal: false,
+        confirmDisclosure: () => assert.fail('A new order must leave the retained signature available') }), { code: 'account_busy' });
       // Reopening the exact published ID creates a different in-memory review.
       assert.equal((await wallet.prepareSend(payment)).id, review.id);
       await assert.rejects(wallet.resumeSignedApproval(review.id), absent);
@@ -836,6 +922,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
         }
         if (mode === 'resend') {
+          const scans = ranges.length;
+          await assert.rejects(session.prepareSwapFill({ noteId, noteBytes: full, reusePendingProposal: false,
+            confirmDisclosure: () => assert.fail('A new order must leave the pending transaction to its owner') }), { code: 'account_busy' });
+          assert.equal(ranges.length, scans);
           await assert.rejects(session.retrySubmission(secondId));
           await assert.rejects(session.retrySubmission(txId, AbortSignal.abort()));
           const cancellation = new AbortController();

@@ -14,7 +14,7 @@ import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
-import { createAccountAuthority, guardGuardianExecution } from './authority.ts';
+import { createAccountAuthority, guardGuardianExecution, guardSwapPreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
@@ -573,19 +573,29 @@ export class MidenPilotWallet {
   }
 
   /** Fill a standard private two-fungible SWAP. The caller reviews both sides before authorizing. */
-  prepareSwapFill({ noteId, noteBytes, confirmDisclosure }: SwapFillOptions): Promise<SwapFillReview> {
+  async prepareSwapFill({ noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true }: SwapFillOptions): Promise<SwapFillReview> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const scoped = caller !== undefined || !reusePendingProposal;
+    const check = () => this.#active(signal);
+    check();
     const options = { noteId, noteBytes: Uint8Array.from(noteBytes), confirmDisclosure };
-    return this.#exclusive(async () => {
-      const offer = await prepareSwapOffer(this.client, this.#rpc, this.config, this.id, options, this.signal);
+    const prepare = async () => {
+      check();
+      // Reconcile an earlier attempt with its own handle, outside a new order's disclosure.
+      if (scoped && (this.#attempt || this.#review?.draft.publicationUnknown)) throw new AccountConflictError('account_busy');
+      const offer = await prepareSwapOffer(this.client, this.#rpc, this.config, this.id, options, signal);
+      check();
       const intent = { kind: 'swap-fill', offer } as const;
-      const { pending, nonce, local, localCommitment } = await this.#sync();
+      const { pending, nonce, local, localCommitment } = await this.#sync({ signal });
+      check();
       if (pending) throw new AccountConflictError('account_busy');
       if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
       const vault = local.vault();
       if (vault.getBalance(AccountId.fromHex(offer.pay.faucetId)) < offer.pay.amount) {
         throw new PilotError('Insufficient balance for the requested swap asset.');
       }
-      const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+      const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment, reusePendingProposal, signal);
+      check();
       const { proposal } = draft;
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const boundBlockNum = summaryBoundBlockNum(summary);
@@ -594,13 +604,15 @@ export class MidenPilotWallet {
       }
       // Rebuild using the independently authenticated offer and the salt and block bound by the signature.
       const record = await this.client.notes.get(offer.noteId);
+      check();
       if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('This swap offer is no longer available.');
       const { request } = await buildConsumeNotesTransactionRequestFromNotes(this.client, [record.toNote()], {
         accountId: this.id, salt: summarySalt(summary), boundBlockNum, approvalExpirationDelta: expiresAt - boundBlockNum,
         transactionExpirationDelta: summary.expirationDelta() || undefined, signatureScheme: this.authority.signer.scheme,
       });
+      check();
       const rebuilt = await executeForSummaryAtTip(this.client, this.id, request);
-      this.#active();
+      check();
       if (rebuilt.toCommitment().toHex() !== proposal.id) throw new PilotError('The signed swap commitment differs from the local execution.');
       verifyPaymentAccount(summary, local, 'swap-fill');
       const fee = reviewSwapEffects(summary, this.id, this.tokenId, offer);
@@ -613,9 +625,15 @@ export class MidenPilotWallet {
         pay: offer.pay, receive: offer.receive, paybackNoteId: offer.paybackNoteId, paybackVisibility: 'private',
         fee, feeFaucetId: this.tokenId, expiresAt,
       });
-      this.#review = { draft, review, intent, lifetime: new AbortController() };
+      const lifetime = new AbortController();
+      this.#review = { draft, review, intent, lifetime: caller
+        ? { signal: AbortSignal.any([caller, lifetime.signal]), abort: () => lifetime.abort() } : lifetime };
       return review;
-    });
+    };
+    // The caller can leave immediately. The store remains exclusive until an in-flight native call drains.
+    return whileActive(signal, () => this.#exclusive(() => scoped
+      ? this.authority.readOnly(() => guardSwapPreparation(this.client, this.multisigs.guardianClient, check, prepare))
+      : prepare()));
   }
 
   cancelReview(reviewId: string): void {
@@ -879,8 +897,9 @@ export class MidenPilotWallet {
     progress('confirming');
   }
 
-  #active(): void {
+  #active(signal?: AbortSignal): void {
     this.authority.assertActive();
+    signal?.throwIfAborted();
   }
 
   #exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -941,9 +960,9 @@ export class MidenPilotWallet {
     this.#active();
   }
 
-  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: StandardIntent): Promise<Proposal> {
+  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: StandardIntent, signal: AbortSignal): Promise<Proposal> {
     const stored = await this.account.exportProposal(id);
-    this.#active();
+    this.#active(signal);
     if (stored.commitment !== id || stored.accountId !== this.id || stored.nonce !== nonce ||
         stored.txSummaryBase64 !== txSummary || !matches(stored.metadata, intent)) {
       throw new PilotError('The stored proposal differs from the selected transaction.');
@@ -952,12 +971,14 @@ export class MidenPilotWallet {
     return this.account.importProposal(JSON.stringify(stored));
   }
 
-  async #proposalFor(intent: StandardIntent, nonce: number, baseCommitment: string, reusePendingProposal = true) {
+  async #proposalFor(intent: StandardIntent, nonce: number, baseCommitment: string, reusePendingProposal = true, signal = this.signal) {
     const height = await this.client.getSyncHeight();
+    this.#active(signal);
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
     let draft: ReviewedProposal | undefined;
     const candidates = reusePendingProposal ? await this.multisigs.guardianClient.getDeltaProposals(this.id) : [];
+    this.#active(signal);
     for (const delta of candidates) {
       const metadata = delta.deltaPayload.metadata;
       if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
@@ -967,25 +988,25 @@ export class MidenPilotWallet {
       const expiry = summaryApprovalExpirationBlockNum(candidate);
       if ((expiry ?? Infinity) <= height + 2 ||
           (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) continue;
-      this.#active();
       try {
-        const proposal = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        const proposal = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent, signal);
         draft = { proposal, metadata, baseCommitment, published: true };
         break;
       } catch (error) {
+        this.#active(signal);
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
       }
     }
-    this.#active();
+    this.#active(signal);
     draft ??= await buildLocalProposal(this.client, this.#rpc, this.account, this.authority.signer, nonce + 1, baseCommitment,
-      intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, this.signal);
+      intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, signal);
     const { proposal } = draft;
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
       summary.toCommitment().toHex() !== proposal.id || !matches(proposal.metadata, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
-    this.#active();
+    this.#active(signal);
     return { draft, summary };
   }
 
@@ -1033,13 +1054,18 @@ export class MidenPilotWallet {
     return review;
   }
 
-  async #sync({ fetchPrivateNotes = false, forResubmission = false } = {}) {
+  async #sync({ fetchPrivateNotes = false, forResubmission = false, signal = this.signal } = {}) {
     const summary = await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
+    signal.throwIfAborted();
     await this.account.syncState();
+    signal.throwIfAborted();
     const guardian = this.multisigs.guardianClient;
     const preflight = fetchPrivateNotes ? undefined : await guardian.getCanonicalNonce(this.id);
+    signal.throwIfAborted();
     const tail = await guardian.getStateTail(this.id);
+    signal.throwIfAborted();
     const local = await this.client.accounts.get(this.id);
+    signal.throwIfAborted();
     const localNonce = local ? Number(local.nonce().asInt()) : undefined;
     const localCommitment = local?.to_commitment().toHex();
     // An empty tail is the canonical state. A matching commitment binds the nonce too.
@@ -1049,6 +1075,7 @@ export class MidenPilotWallet {
       ? { nonce: localNonce, commitment: tail.state.commitment }
       : await guardian.getCanonicalNonce(this.id));
     const nonce = localNonce ?? canonical.nonce;
+    signal.throwIfAborted();
     await this.#reconcile(canonical, localCommitment, forResubmission);
     const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
       localCommitment !== canonicalWord(canonical.commitment) || Boolean(this.#attempt);
