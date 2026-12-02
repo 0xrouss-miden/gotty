@@ -26,6 +26,7 @@ let askBeforePreparing = false;
 let privateSwaps = false;
 let privateClaims = false, payoutUnavailable;
 let privateRecipient, saveOutput, loseFileAt;
+let publicOutput;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -113,6 +114,10 @@ async function preparePrivatePayment(options) {
 
 const session = {
   id: sender.id, address: sender.address, signal: lifetime.signal, tokenId: native,
+  async getPublicPaymentOutput({ txId }) {
+    const row = chain().find(record => record.txId === txId);
+    return row && publicOutput ? { txId, block: row.block, noteId: publicOutput.id, bytes: Uint8Array.from(publicOutput.bytes) } : null;
+  },
   async prepareSend(options) {
     if (options.visibility === 'private') return preparePrivatePayment(options);
     if (outstanding) throw Error('A previous payment is still in review.');
@@ -238,7 +243,7 @@ function shareFrame() {
     }
     return saved;
   } };
-  return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, journal: hostJournal,
+  return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, journal: hostJournal, publicPaymentOutput: !!publicOutput,
     reviewRequest(data, signal) {
       effects.requestReviews.push(data.requestId);
       return askBeforePreparing ? prompt('request', data, signal) : true;
@@ -264,6 +269,7 @@ function shareFrame() {
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
+  setPublicOutput(note) { publicOutput = note; },
   effects, ownsBarrier: id => barriers.has(id),
   async start() {
     const redirect = params.has('redirect');

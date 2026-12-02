@@ -12,6 +12,7 @@ import { build } from 'vite';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
+import { testPublicOutput } from './public-output.mjs';
 import { payoutId } from './dapp/payout.js';
 
 const exec = promisify(execFile);
@@ -194,12 +195,12 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     const host = await serve(dist); services.push(host);
     const origins = { host: host.origin, merchant: merchant.origin, third: third.origin };
     browser = await chromium.launch({ channel: 'chrome' });
-    async function fresh(run) {
+    async function fresh(run, { allowMerchantWasm = false } = {}) {
       const context = await browser.newContext();
       const forbidden = [];
       await context.route(/^https?:/, route => {
         const { origin, pathname } = new URL(route.request().url());
-        if (pathname.endsWith('.wasm') && route.request().frame().parentFrame()) {
+        if (!allowMerchantWasm && pathname.endsWith('.wasm') && route.request().frame().parentFrame()) {
           forbidden.push({ origin, asset: 'merchant loaded Miden WASM' });
           return route.abort();
         }
@@ -242,6 +243,8 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     }));
     await t.test('a packaged wallet imports a private payout through the browser RPC and store', t =>
       fresh(page => testPayoutImport(t, page, host.origin)));
+    await t.test('React reads an authentic public Note and rejects a different amount under the same included hash', () =>
+      fresh(async page => testPublicOutput(page, origins, (await start(page, origins)).partner, decide), { allowMerchantWasm: true }));
     await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
