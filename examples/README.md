@@ -60,6 +60,17 @@ Start Reown or Privy on `http://localhost:5173` and run `npm run dev:checkout` i
 
 If a status check returns **unknown**, **Resume this request** reopens the original ID and terms. The host checks any recorded decision before offering a fresh review. Check your payment history first if the host’s saved data changed or was cleared, because a new authorization could pay twice.
 
+### Use the Miden React WalletProvider for a public purchase
+
+Run the wallet and merchant on the two origins above. Set `VITE_CHECKOUT_RECIPIENT` to the merchant's testnet Miden address and optionally `VITE_CHECKOUT_FAUCET_ID` in the merchant build. A day pass costs 1,000 base units of that issuer. The default issuer is testnet USDCx.
+
+1. In Reown or Privy, select **Open merchant checkout**, choose **Public payments with Miden WalletProvider**, then **Share Miden address**. The host embeds the merchant's `/adapter-checkout/` page.
+2. Select **Connect payment host** in the frame. The merchant uses the official `WalletProvider` and `useWallet` with a Gotty adapter, testnet, `UponRequest` and `AllowedPrivateData.None`. Your Ethereum wallet stays in the host.
+3. Select **Pay for day pass**. The merchant saves the invoice ID and terms in its IndexedDB before passing a public `Transaction.createSendTransaction(...)` to `useWallet().requestTransaction`. Compare the item price, recipient and issuer with the host's approval, including its network fee.
+4. After a reload or interrupted response, grant the same account again and select **Check invoice status**. This read uses the original invoice ID. The receipt shows the Miden transaction ID and block when inclusion is verified. Once the invoice is settled, **Start another purchase** creates a separate invoice, even for the same item and terms. Previous invoices for this payer remain in **Saved invoices** in the same browser storage partition.
+
+The example installs the official React adapter and its peers at 0.17.8. The merchant supplies the saved invoice ID through the adapter’s `getRequestId` callback. [Official Miden WalletProvider](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx) · [Merchant implementation](adapter-checkout/main.tsx)
+
 ### Accept a funded private SWAP from the checkout
 
 The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.
@@ -92,7 +103,7 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.11.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.12.0.tgz
 npm test
 npm run build
 npm run preview
