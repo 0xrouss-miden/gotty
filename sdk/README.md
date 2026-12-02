@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.3.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.4.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -162,6 +162,7 @@ The watcher uses the existing Guardian grant. A transient read failure reaches `
 | `syncHeight` | Miden block height used by this chain and note sync. |
 | `account.assets` | Each fungible entry includes its `issuerId` and a `bigint` `amount` in that issuer's base units. Each non-fungible entry includes its `issuerId`, complete `vaultKey` and complete four-element `value` word, both encoded as hex. Use both words to identify an NFT. The vault supplies no ordering, symbols or decimal metadata. |
 | `balance`, `notes` | Configured native fee-asset balance and claimable native payment notes. With `midenTestnet`, amounts use USDCx base units. |
+| `fungibleNotes` | Present when the app supplies `noteFaucets` on connection. Each single-fungible payment includes the issuing `faucetId` and its `amount` in base units. |
 | `pending`, `history`, `receipt` | Account availability, recent Guardian history and the current session's latest confirmed transaction receipt, when present. |
 
 ## Send USDCx and claim notes
@@ -184,6 +185,38 @@ On the recipient, call `session.refresh()` to list `notes`, then `session.prepar
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
 When another operation occupies the account, `AccountConflictError` carries the code `account_busy`. Refresh the account and wait for its pending operation to settle. If another device has advanced the account since review, the code is `account_state_changed`. Refresh and ask the user to review the updated operation.
+
+## Transfer another fungible token
+
+Identify the token by its issuing faucet account. Pass an amount as a positive `bigint` in that token's base units. The SDK accepts a testnet Bech32 address or a hex account ID as `faucetId` and returns the canonical hex ID in reviews. The chain charges the fee in the native asset identified by `session.tokenId`.
+
+```ts
+const session = await connectMiden({
+  wallet,
+  signal: lifetime.signal,
+  noteFaucets: [faucetId],
+})
+const state = await session.refresh()
+const available = state.account.assets.filter(asset => asset.kind === 'fungible')
+showBalances(available) // Each entry has its own issuerId and bigint amount.
+
+const review = await session.prepareSend({
+  to: recipientMidenAddress,
+  faucetId,
+  amount: 375n,
+})
+if (await confirmPayment(review.amount, review.faucetId, review.fee, review.feeFaucetId)) {
+  await session.authorize(review.id)
+} else {
+  session.cancelReview(review.id)
+}
+```
+
+The recipient can enable discovery for specific faucets with `noteFaucets: [faucetId]`, or use `'all'` for a wallet that displays every supported fungible payment. `refresh()` and `watchAccount()` apply the same selection. The existing `balance` and `notes` fields continue to describe the native asset. To review a payment from `state.fungibleNotes`, pass its `id` and `faucetId` to `prepareClaim(note.id, { faucetId: note.faucetId, confirmDisclosure })`. The app then displays both assets from the review and asks the user to authorize. Omitting `faucetId` selects the native asset for a send, claim or private file import.
+
+Use the token's verified decimal precision for display. If the app has no metadata for this issuer, show its faucet ID and base units. A token's symbol alone cannot identify it. An account that claims another issuer's token needs a native balance to cover the claim fee. Only add or subtract `review.fee` from `review.amount` when the two faucet IDs match. [Miden token registry](https://github.com/0xMiden/token-list) · [Fungible asset identity](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/asset/fungible.rs)
+
+For a private payment set `visibility: 'private'` and provide the same disclosure and file-delivery callbacks used for USDCx. The recipient imports the original bytes with `importPrivateNote(bytes, expectedNoteId, { faucetId: expectedFaucetId })`. The recipient can compare that issuer with the payment instructions. The SDK checks the asset in the file and authenticates the note against Miden before a claim.
 
 ## Read account history
 
@@ -297,4 +330,4 @@ For external accounts, the adapter subscribes to Dynamic's account and disconnec
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.3.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.4.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
