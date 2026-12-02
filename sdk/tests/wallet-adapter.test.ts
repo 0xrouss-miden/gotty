@@ -7,7 +7,7 @@ import { WalletNotConnectedError, WalletTransactionError } from '@miden-sdk/mide
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { bech32m } from '@scure/base';
 import { GottyPaymentOutputError, GottyPaymentStatusError, GottyPrivateClaimUnavailableError, GottyWalletAdapter, type GottyPrivateClaim, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
-import { paymentDisconnect, paymentReply } from '../src/dapp/protocol.ts';
+import { paymentDisconnect, paymentReply, privateFileReply } from '../src/dapp/protocol.ts';
 import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
 
 // Independently generated AccountId / Address pairs from the browser MockChain fixture.
@@ -37,7 +37,7 @@ test('official selection requires a supported public grant, reflects its address
   assert.equal(adapter.readyState, WalletReadyState.Loadable);
   assert.equal(adapter.connected, false);
   // WalletProvider discovers these capabilities with the `in` operator, including the prototype.
-  for (const method of ['waitForTransaction', 'signBytes', 'requestAssets', 'requestConsume', 'requestPrivateNotes']) {
+  for (const method of ['waitForTransaction', 'signBytes', 'requestAssets', 'requestConsume', 'requestPrivateNotes', 'receivePrivatePayment']) {
     assert.equal(method in adapter, false);
   }
   await assert.rejects(adapter.connect(PrivateDataPermission.Auto, scope[1], scope[2]), { name: 'WalletPrivateDataPermissionError' });
@@ -67,6 +67,28 @@ test('official selection requires a supported public grant, reflects its address
   assert.equal(adapter.readyState, WalletReadyState.Unsupported);
   await assert.rejects(adapter.connect(...scope), { name: 'WalletNotReadyError' });
   assert.deepEqual(sent.map(message => message.method), ['connect']);
+});
+
+test('a failed merchant save cannot report a financial denial or acknowledge the private file', async t => {
+  const adapter = new GottyWalletAdapter({
+    hostOrigin: wallet, getRequestId: () => assert.fail('Delivery cannot reserve a public purchase.'),
+    privateP2idSend: { recipientId: recipient, getRequestId: () => assert.fail('Delivery cannot fund a private purchase.') },
+  });
+  t.after(() => adapter.disconnect());
+  const frame = merchantFrame(t);
+  const opening = adapter.connect(...scope);
+  const hello = frame.sent[0];
+  frame.receive(paymentReply(hello, { address: payer.address, network: 'testnet', features: ['privateP2idSend'],
+    expectedRecipientId: '0x' + Buffer.from(bech32m.decodeToBytes(recipient).bytes.subarray(1)).toString('hex') }));
+  await opening;
+  const otherOrder = new GottyPaymentStatusError('unrelated', 'denied');
+  const delivery = adapter.receivePrivatePayment!('funded-order', () => { throw otherOrder; });
+  const request = frame.sent.at(-1)!;
+  assert.equal(request.method, 'getPrivatePaymentFile');
+  frame.receive(privateFileReply(request, { state: 'ready', noteId: '0x' + 'ab'.repeat(32), noteBytes: 'AQI=' }));
+  await assert.rejects(delivery, (e: unknown) =>
+    e instanceof WalletTransactionError && !(e instanceof GottyPaymentStatusError) && e.error === otherOrder);
+  assert.deepEqual(frame.sent.map(message => message.method), ['connect', 'getPrivatePaymentFile']);
 });
 
 test('only a supported send from the selected account can reserve an invoice and reach the host', async t => {
