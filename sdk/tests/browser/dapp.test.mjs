@@ -36,13 +36,20 @@ async function bundle(dir, signal) {
   } else archive = resolve(archive);
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
-    archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8'], { cwd: dir, signal });
+    archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8', '@miden-sdk/miden-wallet-adapter-react@0.17.8',
+    '@miden-sdk/react@0.17.8', 'react@19.2.7', 'react-dom@19.2.7'], { cwd: dir, signal });
   for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
   await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
     build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
+  await cp(new URL('./dapp/react-wallet.jsx', import.meta.url), join(dir, 'react-wallet.jsx'));
+  await writeFile(join(dir, 'wallet.html'), '<!doctype html><main></main><script type="module" src="/react-wallet.jsx"></script>');
+  // The official React barrel also exports a signer provider. Keep its optional WASM lazy in this merchant build.
+  await build({ root: dir, base: '/react/', configFile: false, logLevel: 'error', worker: { format: 'es' },
+    resolve: { alias: [{ find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' }] },
+    build: { target: 'esnext', outDir: join(dir, 'dist', 'react'), rollupOptions: { input: join(dir, 'wallet.html') } } });
 }
 
 // A redirect through the expected origin keeps the same iframe WindowProxy while changing the document's origin.
@@ -203,6 +210,36 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
+    await t.test('WalletProvider clears the former payer when its document resumes from a persisted lifecycle', () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      await page.evaluate(() => {
+        window.merchantMethods = [];
+        window.addEventListener('message', e => {
+          if (e.source === document.querySelector('#partner').contentWindow && e.data?.protocol === 'gotty:payment') {
+            window.merchantMethods.push(e.data.method);
+          }
+        });
+      });
+      await partner.goto(origins.merchant + '/react/wallet.html?host=' + encodeURIComponent(origins.host));
+      const connect = partner.getByRole('button', { name: 'Connect wallet' });
+      await connect.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.merchantMethods), []);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await connect.click();
+      await partner.getByText(sender.address, { exact: true }).waitFor();
+      // Deterministic lifecycle events exercise the real provider even if the browser evicts the page from BFCache.
+      await partner.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      await partner.getByText('Disconnected', { exact: true }).waitFor({ timeout: 3000 });
+      await page.waitForFunction(() => window.merchantMethods.includes('disconnect'));
+      assert.deepEqual(await page.evaluate(() => window.merchantMethods), ['connect', 'disconnect']);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.requestReviews), []);
+      await page.evaluate(() => window.lab.grantAgain());
+      await connect.click();
+      await partner.getByText(sender.address, { exact: true }).waitFor();
+    }));
     await t.test('a packaged wallet imports a private payout through the browser RPC and store', t =>
       fresh(page => testPayoutImport(t, page, host.origin)));
     await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {

@@ -174,3 +174,23 @@ test('a failed or invalid invoice checkpoint cannot send and a subsequent paymen
       error.requestId === invoice && error.status === status && errors.at(-1) === error);
   }
 });
+
+test('a queued restore cannot disconnect a newer grant or announce an ordinarily closed grant', async t => {
+  const { adapter, sent, receive } = await selectAdapter(t, () => assert.fail('Restoring an address must never pay.'));
+  const disconnected = t.mock.fn();
+  adapter.on('disconnect', disconnected);
+  const transition = (type: string) => window.dispatchEvent(Object.assign(new Event(type), { persisted: true }));
+  transition('pagehide');
+  transition('pageshow');
+  const next = adapter.connect(...scope);
+  receive(paymentReply(sent.at(-1)!, { address: recipient, network: 'testnet' }));
+  await next;
+  assert.equal(adapter.address, recipient);
+  assert.equal(disconnected.mock.callCount(), 1);
+  await adapter.disconnect();
+  transition('pagehide');
+  transition('pageshow');
+  await nextTurn();
+  assert.equal(disconnected.mock.callCount(), 2);
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'disconnect', 'connect', 'disconnect']);
+});

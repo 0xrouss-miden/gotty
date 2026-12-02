@@ -65,6 +65,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
   #getRequestId: GottyWalletAdapterOptions['getRequestId'];
   #opening?: { controller: AbortController; result: Promise<void> };
   #connection?: ConnectedPaymentHost;
+  #restore?: AbortController;
 
   constructor({ hostOrigin, getRequestId }: GottyWalletAdapterOptions) {
     super();
@@ -93,6 +94,8 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     }
     if (this.#connection) return;
     if (!this.#opening) {
+      this.#restore?.abort();
+      this.#restore = undefined;
       const controller = new AbortController();
       this.#opening = { controller, result: this.#open(controller) };
     }
@@ -101,6 +104,11 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
 
   async #open(controller: AbortController): Promise<void> {
     let opened: ConnectedPaymentHost | undefined;
+    const hide = (event: PageTransitionEvent) => {
+      if (event.persisted && opened && this.#connection === opened) this.#notifyOnRestore();
+    };
+    // Observe the live grant before the payment client closes it on pagehide.
+    window.addEventListener('pagehide', hide);
     try {
       const connection = await connectPaymentHost({ hostOrigin: this.#hostOrigin, signal: controller.signal });
       opened = connection;
@@ -109,6 +117,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
       accountIdHex(connection.address);
       this.#connection = connection;
       connection.signal.addEventListener('abort', () => {
+        window.removeEventListener('pagehide', hide);
         if (this.#connection === connection) {
           this.#connection = undefined;
           this.emit('disconnect');
@@ -116,6 +125,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
       }, { once: true });
       this.emit('connect', connection.address, AllowedPrivateData.None);
     } catch (reason) {
+      window.removeEventListener('pagehide', hide);
       opened?.close();
       const error = asWalletError(reason, WalletConnectionError);
       if (!controller.signal.aborted) this.#report(error);
@@ -123,6 +133,19 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     } finally {
       if (this.#opening?.controller === controller) this.#opening = undefined;
     }
+  }
+
+  #notifyOnRestore(): void {
+    const restore = new AbortController();
+    this.#restore = restore;
+    window.addEventListener('pageshow', event => {
+      // WalletProvider ignores disconnect while parked and clears that flag in its own pageshow handler.
+      queueMicrotask(() => {
+        if (this.#restore !== restore) return;
+        this.#restore = undefined;
+        if (event.persisted) this.emit('disconnect');
+      });
+    }, { once: true, signal: restore.signal });
   }
 
   async disconnect(): Promise<void> {
