@@ -170,8 +170,8 @@ export function SendDialog({ faucetId, close, prepare, busy, error }: {
   </Modal>;
 }
 
-export function ReviewDialog({ review, accountAddress, stage, authorize, cancel, error }: {
-  review: Review; accountAddress: string; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
+export function ReviewDialog({ review, accountAddress, resumeApproval, stage, authorize, cancel, error }: {
+  review: Review; accountAddress: string; resumeApproval: boolean; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
 }) {
   const send = review.kind === 'send';
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
@@ -180,19 +180,21 @@ export function ReviewDialog({ review, accountAddress, stage, authorize, cancel,
       <div className="long-detail"><dt>Token issuer</dt><dd><code>{review.faucetId}</code></dd></div>
       <div className="long-detail"><dt>Recipient</dt><dd><code>{send ? review.recipient : accountAddress}</code></dd></div>
       {!send && <div className="long-detail"><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></div>}
+      {resumeApproval && <div className="long-detail"><dt>Signed proposal ID</dt><dd><code>{review.id}</code></dd></div>}
       <div><dt>Network fee</dt><dd>{amountText(review.fee, review.feeFaucetId)}</dd></div>
       {!isUsdcx(review.feeFaucetId) && review.feeFaucetId !== review.faucetId &&
         <div className="long-detail"><dt>Fee asset issuer</dt><dd><code>{review.feeFaucetId}</code></dd></div>}
       {review.feeFaucetId === review.faucetId && <div><dt>{send ? 'Total debit' : 'Net balance change'}</dt>
         <dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee, review.faucetId)}</dd></div>}
     </dl>
-    {send && <p className="muted">{review.visibility === 'private'
+    {resumeApproval && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
+    {send && !resumeApproval && <p className="muted">{review.visibility === 'private'
       ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'
       : 'This transfer creates a public note for the recipient.'}</p>}
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
       {cancel && <button className="button secondary" onClick={cancel}>Cancel</button>}
-      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? (send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
+      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? (resumeApproval ? 'Resume signed approval' : send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
     </div>
   </Modal>;
 }
