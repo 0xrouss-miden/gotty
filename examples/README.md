@@ -133,6 +133,20 @@ Miden recorded the nullifier of note `0xa561b4d8b924260c484cbaa92bb8a719c3e95862
 
 Two fresh browser contexts reopened the accounts and recovered the original transaction IDs and blocks from the saved handles, with zero spend signatures or additional submissions. The live node acknowledged each original submission. The lost-response and single-resend cases were exercised separately on MockChain. [Recovery API](../sdk/README.md#recover-an-operation-after-a-reload) · [MockChain scenarios](../sdk/tests/swap.test.ts)
 
+### Private maker offer through Reown in 0.7.0
+
+The Reown example installed the 0.7.0 archive with SHA-256 `0c58a3703c5fab63da2dd69b57068a1869cbc60c24e8cae7da9fbeaeb8218584`. Two test wallets paired with AppKit 2.0.0 through the live WalletConnect relay using WalletKit 1.7.0. Three independent Chromium 158 contexts covered creation, fill and recovery. The trade exchanged **0.001 USDCx for 1 base unit of GOTTY** issued by `0xe6fd88960759c91135fccf4cd13e3f`. Each operation required one EVM spend signature and a Guardian acknowledgment.
+
+| Operation | USDCx fee | Acting account's USDCx after | GOTTY base units after | Confirmed transaction |
+| --- | ---: | ---: | ---: | --- |
+| Maker creates the offer | 0.000126 | 0.007622 | 0 | [Block 1643132](https://testnet.midenscan.com/tx/0x9b5e0120447741c113a133d174f0307aa79ac77f6726f4d24fb2a944e7f530b3) |
+| Taker fills it | 0.000126 | 9.135614 | 1248 | [Block 1643155](https://testnet.midenscan.com/tx/0x5c9572422f7aa18791f07fca2ecdd6d21b653f7a544707bfa30c107e1c9c81ef) |
+| Maker recovers and claims the return | 0.000126 | 0.007496 | 1 | [Block 1643188](https://testnet.midenscan.com/tx/0xef92683abba0c871c589d170a405c37d8efca1130f18d06699d2d9eb3dd4ec79) |
+
+The maker `0xb9a2ea7ab0d467413c70651465a4f9` started with 0.008748 USDCx. The taker `0x1fada90866c7f5c1202507f3a1a8e0` started with 9.134740 USDCx and 1249 GOTTY base units. Independent RPC reads matched both accounts, all three transactions and the consumption of each note. The offer `0x505ad5775e2643c66b61f9caf39b5356b4221f7fb609530a2a0df1dcd1ce571d` was consumed in the fill block. The third browser context connected the maker's original wallet and opened the saved backup. With those files and the original **offer** ID it discovered the private return `0x75e758b7c3e4f6baba26fa0e6d5e97158d3b417d06a7bac064743ac4917875e5`. The claim consumed that note in block 1643188. The account used the same Guardian throughout.
+
+The package also passed strict TypeScript in a standalone app. All 50 installed files matched the tarball in the Reown and Privy examples and in fresh Next.js 16.4.6 hosts. Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload, with zero submissions. The live swap used software wallets over the relay. The separate Privy login checks and their versions are recorded below. [Run both sides of the swap](#try-a-private-swap) · [Install the SDK](../README.md#install-the-testnet-sdk)
+
 ### Private SWAP through Reown
 
 The Reown example installed the 0.5.0 archive with SHA-256 `8fcff4701b2701bc44e7e21a63db5ce509d8ff8a816eadf93b29276fab2c6f94`. AppKit 2.0.0 paired with a WalletKit 1.7.0 test wallet over the live relay in Chrome 158. The maker used Miden JS 0.17.8. The taker first declined the disclosure and Guardian received zero proposals. The accepted offer exchanged **0.001 USDCx for 1 base unit** from faucet `0xe6fd88960759c91135fccf4cd13e3f`. Guardian 0.20.0 co-signed the fill.
