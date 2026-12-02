@@ -5,7 +5,7 @@ import {
   NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, OutputNote,
   type AccountId, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { reviewPayment } from '../src/miden/payment.ts';
+import { reviewFungibleEffects, reviewPayment } from '../src/miden/payment.ts';
 
 // The bindings only deserialize transaction summaries. Compose their read interface with real
 // note commitments and assets so the test can independently vary a proposed account effect.
@@ -66,4 +66,17 @@ test('the review binds the payment note and reconciles every issuer, including t
   assert.equal(reviewPayment(summary([nativePayment], [realFee], [], []), {
     ...claim, noteId: nativePayment.id().toString(), amount: 7n, faucetId: native.toString(),
   }), 7n);
+
+  for (const gross of [5n, 7n, 12n]) {
+    const credits = new NoteAssets([asset(native, gross), asset(other, 50n)]);
+    const note = new Note(credits, payment.metadata(), payment.recipient());
+    const expected = { accountId: owner.toString(), feeFaucetId: native.toString(), inputId: note.id().toString(),
+      changes: [[native.toString(), gross], [other.toString(), 50n]] as const };
+    const net = gross - 7n;
+    const added = net > 0n ? [asset(native, net), asset(other, 50n)] : [asset(other, 50n)];
+    const removed = net < 0n ? [asset(native, -net)] : [];
+    assert.equal(reviewFungibleEffects(summary([note], [realFee], added, removed), expected), 7n);
+    // Charging any part of the native fee against the other issuer changes the signed credit.
+    assert.throws(() => reviewFungibleEffects(summary([note], [realFee], [asset(native, gross), asset(other, 43n)], []), expected), /differ/);
+  }
 });
