@@ -1,6 +1,7 @@
 import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from './errors.ts';
+import { withNoteHandles } from './note-file.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
 
 import type { OperationHandle, OperationStatus } from './types.ts';
@@ -73,6 +74,46 @@ export async function scanOperation(
     });
     return { tip, scannedThrough: end, block: record?.blockNum() };
   } finally { for (const record of records) record.free?.(); }
+}
+
+/** Find this payer's exact transaction from its signed anchor through the earliest applicable expiry. */
+export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandle,
+  funding: { approvalExpiresAt?: number; boundBlock: string }, check: () => void,
+  proof?: { block: number; root: string }): Promise<number | null> {
+  check();
+  const anchor = await rpc.getBlockHeaderByNumber(operation.scanFrom);
+  try {
+    check();
+    if (anchor.blockNum() !== operation.scanFrom || withNoteHandles(own => own(anchor.commitment()).toHex()) !== funding.boundBlock) return null;
+  } finally { anchor.free?.(); }
+  const header = await rpc.getBlockHeaderByNumber();
+  try {
+    check();
+    const tip = header.blockNum();
+    // Guarded multisig applies its signed positive approval expiry to the kernel after signature verification.
+    const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
+    if (proof) {
+      const { block: height, root } = proof;
+      if (height < operation.scanFrom || height > end) return null;
+      const { block } = await scanOperation(rpc, operation, height, height);
+      check();
+      if (block === undefined) return null;
+      const inclusion = await rpc.getBlockHeaderByNumber(block);
+      try {
+        check();
+        if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
+      } finally { inclusion.free?.(); }
+      return block;
+    }
+    // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
+    const pageSize = 128;
+    for (let from = operation.scanFrom; from <= end; from += pageSize) {
+      const { block } = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
+      check();
+      if (block !== undefined) return block;
+    }
+    return null;
+  } finally { header.free?.(); }
 }
 
 function proofMissedWindow(handle: OperationHandle, chain?: ChainEvidence): boolean {

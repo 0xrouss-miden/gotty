@@ -25,13 +25,14 @@ import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { authenticatePrivateClaim, checkClaimUnspent, checkPrivateClaimFileSize, importPrivateP2id, type VerifiedClaimInput } from './private-notes.ts';
 import { privateSendReceipt, readPrivateSendFile } from './private-send.ts';
+import { publicPaymentOutput } from './public-output.ts';
 import { prepareSwapOffer, reviewSwapEffects, type VerifiedSwapOffer } from './swap.ts';
 import { buildSwapOfferProposal, isSwapCreation, restoreSwapOfferProposal } from './swap-maker.ts';
 import { importSwapReturn, readSwapBackupTerms } from './swap-return.ts';
 import type { SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateClaimOptions, PrivateClaimReview, PrivateNoteDisclosure,
-  PrivateNoteFile, PrivateNoteImport, PrivateSendReceipt, PrivateSendReceiptOptions, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
+  PrivateNoteFile, PrivateNoteImport, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
   SwapFillOptions, SwapFillReview, SwapOfferFiles, SwapOfferOptions, SwapOfferReview, WatchOptions,
 } from './types.ts';
 
@@ -441,6 +442,23 @@ export class MidenPilotWallet {
       if (result.status === 'confirmed') this.#recordConfirmation(attempt, operation, result.receipt);
       return result;
     });
+  }
+
+  /** Return the public P2ID from this payer's exact included transaction, including after its recipient claims it. */
+  async getPublicPaymentOutput({
+    operation: saved, txId, recipientId, faucetId, amount, signal: caller,
+  }: PublicPaymentOutputOptions): Promise<PublicPaymentOutput | null> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const check = () => this.#active(signal);
+    check();
+    const operation = readOperationHandle({ ...saved }, this.id, this.account.guardianCommitment);
+    if (typeof txId !== 'string' || txId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(txId)) {
+      throw new PilotError('Supply the original Miden transaction ID.');
+    }
+    const terms = { recipientId: accountId(recipientId), faucetId: accountId(faucetId), amount: validateAmount(amount) };
+    if (operation.txId !== txId.toLowerCase() || operation.txExpiresAt === undefined) return null;
+    return whileActive(signal, () => this.#observer.read(() =>
+      publicPaymentOutput(this.multisigs.guardianClient, this.#rpc, operation, terms, this.tokenId, check)));
   }
 
   /** Verify that the selected payer funded this exact backup, including after a device change. */

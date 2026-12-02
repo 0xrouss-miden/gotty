@@ -163,6 +163,16 @@ export type PrivateNoteFile = Readonly<{
 export type SavePrivateNoteFile = (file: PrivateNoteFile, signal: AbortSignal) => Promise<void>;
 export type PrivateSendReceiptOptions = Readonly<{ operation: OperationHandle; file: PrivateNoteFile; signal?: AbortSignal }>;
 export type PrivateSendReceipt = Readonly<{ txId: string; block: number; noteId: string }>;
+export type PublicPaymentOutputOptions = Readonly<{
+  operation: OperationHandle;
+  txId: string;
+  recipientId: string;
+  faucetId: string;
+  amount: bigint;
+  signal?: AbortSignal;
+}>;
+/** Serialized Miden Note for the user's public P2ID. The kernel fee is excluded. */
+export type PublicPaymentOutput = Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
 export type PrivateNoteImport = Readonly<{ noteId: string; status: 'awaiting-inclusion' | 'imported' | 'consumed' }>;
 
 export interface WatchOptions<T> {

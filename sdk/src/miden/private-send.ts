@@ -4,7 +4,7 @@ import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-
 import { accountId } from './address.ts';
 import { PilotError } from './errors.ts';
 import { withNoteHandles } from './note-file.ts';
-import { readOperationDelta, scanOperation } from './operations.ts';
+import { findPaymentBlock, readOperationDelta } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { checkPrivateClaimFileSize, inspectPrivateClaim, matchesExpectedClaimSender } from './private-notes.ts';
@@ -55,38 +55,6 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
   check();
   if (!funding || (operation.txId !== undefined && funding.txId !== operation.txId)) return null;
   const { txId } = funding;
-  const anchor = await rpc.getBlockHeaderByNumber(operation.scanFrom);
-  try {
-    check();
-    if (anchor.blockNum() !== operation.scanFrom || withNoteHandles(own => own(anchor.commitment()).toHex()) !== funding.boundBlock) return null;
-  } finally { anchor.free?.(); }
-  const header = await rpc.getBlockHeaderByNumber();
-  try {
-    check();
-    const tip = header.blockNum();
-    // Guarded multisig applies its signed positive approval expiry to the kernel after signature verification.
-    const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
-    const requested = { ...operation, txId };
-    if (file.proof) {
-      const { block: height, root } = file.proof;
-      if (height < operation.scanFrom || height > end) return null;
-      const { block } = await scanOperation(rpc, requested, height, height);
-      check();
-      if (block === undefined) return null;
-      const inclusion = await rpc.getBlockHeaderByNumber(block);
-      try {
-        check();
-        if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
-      } finally { inclusion.free?.(); }
-      return Object.freeze({ noteId: file.noteId, txId, block });
-    }
-    // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
-    const pageSize = 128;
-    for (let from = operation.scanFrom; from <= end; from += pageSize) {
-      const { block } = await scanOperation(rpc, requested, from, Math.min(from + pageSize - 1, end));
-      check();
-      if (block !== undefined) return Object.freeze({ noteId: file.noteId, txId, block });
-    }
-    return null;
-  } finally { header.free?.(); }
+  const block = await findPaymentBlock(rpc, { ...operation, txId }, funding, check, file.proof);
+  return block === null ? null : Object.freeze({ noteId: file.noteId, txId, block });
 }

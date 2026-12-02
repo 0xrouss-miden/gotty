@@ -865,6 +865,131 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(await second.verifySwapOfferCreation(restored.operation, restored.noteId), true);
     });
 
+    await t.test('a fresh payer recovers only the original public output after its recipient spends it', async t => {
+      const payerDevice = await openDevice(chain, accountFile);
+      const create = t.mock.method(MidenClient, 'create', async () => payerDevice);
+      const payer = new EcdsaSigner(owner);
+      const signatures = t.mock.method(payer, 'signCommitment');
+      const checkpoints: OperationHandle[] = [];
+      const config = { ...network, tokenId: session.tokenId };
+      const first = await MidenPilotWallet.open(config, payer, () => {}, undefined,
+        { onOperationUpdate: handle => { checkpoints.push(handle); } });
+      t.after(() => first.close());
+      const recipient = (await payerDevice.accounts.create()).id();
+      const sale = { recipientId: recipient.toString(), faucetId: pay.faucetId, amount: 5n };
+      const review = await first.prepareSend({ to: sale.recipientId, faucetId: sale.faucetId, amount: sale.amount, reusePendingProposal: false });
+      const reference = (await payerDevice.transactions.captureAnchor(request)).blockHeader();
+      const ack = new EcdsaSigner(guardian);
+      t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({ accountId, nonce: delta.nonce,
+        ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) }));
+      useLocalProver(t, payerDevice);
+      await first.authorize(review.id);
+      await advance(payerDevice);
+      const [minimal, operation] = checkpoints;
+      const txId = operation.txId!;
+      const tx = (await payerDevice.transactions.list()).find(item => item.id().toHex() === txId)!;
+      const [received] = await payerDevice.notes.listAvailable({ account: recipient });
+      const note = received.toNote();
+      const noteId = note.id().toString();
+      const block = tx.transactionStatus().getBlockNum()!;
+      assert.equal(received.inclusionProof()!.location().blockNum(), block);
+      assert.equal(note.metadata().noteType(), NoteType.Public);
+      await payerDevice.transactions.consume({ account: recipient, notes: [noteId] });
+      await advance(payerDevice);
+      assert.equal((await payerDevice.notes.get(noteId))?.isConsumed(), true);
+      const tip = (await payerDevice.transactions.captureAnchor(request)).blockHeader();
+      await first.close();
+
+      const readerDevice = await openDevice(chain, accountFile);
+      create.mock.mockImplementation(async () => readerDevice);
+      const reader: MidenSession = await MidenPilotWallet.open(config, payer, () => {});
+      t.after(() => reader.close());
+      const canonical = { ...drafts.get(review.id)!, newCommitment: tx.finalAccountState().toHex(), status: { status: 'canonical' as const, timestamp: now } };
+      const deltas = t.mock.method(guardianApi, 'getDelta', async (id: string, nonce: number) => {
+        assert.deepEqual([id, nonce], [operation.accountId, operation.nonce]);
+        return canonical;
+      });
+      const rpc = RpcClient.prototype;
+      t.mock.method(rpc, 'getBlockHeaderByNumber', async (height?: number) => height === reference.blockNum() ? reference : tip);
+      const scans = t.mock.method(rpc, 'syncTransactions', async (from: number, to: number, accounts: Array<typeof recipient>) => {
+        assert.deepEqual(accounts.map(value => value.toString()), [accountId]);
+        assert.ok(from <= block && block <= to && to <= operation.txExpiresAt!);
+        return [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => block }];
+      });
+      t.mock.method(rpc, 'getNotesById', () => assert.fail('A public payment output needs no note-ID lookup'));
+      t.mock.method(rpc, 'getNullifierCommitHeight', () => assert.fail('Reading the output must not track its recipient'));
+      const original = { operation, txId, ...sale };
+      const get = (change: Partial<typeof original> = {}) => reader.getPublicPaymentOutput({ ...original, ...change });
+      assert.equal(await get({ operation: minimal }), null);
+      assert.equal(await get({ txId: noteId }), null);
+      assert.equal(deltas.mock.callCount(), 0);
+      for (const change of [{ recipientId: accountId }, { faucetId: offeredToken.id().toString() }, { amount: sale.amount + 1n },
+        { operation: { ...operation, proposalId: noteId } }]) assert.equal(await get(change), null);
+      assert.equal(scans.mock.callCount(), 0);
+      scans.mock.mockImplementationOnce(async () => []);
+      assert.equal(await get(), null);
+      const aborted = new AbortController();
+      deltas.mock.mockImplementationOnce(async () => { aborted.abort(); return canonical; });
+      await assert.rejects(reader.getPublicPaymentOutput({ ...original, signal: aborted.signal }), { name: 'AbortError' });
+      const result = await get();
+      assert.ok(result);
+      assert.deepEqual([result.txId, result.block, result.noteId], [txId, block, noteId]);
+      assert.deepEqual(result.bytes, Uint8Array.from(note.serialize()));
+      assert.equal(Note.deserialize(result.bytes).id().toString(), noteId);
+
+      // Protocol 0.17 serializes a Partial as metadata, recipient digest, assets and attachments.
+      // Its public JS bindings can parse a Partial but do not expose a constructor. Change only this output's representation.
+      const rawSummary = Buffer.from(canonical.deltaPayload.txSummary.data, 'base64');
+      const rawNote = Buffer.from(note.serialize());
+      const at = rawSummary.indexOf(rawNote);
+      const metadataEnd = 1 + 1 + 15 + 4; // version, note type, sender ID, tag
+      const assetsEnd = rawNote.indexOf(note.script().serialize(), metadataEnd);
+      assert.ok(at > 0 && assetsEnd > metadataEnd);
+      assert.equal(rawSummary[at - 1], 0); // Full
+      assert.equal(rawNote.at(-1), 0); // no attachments
+      function alternateSummary(output: Buffer) {
+        const bytes = Buffer.concat([rawSummary.subarray(0, at - 1), output, rawSummary.subarray(at + rawNote.length)]);
+        return TransactionSummary.deserialize(bytes);
+      }
+      function serve(summary: TransactionSummary) {
+        deltas.mock.mockImplementationOnce(async () => ({ ...canonical, deltaPayload: { ...canonical.deltaPayload,
+          txSummary: { data: Buffer.from(summary.serialize()).toString('base64') } } }));
+      }
+      const reduced = alternateSummary(Buffer.concat([Buffer.of(1), rawNote.subarray(0, metadataEnd),
+        note.recipient().digest().serialize(), rawNote.subarray(metadataEnd, assetsEnd), Buffer.of(0)]));
+      assert.equal(reduced.toCommitment().toHex(), operation.proposalId);
+      assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === noteId)!.intoFull(), null);
+      serve(reduced);
+      assert.deepEqual(await get(), result);
+
+      // Bind the handle to each changed summary too. A more permissive reader would reach the RPC for these unrelated outputs.
+      const priorScans = scans.mock.callCount();
+      async function rejectChange(changed: TransactionSummary) {
+        const changedId = transactionIdFromDelta(operation.nonce, canonical.prevCommitment, canonical.newCommitment, changed);
+        const changedOperation = { ...operation, txId: changedId, proposalId: changed.toCommitment().toHex() };
+        serve(changed);
+        assert.equal(await get({ operation: changedOperation, txId: changedId }), null);
+      }
+      const attached = Note.withAttachments(note.assets(), note.metadata(), note.recipient(), [new NoteAttachment()]);
+      for (const other of [
+        attached,
+        new Note(note.assets(), new NoteMetadata(taker.id(), NoteType.Private, note.metadata().tag()), note.recipient()),
+        new Note(note.assets(), new NoteMetadata(recipient, NoteType.Public, note.metadata().tag()), note.recipient()),
+        new Note(note.assets(), note.metadata(), new NoteRecipient(note.recipient().serialNum(), NoteScript.p2id(),
+          new NoteStorage(new FeltArray([recipient.suffix(), recipient.prefix(), new Felt(0n), new Felt(1n)])))),
+      ]) await rejectChange(alternateSummary(Buffer.concat([Buffer.of(0), other.serialize()])));
+
+      // MockChain charges zero here. Add a second real output alongside the valid payment in its u16-length output list.
+      const countOffset = at - 1 - 2;
+      assert.equal(rawSummary.readUInt16LE(countOffset), 1);
+      const extra = Buffer.concat([rawSummary.subarray(0, countOffset), Buffer.of(2, 0), rawSummary.subarray(countOffset + 2, at + rawNote.length),
+        Buffer.of(0), attached.serialize(), rawSummary.subarray(at + rawNote.length)]);
+      await rejectChange(TransactionSummary.deserialize(extra));
+      assert.equal(scans.mock.callCount(), priorScans);
+      assert.equal(signatures.mock.callCount(), 1);
+      assert.equal(await readerDevice.notes.get(noteId), null);
+    });
+
     await t.test('a fresh payer session proves delivery of exactly its funded P2ID backup', async t => {
       t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
       const local = await openDevice(chain, accountFile);
