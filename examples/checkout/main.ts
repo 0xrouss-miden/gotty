@@ -1,6 +1,6 @@
 import type { PaymentHostConnection, PaymentRequestStatus, SwapPaymentHostConnection } from '@gotty/miden/dapp';
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
-import { readSwapOffer } from './swap';
+import { readSwapOffer, swapOrderNonce } from './swap';
 import '../shared/styles.css';
 
 type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection;
@@ -37,6 +37,7 @@ let lifetime: AbortController | undefined;
 let purchase: Order | undefined;
 let status: PaymentStatus | undefined;
 let checkedUnknown: Order | undefined;
+let reselecting: Order | undefined;
 let storageReady = false;
 let busy = false;
 
@@ -83,8 +84,10 @@ function render() {
   connect.hidden = Boolean(lifetime);
   disconnect.hidden = !lifetime;
   form.hidden = swapMode;
-  swapForm.hidden = !swapMode || Boolean(mine);
-  swapFields.disabled = !canRequest;
+  const reselect = Boolean(mine && mine === checkedUnknown && mine === reselecting);
+  swapForm.hidden = !swapMode || Boolean(mine && !reselect);
+  swapFields.disabled = !canRequest && (!reselect || busy);
+  swapForm.querySelector('button')!.textContent = reselect ? 'Share original offer with wallet host' : 'Share offer with wallet host';
   recipient.disabled = faucet.disabled = request.disabled = !canRequest;
   request.hidden = Boolean(mine);
   document.getElementById('tracking')!.hidden = !mine;
@@ -96,7 +99,7 @@ function render() {
   document.getElementById('tx-id')!.textContent = receipt?.txId ?? '';
   document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
   check.disabled = !mine || busy;
-  document.getElementById('resume-action')!.hidden = swapMode || !mine || checkedUnknown !== mine || busy;
+  document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy || reselect || (swapMode && !swapOrderNonce(mine.id));
   startAnother.hidden = !mine || !terminalStatus();
   startAnother.disabled = busy;
 }
@@ -114,6 +117,7 @@ function closeHost() {
   host = undefined;
   swapForm.reset();
   purchase = undefined;
+  reselecting = undefined;
   status = undefined;
   checkedUnknown = undefined;
   storageReady = false;
@@ -156,6 +160,8 @@ connect.addEventListener('click', async () => {
 async function track(action: 'new' | 'check' | 'resume', readResult: () => Promise<PaymentStatus>) {
   const active = lifetime;
   const submitted = action === 'new' ? purchase : undefined;
+  reselecting = undefined;
+  swapForm.reset();
   checkedUnknown = undefined;
   error.textContent = '';
   busy = true;
@@ -232,23 +238,38 @@ swapForm.addEventListener('submit', async event => {
   event.preventDefault();
   const selected = host;
   const active = lifetime;
-  if (!swapMode || !selected || !('requestSwapFill' in selected) || !active || !storageReady || purchase || busy || !swapForm.reportValidity()) return;
+  const previous = purchase;
+  if (!swapMode || !selected || !('requestSwapFill' in selected) || !active || !storageReady || busy || !swapForm.reportValidity()) return;
+  if (previous && (previous !== reselecting || previous !== checkedUnknown || previous.account !== selected.address)) return;
+  const nonce = previous ? swapOrderNonce(previous.id) : crypto.randomUUID();
+  if (!nonce) return;
   const data = new FormData(swapForm);
   busy = true;
   error.textContent = '';
   render();
   try {
-    const transaction = await readSwapOffer(data, testnetId);
+    const { transaction, id } = await readSwapOffer(data, testnetId, selected.address, hostOrigin, nonce);
     if (active.signal.aborted || host !== selected) return;
-    const order = { id: crypto.randomUUID(), account: selected.address };
-    busy = false;
-    swapForm.reset();
-    submitOrder(order, () => selected.requestSwapFill(order.id, transaction));
+    if (previous) {
+      const saved = readPurchase();
+      if (previous.id !== id || saved?.id !== id || saved.account !== selected.address) {
+        throw new Error('The saved order, offer file or terms differ. Check the order status again before resuming.');
+      }
+      await track('resume', () => selected.requestSwapFill(id, transaction));
+    } else {
+      busy = false;
+      swapForm.reset();
+      submitOrder({ id, account: selected.address }, () => selected.requestSwapFill(id, transaction));
+    }
   } catch (failure) {
     if (active.signal.aborted || host !== selected) return;
+    if (previous) {
+      checkedUnknown = reselecting = undefined;
+      swapForm.reset();
+    }
     error.textContent = failure instanceof Error ? failure.message : 'Could not read the selected offer.';
   } finally {
-    if (active === lifetime && !purchase) { busy = false; render(); }
+    if (active === lifetime && (previous || !purchase)) { busy = false; render(); }
   }
 });
 
@@ -262,11 +283,11 @@ check.addEventListener('click', () => {
 resume.addEventListener('click', () => {
   const selected = host;
   const order = purchase;
-  if (!selected || !order || !isPurchase(order) || checkedUnknown !== order || selected.address !== order.account || busy) return;
+  if (!selected || !order || checkedUnknown !== order || selected.address !== order.account || busy) return;
   try {
     const saved = readPurchase();
-    if (!saved || !isPurchase(saved) || saved.id !== order.id || saved.account !== order.account || saved.recipient !== order.recipient ||
-        saved.faucetId !== order.faucetId || saved.amount !== order.amount) {
+    if (!saved || saved.id !== order.id || saved.account !== order.account || (isPurchase(order) &&
+        (!isPurchase(saved) || saved.recipient !== order.recipient || saved.faucetId !== order.faucetId || saved.amount !== order.amount))) {
       throw new Error('Saved purchase changed');
     }
   } catch {
@@ -275,7 +296,14 @@ resume.addEventListener('click', () => {
     render();
     return;
   }
-  void track('resume', () => sendOrder(selected, order));
+  if (isPurchase(order)) {
+    void track('resume', () => sendOrder(selected, order));
+  } else if (swapMode && swapOrderNonce(order.id)) {
+    reselecting = order;
+    swapForm.reset();
+    render();
+    swapForm.querySelector('input')?.focus();
+  }
 });
 
 startAnother.addEventListener('click', () => {
@@ -299,6 +327,8 @@ document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigure
 if (swapMode) {
   document.getElementById('purchase-title')!.textContent = 'Accept a private SWAP offer';
   startAnother.textContent = 'Start another swap';
+  resume.textContent = 'Reselect the original offer';
+  document.getElementById('resume-hint')!.textContent = 'If the host lost its saved data, check your wallet history before sharing the original offer again.';
 }
 recipient.readOnly = Boolean(initialRecipient);
 faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);
