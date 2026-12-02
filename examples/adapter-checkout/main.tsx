@@ -3,28 +3,21 @@ import { createRoot } from 'react-dom/client';
 import { AllowedPrivateData, PrivateDataPermission, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
 import { GottyPaymentStatusError, GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
-import { readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
+import { invoiceSelection, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
+import { PayoutCheckout, type PayoutReservation } from './PayoutCheckout';
 import '../shared/styles.css';
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const recipient = import.meta.env.VITE_CHECKOUT_RECIPIENT?.trim();
 const faucetId = import.meta.env.VITE_CHECKOUT_FAUCET_ID?.trim() || '0x4cbdcaffe75f0a317482224dae6436';
-const readOutputs = new URLSearchParams(location.search).get('mode') === 'outputs';
+const mode = new URLSearchParams(location.search).get('mode');
+const readOutputs = mode === 'outputs';
 const title = 'Day pass';
 const amount = 1_000;
 const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
 type Props = { adapter: GottyWalletAdapter; current: RefObject<Invoice | undefined> };
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request could not be completed.';
-
-// The invoice is durable in IndexedDB. This tab remembers only which one was open.
-function invoiceSelection(payer: string, id?: string): string | null {
-  const key = JSON.stringify(['gotty:adapter:selected', hostOrigin, payer]);
-  try {
-    if (id !== undefined) sessionStorage.setItem(key, id);
-    return sessionStorage.getItem(key);
-  } catch { return null; }
-}
 
 function Store({ adapter, current, payer }: Props & { payer: string }) {
   const { requestTransaction, waitForTransaction } = useWallet();
@@ -46,7 +39,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     void readInvoices(hostOrigin, payer).then(rows => {
       if (!open) return;
       setInvoices(rows);
-      const remembered = invoiceSelection(payer);
+      const remembered = invoiceSelection(hostOrigin, payer);
       select(rows.find(row => row.id === remembered)?.id ?? (rows.length === 1 ? rows[0].id : undefined));
       setReady(true);
     }).catch(() => { if (open) setError('Enable IndexedDB to save invoices before payment.'); });
@@ -68,7 +61,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   }
 
   function selectInvoice(id: string) {
-    invoiceSelection(payer, id);
+    invoiceSelection(hostOrigin, payer, id);
     select(id);
   }
 
@@ -173,7 +166,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   </section>;
 }
 
-function Checkout({ adapter, current }: Props) {
+function Checkout({ adapter, current, reservation }: Props & { reservation: RefObject<PayoutReservation | undefined> }) {
   const { wallet, address, connected, connecting, disconnecting, select, connect, disconnect } = useWallet();
   const [error, setError] = useState('');
   // Selecting the sole configured adapter does not connect or request an address.
@@ -181,7 +174,8 @@ function Checkout({ adapter, current }: Props) {
   return <>
     {connected && address ? <>
       <button className="secondary" disabled={disconnecting} onClick={() => void disconnect().catch(e => setError(message(e)))}>Disconnect payment host</button>
-      <Store key={address} adapter={adapter} current={current} payer={address} />
+      {mode === 'payout' ? <PayoutCheckout key={address} host={hostOrigin} address={address} adapter={adapter} reservation={reservation} /> :
+        <Store key={address} adapter={adapter} current={current} payer={address} />}
     </> : <button disabled={!wallet || connecting} onClick={() => {
       setError('');
       void connect(...permissions).catch(e => setError(message(e)));
@@ -203,8 +197,15 @@ async function findInvoice(txHash: string, payer: string, signal: AbortSignal) {
 
 function App() {
   const current = useRef<Invoice>(undefined);
+  const reservation = useRef<PayoutReservation>(undefined);
   const [adapters] = useState(() => [new GottyWalletAdapter({
     hostOrigin,
+    privateP2idClaim: mode === 'payout' ? {
+      getRequestId(claim, signal) {
+        if (!reservation.current) throw new Error('Select the payout and its original note file first.');
+        return reservation.current(claim, signal);
+      },
+    } : undefined,
     publicPaymentOutput: readOutputs ? { findInvoice } : undefined,
     async getRequestId(transaction, signal) {
       signal.throwIfAborted();
@@ -224,7 +225,7 @@ function App() {
   })]);
   return <WalletProvider wallets={adapters} autoConnect={false} privateDataPermission={permissions[0]}
     network={permissions[1]} allowedPrivateData={permissions[2]} localStorageKey="gotty-adapter-selection">
-    <Checkout adapter={adapters[0]} current={current} />
+    <Checkout adapter={adapters[0]} current={current} reservation={reservation} />
   </WalletProvider>;
 }
 

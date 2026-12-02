@@ -147,7 +147,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   const frame = useRef<HTMLIFrameElement>(null);
   const grant = useRef<FrameGrant>(undefined);
   const [loadedFrame, setLoadedFrame] = useState<HTMLIFrameElement | null>(null);
-  const [permission, setPermission] = useState<'payment' | 'adapter' | 'outputs' | 'swap' | 'payout' | 'delivery'>('payment');
+  const [permission, setPermission] = useState<'payment' | 'adapter' | 'outputs' | 'adapterPayout' | 'swap' | 'payout' | 'delivery'>('payment');
   const [shared, setShared] = useState(false);
   const [approval, setApproval] = useState<Approval>();
   const [error, setError] = useState<string>();
@@ -228,7 +228,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           confirmSwapFill: ({ origin, requestId, review }, signal) => askSwap('swapFill', origin, requestId, review, signal),
           confirmApprovalRetry: ({ origin, requestId, review }, signal) => askSwap('swapRetry', origin, requestId, review, signal),
         } : undefined,
-        privateP2idClaim: permission === 'payout' ? {
+        privateP2idClaim: permission === 'payout' || permission === 'adapterPayout' ? {
           confirmDisclosure: ({ origin, requestId, disclosure }, signal) =>
             ask({ step: 'claimDisclosure', terms: { origin, requestId, sender: disclosure.recipientId }, disclosure }, signal),
           confirmClaim: (claim, signal) => askClaim('claim', claim, signal),
@@ -242,7 +242,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     }
   }
 
-  const checkoutPath = permission === 'outputs' ? '/adapter-checkout/?mode=outputs' : permission === 'adapter' ? '/adapter-checkout/'
+  const checkoutPath = permission === 'adapterPayout' ? '/adapter-checkout/?mode=payout' : permission === 'outputs' ? '/adapter-checkout/?mode=outputs' : permission === 'adapter' ? '/adapter-checkout/'
     : permission === 'payment' ? '/checkout/' : `/checkout/?mode=${permission}`;
   return <section aria-labelledby="merchant-checkout-title">
     <h2 id="merchant-checkout-title">Merchant checkout</h2>
@@ -253,10 +253,11 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           revoke();
           setLoadedFrame(null);
           const value = event.target.value;
-          setPermission(value === 'adapter' || value === 'outputs' || value === 'swap' || value === 'payout' || value === 'delivery' ? value : 'payment');
+          setPermission(value === 'adapter' || value === 'adapterPayout' || value === 'outputs' || value === 'swap' || value === 'payout' || value === 'delivery' ? value : 'payment');
         }}>
           <option value="payment">Public payments</option>
           <option value="adapter">Public payments with Miden WalletProvider</option>
+          <option value="adapterPayout">Claim a private payout with Miden WalletProvider</option>
           <option value="outputs">Public payments and output notes with Miden WalletProvider</option>
           <option value="delivery">Pay a merchant privately</option>
           <option value="swap">Allow private SWAP offers</option>
