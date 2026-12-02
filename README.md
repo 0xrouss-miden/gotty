@@ -1,10 +1,6 @@
 # Gotty
 
-Gotty connects an existing EVM signing wallet to a Miden account on testnet through Guardian.
-
-- [Demo](./demo/) — the React app with Dynamic sign-in, transfers and note claims. The walkthrough includes [confirmed testnet transactions](./demo/README.md#testnet-evidence).
-- [SDK](./sdk/) — the TypeScript client for EIP-1193 providers and typed-data signers, with an optional Dynamic adapter. Apps can read account state, send or claim fungible tokens, create or fill a private standard SWAP, and recover the return on another device. [Fungible payments](./sdk/README.md#transfer-another-fungible-token) · [Private swaps](./sdk/README.md#create-a-private-swap-offer) · [Private payouts](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [SDK plan](./sdk/PLAN.md)
-- [Reown and Privy examples](./examples/) use the wallet already selected in the app. A checkout on a second origin can request a public payment, ask the user to fill a private SWAP offer, deliver a private payout for the user to claim, or collect a private payment and recover its original note after a reload. A merchant using Miden’s React `WalletProvider` can request a public payment, recover its invoice after a reload and read its original output note, even after the recipient claims it. [Read the public note for a purchase](./sdk/README.md#read-the-public-note-for-a-purchase) · [React WalletProvider checkout](./examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase) · [Public payment](./examples/README.md#request-a-payment-from-a-separate-checkout) · [Private marketplace](./examples/README.md#accept-a-funded-private-swap-from-the-checkout) · [Claim a payout](./examples/README.md#claim-a-private-payout-from-the-checkout) · [Pay a merchant privately](./examples/README.md#pay-a-merchant-privately-and-deliver-its-note)
+Gotty lets a web app use its connected Ethereum wallet to open a Miden account on testnet. The user signs with the wallet they already selected in Reown, Privy or Dynamic. Guardian co-signs account operations.
 
 ## Install the testnet SDK
 
@@ -20,6 +16,18 @@ mkdir -p vendor &&
 ```
 
 Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.13.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+
+## Use the wallet already connected to your app
+
+Open Miden from a user action. Pass your selected EIP-1193 provider and address, or the `signTypedData` function bound to that address. The first call returns a Miden session. Use `session.address` and `session.refresh()` to show the address and confirmed USDCx balance. Abort the session when the app changes wallets or signs out. [First balance in TypeScript](./sdk/README.md#connect-an-existing-wallet) · [Tested wallets and environments](./examples/README.md#tested-wallets-and-environments)
+
+| To integrate | Start here |
+| --- | --- |
+| Reown AppKit, Privy, or Dynamic | [Reown provider](./examples/reown/host.tsx) · [Privy typed-data signer](./examples/privy/host.tsx) · [Optional Dynamic adapter](./sdk/README.md#dynamic-adapter) |
+| Transfers and account state | [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
+| Private payments between users or apps | [Deliver a private payment](./sdk/README.md#deliver-a-private-payment) · [Claim an app payout](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [Create a private swap](./sdk/README.md#create-a-private-swap-offer) |
+| A Miden dapp using React’s `WalletProvider` | [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Claim a private payout with `useWallet`](./sdk/README.md#claim-a-private-payout-with-usewallet) |
+| Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |
 
 ## Run the demo
 

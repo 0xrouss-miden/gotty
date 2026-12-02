@@ -33,28 +33,33 @@ export default defineConfig({
 
 ## Connect an existing wallet
 
-Pass the address selected in the host app. Create a lifetime for that selection and abort it on logout, a wallet switch or component teardown.
+Use the address and wallet that the user already selected in your app. In the **Connect to Miden** action, pass that selection to the SDK. Keep one abort signal for its lifetime and abort it on logout, a wallet switch or component teardown. [Wallets and environments tested](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/README.md#tested-wallets-and-environments)
 
 | What the app already has | SDK input | Working integration |
 | --- | --- | --- |
-| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/main/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
-| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/main/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
-| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx) |
+| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
+| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
+| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/src/ui/session.tsx) |
 
 ```ts
-import { connectMiden, fromEip1193 } from '@gotty/miden'
+// The host creates walletSelection when its active wallet changes.
+const walletSelection = new AbortController()
 
-const lifetime = new AbortController()
-const wallet = fromEip1193({ provider, address })
-const session = await connectMiden({ wallet, signal: lifetime.signal })
+// Inside the Connect to Miden button handler:
+const { connectMiden, fromEip1193, formatAmount } = await import('@gotty/miden')
+const session = await connectMiden({
+  wallet: fromEip1193({ provider, address }),
+  signal: walletSelection.signal,
+})
+const { balance } = await session.refresh()
+showAccount(session.address, formatAmount(balance)) // testnet USDCx, six decimals
 
-const { balance, notes } = await session.refresh()
-showAccount(session.address, balance, notes)
-
-// In the host's wallet-change or sign-out handler
-lifetime.abort()
+// In the host's wallet-change, sign-out or teardown handler:
+walletSelection.abort()
 await session.close()
 ```
+
+Opening an existing account normally asks the EVM wallet to sign Guardian’s discovery, lookup and session requests. A balance refresh uses that session. An incoming payment adds to the vault when its recipient claims the note. [Use the same account on two devices](#use-the-same-account-on-two-devices) · [Send USDCx and claim notes](#send-usdcx-and-claim-notes)
 
 The provider path reads `eth_accounts` and requests `eth_signTypedData_v4` for the selected address. It rechecks authorization when the signature returns. A primary-account switch, removal of the selected address or a provider disconnect invalidates the session when the provider emits those events. A disconnect reported during a request or loss of permission to read the accounts also ends the binding. Declining an individual signature leaves the wallet connected. The host should also abort its signal when its own selection changes, including when a user selects another wallet with the same address. [EIP-1193](https://eips.ethereum.org/EIPS/eip-1193)
 
@@ -72,7 +77,7 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
-The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
+The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
 
 Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
 
@@ -94,7 +99,7 @@ export async function openMiden(
 }
 ```
 
-A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#guardian-0200-on-1-december-2026)
+A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/README.md#guardian-0200-on-1-december-2026)
 
 ## Recover or choose an account
 
@@ -186,7 +191,7 @@ if (await confirmWithUser(review)) {
 }
 ```
 
-On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/README.md#testnet-evidence)
 
 In 0.6, preparing a new send, claim or swap creates a local review. `authorize(review.id)` saves the operation handle, asks the selected EVM wallet to sign and publishes that same proposal and approval to Guardian. Closing a review, declining the signature, or failing to save the handle leaves a new proposal's slot free. Another device can recover proposals previously published to Guardian. A handle for an unpublished review can return `unknown` there. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
 
@@ -266,7 +271,7 @@ A status check that times out rejects with `PaymentHostError` and code `unavaila
 
 The optional `confirmApprovalRetry` callback runs in the wallet host when Guardian cannot confirm publication of the signed approval. Show the original order, recipient, amount and fee. An explicit **Resume signed approval** in that same frame grant lets the SDK reconcile and continue once with the signature held in memory. Choosing **Check status only**, closing the frame or reloading leaves the saved order available for lookup. A merchant status query or repeat request cannot trigger this recovery.
 
-The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.14.0/examples)
 
 The host rereads the reservation before a spend signature, relay of the signed approval and submission of the proven transaction. Submission requires the saved transaction ID and expiry. If a running session loses the row or finds a different operation, checkout stops and the merchant can check its order history. A signature or delivery from an earlier step may still exist. After the browser clears all site data and the wallet reconnects, reconciliation requires a record retained elsewhere.
 
@@ -693,7 +698,7 @@ if (await ui.confirmOffer(review)) {
 
 The disclosure covers the configured services. Guardian receives a signed summary containing the **full private offer**, including its serial, price and return conditions. The remote prover receives the witness, and Miden's validators can decrypt the transaction inputs. Until the maker authorizes a new offer, its review stays on the device.
 
-`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/main/examples#try-a-private-swap)
+`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.14.0/examples#try-a-private-swap)
 
 When sharing from a reopened backup, first use `importSwapReturn` to validate the files and establish that the funded offer is still awaiting a fill. Then call `await session.verifySwapOfferCreation(savedHandle, backup.noteId)` with the user's permission. This makes one authenticated Guardian lookup by account and nonce. It checks locally that the canonical creation with that proposal ID funded that exact offer. Enable the taker download only when the check returns `true`. Two offers from the same maker can request the same payment.
 
@@ -777,7 +782,7 @@ The disclosure callback runs before the SDK looks up or imports this offer. Show
 
 For a new order, pass `reusePendingProposal: false` to create a fresh proposal at the current account nonce. Pass the order's `signal` to bind preparation and its resulting review to that permission. Aborting rejects preparation promptly and prevents authorization of that review. A Miden or Guardian call already in progress can finish, including an import into the wallet's local store. The SDK keeps the store reserved until that call returns and checks the signal before starting its next lookup, import or preview. If the account is busy with an earlier attempt, reconcile that attempt using its own operation handle.
 
-The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.14.0/examples)
 
 ## Read account history
 
@@ -899,10 +904,10 @@ const wallet = fromDynamicWallet({
 const session = await connectMiden({ wallet, signal: lifetime.signal })
 ```
 
-Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx)
+Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/src/ui/session.tsx)
 
 For external accounts, the adapter subscribes to Dynamic's account and disconnection events and checks the selected address before and after each signature. An observed loss closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
 
-For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/README.md#testnet-evidence)
 
 When migrating from the private `@gotty/miden-dynamic@0.1.2` archive, install this release of `@gotty/miden` and use the imports above. The existing signer commitment and Miden account derivation carry over from the pilot. [Install the SDK](#install-in-another-app)

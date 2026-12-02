@@ -16,6 +16,22 @@ When copying the Privy example into an existing app with `@privy-io/react-auth@3
 npm install --save-exact @solana-program/system@0.10.0 @solana-program/token@0.9.0
 ```
 
+### Tested wallets and environments
+
+The current SDK targets Miden testnet with Guardian 0.20.0 and Miden JS 0.17.8. Each row names the environment and links to the recorded run. The standalone examples pin Reown AppKit 2.0.0, Privy React Auth 3.52.1 and the Dynamic SDK at 1.53.0. [Example versions](package.json) · [Dynamic versions](../demo/package.json)
+
+| Host and selected wallet | Verified action | Environment and evidence |
+| --- | --- | --- |
+| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account through the live relay, make a purchase and recover its original receipt after a reload. | Chromium, Gotty 0.12.0. [Payment and receipt](#a-public-purchase-with-miden-walletprovider-in-0120) |
+| Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
+| Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
+| Privy with an external Ethereum wallet | Sign in with SIWE, select the receiving account and claim a payout. | Chromium, Gotty 0.10.0. [Private payout and claim](#private-payout-through-reown-and-privy-in-0100) |
+| Privy with an embedded Ethereum wallet | Claim the first USDCx and send 0.01 USDCx to a linked external account, which claimed the note. | Browser, Gotty 0.4.1. [Balances and receipts](#privy-embedded-and-external-wallets) |
+| Dynamic with an external Ethereum wallet | Recover the existing account and balance, then sign out. | Dynamic sandbox, EIP-6963 test wallet, Gotty 0.2.0. [External wallet run](../demo/README.md#sdk-020-with-existing-evm-wallets) |
+| Dynamic with an embedded wallet | Send, claim and send again after restoring the funded account in another browser profile. | Dynamic sandbox, device registration and MFA disabled. Signing with additional verification remains unverified. [Pilot transactions](../demo/README.md#earlier-pilot-runs) |
+
+For a wallet exposing `signTypedData` directly, the signer and the EIP-1193 provider both recovered the same account in separate profiles. Closing one session left the other able to refresh the balance with its existing Guardian grant. [Two active sessions](../demo/README.md#sdk-021-with-two-active-sessions)
+
 ### Use an existing ethers v6 signer
 
 The `fromEthersSigner` example adapts an ethers `Signer` to Gotty’s typed-data callback. It passes the selected wallet address, copies the field arrays and lets ethers derive `EIP712Domain` from the supplied domain. The host owns the lifetime of that wallet selection. The example test signs a Guardian transaction hash with an ethers wallet and recovers its selected address. [Ethers adapter](shared/ethersWallet.ts) · [Signature test](tests/ethers.test.mjs)
