@@ -392,8 +392,15 @@ The official React entry in 0.17.8 also loads Miden WASM when imported with its 
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  build: { target: 'esnext' },
+  worker: { format: 'es' },
   resolve: {
+    dedupe: ['@miden-sdk/miden-sdk'],
     alias: [{ find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' }],
+  },
+  optimizeDeps: {
+    exclude: ['@gotty/miden', '@miden-sdk/miden-sdk', '@openzeppelin/miden-multisig-client'],
+    include: ['eventemitter3', 'react/jsx-dev-runtime'],
   },
 })
 ```
