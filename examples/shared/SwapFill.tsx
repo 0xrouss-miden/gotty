@@ -3,9 +3,9 @@ import type { SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
 import { formatAmount } from '@gotty/miden/miden/amount';
 
 type Asset = SwapFillReview['pay'];
-const focusHeading = (heading: HTMLHeadingElement | null) => { heading?.focus(); };
+export const focusHeading = (heading: HTMLHeadingElement | null) => { heading?.focus(); };
 
-function AssetAmount({ asset, tokenId }: { asset: Asset; tokenId: string }) {
+export function AssetAmount({ asset, tokenId }: { asset: Asset; tokenId: string }) {
   return <>{asset.faucetId === tokenId ? `${formatAmount(asset.amount)} USDCx` : `${asset.amount} base units`}
     <br /><code>{asset.faucetId}</code></>;
 }
