@@ -16,6 +16,8 @@ export type PaymentHostConnection = PaymentAccount & {
   getPaymentStatus(requestId: string): Promise<PaymentRequestStatus>;
   close(): void;
 };
+/** The signal aborts when the host revokes this connection, the caller closes it, or the document leaves. */
+export type ConnectedPaymentHost<C extends PaymentHostConnection = PaymentHostConnection> = C & { readonly signal: AbortSignal };
 type SwapMethod = {
   requestSwapFill(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
 };
@@ -55,12 +57,12 @@ type PendingPayment = {
 type HostOptions = { hostOrigin: string; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
-export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<PaymentHostConnection>;
+export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<ConnectedPaymentHost>;
 /** The private methods become available only after the host grants the complete requested set. */
-export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F }): Promise<GrantedConnection<F>>;
+export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F }): Promise<ConnectedPaymentHost<GrantedConnection<F>>>;
 export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures }: HostOptions & {
   requiredFeatures?: RequestedFeatures;
-}): Promise<PaymentHostConnection> {
+}): Promise<ConnectedPaymentHost> {
   signal.throwIfAborted();
   const features = privateFeatures(requiredFeatures);
   if (requiredFeatures !== undefined && !features) throw new PaymentHostError('invalid_request');
@@ -201,7 +203,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   const selected = await account;
   signal.throwIfAborted();
   if (closed) throw new PaymentHostError('disconnected');
-  const connection: PaymentHostConnection = { address: selected.address, network: selected.network,
+  const connection: ConnectedPaymentHost = { address: selected.address, network: selected.network, signal: lifetime.signal,
     requestPayment: (id, transaction) => query('requestPayment', id, transaction),
     getPaymentStatus: id => query('getPaymentStatus', id), close };
   if (!features) return Object.freeze(connection);

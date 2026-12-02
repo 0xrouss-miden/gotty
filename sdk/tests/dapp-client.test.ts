@@ -105,7 +105,16 @@ test('only the granted v2 session can send the offer and receive its result', as
   receive(paymentReply(send, { status: 'pending' }));
   receive(paymentReply(check, included));
   assert.deepEqual(await Promise.all([payment, lookup]), [{ status: 'pending' }, included]);
+  const revoked = t.mock.fn();
+  client.signal.addEventListener('abort', revoked);
+  receive(paymentDisconnect(crypto.randomUUID(), 2));
+  assert.equal(revoked.mock.callCount(), 0);
   receive(paymentDisconnect(hello.nonce, 2));
+  assert.equal(revoked.mock.callCount(), 1);
+  assert.equal(client.signal.reason.code, 'disconnected');
+  assert.equal(lifetime.signal.aborted, false);
+  client.close();
+  assert.equal(revoked.mock.callCount(), 1);
   await assert.rejects(client.requestSwapFill('order-27', offer), { code: 'disconnected' });
   assert.equal(posted.length, 4);
 });
@@ -256,6 +265,7 @@ test('a late host grant can answer the original handshake and a lost payment res
   const reading = assert.rejects(client.getPaymentStatus('retry-order'), { name: 'AbortError' });
   lifetime.abort();
   await reading;
+  assert.equal(client.signal.reason, lifetime.signal.reason);
   assert.equal(sent.at(-1)?.method, 'disconnect');
   client.close();
   const count = sent.length;

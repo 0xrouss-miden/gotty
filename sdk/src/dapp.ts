@@ -1,4 +1,4 @@
-export { connectPaymentHost, PaymentHostError, type PaymentHostConnection, type SwapPaymentHostConnection,
+export { connectPaymentHost, PaymentHostError, type PaymentHostConnection, type ConnectedPaymentHost, type SwapPaymentHostConnection,
   type PrivateClaimHostConnection, type PrivatePaymentHostConnection, type PrivateSendHostConnection, type PrivatePaymentDeliveryStatus,
   type PersistPrivatePayment, type PaymentRequestStatus, type PaymentErrorCode } from './dapp/client.ts';
 export { attachPaymentFrame, type PaymentApproval, type PaymentFrameOptions, type RequestedPayment,
