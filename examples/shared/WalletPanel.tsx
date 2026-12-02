@@ -21,7 +21,7 @@ type Binding = {
   busy: boolean;
   recoveryFile?: File;
   payment?: TrackedOperation;
-  checkoutProposals?: Set<string>;
+  checkoutProposals?: Map<string, number>;
   swapProposalId?: string;
   swapKind?: SwapKind;
   savedMaker?: SwapOfferFiles;
@@ -173,9 +173,11 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       const session = await connectMiden({
         wallet, signal, accountId: chosenId.current,
         async onOperationUpdate(handle, operationSignal) {
-          await checkoutJournal.onOperationUpdate(handle, operationSignal);
           operationSignal.throwIfAborted();
-          if (current.checkoutProposals?.has(handle.proposalId)) return;
+          if (current.checkoutProposals?.get(handle.proposalId) === handle.nonce) {
+            await checkoutJournal.onOperationUpdate(handle, operationSignal);
+            return;
+          }
           if (handle.proposalId !== current.swapProposalId) {
             current.payment = { handle };
             return;
@@ -601,9 +603,9 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     </section>}
     {!session && snapshot && <p>Your last known balance was {units(snapshot.balance)}. Reconnect to update it.</p>}
     {session && view.checkoutOpen && <PaymentCheckout session={session} ethereumAddress={address} journal={checkoutJournal}
-      onApprove={proposalId => {
+      onApprove={operation => {
         const current = binding.current;
-        if (current?.session === session) (current.checkoutProposals ??= new Set()).add(proposalId);
+        if (current?.session === session) (current.checkoutProposals ??= new Map()).set(operation.proposalId, operation.nonce);
       }} onClose={() => setView(v => ({ ...v, checkoutOpen: false }))} />}
     {session && !view.checkoutOpen && <>
       <section>

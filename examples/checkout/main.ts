@@ -11,6 +11,7 @@ const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopbac
 const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
 const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0';
 const purchaseKey = 'gotty:checkout:v1:testnet:' + hostOrigin;
+const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;
 
 const form = document.querySelector<HTMLFormElement>('#purchase')!;
 const recipient = document.querySelector<HTMLInputElement>('#recipient')!;
@@ -129,13 +130,30 @@ connect.addEventListener('click', async () => {
   render();
 });
 
-async function track(readResult: () => Promise<PaymentStatus>) {
+async function track(readResult: () => Promise<PaymentStatus>, submitted?: Purchase) {
   const active = lifetime;
   try {
     const next = await readResult();
     if (active === lifetime && status?.status !== 'included') status = next;
-  } catch {
-    if (active === lifetime) error.textContent = 'Could not get a payment result. Check this request again, or reconnect to the host.';
+  } catch (failure) {
+    if (active !== lifetime) return;
+    if (submitted && failure instanceof Error && 'code' in failure && failure.code === 'invalid_request') {
+      try {
+        const saved = readPurchase();
+        if (saved && saved.id !== submitted.id) {
+          purchase = saved;
+          showTerms();
+          error.textContent = 'This tab is tracking a different purchase. Check its saved request.';
+        } else {
+          if (saved) sessionStorage.removeItem(purchaseKey);
+          purchase = undefined;
+          error.textContent = 'The host rejected the payment details before wallet approval. Check the recipient and asset issuer.';
+        }
+        status = undefined;
+      } catch {
+        error.textContent = 'The host rejected the payment details. The saved request could not be cleared from this tab.';
+      }
+    } else error.textContent = 'Could not get a payment result. Check this request again, or reconnect to the host.';
   } finally {
     if (active === lifetime) { busy = false; render(); }
   }
@@ -148,6 +166,10 @@ form.addEventListener('submit', event => {
   recipient.value = recipient.value.trim();
   faucet.value = faucet.value.trim();
   if (!form.reportValidity()) return;
+  if (!testnetId.test(recipient.value) || !testnetId.test(faucet.value)) {
+    error.textContent = 'Enter a Miden testnet address (mtst1…) or 15-byte hexadecimal account ID for the recipient and asset issuer.';
+    return;
+  }
 
   const order = { id: crypto.randomUUID(), account: selected.address, recipient: recipient.value, faucetId: faucet.value, amount: price };
   const transaction = Transaction.createSendTransaction(selected.address, order.recipient, order.faucetId, 'public', order.amount);
@@ -165,7 +187,7 @@ form.addEventListener('submit', event => {
   purchase = order;
   busy = true;
   render();
-  void track(() => selected.requestPayment(order.id, transaction));
+  void track(() => selected.requestPayment(order.id, transaction), order);
 });
 
 check.addEventListener('click', () => {
