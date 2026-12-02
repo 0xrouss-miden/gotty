@@ -1,12 +1,21 @@
+import { isNoteFile } from './swap.ts';
+
 export const PAYMENT_PROTOCOL = 'gotty:payment';
 
 export type PaymentAccount = Readonly<{ address: string; network: 'testnet' }>;
 export const privateSwapFeatures = Object.freeze(['privateSwapFill'] as const);
 export const privateClaimFeatures = Object.freeze(['privateP2idClaim'] as const);
 export const bothPrivateFeatures = Object.freeze(['privateSwapFill', 'privateP2idClaim'] as const);
-export type PrivateFeatures = typeof privateSwapFeatures | typeof privateClaimFeatures | typeof bothPrivateFeatures;
+export const privateSendFeatures = Object.freeze(['privateP2idSend'] as const);
+const featureSets = [privateSwapFeatures, privateClaimFeatures, bothPrivateFeatures, privateSendFeatures,
+  Object.freeze(['privateSwapFill', 'privateP2idSend'] as const), Object.freeze(['privateP2idClaim', 'privateP2idSend'] as const),
+  Object.freeze(['privateSwapFill', 'privateP2idClaim', 'privateP2idSend'] as const)] as const;
+export type PrivateFeatures = typeof featureSets[number];
+export type PrivateFeature = PrivateFeatures[number];
 export type BothRequestedFeatures = typeof bothPrivateFeatures | readonly ['privateP2idClaim', 'privateSwapFill'];
-export type RequestedFeatures = PrivateFeatures | BothRequestedFeatures;
+type FeatureOrders<F extends PrivateFeature, All extends PrivateFeature = F> = F extends unknown
+  ? readonly [F] | readonly [F, ...FeatureOrders<Exclude<All, F>>] : never;
+export type RequestedFeatures = FeatureOrders<PrivateFeature>;
 type PrivateAccount = PaymentAccount & Readonly<{ features: RequestedFeatures }>;
 export type SwapPaymentAccount = PaymentAccount & Readonly<{ features: typeof privateSwapFeatures }>;
 export type PaymentRequestStatus =
@@ -22,21 +31,28 @@ type PublicRequest =
   | { method: 'disconnect' }
   | { method: 'getPaymentStatus'; requestId: string }
   | { method: 'requestPayment'; requestId: string; transaction: unknown };
-type PrivateMethod = 'requestSwapFill' | 'requestPrivateClaim';
-type PrivateRequest = { requestId: string; transaction: unknown } & ({ method: 'requestSwapFill' } | { method: 'requestPrivateClaim' });
+type PrivateMethod = 'requestSwapFill' | 'requestPrivateClaim' | 'requestPrivatePayment';
+type DeliveryMethod = 'getPrivatePaymentFile' | 'ackPrivatePaymentFile';
+type PrivateRequest = { [M in PrivateMethod]: { requestId: string; transaction: unknown; method: M } }[PrivateMethod];
+type FileRequest = { method: 'getPrivatePaymentFile'; requestId: string };
+type AckRequest = { method: 'ackPrivatePaymentFile'; requestId: string; noteId: string; digest: string };
+export type PrivateFileResult = { state: 'awaiting-funding' | 'unavailable' } | { state: 'ready'; noteId: string; noteBytes: string };
+export type PrivateAckResult = { state: 'acknowledged' | 'unavailable' };
 export type PaymentRequestFrame = { type: 'request' } & (
   | Header<1> & (PublicRequest | { method: 'connect' })
-  | Header<2> & (PublicRequest | PrivateRequest | { method: 'connect'; requiredFeatures: RequestedFeatures })
+  | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | { method: 'connect'; requiredFeatures: RequestedFeatures })
 );
 type PublicMethod = 'requestPayment' | 'getPaymentStatus';
-type Response<A, M extends string, E extends PaymentErrorCode> =
+type Response<A, M extends string, E extends PaymentErrorCode, ErrorMethod extends string = M> =
   | { type: 'result'; method: 'connect'; result: A }
   | { type: 'result'; result: PaymentRequestStatus; method: M; requestId: string }
-  | ({ type: 'error'; code: E } & ({ method: 'connect' } | { method: M; requestId: string }))
+  | ({ type: 'error'; code: E } & ({ method: 'connect' } | { method: ErrorMethod; requestId: string }))
   | { type: 'event'; method: 'disconnect' };
 export type PaymentResponseFrame =
   | Header<1> & Response<PaymentAccount, PublicMethod, PublicErrorCode>
-  | Header<2> & (Response<PrivateAccount, PublicMethod | PrivateMethod, GrantErrorCode>
+  | Header<2> & (Response<PrivateAccount, PublicMethod | PrivateMethod, GrantErrorCode, PublicMethod | PrivateMethod | DeliveryMethod>
+    | { type: 'result'; method: 'getPrivatePaymentFile'; requestId: string; result: PrivateFileResult }
+    | { type: 'result'; method: 'ackPrivatePaymentFile'; requestId: string; result: PrivateAckResult }
     | { type: 'error'; method: 'requestPrivateClaim'; requestId: string; code: 'note_unavailable' });
 
 export class PaymentHostError extends Error {
@@ -81,20 +97,15 @@ function hasHeader(value: unknown): value is Record<string, unknown> & Header {
     typeof value.nonce === 'string' && value.nonce.length === 36 && uuid.test(value.nonce) &&
     typeof value.messageId === 'string' && value.messageId.length === 36 && uuid.test(value.messageId);
 }
-/** Snapshot exactly the requested capabilities. Both-feature grants have the same order on every connection. */
+/** Snapshot the granted set in canonical order, even when the caller supplied a different order. */
 export function privateFeatures(value: unknown): PrivateFeatures | undefined {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 2) return;
+  if (!Array.isArray(value)) return;
+  const length = value.length;
+  if (length < 1 || length > 3) return;
   const keys = Object.keys(value);
-  if (keys.length !== value.length || keys[0] !== '0') return;
-  const first: unknown = value[0];
-  if (keys.length === 1) {
-    if (first === 'privateSwapFill') return privateSwapFeatures;
-    if (first === 'privateP2idClaim') return privateClaimFeatures;
-  } else if (keys.length === 2 && keys[1] === '1') {
-    const second: unknown = value[1];
-    if ((first === 'privateSwapFill' && second === 'privateP2idClaim') ||
-        (first === 'privateP2idClaim' && second === 'privateSwapFill')) return bothPrivateFeatures;
-  }
+  if (keys.length !== length || keys.some((key, index) => key !== String(index))) return;
+  const requested: unknown[] = keys.map(key => value[Number(key)]);
+  return featureSets.find(set => set.length === length && set.every(feature => requested.includes(feature)));
 }
 function isAccount(value: unknown, version: Version): value is PaymentAccount {
   return isRecord(value) && (version === 1 ? exact(value, ['address', 'network'])
@@ -110,6 +121,25 @@ function isStatus(value: unknown): value is PaymentRequestStatus {
   }
   return exact(value, ['status']) && typeof value.status === 'string' &&
     ['pending', 'unknown', 'denied', 'expired', 'replaced', 'confirmed'].includes(value.status);
+}
+function isNoteId(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 66 && /^0x[0-9a-f]{64}$/.test(value);
+}
+function isDigest(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value);
+}
+function copyFileResult(value: unknown): PrivateFileResult | undefined {
+  if (!isRecord(value)) return;
+  const state = value.state;
+  if ((state === 'awaiting-funding' || state === 'unavailable') && exact(value, ['state'])) return { state };
+  if (state !== 'ready' || !exact(value, ['state', 'noteId', 'noteBytes'])) return;
+  const { noteId, noteBytes } = value;
+  if (isNoteId(noteId) && isNoteFile(noteBytes)) return { state, noteId, noteBytes };
+}
+function copyAckResult(value: unknown): PrivateAckResult | undefined {
+  if (!isRecord(value) || !exact(value, ['state'])) return;
+  const state = value.state;
+  if (state === 'acknowledged' || state === 'unavailable') return { state };
 }
 function isErrorCode(value: unknown, version: Version, method: unknown): value is PaymentErrorCode {
   return typeof value === 'string' && (['denied', 'invalid_request', 'conflict', 'busy', 'unavailable', 'disconnected'].includes(value) ||
@@ -133,6 +163,14 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
     case 'getPaymentStatus':
       if (isPaymentRequestId(value.requestId) && exact(value, [...common, 'requestId'])) return value as PaymentRequestFrame;
       break;
+    case 'getPrivatePaymentFile':
+      if (value.version === 2 && isPaymentRequestId(value.requestId) && exact(value, [...common, 'requestId'])) return value as PaymentRequestFrame;
+      break;
+    case 'ackPrivatePaymentFile':
+      if (value.version === 2 && isPaymentRequestId(value.requestId) && isNoteId(value.noteId) && isDigest(value.digest) &&
+          exact(value, [...common, 'requestId', 'noteId', 'digest'])) return value as PaymentRequestFrame;
+      break;
+    case 'requestPrivatePayment':
     case 'requestPayment':
     case 'requestSwapFill':
     case 'requestPrivateClaim':
@@ -148,13 +186,25 @@ export function readPaymentResponse(value: unknown): PaymentResponseFrame | unde
     return;
   }
   const payment = value.method === 'requestPayment' || value.method === 'getPaymentStatus' ||
-    (value.version === 2 && (value.method === 'requestSwapFill' || value.method === 'requestPrivateClaim'));
-  if (payment ? !isPaymentRequestId(value.requestId) : value.method !== 'connect') return;
-  const keys = payment ? [...common, 'requestId'] : common;
+    (value.version === 2 && (value.method === 'requestSwapFill' || value.method === 'requestPrivateClaim' || value.method === 'requestPrivatePayment'));
+  const delivery = value.version === 2 && (value.method === 'getPrivatePaymentFile' || value.method === 'ackPrivatePaymentFile');
+  const ordered = payment || delivery;
+  if (ordered ? !isPaymentRequestId(value.requestId) : value.method !== 'connect') return;
+  const keys = ordered ? [...common, 'requestId'] : common;
   if (value.type === 'error' && exact(value, [...keys, 'code']) && isErrorCode(value.code, value.version, value.method)) return value as PaymentResponseFrame;
-  if (value.type === 'result' && exact(value, [...keys, 'result']) && (payment ? isStatus(value.result) : isAccount(value.result, value.version))) {
-    return value as PaymentResponseFrame;
+  if (value.type !== 'result' || !exact(value, [...keys, 'result'])) return;
+  if (delivery) {
+    const base = { ...header(value.nonce, value.messageId, 2), type: 'result' as const, requestId: value.requestId as string };
+    if (value.method === 'getPrivatePaymentFile') {
+      const result = copyFileResult(value.result);
+      if (result) return { ...base, method: 'getPrivatePaymentFile', result };
+    } else {
+      const result = copyAckResult(value.result);
+      if (result) return { ...base, method: 'ackPrivatePaymentFile', result };
+    }
+    return;
   }
+  if (payment ? isStatus(value.result) : isAccount(value.result, value.version)) return value as PaymentResponseFrame;
 }
 
 function header<V extends Version>(nonce: string, messageId: string, version: V): Header<V> {
@@ -172,14 +222,26 @@ export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount 
       return { ...base, version: 2, type: 'result', method: 'connect', result: { ...account, features } };
     }
   }
-  if ('requestId' in frame && isStatus(result)) {
+  if ('requestId' in frame && frame.method !== 'getPrivatePaymentFile' && frame.method !== 'ackPrivatePaymentFile' && isStatus(result)) {
     const status: PaymentRequestStatus = result.status === 'included'
       ? { status: result.status, txId: result.txId, block: result.block } : { status: result.status };
     const reply = { ...base, type: 'result', requestId: frame.requestId, result: status } as const;
-    return frame.method === 'requestSwapFill' || frame.method === 'requestPrivateClaim'
+    return frame.method !== 'requestPayment' && frame.method !== 'getPaymentStatus'
       ? { ...reply, version: 2, method: frame.method } : { ...reply, method: frame.method };
   }
   throw new PaymentHostError('invalid_request');
+}
+
+/** The private note can leave the host only through the dedicated delivery result. */
+export function privateFileReply(frame: PaymentRequestFrame, source: PrivateFileResult): PaymentResponseFrame {
+  const result = copyFileResult(source);
+  if (frame.version !== 2 || frame.method !== 'getPrivatePaymentFile' || !result) throw new PaymentHostError('invalid_request');
+  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
+}
+export function privateAckReply(frame: PaymentRequestFrame, source: PrivateAckResult): PaymentResponseFrame {
+  const result = copyAckResult(source);
+  if (frame.version !== 2 || frame.method !== 'ackPrivatePaymentFile' || !result) throw new PaymentHostError('invalid_request');
+  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
 }
 
 export function paymentError(frame: PaymentRequestFrame, code: PaymentErrorCode): PaymentResponseFrame {
@@ -195,7 +257,7 @@ export function paymentError(frame: PaymentRequestFrame, code: PaymentErrorCode)
   }
   if ('requestId' in frame) {
     const reply = { ...base, type: 'error', requestId: frame.requestId } as const;
-    return frame.method === 'requestSwapFill' || frame.method === 'requestPrivateClaim' || code === 'unsupported_feature'
+    return (frame.method !== 'requestPayment' && frame.method !== 'getPaymentStatus') || code === 'unsupported_feature'
       ? { ...reply, version: 2, method: frame.method, code } : { ...reply, method: frame.method, code };
   }
   throw new PaymentHostError('invalid_request');

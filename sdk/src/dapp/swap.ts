@@ -3,7 +3,7 @@ import { hasOnlyFields, isMidenAddressText } from './payment.ts';
 const maxNoteBytes = 64 * 1024;
 const maxBase64Length = 4 * Math.ceil(maxNoteBytes / 3);
 
-function isNoteFile(value: unknown): value is string {
+export function isNoteFile(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxBase64Length || value.length % 4 !== 0) return false;
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
   if (value.length / 4 * 3 - padding > maxNoteBytes) return false;
