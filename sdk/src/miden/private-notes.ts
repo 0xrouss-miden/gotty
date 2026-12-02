@@ -1,6 +1,6 @@
 import {
   AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteMetadata, NoteScript, NoteTag, NoteType, Word,
-  type FetchedNote, type MidenClient, type NoteInclusionProof, type RpcClient,
+  type FetchedNote, type MidenClient, type NoteDetails, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../lifetime.ts';
 import { accountId } from './address.ts';
@@ -11,26 +11,32 @@ import type { PrivateClaimDisclosure, PrivateClaimOptions, PrivateNoteImport } f
 import type { MidenNetwork } from './wallet.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './types.ts';
 
-function paymentFile(bytes: Uint8Array, own: OwnNoteHandle) {
+function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boolean) {
+  // Protocol 0.17 serializes a Note starting with the u8 metadata version 1. A v1 NoteFile
+  // starts with protobuf field 1, wire type 2 (0x0a). 0x01 is not a valid protobuf field key.
+  if (allowBareNote && bytes[0] === 1) {
+    const full = own(Note.deserialize(bytes));
+    return { file: undefined, full, details: full, encoding: full };
+  }
   const file = own(NoteFile.deserialize(bytes));
   const full = file.note();
   const details = full ?? file.noteDetails();
   if (!details) throw new PilotError('The file has no private payment details.');
   own(details);
-  return { file, full, details };
+  return { file, full, details, encoding: file };
 }
 
 function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: string, faucetId: string, amount?: bigint) {
   return withNoteHandles(own => {
-    let source: ReturnType<typeof paymentFile>, id: NoteId;
+    let source: ReturnType<typeof paymentSource>, id: NoteId;
     try {
-      source = paymentFile(bytes, own);
+      source = paymentSource(bytes, own, amount !== undefined);
       id = own(NoteId.fromHex(expectedNoteId));
-    } catch { throw new PilotError('Supply a Miden private note file and its original note ID.'); }
+    } catch { throw new PilotError('Supply the original Miden private payment bytes and note ID.'); }
     const noteId = id.toString();
     const { file, full, details } = source;
-    if (amount !== undefined && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(file, bytes))) {
-      throw new PilotError('The note ID or file differs from its canonical encoding.');
+    if (amount !== undefined && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(source.encoding, bytes))) {
+      throw new PilotError('The note ID or supplied bytes differ from their canonical encoding.');
     }
     const account = own(AccountId.fromHex(recipientId));
     const recipient = own(details.recipient());
@@ -55,7 +61,7 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
       }
       senderId = own(metadata.sender()).toString();
     } else {
-      const fileTag = file.noteTag();
+      const fileTag = file?.noteTag();
       const hint = fileTag ? own(fileTag).asU32() : undefined;
       // The generic Expected export uses a zero hint. The committed note still requires the target tag.
       const unspecifiedHint = hint === undefined || hint === 0;
@@ -80,9 +86,8 @@ export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipient
   return Object.freeze(readPayment(bytes, noteId, accountId(recipientId), accountId(faucetId), validateAmount(amount)));
 }
 
-function noteFromFile(bytes: Uint8Array, metadata: NoteMetadata, own: OwnNoteHandle) {
-  const { file, details } = paymentFile(bytes, own);
-  return { file, note: own(new Note(own(details.assets()), metadata, own(details.recipient()))) };
+function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, own: OwnNoteHandle) {
+  return own(new Note(own(details.assets()), metadata, own(details.recipient())));
 }
 
 /** Rebuild an Expected payout with the creator shown in the host's approval sheet. */
@@ -90,21 +95,26 @@ export function matchesExpectedClaimSender(bytes: Uint8Array, noteId: string, re
   return withNoteHandles(own => {
     const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
     const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
-    const { note } = noteFromFile(bytes, metadata, own);
+    const { details } = paymentSource(bytes, own, false);
+    const note = noteWithMetadata(details, metadata, own);
     return own(note.id()).toString() === noteId;
   });
 }
 
-function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fetched: FetchedNote, own: OwnNoteHandle) {
+function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fetched: FetchedNote, own: OwnNoteHandle, allowBareNote: boolean) {
   const metadata = own(fetched.metadata);
   const targetTag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId)))).asU32();
   if (own(fetched.noteId).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
       own(metadata.tag()).asU32() !== targetTag || fetched.attachments.map(own).length) {
     throw new PilotError('The on-chain note does not match this private payment.');
   }
-  const { file, note } = noteFromFile(bytes, metadata, own);
-  if (own(note.id()).toString() !== noteId) throw new PilotError('The note file does not match the on-chain commitment.');
-  return { note, file };
+  const { file, full, details } = paymentSource(bytes, own, allowBareNote);
+  const committed = noteWithMetadata(details, metadata, own);
+  if (own(committed.id()).toString() !== noteId || (full && own(full.id()).toString() !== noteId)) {
+    throw new PilotError('The supplied note does not match the on-chain commitment.');
+  }
+  // A bare or authenticated Note carries its original creator. Only Expected needs the RPC metadata to form a Note.
+  return { note: full ?? committed, file };
 }
 
 export async function importPrivateP2id(
@@ -119,7 +129,7 @@ export async function importPrivateP2id(
     const [fetched] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();
     if (!fetched) return { noteId, status: 'awaiting-inclusion' };
-    const { note } = includedNote(bytes, noteId, recipientId, fetched, own);
+    const { note } = includedNote(bytes, noteId, recipientId, fetched, own, false);
     return await storeAuthenticatedNote(client, note, own(fetched.inclusionProof), signal);
   } finally { scope.close(); }
 }
@@ -160,7 +170,7 @@ export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRp
     signal.throwIfAborted();
     if (!fetched) throw new PrivateClaimUnavailableError('awaiting-inclusion', noteId);
     if (extra) throw new PilotError('Miden returned multiple notes for the private payment.');
-    const { note, file } = includedNote(noteBytes, noteId, recipientId, fetched, own);
+    const { note, file } = includedNote(noteBytes, noteId, recipientId, fetched, own, true);
     const proof = own(fetched.inclusionProof);
     const location = own(proof.location());
     const inclusion = { block: location.blockNum(), index: location.blockNoteTreeIndex() };
@@ -170,7 +180,7 @@ export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRp
     if (header.blockNum() !== inclusion.block || !own(proof.notePath()).verify(BigInt(inclusion.index), leaf, root)) {
       throw new PilotError('The private note has no inclusion proof in its Miden block.');
     }
-    const supplied = file.inclusionProof();
+    const supplied = file?.inclusionProof();
     if (supplied) {
       const position = own(own(supplied).location());
       if (position.blockNum() !== inclusion.block || position.blockNoteTreeIndex() !== inclusion.index ||

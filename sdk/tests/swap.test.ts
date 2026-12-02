@@ -1453,6 +1453,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         otherNote.metadata().tag(), block).serialize());
       const payout = { noteId: secondId, noteBytes, faucetId: offeredToken.id().toString(), amount: 1n, reusePendingProposal: false,
         confirmDisclosure: () => true };
+      const rawPayout = { ...payout, noteBytes: Uint8Array.from(otherNote.serialize()) };
       const unavailable = (reason: PrivateClaimUnavailableError['reason']) =>
         (error: unknown) => error instanceof PrivateClaimUnavailableError && error.noteId === secondId && error.reason === reason;
       await assert.rejects(wallet.preparePrivateClaim({ ...payout, amount: 2n }));
@@ -1487,6 +1488,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       await assert.rejects(wallet.preparePrivateClaim(payout), /inclusion proof/i);
       assert.equal(checkSpent.mock.callCount(), 0);
       badProof = false;
+      const otherCreator = new NoteMetadata(otherToken.id(), NoteType.Private, otherNote.metadata().tag());
+      assert.notEqual(otherCreator.sender().toString(), otherNote.metadata().sender().toString());
+      lookup.mock.mockImplementationOnce(async () => [new FetchedNote(otherNote.id(), otherCreator, otherProof)]);
+      await assert.rejects(wallet.preparePrivateClaim(rawPayout), /on-chain commitment/);
       const crossedProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(otherNote, proof)).serialize());
       await assert.rejects(wallet.preparePrivateClaim({ ...payout, noteBytes: crossedProof }), /file.*inclusion proof/i);
       spent = block + 1;
@@ -1511,7 +1516,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(sign.mock.callCount(), 0);
       wallet.cancelReview(review.id);
       spent = undefined;
-      const approved = await wallet.preparePrivateClaim(payout);
+      const approved = await wallet.preparePrivateClaim(rawPayout);
+      assert.equal(approved.senderId, otherNote.metadata().sender().toString());
       let expectedApproval = approved.id;
       const localGuardian = new EcdsaSigner(guardian);
       t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {

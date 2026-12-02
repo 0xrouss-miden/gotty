@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FaucetType, FetchedNote, FungibleAsset, MidenClient, NoteAssets, NoteDetails, NoteFile, VaultAsset, Word } from '@miden-sdk/miden-sdk';
+import {
+  FaucetType, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile,
+  NoteMetadata, NoteTag, NoteType, VaultAsset, Word,
+} from '@miden-sdk/miden-sdk';
 import { importPrivateP2id, inspectPrivateClaim } from '../src/miden/private-notes.ts';
 
 test('a fresh recipient authenticates the selected faucet and claims its private note exactly once', async t => {
@@ -31,20 +34,43 @@ test('a fresh recipient authenticates the selected faucet and claims its private
     NoteFile.fromExpectedNote(new NoteDetails(assets, note.recipient()), note.metadata().tag(), 0).serialize(),
   );
   const original = bytesFor(note.assets());
-  await t.test('a checkout can inspect only the exact P2ID credit before requesting network access', () => {
+  await t.test('a checkout can inspect only the exact P2ID credit before requesting network access', async t => {
     const account = recipient.id().toString(), expected = faucet.id().toString();
     const inspect = (data: Uint8Array, id = noteId, target = account, asset = expected, value = amount) =>
       inspectPrivateClaim(data, id, target, asset, value);
+    const raw = Uint8Array.from(note.serialize());
     const authenticated = Uint8Array.from(NoteFile.fromInputNote(issued.toInputNote()).serialize());
     assert.deepEqual(inspect(original), { noteId, recipientId: account, faucetId: expected, amount, senderId: undefined });
-    assert.equal(inspect(authenticated).senderId, note.metadata().sender().toString());
-    assert.throws(() => inspect(authenticated, forFaucet(other.id().toString())!.id()!.toString()));
-    for (const data of [original, authenticated]) {
+    // Importing details alone returns a real metadata-independent commitment, distinct from the NoteId.
+    const empty = await MidenClient.createMock();
+    t.after(() => empty[Symbol.asyncDispose]());
+    const detailsCommitment = await empty.notes.import(NoteFile.deserialize(original));
+    assert.notEqual(detailsCommitment, noteId);
+    for (const data of [raw, authenticated]) {
+      assert.equal(inspect(data).senderId, note.metadata().sender().toString());
+      assert.throws(() => inspect(data, detailsCommitment));
+      assert.throws(() => inspect(data, forFaucet(other.id().toString())!.id()!.toString()));
+    }
+    for (const data of [original, raw, authenticated]) {
       assert.throws(() => inspect(Uint8Array.from([...data, 0])));
       assert.throws(() => inspect(data, noteId, other.id().toString()));
       assert.throws(() => inspect(data, noteId, account, other.id().toString()));
       assert.throws(() => inspect(data, noteId, account, expected, amount + 1n));
     }
+    const wrongTag = new NoteTag((note.metadata().tag().asU32() ^ 1) >>> 0);
+    const sender = note.metadata().sender();
+    const invalidNotes = [
+      new Note(note.assets(), new NoteMetadata(sender, NoteType.Private, wrongTag), note.recipient()),
+      new Note(note.assets(), new NoteMetadata(sender, NoteType.Public, note.metadata().tag()), note.recipient()),
+      Note.withAttachments(note.assets(), note.metadata(), note.recipient(), [new NoteAttachment()]),
+    ];
+    for (const invalid of invalidNotes) {
+      const wrapped = NoteFile.fromInputNote(InputNote.authenticated(invalid, issued.inclusionProof()!));
+      for (const data of [invalid.serialize(), wrapped.serialize()]) {
+        assert.throws(() => inspect(Uint8Array.from(data), invalid.id().toString()));
+      }
+    }
+    assert.throws(() => inspect(Uint8Array.from(NoteFile.fromNoteId(note.id()).serialize())));
     assert.throws(() => inspect(new Uint8Array(65_537)));
   });
   assert.ok(NoteFile.deserialize(original).noteId() == null);

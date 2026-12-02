@@ -14,7 +14,7 @@ export function withNoteHandles<T>(action: (own: OwnNoteHandle) => T): T {
   try { return action(scope.own); } finally { scope.close(); }
 }
 
-export function matchesNoteFileEncoding(file: NoteFile, bytes: Uint8Array): boolean {
-  const encoded = file.serialize();
+export function matchesNoteFileEncoding(source: Pick<NoteFile, 'serialize'>, bytes: Uint8Array): boolean {
+  const encoded = source.serialize();
   return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
 }
