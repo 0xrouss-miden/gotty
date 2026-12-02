@@ -104,19 +104,19 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     browser = await chromium.launch({ channel: 'chrome' });
     async function fresh(run) {
       const context = await browser.newContext();
-      const external = [];
+      const forbidden = [];
       await context.route(/^https?:/, route => {
         const { origin, pathname } = new URL(route.request().url());
-        if (origin === origins.merchant && pathname.endsWith('.wasm')) {
-          external.push({ origin, asset: 'merchant loaded Miden WASM' });
+        if (pathname.endsWith('.wasm') && route.request().frame().parentFrame()) {
+          forbidden.push({ origin, asset: 'merchant loaded Miden WASM' });
           return route.abort();
         }
         if (Object.values(origins).includes(origin)) return route.continue();
-        external.push({ origin, method: route.request().method() });
+        forbidden.push({ origin, method: route.request().method() });
         return route.abort();
       });
       const page = await context.newPage();
-      try { await run(page); assert.deepEqual(external, []); } finally { await context.close(); }
+      try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
@@ -195,6 +195,30 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await partner.evaluate(() => window.lookup), 'disconnected');
       assert.equal(await page.evaluate(() => window.lab.effects.statusReads), e.statusReads);
     }));
+    await t.test('declining a checkout request reveals no balance preflight and never prompts the EVM wallet', async () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      await page.evaluate(() => window.lab.askBeforePreparing());
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(partner); await partner.evaluate(() => window.answer);
+      await beginPay(partner, orders.declined, 2000);
+      const firstStep = await Promise.race([
+        page.locator('#choice[data-kind="request"]').waitFor({ state: 'visible', timeout: 8000 }).then(() => 'review'),
+        partner.evaluate(() => window.payment),
+      ]);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
+      assert.equal(firstStep, 'review');
+      const decision = await decide(page, 'request', false);
+      assert.equal(decision.origin, origins.merchant);
+      assert.equal(decision.requestId, orders.declined);
+      assert.equal(decision.amount, '2000');
+      assert.deepEqual(await partner.evaluate(() => window.payment), { value: { status: 'denied' } });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.pay(id, 2000), orders.declined), { status: 'denied' });
+      const effects = await page.evaluate(() => window.lab.effects);
+      assert.deepEqual(effects.prepares, []);
+      assert.deepEqual(effects.authorizations, []);
+      assert.deepEqual(effects.prompts, ['request']);
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
+    }));
     for (const [label, change] of [['recipient', { recipient: sender.address }], ['issuer', { faucetId: native }]]) {
       await t.test('a session wrapper returning a different ' + label + ' cannot reserve or prompt for the order', async () => fresh(async page => {
         const { partner } = await start(page, origins);
@@ -268,6 +292,17 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         await page.locator('#choice').waitFor({ state: 'hidden' });
         const e = await page.evaluate(() => window.lab.effects);
         assert.equal(e.cancellations.length, 1); assert.equal(e.authorizations.length, 0);
+        const reopened = await start(page, origins);
+        await page.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(reopened.partner); await reopened.partner.evaluate(() => window.answer);
+        await beginPay(reopened.partner, orders.pending);
+        const firstStep = await Promise.race([
+          page.locator('#choice[data-kind="payment"]').waitFor({ state: 'visible', timeout: 8000 }).then(() => 'review'),
+          reopened.partner.evaluate(() => window.payment),
+        ]);
+        assert.equal(firstStep, 'review');
+        await decide(page, 'payment', true);
+        assert.equal((await reopened.partner.evaluate(() => window.payment)).value.status, 'included');
       }));
     }
   } finally {

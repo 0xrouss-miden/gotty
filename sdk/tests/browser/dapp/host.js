@@ -9,13 +9,14 @@ const journal = createPaymentJournal();
 const barriers = new Set();
 const frame = document.querySelector('#partner');
 const details = document.querySelector('output');
-const effects = { prepares: [], authorizations: [], cancellations: [], prompts: [], statusReads: 0 };
+const effects = { requestReviews: [], prepares: [], authorizations: [], cancellations: [], prompts: [], statusReads: 0 };
 let outstanding;
 let respond;
 let loseFinalResponse = false;
 let reviewChanges;
 let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup;
+let askBeforePreparing = false;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -52,11 +53,12 @@ const session = {
     if (typeof options.amount !== 'bigint') throw Error('Expected base units.');
     const nonce = effects.prepares.length + 1;
     const id = '0x' + Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+    effects.prepares.push({ amount: String(options.amount), id });
+    if (options.amount > 1_000n) throw Error('Insufficient synthetic account balance.');
     outstanding = { kind: 'send', visibility: 'public', id, recipient: recipient.address, faucetId: issuer.id, amount: options.amount,
       fee: 126n, feeFaucetId: native, operation: { version: 1, network: 'testnet', accountId: sender.id,
         guardianCommitment: word(17), nonce, scanFrom: 11, approvalExpiresAt: 43, proposalId: id } };
     if (reviewChanges) Object.assign(outstanding, reviewChanges);
-    effects.prepares.push({ amount: String(options.amount), id });
     return outstanding;
   },
   cancelReview(id) {
@@ -99,6 +101,10 @@ function shareFrame() {
     return saved;
   } };
   return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, journal: hostJournal,
+    reviewRequest(data, signal) {
+      effects.requestReviews.push(data.requestId);
+      return askBeforePreparing ? prompt('request', data, signal) : true;
+    },
     confirmPayment: (data, s) => prompt('payment', data, s), signal: lifetime.signal,
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
@@ -114,6 +120,7 @@ window.lab = {
       stopSharing = shareFrame();
     };
   },
+  askBeforePreparing() { askBeforePreparing = true; },
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
   loseNextResponse() { loseFinalResponse = true; },
