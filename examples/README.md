@@ -18,7 +18,7 @@ npm install --save-exact @solana-program/system@0.10.0 @solana-program/token@0.9
 
 ### Use an existing ethers v6 signer
 
-The typechecked `fromEthersSigner` example adapts an ethers `Signer` to Gotty’s typed-data callback. It passes the selected wallet address, copies the field arrays and lets ethers derive `EIP712Domain` from the supplied domain. The host owns the lifetime of that wallet selection. [Ethers adapter source](shared/ethersWallet.ts)
+The `fromEthersSigner` example adapts an ethers `Signer` to Gotty’s typed-data callback. It passes the selected wallet address, copies the field arrays and lets ethers derive `EIP712Domain` from the supplied domain. The host owns the lifetime of that wallet selection. The example test signs a Guardian transaction hash with an ethers wallet and recovers its selected address. [Ethers adapter](shared/ethersWallet.ts) · [Signature test](tests/ethers.test.mjs)
 
 ```ts
 import { connectMiden } from '@gotty/miden'
@@ -53,6 +53,7 @@ The examples install a packed copy of `../sdk` using npm's `install-links` setti
 
 ```sh
 npm install --no-save --package-lock=false ../sdk/gotty-miden-0.3.0.tgz
+npm test
 npm run build
 npm run preview
 ```

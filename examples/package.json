@@ -9,6 +9,7 @@
     "dev:reown": "vite --open /reown/",
     "dev:privy": "vite --open /privy/",
     "check": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.mjs",
     "build": "npm run check && vite build",
     "preview": "vite preview"
   },
