@@ -3,11 +3,11 @@ import { whileActive } from './lifetime.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
-export { AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
+export { AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError, PilotError, PrivateClaimUnavailableError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
 export type {
-  ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile,
+  ConfirmPrivateDisclosure, PrivateClaimDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile,
   RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles,
   SwapOfferOptions, SwapOfferReview,
 } from './miden/types.ts';
@@ -23,7 +23,7 @@ export const midenTestnet = Object.freeze({
 
 export type MidenSession = Pick<MidenPilotWallet,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getHistory' | 'prepareSend' |
-  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
+  'importPrivateNote' | 'preparePrivateClaim' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
   'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'close'
 >;
 

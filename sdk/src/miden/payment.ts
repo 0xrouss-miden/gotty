@@ -11,6 +11,7 @@ type Payment = {
   faucetId: string;
   amount: bigint;
   feeFaucetId: string;
+  inclusion?: { block: number; index: number };
 };
 
 function mismatch(): never {
@@ -21,7 +22,7 @@ export function reviewPayment(summary: TransactionSummary, payment: Payment): bi
   const send = payment.kind === 'send';
   return reviewFungibleEffects(summary, {
     accountId: payment.accountId, feeFaucetId: payment.feeFaucetId,
-    inputId: send ? undefined : payment.noteId, outputId: send ? payment.noteId : undefined,
+    inputId: send ? undefined : payment.noteId, outputId: send ? payment.noteId : undefined, inclusion: payment.inclusion,
     changes: [[payment.faucetId, send ? -payment.amount : payment.amount]],
   });
 }

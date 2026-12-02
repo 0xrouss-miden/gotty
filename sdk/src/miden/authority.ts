@@ -37,7 +37,7 @@ export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: (
 }
 
 /** Guardian 0.20 composes multiple Miden calls inside a single import or preview helper. */
-export function guardSwapPreparation<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, prepare: () => Promise<T>): Promise<T> {
+export function guardNotePreparation<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, prepare: () => Promise<T>): Promise<T> {
   return guardCalls([
     [guardian, 'getSession'], [client, 'getSyncHeight'], [client, 'syncChain'], [client, 'feeAwareTransactionRequestBuilder'],
     [client.accounts, 'get'], [client.accounts, 'insert'], [client.notes, 'get'], [client.notes, 'import'], [client.transactions, 'preview'],

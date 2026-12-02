@@ -15,7 +15,7 @@ import {
   GuardianHttpClient, GuardianHttpError, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
   type ExecutionDelta, type Signer, type SignProposalRequest,
 } from '@openzeppelin/guardian-client';
-import { ApprovalPublicationError, connectMiden, fromTypedDataSigner, type MidenSession, type SwapOfferFiles } from '@gotty/miden';
+import { ApprovalPublicationError, PrivateClaimUnavailableError, connectMiden, fromTypedDataSigner, type MidenSession, type SwapOfferFiles } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
@@ -1120,6 +1120,103 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
       });
     }
+    await t.test('an external private P2ID pays the selected Guardian account once after consent', async t => {
+      const local = await openDevice(chain, accountFile);
+      t.mock.method(MidenClient, 'create', async () => local);
+      const payoutSigner = new EcdsaSigner(owner);
+      const sign = t.mock.method(payoutSigner, 'signCommitment');
+      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, payoutSigner, () => {});
+      t.after(() => wallet.close());
+      t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+      const rpc = RpcClient.prototype;
+      let included = true, spent: number | undefined, badProof = false;
+      const lookup = t.mock.method(rpc, 'getNotesById', async (ids: NoteId[]) => {
+        assert.deepEqual(ids.map(id => id.toString()), [secondId]);
+        return included ? [new FetchedNote(otherNote.id(), otherNote.metadata(), badProof ? proof : otherProof)] : [];
+      });
+      const block = otherProof.location().blockNum();
+      const checkSpent = t.mock.method(rpc, 'getNullifierCommitHeight', async (id: Word, from: number) => {
+        assert.equal(id.toHex(), otherNote.nullifier().toHex());
+        assert.equal(from, block);
+        return spent;
+      });
+      const noteBytes = Uint8Array.from(NoteFile.fromExpectedNote(new NoteDetails(otherNote.assets(), otherNote.recipient()),
+        otherNote.metadata().tag(), block).serialize());
+      const payout = { noteId: secondId, noteBytes, faucetId: offeredToken.id().toString(), amount: 1n, reusePendingProposal: false,
+        confirmDisclosure: () => true };
+      const unavailable = (reason: PrivateClaimUnavailableError['reason']) =>
+        (error: unknown) => error instanceof PrivateClaimUnavailableError && error.noteId === secondId && error.reason === reason;
+      await assert.rejects(wallet.preparePrivateClaim({ ...payout, amount: 2n }));
+      await assert.rejects(wallet.preparePrivateClaim({ ...payout, confirmDisclosure: () => false }));
+      const grant = new AbortController();
+      let entered!: () => void;
+      const waiting = new Promise<void>(resolve => { entered = resolve; });
+      const preparing = wallet.preparePrivateClaim({ ...payout, signal: grant.signal,
+        confirmDisclosure: () => { entered(); return new Promise<boolean>(() => {}); } });
+      await waiting;
+      grant.abort();
+      await assert.rejects(preparing, { name: 'AbortError' });
+      await wallet.getHistory(); // Wait for the canceled native operation to release its client.
+      assert.equal(lookup.mock.callCount(), 0);
+      const duringLookup = new AbortController();
+      let started!: () => void, release!: () => void;
+      const reading = new Promise<void>(resolve => { started = resolve; });
+      const pause = new Promise<void>(resolve => { release = resolve; });
+      lookup.mock.mockImplementationOnce(async () => { started(); await pause; return [otherFetched]; });
+      const pending = wallet.preparePrivateClaim({ ...payout, signal: duringLookup.signal });
+      await reading;
+      duringLookup.abort();
+      try { await assert.rejects(pending, { name: 'AbortError' }); }
+      finally { release(); }
+      await wallet.getHistory();
+      assert.equal(checkSpent.mock.callCount(), 0);
+      assert.equal(await local.notes.get(secondId), null);
+      included = false;
+      await assert.rejects(wallet.preparePrivateClaim(payout), unavailable('awaiting-inclusion'));
+      included = true;
+      badProof = true;
+      await assert.rejects(wallet.preparePrivateClaim(payout), /inclusion proof/i);
+      assert.equal(checkSpent.mock.callCount(), 0);
+      badProof = false;
+      const crossedProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(otherNote, proof)).serialize());
+      await assert.rejects(wallet.preparePrivateClaim({ ...payout, noteBytes: crossedProof }), /file.*inclusion proof/i);
+      spent = block + 1;
+      await assert.rejects(wallet.preparePrivateClaim(payout), unavailable('consumed'));
+      assert.equal(await local.notes.get(secondId), null);
+      spent = undefined;
+      const lists = listings.mock.callCount();
+      const review = await wallet.preparePrivateClaim({ ...payout, confirmDisclosure(info) {
+        assert.deepEqual([info.action, info.accountId, info.recipientId, info.noteId, info.faucetId, info.amount, info.rpc.noteLookup],
+          ['claim', accountId, accountId, secondId, payout.faucetId, 1n, 'input-note-id']);
+        return true;
+      } });
+      assert.equal(listings.mock.callCount(), lists);
+      assert.notEqual(review.id, otherDraft.id);
+      assert.deepEqual([review.kind, review.visibility, review.noteId, review.recipientId, review.senderId, review.faucetId, review.amount],
+        ['claim', 'private', secondId, accountId, otherNote.metadata().sender().toString(), payout.faucetId, 1n]);
+      await assert.rejects(wallet.preparePrivateClaim(payout), { code: 'account_busy' });
+      spent = block + 2;
+      await assert.rejects(wallet.authorize(review.id), unavailable('consumed'));
+      assert.equal(sign.mock.callCount(), 0);
+      wallet.cancelReview(review.id);
+      spent = undefined;
+      const approved = await wallet.preparePrivateClaim(payout);
+      const localGuardian = new EcdsaSigner(guardian);
+      t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+        const summary = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(delta.deltaPayload.data, 'base64')));
+        assert.equal(summary.toCommitment().toHex(), approved.id);
+        return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: localGuardian.publicKey,
+          ackSig: await localGuardian.signCommitment(approved.id) };
+      });
+      useLocalProver(t, local);
+      const balance = await local.accounts.getBalance(taker.id(), offeredToken.id());
+      await wallet.authorize(approved.id);
+      await advance(local);
+      assert.equal(sign.mock.callCount(), 1);
+      assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), balance + payout.amount);
+      assert.equal((await local.notes.get(secondId))?.isConsumed(), true);
+    });
+
   });
 
   await t.test('both file kinds bind an authenticated fill to the maker’s private return and the two vault changes', async () => {

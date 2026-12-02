@@ -1,5 +1,18 @@
 export class PilotError extends Error {}
 
+export class PrivateClaimUnavailableError extends PilotError {
+  readonly code = 'private_claim_unavailable';
+  readonly reason: 'awaiting-inclusion' | 'consumed';
+  readonly noteId: string;
+
+  constructor(reason: PrivateClaimUnavailableError['reason'], noteId: string) {
+    super(reason === 'consumed' ? 'This private note has already been consumed.' : 'This private note is awaiting inclusion.');
+    this.name = 'PrivateClaimUnavailableError';
+    this.reason = reason;
+    this.noteId = noteId;
+  }
+}
+
 export class ApprovalPublicationError extends PilotError {
   readonly code = 'approval_publication_unknown';
   readonly proposalId: string;

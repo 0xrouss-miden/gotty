@@ -36,6 +36,37 @@ export type PrivateNoteDisclosure = Readonly<{
 }>;
 export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
 
+export type PrivateClaimDisclosure = Omit<PrivateNoteDisclosure, 'action' | 'noteId' | 'guardian' | 'rpc'> & Readonly<{
+  action: 'claim';
+  noteId: string;
+  guardian: { url: string; receives: 'full-input-note' };
+  rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'input-note-id' };
+}>;
+export type PrivateClaimOptions = {
+  noteId: string;
+  noteBytes: Uint8Array;
+  faucetId: string;
+  amount: bigint;
+  confirmDisclosure: (details: PrivateClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  signal?: AbortSignal;
+  /** Only request true when recovering an earlier matching approval for this exact input. */
+  reusePendingProposal?: boolean;
+};
+export type PrivateClaimReview = Readonly<{
+  kind: 'claim';
+  visibility: 'private';
+  id: string;
+  operation: OperationHandle;
+  noteId: string;
+  senderId: string;
+  recipientId: string;
+  faucetId: string;
+  amount: bigint;
+  fee: bigint;
+  feeFaucetId: string;
+  expiresAt: number | undefined;
+}>;
+
 export type SwapAsset = Readonly<{ faucetId: string; amount: bigint }>;
 export type SwapOfferDisclosure = Readonly<{
   action: 'swap-offer';

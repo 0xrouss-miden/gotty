@@ -3,6 +3,7 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
+import { withNoteHandles as withSwapHandles, type OwnNoteHandle as Own } from './note-file.ts';
 import { whileActive } from '../lifetime.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError } from './errors.ts';
@@ -11,24 +12,12 @@ import { storeAuthenticatedNote } from './private-notes.ts';
 import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from './types.ts';
 import type { MidenNetwork } from './wallet.ts';
 
+export { withNoteHandles as withSwapHandles, matchesNoteFileEncoding } from './note-file.ts';
+
 type SwapTerms = { pay: SwapAsset; receive: SwapAsset };
 export type VerifiedSwapOffer = SwapTerms & {
   noteId: string; makerId: string; paybackNoteId: string; inclusion: { block: number; index: number };
 };
-
-type Own = <T extends { free(): void }>(handle: T) => T;
-
-/** Release temporary WASM objects before returning parsed values or a verification result. */
-export function withSwapHandles<T>(action: (own: Own) => T): T {
-  const handles: { free(): void }[] = [];
-  try { return action(handle => { handles.push(handle); return handle; }); }
-  finally { for (const handle of handles.reverse()) handle.free?.(); }
-}
-
-export function matchesNoteFileEncoding(file: NoteFile, bytes: Uint8Array): boolean {
-  const encoded = file.serialize();
-  return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
-}
 
 function swapAsset(asset: FungibleAsset, own: Own): SwapAsset {
   return Object.freeze({ faucetId: own(asset.faucetId()).toString(), amount: validateAmount(asset.amount()) });

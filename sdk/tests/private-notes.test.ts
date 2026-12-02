@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FaucetType, FetchedNote, FungibleAsset, MidenClient, NoteAssets, NoteDetails, NoteFile, VaultAsset, Word } from '@miden-sdk/miden-sdk';
-import { importPrivateP2id } from '../src/miden/private-notes.ts';
+import { importPrivateP2id, inspectPrivateClaim } from '../src/miden/private-notes.ts';
 
 test('a fresh recipient authenticates the selected faucet and claims its private note exactly once', async t => {
   const issuer = await MidenClient.createMock();
@@ -31,6 +31,22 @@ test('a fresh recipient authenticates the selected faucet and claims its private
     NoteFile.fromExpectedNote(new NoteDetails(assets, note.recipient()), note.metadata().tag(), 0).serialize(),
   );
   const original = bytesFor(note.assets());
+  await t.test('a checkout can inspect only the exact P2ID credit before requesting network access', () => {
+    const account = recipient.id().toString(), expected = faucet.id().toString();
+    const inspect = (data: Uint8Array, id = noteId, target = account, asset = expected, value = amount) =>
+      inspectPrivateClaim(data, id, target, asset, value);
+    const authenticated = Uint8Array.from(NoteFile.fromInputNote(issued.toInputNote()).serialize());
+    assert.deepEqual(inspect(original), { noteId, recipientId: account, faucetId: expected, amount, senderId: undefined });
+    assert.equal(inspect(authenticated).senderId, note.metadata().sender().toString());
+    assert.throws(() => inspect(authenticated, forFaucet(other.id().toString())!.id()!.toString()));
+    for (const data of [original, authenticated]) {
+      assert.throws(() => inspect(Uint8Array.from([...data, 0])));
+      assert.throws(() => inspect(data, noteId, other.id().toString()));
+      assert.throws(() => inspect(data, noteId, account, other.id().toString()));
+      assert.throws(() => inspect(data, noteId, account, expected, amount + 1n));
+    }
+    assert.throws(() => inspect(new Uint8Array(65_537)));
+  });
   assert.ok(NoteFile.deserialize(original).noteId() == null);
 
   const accountFile = await issuer.accounts.export(recipient.id());
