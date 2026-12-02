@@ -104,8 +104,15 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     browser = await chromium.launch({ channel: 'chrome' });
     async function fresh(run) {
       const context = await browser.newContext();
+      const external = [];
+      await context.route(/^https?:/, route => {
+        const { origin } = new URL(route.request().url());
+        if (Object.values(origins).includes(origin)) return route.continue();
+        external.push({ origin, method: route.request().method() });
+        return route.abort();
+      });
       const page = await context.newPage();
-      try { await run(page); } finally { await context.close(); }
+      try { await run(page); assert.deepEqual(external, []); } finally { await context.close(); }
     }
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
