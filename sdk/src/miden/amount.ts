@@ -18,6 +18,7 @@ export function validateAmount(amount: bigint): bigint {
 }
 
 export function formatAmount(value: bigint): string {
+  if (value < 0n) return `-${formatAmount(-value)}`;
   const integer = new Intl.NumberFormat('en-US').format(value / SCALE);
   const fraction = (value % SCALE).toString().padStart(DECIMALS, '0').replace(/0+$/, '').padEnd(2, '0');
   return `${integer}.${fraction}`;
