@@ -95,8 +95,12 @@ export async function connectPaymentHost({ hostOrigin, signal }: { hostOrigin: s
     const fields = { ...base, messageId, type: 'request' as const, requestId };
     const message: PaymentRequestFrame = method === 'requestPayment' ? { ...fields, method, transaction } : { ...fields, method };
     return new Promise((resolve, reject) => {
-      // Payment delivery may have succeeded. The merchant can look up this requestId without repeating the payment.
-      const timer = window.setTimeout(() => { pending.delete(messageId); resolve({ status: 'unknown' }); }, 60_000);
+      const timer = window.setTimeout(() => {
+        pending.delete(messageId);
+        // A payment may have reached the host. A status check needs an actual reply from it.
+        if (method === 'requestPayment') resolve({ status: 'unknown' });
+        else reject(new PaymentHostError('unavailable'));
+      }, 60_000);
       const item = { method, requestId, timer, resolve, reject };
       pending.set(messageId, item);
       try { host.postMessage(message, origin); }

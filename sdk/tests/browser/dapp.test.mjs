@@ -150,6 +150,32 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.answer), { code: 'unavailable' });
       assert.equal(attached, false);
     }));
+    await t.test('losing both replies leaves the payment unknown and the status check unavailable', async () => fresh(async page => {
+      await page.clock.install();
+      const { partner } = await start(page, origins);
+      await partner.evaluate(() => {
+        window.lostReplyMethods = [];
+        window.addEventListener('message', event => {
+          if (event.source === window.parent && event.data?.type === 'result' && event.data.method !== 'connect') {
+            window.lostReplyMethods.push(event.data.method);
+            event.stopImmediatePropagation();
+          }
+        }, { capture: true });
+      });
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(partner); await partner.evaluate(() => window.answer);
+      await beginPay(partner, orders.lost);
+      await decide(page, 'payment', true);
+      await partner.waitForFunction(() => window.lostReplyMethods.includes('requestPayment'));
+      await partner.evaluate(id => {
+        window.check = window.merchant.status(id).then(v => v, e => ({ code: e.code }));
+      }, orders.lost);
+      await partner.waitForFunction(() => window.lostReplyMethods.includes('getPaymentStatus'));
+      await page.clock.fastForward(60_001);
+      assert.deepEqual(await partner.evaluate(() => window.payment), { value: { status: 'unknown' } });
+      assert.deepEqual(await partner.evaluate(() => window.check), { code: 'unavailable' });
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
     await t.test('public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();

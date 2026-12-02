@@ -197,17 +197,23 @@ When another operation occupies the account, `AccountConflictError` carries the 
 
 The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and testnet network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
 
-Create one host-side journal and pass its checkpoint hook to the existing session. If the host already saves operation updates, await both writes. A failed checkpoint stops the SDK before it broadcasts the payment.
+Create one host-side journal. In each wallet session, track the checkout proposals the user approves. Save updates for those proposals to the journal even if the user later closes the frame. The host can keep using its existing checkpoint storage for its own operations. A failed checkout checkpoint stops the SDK before it broadcasts that payment.
 
 ```ts
 import { connectMiden, fromEip1193 } from '@gotty/miden'
 import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp'
 
 const journal = createPaymentJournal()
+const checkoutProposals = new Map<string, number>() // one map per connected wallet session
 const session = await connectMiden({
   wallet: fromEip1193({ provider, address }),
   signal: walletLifetime.signal,
-  onOperationUpdate: journal.onOperationUpdate,
+  async onOperationUpdate(handle, signal) {
+    if (checkoutProposals.get(handle.proposalId) === handle.nonce) {
+      await journal.onOperationUpdate(handle, signal)
+    }
+    // Also await any checkpoint storage your app uses for this operation.
+  },
 })
 
 // In the host's share-address button handler, after the configured iframe has loaded.
@@ -216,8 +222,11 @@ const stopSharing = attachPaymentFrame({
   expectedOrigin: 'https://checkout.example',
   session, journal, signal: walletLifetime.signal,
   reviewRequest: (request, signal) => ui.allowPaymentReview(request, signal),
-  confirmPayment: ({ origin, requestId, review }, signal) =>
-    ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal),
+  async confirmPayment({ origin, requestId, review }, signal) {
+    const approved = await ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal)
+    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
+    return approved
+  },
 })
 // Call stopSharing() when the user disconnects the checkout.
 ```
@@ -241,11 +250,13 @@ const latest = await host.getPaymentStatus(order.requestId)
 | Status | Meaning |
 | --- | --- |
 | `pending` | The host is processing this request or Guardian has a pending operation. |
-| `unknown` | The host cannot verify the result yet. Query the original request ID. |
+| `unknown` | The host cannot verify the result, or the payment request timed out after delivery was attempted. Query the original request ID. |
 | `denied` | The user declined the payment review in the host. |
 | `confirmed` | Guardian confirmed the exact proposal. |
 | `included` | The host verified the saved transaction ID and its Miden block. The recipient can claim the P2ID note separately. |
 | `expired` or `replaced` | The original transaction expired or another operation took its nonce. |
+
+A status check that times out rejects with `PaymentHostError` and code `unavailable`. Check the same order again when the host is reachable. If the host replies `unknown` and the user wants to reopen an interrupted checkout, reuse the saved request ID and its original payment terms.
 
 The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 
