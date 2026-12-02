@@ -1,5 +1,5 @@
 import {
-  AccountId, Address, Endpoint, FungibleAsset, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
+  AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
@@ -137,19 +137,6 @@ function accountId(input: string): string {
   }
 }
 
-function fungibleFaucet(input: string): string {
-  const id = accountId(input);
-  const account = AccountId.fromHex(id);
-  try {
-    // Constructing an asset checks that the account ID encodes a fungible faucet.
-    const asset = new FungibleAsset(account, 1n);
-    asset.free?.();
-    return id;
-  } catch {
-    throw new PilotError('Choose a fungible faucet account on Miden Testnet.');
-  } finally { account.free?.(); }
-}
-
 function testnetAddress(id: string): string {
   return Address.fromAccountId(AccountId.fromHex(id)).toBech32(NetworkId.testnet());
 }
@@ -223,7 +210,7 @@ export class MidenPilotWallet {
     options: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets } = {},
   ) {
     const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
-      ? options.noteFaucets : new Set(options.noteFaucets.map(fungibleFaucet));
+      ? options.noteFaucets : new Set(options.noteFaucets.map(accountId));
     const authority = createAccountAuthority(source, assertHost, options.signal);
     const { signer, signal, assertActive: assertSession } = authority;
     const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
@@ -406,7 +393,7 @@ export class MidenPilotWallet {
       const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
       const units = typeof input === 'string' ? parseAmount(amount ?? '') : validateAmount(input.amount);
-      const faucetId = typeof input === 'string' || input.faucetId === undefined ? this.tokenId : fungibleFaucet(input.faucetId);
+      const faucetId = typeof input === 'string' || input.faucetId === undefined ? this.tokenId : accountId(input.faucetId);
       if (typeof input !== 'string' && input.visibility === 'private') {
         const { saveNoteFile, confirmDisclosure } = input;
         if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
@@ -423,14 +410,14 @@ export class MidenPilotWallet {
   importPrivateNote(bytes: Uint8Array, expectedNoteId: string, { faucetId: requested }: { faucetId?: string } = {}): Promise<PrivateNoteImport> {
     const copy = Uint8Array.from(bytes);
     return this.#exclusive(() => {
-      const faucetId = requested === undefined ? this.tokenId : fungibleFaucet(requested);
+      const faucetId = requested === undefined ? this.tokenId : accountId(requested);
       return importPrivateP2id(this.client, this.#rpc, this.id, faucetId, copy, expectedNoteId, this.signal);
     });
   }
 
   prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
     return this.#exclusive(async () => {
-      const faucetId = requested === undefined ? this.tokenId : fungibleFaucet(requested);
+      const faucetId = requested === undefined ? this.tokenId : accountId(requested);
       await this.client.syncChain();
       const note = (await this.#notes()).find(item => item.id === noteId && item.faucetId === faucetId);
       if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
