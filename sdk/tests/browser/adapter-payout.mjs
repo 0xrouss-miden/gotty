@@ -104,12 +104,26 @@ export async function testRawPayoutAdapter(page, origins, frame, decide) {
   assert.deepEqual(await frame.evaluate(() => window.payout.reservations), []);
   assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
 
-  await page.evaluate(() => { window.lab.enablePrivateClaims(); window.lab.grantAgain(); window.lab.includeFromOtherExecutor(); });
+  await page.evaluate(() => {
+    window.lab.enablePrivateClaims();
+    window.lab.grantAgain();
+    window.lab.includeFromOtherExecutor();
+    window.lab.loseNextResponse();
+  });
   await connect(frame);
   await begin(frame, 'requestTransaction', raw);
   await decide(page, 'claim-disclosure', true);
   await decide(page, 'claim', true);
+  await page.waitForFunction(() => window.lab.observedOnChain() === 1);
+  await page.evaluate(() => window.lab.grantOtherAccount());
+  assert.deepEqual(await frame.evaluate(() => window.claimResult), {
+    error: { name: 'GottyPaymentStatusError', exported: true, requestId: order, status: 'unknown' },
+  });
   // The mock chain reports the same proposal executed under a different transaction hash.
+  await open(frame, origins);
+  await page.evaluate(() => window.lab.grantAgain());
+  await connect(frame);
+  await begin(frame, 'requestTransaction', raw);
   assert.deepEqual(await frame.evaluate(() => window.claimResult), {
     error: { name: 'GottyPaymentStatusError', exported: true, requestId: order, status: 'confirmed' },
   });
