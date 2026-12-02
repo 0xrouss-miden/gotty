@@ -6,6 +6,21 @@ Gotty connects an existing EVM signing wallet to a Miden account on testnet thro
 - [SDK](./sdk/) — the TypeScript client for EIP-1193 providers and typed-data signers, with an optional Dynamic adapter. It supports public and private fungible payments and can fill a private standard SWAP. [Fungible payments](./sdk/README.md#transfer-another-fungible-token) · [Private swaps](./sdk/README.md#accept-a-private-swap-offer) · [SDK plan](./sdk/PLAN.md)
 - [Reown and Privy examples](./examples/) use the wallet selected by the host app to send payments, claim notes and accept private swap offers.
 
+## Install the testnet SDK
+
+With read access to this repository, download the verified 0.6.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+
+```sh
+mkdir -p vendor &&
+  gh release download sdk-v0.6.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.6.0.tgz --dir vendor &&
+  printf '%s\n' 'e6640427723ec1dbbb79130a832e893c1fdba555471de214c689c1308d31133a  vendor/gotty-miden-0.6.0.tgz' \
+    | shasum -a 256 -c - &&
+  npm install ./vendor/gotty-miden-0.6.0.tgz
+```
+
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.6.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+
 ## Run the demo
 
 Use Node.js 22.12 or later. Run these commands from the repository root.
