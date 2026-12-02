@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import { build } from 'vite';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
+import { payoutId } from './dapp/payout.js';
 
 const exec = promisify(execFile);
 const orders = { declined: 'aba00000-0000-4000-8000-000000000001', approved: 'aba00000-0000-4000-8000-000000000002',
@@ -35,7 +36,7 @@ async function bundle(dir, signal) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
     archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8'], { cwd: dir, signal });
-  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
@@ -51,6 +52,7 @@ async function serve(dir, redirectOrigin) {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ paybackNoteId: paybackId }));
       return;
     }
+    if (url.pathname === '/mock-rpc/' + payoutId) { res.writeHead(204).end(); return; }
     if (url.pathname === '/redirect' && redirectOrigin) {
       res.writeHead(302, { location: redirectOrigin + '/merchant.html' + url.search }).end();
       return;
@@ -105,6 +107,19 @@ async function shareSwapHost(page, origins) {
 async function beginFill(frame, id) {
   await frame.evaluate(id => { window.fillResult = Promise.resolve().then(() => window.merchant.fill(id))
     .then(value => ({ value }), error => ({ code: error.code })); }, id);
+}
+async function sharePayoutHost(page, origins, features = ['privateP2idClaim']) {
+  const { partner } = await start(page, origins);
+  await page.evaluate(() => { window.lab.enablePrivateSwaps(); window.lab.enablePrivateClaims(); });
+  await page.getByRole('button', { name: 'Share Miden address' }).click();
+  await beginConnect(partner, features);
+  assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+  return partner;
+}
+async function beginClaim(frame, id, options = {}) {
+  await frame.evaluate(([id, options]) => {
+    window.payout = Promise.resolve().then(() => window.merchant.claim(id, options)).then(value => ({ value }), error => ({ code: error.code }));
+  }, [id, options]);
 }
 
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
@@ -259,6 +274,76 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.deepEqual(effects.resumed, []);
       }));
     }
+    await t.test('the checkout attributes a private payout only to the order and feature that claimed it', async () => fresh(async page => {
+      const partner = await sharePayoutHost(page, origins, ['privateP2idClaim', 'privateSwapFill']);
+      const lookups = [];
+      page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) lookups.push(request.url()); });
+      for (const mismatch of [{ amount: 212 }, { issuer: native }, { file: 'offer' }]) {
+        await beginClaim(partner, orders.approved, mismatch);
+        assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'invalid_request' });
+      }
+      assert.deepEqual(lookups, []);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      await beginClaim(partner, orders.approved);
+      const disclosed = await decide(page, 'claim-disclosure', true);
+      assert.equal(disclosed.disclosure.noteId, payoutId);
+      assert.equal(disclosed.disclosure.rpc.noteLookup, 'input-note-id');
+      const { review } = await decide(page, 'claim', true);
+      assert.deepEqual([review.recipientId, review.senderId, review.faucetId, review.amount, review.fee, review.feeFaucetId],
+        [sender.id, recipient.id, issuer.id, '211', '126', native]);
+      const { value: receipt } = await partner.evaluate(() => window.payout);
+      assert.equal(receipt.status, 'included');
+      assert.equal(lookups.length, 1);
+      await beginFill(partner, orders.approved);
+      assert.deepEqual(await partner.evaluate(() => window.fillResult), { code: 'conflict' });
+      const swapOnly = await sharePayoutHost(page, origins, ['privateSwapFill']);
+      assert.deepEqual(await swapOnly.evaluate(id => window.merchant.status(id), orders.approved), { status: 'unknown' });
+      assert.equal(await page.evaluate(() => window.lab.effects.statusReads), 0);
+      const reopened = await sharePayoutHost(page, origins);
+      assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.approved), receipt);
+      await beginClaim(reopened, orders.approved);
+      assert.deepEqual(await reopened.evaluate(() => window.payout), { value: receipt });
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      await beginClaim(reopened, orders.pending);
+      await decide(page, 'claim-disclosure', true);
+      assert.deepEqual(await reopened.evaluate(() => window.payout), { code: 'note_unavailable' });
+      assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.pending), { status: 'unknown' });
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
+    await t.test('an Expected payout can be claimed when it appears, under its original request ID', async () => fresh(async page => {
+      const partner = await sharePayoutHost(page, origins);
+      await page.evaluate(() => window.lab.payoutUnavailable('awaiting-inclusion'));
+      await beginClaim(partner, orders.lost, { file: 'expected' });
+      await decide(page, 'claim-disclosure', true);
+      assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'note_unavailable' });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.lost), { status: 'unknown' });
+      await page.evaluate(() => { window.lab.payoutUnavailable(undefined); window.lab.interruptSignedPublication(); });
+      await beginClaim(partner, orders.lost, { file: 'expected' });
+      await decide(page, 'claim-disclosure', true);
+      const original = await decide(page, 'claim', true);
+      assert.deepEqual(await decide(page, 'claim-resume', true), original);
+      assert.equal((await partner.evaluate(() => window.payout)).value.status, 'included');
+      const e = await page.evaluate(() => window.lab.effects);
+      assert.deepEqual(e.authorizations, [original.review.id]);
+      assert.deepEqual(e.resumed, e.authorizations);
+    }));
+    await t.test('a private payout cannot change its recipient after disclosure or consult the RPC on refusal', async () => fresh(async page => {
+      const partner = await sharePayoutHost(page, origins);
+      const reads = [];
+      page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) reads.push(request.url()); });
+      await beginClaim(partner, orders.declined);
+      await decide(page, 'claim-disclosure', false);
+      assert.deepEqual(await partner.evaluate(() => window.payout), { value: { status: 'denied' } });
+      assert.deepEqual(reads, []);
+      await page.evaluate(id => window.lab.changeReview({ recipientId: id }), recipient.id);
+      await beginClaim(partner, orders.approved);
+      await decide(page, 'claim-disclosure', true);
+      assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'invalid_request' });
+      const e = await page.evaluate(() => window.lab.effects);
+      assert.deepEqual(e.authorizations, []);
+      assert.deepEqual(e.prompts, ['claim-disclosure', 'claim-disclosure']);
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
+    }));
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
       assert.equal(new URL(partner.url()).origin, origins.third);

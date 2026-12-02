@@ -1,7 +1,8 @@
 import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp';
-import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, PrivateClaimUnavailableError } from '@gotty/miden/miden/errors';
 import { sender, recipient, issuer, native } from './accounts.js';
 import { offerId } from './swap-offer.js';
+import { payoutId } from './payout.js';
 
 const params = new URL(location.href).searchParams;
 const merchantOrigin = params.get('merchant');
@@ -22,6 +23,7 @@ let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup;
 let askBeforePreparing = false;
 let privateSwaps = false;
+let privateClaims = false, payoutUnavailable;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -76,6 +78,7 @@ async function submitReviewedPayment(id, signal, verify) {
   if (outstanding.kind === 'swap-fill') {
     row.swap = { pay: String(outstanding.pay.amount), receive: String(outstanding.receive.amount), fee: String(outstanding.fee) };
   }
+  if (outstanding.kind === 'claim') row.payout = { noteId: outstanding.noteId, amount: String(outstanding.amount), fee: String(outstanding.fee) };
   rows.push(row);
   localStorage.setItem('mock-chain', JSON.stringify(rows));
   outstanding = undefined;
@@ -123,6 +126,26 @@ const session = {
     effects.prepares.push({ id, noteId });
     outstanding = { kind: 'swap-fill', id, operation, noteId, makerId: note.metadata().sender().toString(), pay, receive,
       paybackNoteId, paybackVisibility: 'private', fee: 126n, feeFaucetId: native, expiresAt: operation.approvalExpiresAt };
+    return outstanding;
+  },
+  async preparePrivateClaim({ noteId, noteBytes, faucetId, amount, confirmDisclosure, signal, reusePendingProposal }) {
+    if (outstanding || reusePendingProposal !== false || noteId !== payoutId) throw Error('Expected a separate review for this payout.');
+    const { NoteFile } = await import('@miden-sdk/miden-sdk');
+    const file = NoteFile.deserialize(noteBytes), note = file.note() ?? file.noteDetails();
+    const [asset] = note.assets().fungibleAssets();
+    if (asset.amount() !== amount || asset.faucetId().toString() !== faucetId) throw Error('Unexpected payout terms.');
+    const rpcUrl = location.origin + '/mock-rpc';
+    const granted = await confirmDisclosure({ action: 'claim', accountId: sender.id, recipientId: sender.id, faucetId, amount, noteId,
+      guardian: { url: 'https://guardian.invalid', receives: 'full-input-note' }, rpc: { url: rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
+      prover: { url: 'https://prover.invalid', receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' } }, signal);
+    if (!granted) throw Error('Permission required to locate a payout note.');
+    const response = await fetch(rpcUrl + '/' + noteId, { signal });
+    if (!response.ok) throw Error('The local ledger is unavailable.');
+    if (payoutUnavailable || chain().some(row => row.payout?.noteId === noteId)) throw new PrivateClaimUnavailableError(payoutUnavailable ?? 'consumed', noteId);
+    const operation = nextOperation(), id = operation.proposalId;
+    outstanding = { kind: 'claim', visibility: 'private', id, operation, noteId, senderId: recipient.id, recipientId: sender.id,
+      faucetId, amount, fee: 126n, feeFaucetId: native, expiresAt: operation.approvalExpiresAt, ...reviewChanges };
+    effects.prepares.push({ id, noteId });
     return outstanding;
   },
   cancelReview(id) {
@@ -182,6 +205,11 @@ function shareFrame() {
       confirmSwapFill: (data, s) => prompt('swap-fill', data, s),
       confirmApprovalRetry: (data, s) => prompt('swap-resume', data, s),
     } }),
+    ...(privateClaims && { privateP2idClaim: {
+      confirmDisclosure: (data, s) => prompt('claim-disclosure', data, s),
+      confirmClaim: (data, s) => prompt('claim', data, s),
+      confirmApprovalRetry: (data, s) => prompt('claim-resume', data, s),
+    } }),
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
@@ -198,6 +226,8 @@ window.lab = {
   },
   askBeforePreparing() { askBeforePreparing = true; },
   enablePrivateSwaps() { privateSwaps = true; },
+  enablePrivateClaims() { privateClaims = true; },
+  payoutUnavailable(reason) { payoutUnavailable = reason; },
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
   swapCharges() { return chain().flatMap(row => row.swap ? [row.swap] : []); },
