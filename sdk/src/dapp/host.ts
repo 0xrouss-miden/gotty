@@ -1,9 +1,10 @@
 import { AccountConflictError } from '../miden/errors.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
-import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, privateSwapFeatures, readPaymentRequest,
-  type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
+import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, privateFeatures, readPaymentRequest,
+  type PaymentRequestFrame, type PaymentRequestStatus, type PrivateFeatures } from './protocol.ts';
 
-export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval } from './orders.ts';
+export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval,
+  PrivateClaimApproval, RequestedClaimDisclosure, PrivateClaimPermission } from './orders.ts';
 export type PaymentFrameOptions = CheckoutOptions & {
   frame: HTMLIFrameElement;
   expectedOrigin: string;
@@ -27,7 +28,7 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   // The previous grant's onClose can end the wallet session or remove the frame.
   signal.throwIfAborted();
   if (!frame.isConnected || frame.contentWindow !== peer) throw new PaymentHostError('disconnected');
-  let connection: { nonce: string; version: 1 | 2 } | undefined;
+  let connection: { nonce: string; version: 1 | 2; features?: PrivateFeatures } | undefined;
   let closed = false;
   const orders = checkoutOrders(options, origin, signal, check);
 
@@ -49,20 +50,26 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     signal.throwIfAborted();
   }
 
-  async function respond(message: Extract<PaymentRequestFrame, { requestId: string }>) {
+  async function respond(message: Extract<PaymentRequestFrame, { requestId: string }>, features: readonly string[]) {
     let response;
     try {
       check();
       let status: PaymentRequestStatus;
       if (message.method === 'requestPayment') status = await orders.requestPayment(message.requestId, message.transaction);
-      else if (message.method === 'requestSwapFill') status = await orders.requestSwapFill(message.requestId, message.transaction);
-      else status = await orders.getStatus(message.requestId, message.version === 2);
+      else if (message.method === 'requestSwapFill') {
+        if (!features.includes('privateSwapFill')) throw new PaymentHostError('unsupported_feature');
+        status = await orders.requestSwapFill(message.requestId, message.transaction);
+      } else if (message.method === 'requestPrivateClaim') {
+        if (!features.includes('privateP2idClaim')) throw new PaymentHostError('unsupported_feature');
+        status = await orders.requestPrivateClaim(message.requestId, message.transaction);
+      } else status = await orders.getStatus(message.requestId, features);
       // An unreadable receipt after signing is inconclusive, even if a custom host returned invalid fields.
       try { response = paymentReply(message, status); }
       catch { response = paymentError(message, 'unavailable'); }
     } catch (error) {
       const code = error instanceof PaymentHostError ? error.code : error instanceof AccountConflictError ? 'busy' : 'unavailable';
-      response = paymentError(message, code);
+      try { response = paymentError(message, code); }
+      catch { response = paymentError(message, 'unavailable'); }
     }
     if (!signal.aborted && frame.isConnected && frame.contentWindow === peer && connection?.nonce === message.nonce && connection.version === message.version) peer?.postMessage(response, origin);
   }
@@ -74,16 +81,18 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     if (!message) return;
     if (message.method === 'connect') {
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
-      if (message.version === 2 && !orders.supportsSwap()) {
+      const features = message.version === 2 ? privateFeatures(message.requiredFeatures) : undefined;
+      if (message.version === 2 && (!features || (connection && connection.features !== features) ||
+          features.some(feature => feature === 'privateSwapFill' ? !orders.supportsSwap() : !orders.supportsPrivateClaim()))) {
         peer?.postMessage(paymentError(message, 'unsupported_feature'), origin);
         return;
       }
-      connection = { nonce: message.nonce, version: message.version };
+      connection = { nonce: message.nonce, version: message.version, features };
       const account = { network: 'testnet', address: session.address } as const;
-      peer?.postMessage(paymentReply(message, message.version === 2 ? { ...account, features: privateSwapFeatures } : account), origin);
+      peer?.postMessage(paymentReply(message, features ? { ...account, features } : account), origin);
     } else if (connection?.nonce === message.nonce && connection.version === message.version) {
       if (message.method === 'disconnect') close();
-      else if ('requestId' in message) void respond(message);
+      else if ('requestId' in message) void respond(message, connection.features ?? []);
     }
   }
 

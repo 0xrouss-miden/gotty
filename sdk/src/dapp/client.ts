@@ -1,9 +1,9 @@
 import {
-  PAYMENT_PROTOCOL, PaymentHostError, isPaymentRequestId, isPrivateSwapGrant, paymentOrigin, privateSwapFeatures, readPaymentResponse,
-  type PaymentAccount, type PaymentRequestFrame, type PaymentRequestStatus, type SwapPaymentAccount,
+  PAYMENT_PROTOCOL, PaymentHostError, bothPrivateFeatures, isPaymentRequestId, paymentOrigin, privateClaimFeatures,
+  privateFeatures, privateSwapFeatures, readPaymentResponse, type PaymentAccount, type PaymentRequestFrame, type PaymentRequestStatus, type RequestedFeatures,
 } from './protocol.ts';
 import { copyPublicPayment } from './payment.ts';
-import { copyPrivateSwap } from './swap.ts';
+import { copyPrivateConsume } from './swap.ts';
 
 export { PaymentHostError } from './protocol.ts';
 export type { PaymentErrorCode, PaymentRequestStatus } from './protocol.ts';
@@ -13,12 +13,20 @@ export type PaymentHostConnection = PaymentAccount & {
   getPaymentStatus(requestId: string): Promise<PaymentRequestStatus>;
   close(): void;
 };
-export type SwapPaymentHostConnection = PaymentHostConnection & SwapPaymentAccount & {
+type SwapMethod = {
   requestSwapFill(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
 };
+type ClaimMethod = {
+  requestPrivateClaim(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
+};
+export type SwapPaymentHostConnection = PaymentHostConnection & Readonly<{ features: typeof privateSwapFeatures }> & SwapMethod;
+export type PrivateClaimHostConnection = PaymentHostConnection & Readonly<{ features: typeof privateClaimFeatures }> & ClaimMethod;
+export type PrivatePaymentHostConnection = PaymentHostConnection & Readonly<{ features: typeof bothPrivateFeatures }> & SwapMethod & ClaimMethod;
+type GrantedConnection<F extends RequestedFeatures> = F extends typeof privateSwapFeatures ? SwapPaymentHostConnection
+  : F extends typeof privateClaimFeatures ? PrivateClaimHostConnection : PrivatePaymentHostConnection;
 
 type PendingPayment = {
-  method: 'requestPayment' | 'getPaymentStatus' | 'requestSwapFill';
+  method: 'requestPayment' | 'getPaymentStatus' | 'requestSwapFill' | 'requestPrivateClaim';
   requestId: string;
   timer: number;
   resolve(status: PaymentRequestStatus): void;
@@ -28,20 +36,21 @@ type HostOptions = { hostOrigin: string; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
 export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<PaymentHostConnection>;
-/** The private method becomes available only after this host grants it for the selected account. */
-export function connectPaymentHost(options: HostOptions & { requiredFeatures: typeof privateSwapFeatures }): Promise<SwapPaymentHostConnection>;
+/** The private methods become available only after the host grants the complete requested set. */
+export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F }): Promise<GrantedConnection<F>>;
 export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures }: HostOptions & {
-  requiredFeatures?: typeof privateSwapFeatures;
-}): Promise<PaymentHostConnection | SwapPaymentHostConnection> {
+  requiredFeatures?: RequestedFeatures;
+}): Promise<PaymentHostConnection> {
   signal.throwIfAborted();
-  if (requiredFeatures !== undefined && !isPrivateSwapGrant(requiredFeatures)) throw new PaymentHostError('invalid_request');
+  const features = privateFeatures(requiredFeatures);
+  if (requiredFeatures !== undefined && !features) throw new PaymentHostError('invalid_request');
   const origin = paymentOrigin(hostOrigin);
   if (typeof window === 'undefined' || window.parent === window || window.origin === 'null' ||
       origin === paymentOrigin(window.location.origin)) throw new PaymentHostError('invalid_request');
   const host = window.parent;
   const helloFields = { protocol: PAYMENT_PROTOCOL, nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), type: 'request', method: 'connect' } as const;
-  const connect: PaymentRequestFrame = requiredFeatures === undefined
-    ? { ...helloFields, version: 1 } : { ...helloFields, version: 2, requiredFeatures: privateSwapFeatures };
+  const connect: PaymentRequestFrame = features
+    ? { ...helloFields, version: 2, requiredFeatures: features } : { ...helloFields, version: 1 };
   const base = { protocol: PAYMENT_PROTOCOL, version: connect.version, nonce: connect.nonce } as const;
   const pending = new Map<string, PendingPayment>();
   let closed = false, connected = false;
@@ -86,6 +95,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     if (reply.method === 'connect') {
       if (connected || reply.messageId !== connect.messageId) return;
       if (reply.type === 'error') { stop(false, new PaymentHostError(reply.code)); return; }
+      if (reply.version === 2 && privateFeatures(reply.result.features) !== features) return;
       clearHandshake();
       connected = true;
       accept(reply.result);
@@ -111,14 +121,17 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     if (method === 'getPaymentStatus') {
       message = { ...fields, method };
     } else {
-      if (method === 'requestSwapFill' && base.version !== 2) throw new PaymentHostError('unsupported_feature');
+      if ((method === 'requestSwapFill' && features !== privateSwapFeatures && features !== bothPrivateFeatures) ||
+          (method === 'requestPrivateClaim' && features !== privateClaimFeatures && features !== bothPrivateFeatures)) {
+        throw new PaymentHostError('unsupported_feature');
+      }
       let copy;
-      try { copy = method === 'requestSwapFill' ? copyPrivateSwap(transaction) : copyPublicPayment(transaction); }
+      try { copy = method === 'requestPayment' ? copyPublicPayment(transaction) : copyPrivateConsume(transaction); }
       catch { throw new PaymentHostError('invalid_request'); }
       if (!copy) throw new PaymentHostError('invalid_request');
       // Reading an app's transaction can run its getters, including one which closes the grant.
       if (closed) throw new PaymentHostError('disconnected');
-      message = method === 'requestSwapFill' ? { ...fields, version: 2, method, transaction: copy } : { ...fields, method, transaction: copy };
+      message = method === 'requestPayment' ? { ...fields, method, transaction: copy } : { ...fields, version: 2, method, transaction: copy };
     }
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -150,6 +163,9 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   const connection: PaymentHostConnection = { address: selected.address, network: selected.network,
     requestPayment: (id, transaction) => query('requestPayment', id, transaction),
     getPaymentStatus: id => query('getPaymentStatus', id), close };
-  return base.version === 1 ? Object.freeze(connection) : Object.freeze({ ...connection, features: privateSwapFeatures,
-    requestSwapFill: (id: string, transaction: unknown) => query('requestSwapFill', id, transaction) });
+  if (!features) return Object.freeze(connection);
+  return Object.freeze({ ...connection, features,
+    ...(features !== privateClaimFeatures && { requestSwapFill: (id: string, tx: unknown) => query('requestSwapFill', id, tx) }),
+    ...(features !== privateSwapFeatures && { requestPrivateClaim: (id: string, tx: unknown) => query('requestPrivateClaim', id, tx) }),
+  });
 }

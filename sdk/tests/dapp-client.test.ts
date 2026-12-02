@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { connectPaymentHost } from '../src/dapp/client.ts';
-import { paymentDisconnect, paymentError, paymentReply, readPaymentRequest, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
+import { paymentDisconnect, paymentError, paymentReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
 
 const merchant = 'https://shop.example', wallet = 'https://wallet.example';
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
@@ -122,6 +122,77 @@ test('a refused feature or a silent v1 host leaves only negotiation messages on 
   assert.ok(posted.length > 2);
   assert.ok(sent.every(message => message.version === 2 && ['connect', 'disconnect'].includes(message.method)));
   assert.doesNotMatch(JSON.stringify(posted), /requestId|noteId|noteBytes|transaction/);
+});
+
+test('a refund file waits for a claim-only grant and note availability is scoped to its exact claim', async t => {
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const { sent, posted, receive } = merchantFrame(t);
+  const connecting = connectPaymentHost({ hostOrigin: wallet, signal: lifetime.signal, requiredFeatures: ['privateP2idClaim'] });
+  const hello = sent[0];
+  assert.equal(hello.method, 'connect');
+  const approved = paymentReply(hello, { ...account, features: ['privateP2idClaim'] });
+  const claim = connecting.then(client => client.requestPrivateClaim('refund-1', offer));
+  for (const features of [['privateSwapFill'], ['privateSwapFill', 'privateP2idClaim'], ['privateP2idClaim', 'privateP2idClaim']]) {
+    receive({ ...approved, result: { ...account, features } });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posted, [hello]);
+  assert.doesNotMatch(JSON.stringify(hello), /refund-1|noteId|noteBytes|transaction/);
+  receive(approved);
+  const client = await connecting;
+  assert.equal('requestSwapFill' in client, false);
+  assert.deepEqual(client.features, ['privateP2idClaim']);
+  const request = sent.at(-1)!;
+  assert.equal(request.method, 'requestPrivateClaim');
+  assert.deepEqual(request.transaction, offer);
+  const lookup = client.getPaymentStatus('refund-1');
+  const read = sent.at(-1)!;
+  assert.throws(() => paymentError(read, 'note_unavailable'), { code: 'invalid_request' });
+  const unavailable = paymentError(request, 'note_unavailable');
+  assert.equal(readPaymentResponse({ ...unavailable, method: 'requestSwapFill' }), undefined);
+  assert.equal(readPaymentResponse({ ...unavailable, method: 'getPaymentStatus', messageId: read.messageId }), undefined);
+  assert.equal(readPaymentResponse({ ...unavailable, version: 1 }), undefined);
+  const rejected = assert.rejects(claim, { code: 'note_unavailable' });
+  receive(unavailable);
+  receive(paymentReply(read, { status: 'unknown' }));
+  await rejected;
+  assert.deepEqual(await lookup, { status: 'unknown' });
+  assert.equal(sent.filter(message => message.method === 'requestPrivateClaim').length, 1);
+});
+
+test('a checkout can request both private methods in either order and receives precisely that set', async t => {
+  const { sent, posted, receive } = merchantFrame(t);
+  const options = { hostOrigin: wallet, signal: new AbortController().signal };
+  for (const requiredFeatures of [[], ['privateSwapFill', 'privateSwapFill'], ['unknown'],
+    ['privateP2idClaim', 'privateSwapFill', 'unknown'], Object.assign(['privateP2idClaim'], { extra: 'private' })]) {
+    // @ts-expect-error Untyped callers can supply feature lists outside the supported tuples.
+    await assert.rejects(connectPaymentHost({ ...options, requiredFeatures }), { code: 'invalid_request' });
+  }
+  assert.deepEqual(posted, []);
+  for (const requiredFeatures of [['privateSwapFill', 'privateP2idClaim'], ['privateP2idClaim', 'privateSwapFill']] as const) {
+    const connecting = connectPaymentHost({ ...options, requiredFeatures });
+    const hello = sent.at(-1)!;
+    assert.equal(hello.method, 'connect');
+    assert.equal(hello.version, 2);
+    assert.deepEqual(hello.requiredFeatures, ['privateSwapFill', 'privateP2idClaim']);
+    const grant = paymentReply(hello, { ...account, features: requiredFeatures });
+    assert.throws(() => paymentReply(hello, { ...account, features: ['privateSwapFill'] }), { code: 'invalid_request' });
+    receive({ ...grant, result: { ...account, features: ['privateP2idClaim'] } });
+    receive({ ...grant, result: { ...account, features: ['privateP2idClaim', 'privateSwapFill'] } });
+    const client = await connecting;
+    assert.deepEqual(client.features, ['privateSwapFill', 'privateP2idClaim']);
+    assert.ok(Object.isFrozen(client.features));
+    const fill = client.requestSwapFill('offer-2', offer);
+    const claim = client.requestPrivateClaim('refund-2', offer);
+    const [order, refund] = sent.slice(-2);
+    assert.equal(order.method, 'requestSwapFill');
+    assert.equal(refund.method, 'requestPrivateClaim');
+    receive(paymentReply(order, { status: 'denied' }));
+    receive(paymentReply(refund, { status: 'pending' }));
+    assert.deepEqual(await Promise.all([fill, claim]), [{ status: 'denied' }, { status: 'pending' }]);
+    client.close();
+  }
 });
 
 test('only the matching host response can settle an outstanding merchant payment or lookup', async t => {
