@@ -277,6 +277,11 @@ test('host replies exclude private fields and remain safe if the original result
 
 const privateSend = { ...transaction, payload: { ...transaction.payload, noteType: 'private' } };
 const original = { state: 'ready' as const, noteId: offer.payload.noteId, noteBytes: btoa('merchant original') };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 async function grantSend(t: TestContext) {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
@@ -310,7 +315,7 @@ test('a merchant receives the original only on its delivery call and acknowledge
   const waiting = client.receivePrivatePayment('purchase', () => assert.fail('An unfunded payment has no file.'));
   receive(privateFileReply(sent.at(-1)!, { state: 'awaiting-funding' }));
   assert.deepEqual(await waiting, { state: 'awaiting-funding' });
-  const saving = Promise.withResolvers<void>(), saved = Promise.withResolvers<void>();
+  const saving = deferred<void>(), saved = deferred<void>();
   const delivery = client.receivePrivatePayment('purchase', async ({ noteId, bytes }, signal) => {
     assert.equal(noteId, original.noteId);
     assert.equal(new TextDecoder().decode(bytes), 'merchant original');
@@ -349,7 +354,7 @@ test('a failed save or a closed grant cannot acknowledge a delivered note', asyn
   const failed = assert.rejects(client.receivePrivatePayment('order', () => { throw failure; }), err => err === failure);
   receive(privateFileReply(sent.at(-1)!, original));
   await failed;
-  const saving = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+  const saving = deferred<AbortSignal>(), release = deferred<void>();
   const interrupted = assert.rejects(client.receivePrivatePayment('order', (_, signal) => {
     saving.resolve(signal);
     return release.promise;
@@ -376,7 +381,7 @@ test('a lost payment, file, or ACK response preserves its own uncertainty withou
   t.mock.timers.tick(60_000);
   assert.deepEqual(await absent, { state: 'unavailable' });
   receive(privateFileReply(firstGet, original));
-  const saved = Promise.withResolvers<void>();
+  const saved = deferred<void>();
   const last = client.receivePrivatePayment('order', () => saved.resolve());
   receive(privateFileReply(sent.at(-1)!, original));
   await saved.promise;
