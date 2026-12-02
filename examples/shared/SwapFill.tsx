@@ -42,13 +42,13 @@ export function SwapConsent({ disclosure, tokenId, decide }: { disclosure: SwapF
     <h2 id="swap-consent-title" tabIndex={-1} ref={focusHeading}>Share private swap details</h2>
     <p>These terms come from the selected file. The next review shows the verified offer and its network fee.</p>
     <dl><SwapTerms terms={disclosure} tokenId={tokenId} accountId={disclosure.accountId} />
-      <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full private SWAP input note to prepare the proposal.</dd>
+      <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full private SWAP input note when you approve a new proposal.</dd>
       <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize the fill.</dd>
       <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> looks up the input note ID, receives sync queries, and receives the proven transaction on submission.</dd>
       <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
     </dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel swap</button>
-      <button onClick={() => decide(true)}>Share note and review swap</button></div>
+      <button onClick={() => decide(true)}>Continue to swap review</button></div>
   </section>;
 }
 

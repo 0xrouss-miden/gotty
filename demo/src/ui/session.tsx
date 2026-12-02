@@ -340,7 +340,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setReview(undefined);
   }
 
-  async function submit(approvedReview?: Review) {
+  async function submit(action: Review | { kind: 'retry-proof' } | { kind: 'retry-submission'; txId: string }) {
     const current = binding.current;
     if (!wallet || current?.wallet !== wallet || activeStage.current) return;
     const controller = new AbortController();
@@ -348,6 +348,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     const progress: Progress = next => {
       if (operation.current === controller && !controller.signal.aborted) changeStage(next);
     };
+    const approvedReview = action.kind === 'send' || action.kind === 'claim' ? action : undefined;
     const privateSend = approvedReview?.kind === 'send' && approvedReview.visibility === 'private';
     changeStage(privateSend ? 'saving' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
@@ -372,11 +373,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       }
     }
     try {
-      if (approvedReview) {
-        metrics.authorizations += 1;
-        await wallet.authorize(approvedReview.id, controller.signal, progress);
-      } else {
+      if (action.kind === 'retry-submission') {
+        setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
+        await wallet.retrySubmission(action.txId, controller.signal, progress);
+      } else if (action.kind === 'retry-proof') {
         await wallet.retryProof(controller.signal, progress);
+      } else {
+        metrics.authorizations += 1;
+        await wallet.authorize(action.id, controller.signal, progress);
       }
     } catch (failure) {
       if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.');
@@ -426,7 +430,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
       <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={snapshot} busy={Boolean(stage)}
-        status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()} retryProof={() => void submit()}
+        status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()}
+        retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />

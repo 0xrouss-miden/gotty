@@ -110,7 +110,7 @@ export function DisclosureDialog({ data, accept, cancel }: {
       {data.action === 'claim' && data.noteId && <div className="long-detail"><dt>Note ID</dt><dd><code>{data.noteId}</code></dd></div>}
       <div className="long-detail"><dt>Recipient</dt><dd><code>{data.recipientId}</code></dd></div>
       <div className="long-detail"><dt>Guardian</dt><dd>{service(data.guardian.url)} receives {data.guardian.receives === 'full-input-note'
-        ? 'the full private note you are claiming.' : 'the payment details and note salt.'}</dd></div>
+        ? 'the full private note you are claiming' : 'the payment details and note salt'} when you approve a new proposal.</dd></div>
       <div className="long-detail"><dt>Remote prover</dt><dd>{service(data.prover.url)} receives the transaction witness to generate the proof.</dd></div>
       <div className="long-detail"><dt>Miden RPC</dt><dd>{service(data.rpc.url)} receives tracked account IDs, note tags and nullifier prefixes during sync. It can see the {data.rpc.noteLookup === 'output-note-id' ? 'output note ID' : 'input note ID when needed'} and receives the proven transaction.</dd></div>
       <div className="long-detail"><dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd></div>

@@ -386,6 +386,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   }
 
   const { session, snapshot, review, stage, consent, replacement } = view;
+  const resubmission = snapshot?.retrySubmission;
   const busy = Boolean(stage);
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
   return <>
@@ -410,13 +411,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       <h2 id="private-claim-title">Prepare a private claim</h2>
       <p>Claim {units(consent.disclosure.amount)} from note <code>{consent.disclosure.noteId}</code>.</p>
       <dl>
-        <dt>Guardian</dt><dd><code>{consent.disclosure.guardian.url}</code> receives {consent.disclosure.guardian.receives === 'full-input-note' ? 'the full input note' : 'payment details and note salt'}.</dd>
+        <dt>Guardian</dt><dd><code>{consent.disclosure.guardian.url}</code> receives {consent.disclosure.guardian.receives === 'full-input-note' ? 'the full input note' : 'payment details and note salt'} when you approve a new proposal.</dd>
         <dt>Remote prover</dt><dd><code>{consent.disclosure.prover.url}</code> receives the transaction witness.</dd>
         <dt>Miden RPC</dt><dd><code>{consent.disclosure.rpc.url}</code> receives sync queries containing tracked account IDs, note tags and nullifier prefixes. It can look up {consent.disclosure.rpc.noteLookup === 'input-note-id-if-needed' ? 'the input note ID if needed' : 'the output note ID'} and receives the proven transaction on submission.</dd>
         <dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd>
       </dl>
       <div className="actions"><button className="secondary" onClick={() => consent.decide(false)}>Cancel claim</button>
-        <button onClick={() => consent.decide(true)}>Share note and review</button></div>
+        <button onClick={() => consent.decide(true)}>Continue to review</button></div>
     </section>)}
     {view.picker && <section><h2>Choose a Miden account</h2>
       {view.picker.ids.map(id => <p key={id}><button className="secondary" onClick={() => view.picker?.choose(id)}><code>{id}</code></button></p>)}
@@ -434,6 +435,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           ? 'The proposal’s status on Miden is still unknown.' : restoredSwapText[view.restoredSwap]}</p>}
         {view.checkStatus ? <p role="status">Check the transaction status before making another payment.</p>
           : view.swapReceipt ? <Confirmation receipt={view.swapReceipt} />
+          : resubmission ? <div>
+            <p>Delivery unconfirmed for <code>{resubmission.txId}</code>. This transaction expires at block {resubmission.txExpiresAt}.</p>
+            <button disabled={busy || Boolean(review)} onClick={() => void run('Resending transaction…', async (s, current) => {
+              update(current, { checkStatus: true, snapshot: snapshot && { ...snapshot, retrySubmission: undefined } });
+              await s.retrySubmission(resubmission.txId, current.lifetime.signal);
+            })}>Resend this transaction</button>
+          </div>
           : snapshot?.retryProof ? <p>Proof pending. <button disabled={busy} onClick={() => void run('Retrying proof…', async (s, current) => {
             update(current, { checkStatus: true });
             await s.retryProof(current.lifetime.signal);
@@ -465,7 +473,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         </form></section>
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
         <section><h2>Notes to claim</h2>
-          {Boolean(snapshot?.notes.length) && <p>Preparing a claim shares that note with Guardian.</p>}
+          {Boolean(snapshot?.notes.length) && <p>Approving a new claim shares the note with Guardian.</p>}
           {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}
             <button disabled={!canPrepare} onClick={() => claim(note.id)}>Review claim</button>
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}

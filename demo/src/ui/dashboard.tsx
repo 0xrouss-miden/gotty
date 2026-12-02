@@ -28,12 +28,13 @@ type DashboardProps = {
   noteNotice?: string;
   refresh: () => void;
   retryProof: () => void;
+  retrySubmission: (txId: string) => void;
   send: (faucetId: string) => void;
   receive: () => void;
   claim: (id: string, faucetId: string) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, noteNotice, refresh, retryProof, send, receive, claim }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
   const balances = new Map([[wallet.tokenId, snapshot?.balance ?? 0n]]);
@@ -55,6 +56,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
           ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp }] : []));
   });
   const writeDisabled = busy || !snapshot || snapshot.pending;
+  const resubmission = snapshot?.retrySubmission;
 
   return <main className="dashboard">
     <div className="page-heading">
@@ -66,7 +68,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
     {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
     {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
     {snapshot?.expired && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
-    {snapshot?.retryProof ? <div className="notice info" role="status"><Clock3 size={18} /> Proof pending.
+    {resubmission ? <div className="notice info" role="status"><Clock3 size={18} />
+      <span>Delivery unconfirmed for <code title={resubmission.txId}>{shorten(resubmission.txId)}</code>. Expires at block {resubmission.txExpiresAt}.</span>
+      <button className="button secondary small notice-link" onClick={() => retrySubmission(resubmission.txId)} disabled={busy}>Resend this transaction</button>
+    </div> : snapshot?.retryProof ? <div className="notice info" role="status"><Clock3 size={18} /> Proof pending.
       <button className="button secondary small notice-link" onClick={retryProof} disabled={busy}>Retry proof</button>
     </div> : snapshot?.pending && <div className="notice info" role="status"><Clock3 size={18} /> Transaction pending on Miden.</div>}
     {snapshot?.receipt && <div className="notice success" role="status"><CircleCheck size={18} />
