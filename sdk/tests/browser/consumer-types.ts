@@ -1,5 +1,11 @@
-import { connectMiden, fromEip1193, fromTypedDataSigner } from '@gotty/miden';
+import { connectMiden, fromEip1193, fromTypedDataSigner, type MidenSession } from '@gotty/miden';
+import { attachPaymentFrame, createPaymentJournal, type PaymentApproval } from '@gotty/miden/dapp';
 import type { Address, EIP1193Provider, TypedDataDefinition } from 'viem';
+
+export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, signal: AbortSignal,
+  confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>) {
+  return attachPaymentFrame({ frame, expectedOrigin: 'https://checkout.example', session, journal: createPaymentJournal(), signal, confirmPayment });
+}
 
 // Typecheck an installed browser app without importing the WASM client or any wallet connector.
 export async function connectExisting(
