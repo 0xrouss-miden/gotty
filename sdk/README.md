@@ -225,6 +225,77 @@ Use the token's verified decimal precision for display. If the app has no metada
 
 For a private payment set `visibility: 'private'` and provide the same disclosure and file-delivery callbacks used for USDCx. The recipient imports the original bytes with `importPrivateNote(bytes, expectedNoteId, { faucetId: expectedFaucetId })`. The recipient can compare that issuer with the payment instructions. The SDK checks the asset in the file and authenticates the note against Miden before a claim.
 
+## Create a private swap offer
+
+A funded Gotty account can offer one fungible asset for an exact amount of another. Anyone who receives the private offer file can fill the entire order at that price. Once the creation transaction lands, the offered funds stay in the standard SWAP until it is filled. The approval's expiry block applies to creating the offer. [Miden SWAP script](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/swap.masm)
+
+```ts
+const review = await session.prepareSwapOffer({
+  offer: { faucetId: session.tokenId, amount: 1_000n }, // 0.001 testnet USDCx
+  request: { faucetId: otherFaucetId, amount: 1n },
+  confirmDisclosure: (details, signal) => ui.confirmOfferDisclosure(details, signal),
+  saveOfferFiles: (files, signal) => storage.saveMakerBackup(files, signal),
+})
+
+if (await ui.confirmOffer(review)) {
+  await session.authorize(review.id)
+} else {
+  session.cancelReview(review.id)
+}
+```
+
+`ui` and `storage` belong to the host app. Show both issuers, integer amounts, maker address, fee and approval expiry. `review.id` identifies the Guardian proposal. `review.noteId` identifies the Miden offer that the taker will fill. The SDK builds the standard SWAP, checks the maker's P2ID return, vault and fee, and verifies that the transaction preserves the account code and signer policy. The selected EVM wallet and Guardian authorize the creation. A Guardian operator can apply its own policy to the `swap_offer` proposal type. [Guardian custom proposal API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/README.md#custom-proposal-types)
+
+The disclosure covers the configured services. Guardian receives a signed summary containing the **full private offer**, including its serial, price and return conditions. The remote prover receives the witness, and Miden's validators can decrypt the transaction inputs. Until the maker authorizes a new offer, its review stays on the device.
+
+`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/main/examples#try-a-private-swap)
+
+### Recover the return on another device
+
+Open the same EVM-backed Miden account on the new device and load the maker's backup. A return's final ID includes the taker who filled the offer. The two saved files let the maker find that ID without contacting the taker.
+
+```ts
+const result = await session.importSwapReturn({
+  noteId: backup.noteId,
+  offerFile: backup.offerFile,
+  returnFile: backup.returnFile,
+  confirmDisclosure: (details, signal) => ui.confirmReturnLookup(details, signal),
+})
+
+if (result.status === 'imported') {
+  const claim = await session.prepareClaim(result.noteId, {
+    faucetId: backup.request.faucetId,
+    confirmDisclosure: (details, signal) => ui.confirmClaimDisclosure(details, signal),
+  })
+  if (await ui.confirmClaim(claim)) await session.authorize(claim.id)
+  else session.cancelReview(claim.id)
+}
+```
+
+The lookup checks both files against the connected maker and the original offer. With the maker's consent it asks the RPC for the offer, a 16-bit nullifier prefix and the maker's note tag at the reported fill block. It reconstructs the return from the actual sender, verifies its inclusion and imports a unique matching P2ID. This lookup uses the RPC's index coverage. The claim has its own approval, fee and receipt.
+
+| Result | What the app can show |
+| --- | --- |
+| `awaiting-offer` | The RPC has yet to report the original offer. |
+| `awaiting-fill` | The offer was included and the RPC has yet to report its consumption. |
+| `unresolved` | The RPC reported the block that consumed the offer, but its results did not identify one authenticated return. Keep the backup for another lookup. |
+| `imported` | The returned note ID is available for a claim. |
+| `consumed` | The matching return note was already consumed. |
+
+### Restore a signed creation
+
+If Guardian stored the maker's signature but the original browser closed before Guardian acknowledged a candidate, a new device can present the same creation review. Supply the saved operation handle and complete maker backup. Gotty fetches only that proposal, rebuilds the signed summary and verifies the recorded wallet signature. Continuing uses that signature. If the operation already has a transaction ID or Guardian recorded a delta at its nonce, check the existing operation with `getOperationStatus`. [Status and receipts](#recover-an-operation-after-a-reload)
+
+```ts
+const restored = await session.restoreSwapOffer({
+  operation: savedHandle,
+  files: backup,
+  confirmDisclosure: (details, signal) => ui.confirmOfferDisclosure(details, signal),
+})
+if (await ui.confirmContinue(restored)) await session.authorize(restored.id)
+else session.cancelReview(restored.id)
+```
+
 ## Accept a private swap offer
 
 `session.prepareSwapFill` accepts a standard Miden `SWAP` with two distinct fungible issuers and a private P2ID return to the maker. Supply the original offer ID from the maker or order and the binary Miden note file. Both a complete note with proof and a file containing its private details are supported. The maker keeps the expected return note details generated when creating the offer. [Miden SWAP and return note](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/src/note/swap.rs#L189-L196)
