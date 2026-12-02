@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { AllowedPrivateData, PrivateDataPermission, SendTransaction, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
 import { GottyPaymentStatusError, GottyWalletAdapter, type GottyPaymentTransaction, type GottyPrivatePaymentTransaction } from '@gotty/miden/wallet-adapter';
-import { invoiceSelection, privatePayments, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
+import { toTestnetAccountId } from '@gotty/miden/dapp';
+import { invoiceSelection, privateDeliveryKey, privatePayments, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import { readDelivery } from '../checkout/delivery';
 import { InvoiceDelivery } from './InvoiceDelivery';
 import { PayoutCheckout, type PayoutReservation } from './PayoutCheckout';
@@ -23,6 +24,7 @@ const amount = 1_000;
 const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
 type Props = { adapter: GottyWalletAdapter; current: RefObject<Invoice | undefined> };
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request could not be completed.';
+const sameAddress = (a: string, b: string) => privateSend ? toTestnetAccountId(a) === toTestnetAccountId(b) : a === b;
 
 function Store({ adapter, current, payer }: Props & { payer: string }) {
   const { requestTransaction, requestSend, waitForTransaction } = useWallet();
@@ -214,13 +216,15 @@ function App() {
     signal.throwIfAborted();
     const invoice = current.current;
     const terms = transaction.payload;
-    if (!invoice || terms.senderAddress !== invoice.payer || terms.recipientAddress !== invoice.recipient ||
+    if (!invoice || !sameAddress(terms.senderAddress, invoice.payer) || !sameAddress(terms.recipientAddress, invoice.recipient) ||
+        (privateRecipient && !sameAddress(invoice.recipient, privateRecipient)) ||
         terms.faucetId !== invoice.faucetId || terms.amount !== invoice.amount || terms.noteType !== (privateSend ? 'private' : 'public')) {
       throw new Error('The transfer terms differ from the saved invoice.');
     }
+    const delivery = privateSend ? privateDeliveryKey(invoice) : undefined;
     const [saved, original] = await Promise.all([
       readInvoice(invoice, invoiceDatabase),
-      privateSend ? readDelivery(hostOrigin, { account: invoice.payer, id: invoice.id }, signal) : undefined,
+      delivery ? readDelivery(delivery.scope, delivery.order, signal) : undefined,
     ]);
     signal.throwIfAborted();
     if (original) throw new Error('The original note is already saved. Check this invoice for its funding receipt.');

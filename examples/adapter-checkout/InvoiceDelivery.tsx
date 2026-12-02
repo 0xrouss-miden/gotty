@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
-import { PaymentHostError } from '@gotty/miden/dapp';
+import { PaymentHostError, toTestnetAccountId } from '@gotty/miden/dapp';
 import { acknowledgeDelivery, downloadDelivery, readDelivery, saveDelivery, type DeliveryRecord } from '../checkout/delivery';
-import { privatePayments, readInvoice, sameTerms, type Invoice } from './invoices';
+import { privateDeliveryKey, privatePayments, readInvoice, sameTerms, type Invoice } from './invoices';
 
 type Props = {
   adapter: GottyWalletAdapter;
@@ -17,7 +17,6 @@ type Props = {
 };
 
 export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy, run, resume, startAnother }: Props) {
-  const { id } = invoice;
   const lifetime = useRef<AbortController>(undefined);
   const [file, setFile] = useState<DeliveryRecord>();
   const [message, setMessage] = useState('');
@@ -25,11 +24,14 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
   const checkInvoice = useCallback(async (signal: AbortSignal) => {
     try {
       signal.throwIfAborted();
-      const saved = await readInvoice({ host, payer, id: invoice.id }, privatePayments);
+      const key = { host, payer, recipient, id: invoice.id };
+      const saved = await readInvoice(key, privatePayments);
       signal.throwIfAborted();
-      if (!saved || saved.recipient !== recipient || !sameTerms(saved, invoice)) {
+      if (!saved || toTestnetAccountId(saved.recipient) !== toTestnetAccountId(recipient) ||
+          toTestnetAccountId(saved.payer) !== toTestnetAccountId(payer) || !sameTerms(saved, invoice)) {
         throw new Error('The saved invoice does not match this merchant recipient and paying account.');
       }
+      return privateDeliveryKey(key);
     } catch (failure) {
       if (!signal.aborted) { setReady(false); setFile(undefined); }
       throw failure;
@@ -43,27 +45,26 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
     adapter.on('disconnect', stop);
     setReady(false);
     setFile(undefined);
-    void checkInvoice(scope.signal).then(() => readDelivery(host, { account: payer, id }, scope.signal)).then(saved => {
+    void checkInvoice(scope.signal).then(key => readDelivery(key.scope, key.order, scope.signal)).then(saved => {
       if (!scope.signal.aborted) { setFile(saved); setReady(true); }
     }).catch(() => { if (!scope.signal.aborted) setMessage('The saved invoice and its private delivery could not be verified in this browser.'); });
     return () => { scope.abort(); adapter.off('disconnect', stop); };
-  }, [adapter, checkInvoice, host, id, payer]);
+  }, [adapter, checkInvoice]);
 
   async function receive() {
     const scope = lifetime.current;
     if (!scope || scope.signal.aborted || adapter.address !== payer || !adapter.receivePrivatePayment) return;
-    const order = { account: payer, id };
     setMessage('');
     try {
-      await checkInvoice(scope.signal);
-      const delivery = await adapter.receivePrivatePayment(id, async (original, signal) => {
+      const key = await checkInvoice(scope.signal);
+      const delivery = await adapter.receivePrivatePayment(invoice.id, async (original, signal) => {
         const active = AbortSignal.any([signal, scope.signal]);
         await checkInvoice(active);
-        await saveDelivery(host, order, original, active);
+        await saveDelivery(key.scope, key.order, original, active);
       });
       scope.signal.throwIfAborted();
       if (delivery.state === 'acknowledged') {
-        if (!await acknowledgeDelivery(host, order, scope.signal)) throw new Error('The saved original is missing from this browser.');
+        if (!await acknowledgeDelivery(key.scope, key.order, scope.signal)) throw new Error('The saved original is missing from this browser.');
       } else {
         setMessage(delivery.state === 'awaiting-funding' ? 'The transfer has not yet been verified for delivery.'
           : 'Delivery was unavailable. Check this invoice and try receiving the same note again.');
@@ -77,8 +78,8 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
       }
     } finally {
       if (!scope.signal.aborted) {
-        await checkInvoice(scope.signal);
-        const saved = await readDelivery(host, order, scope.signal);
+        const key = await checkInvoice(scope.signal);
+        const saved = await readDelivery(key.scope, key.order, scope.signal);
         if (!scope.signal.aborted) setFile(saved);
       }
     }
@@ -96,8 +97,8 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
       {file && <button className="secondary" disabled={busy} onClick={() => void run(async () => {
         const signal = lifetime.current?.signal;
         if (!signal) return;
-        await checkInvoice(signal);
-        await downloadDelivery(host, { id, account: payer }, signal);
+        const key = await checkInvoice(signal);
+        await downloadDelivery(key.scope, key.order, signal);
       })}>Download saved note</button>}
       {file?.acknowledged && invoice.transactionId && <button className="secondary" disabled={busy} onClick={startAnother}>Start another purchase</button>}
     </div>

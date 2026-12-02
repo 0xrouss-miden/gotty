@@ -1,6 +1,8 @@
 type Order = { id: string; account: string };
+// A recipient-bound React checkout uses an array key. A classic checkout uses its origin string.
+export type DeliveryScope = string | [network: 'testnet', host: string, recipientId: string];
 export type DeliveredFile = { noteId: string; bytes: Uint8Array };
-type StoredFile = DeliveredFile & { origin: string; account: string; requestId: string; acknowledged: boolean };
+type StoredFile = DeliveredFile & { origin: DeliveryScope; account: string; requestId: string; acknowledged: boolean };
 export type DeliveryRecord = Pick<StoredFile, 'requestId' | 'noteId' | 'acknowledged'>;
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -41,7 +43,7 @@ async function transaction<T>(mode: IDBTransactionMode, signal: AbortSignal,
   } finally { db.close(); }
 }
 
-export function saveDelivery(origin: string, order: Order, file: DeliveredFile, signal: AbortSignal) {
+export function saveDelivery(origin: DeliveryScope, order: Order, file: DeliveredFile, signal: AbortSignal) {
   if (!/^0x[0-9a-f]{64}$/.test(file.noteId) || !file.bytes.length || file.bytes.length > 64 * 1024) {
     throw new Error('The host returned an invalid private note file.');
   }
@@ -65,7 +67,7 @@ export function saveDelivery(origin: string, order: Order, file: DeliveredFile, 
 }
 
 /** Only mark a file acknowledged after the host has returned its delivery receipt. */
-export function acknowledgeDelivery(origin: string, order: Order, signal: AbortSignal) {
+export function acknowledgeDelivery(origin: DeliveryScope, order: Order, signal: AbortSignal) {
   return transaction<boolean>('readwrite', signal, (files, done) => {
     const read = files.get([origin, order.account, order.id]);
     read.onsuccess = () => {
@@ -90,7 +92,7 @@ export function listDeliveries(origin: string, account: string, signal: AbortSig
   });
 }
 
-export function readDelivery(origin: string, order: Order, signal: AbortSignal) {
+export function readDelivery(origin: DeliveryScope, order: Order, signal: AbortSignal) {
   return transaction<DeliveryRecord | undefined>('readonly', signal, (files, done) => {
     const read = files.get([origin, order.account, order.id]);
     read.onsuccess = () => {
@@ -100,7 +102,7 @@ export function readDelivery(origin: string, order: Order, signal: AbortSignal) 
   });
 }
 
-export async function downloadDelivery(origin: string, order: Order, signal: AbortSignal) {
+export async function downloadDelivery(origin: DeliveryScope, order: Order, signal: AbortSignal) {
   const saved = await transaction<StoredFile | undefined>('readonly', signal, (files, done) => {
     const read = files.get([origin, order.account, order.id]);
     read.onsuccess = () => done(read.result);
