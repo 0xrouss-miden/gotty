@@ -142,6 +142,15 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     return saved?.fingerprint === order.fingerprint ? statusOf(saved) : unknown;
   }
 
+  async function afterInterruption(order: Order, review: CheckoutReview, error: unknown): Promise<PaymentRequestStatus> {
+    if (review.kind !== 'claim' || !(error instanceof PrivateClaimUnavailableError) || error.noteId !== review.noteId) return savedStatus(order);
+    const held = await reservation(journal, order, review.operation, signal);
+    const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
+    check();
+    if (held.txId || state.status !== 'unknown') return state;
+    throw new PaymentHostError('note_unavailable');
+  }
+
   async function resume(order: Order, review: CheckoutReview): Promise<PaymentRequestStatus> {
     const held = await reservation(journal, order, review.operation, signal);
     const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
@@ -152,7 +161,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     check();
     if (latest.txId) return statusOf({ fingerprint: order.fingerprint, operation: latest });
     try { await session.resumeSignedApproval!(review.id, signal, undefined, verifyCheckout(journal, order)); }
-    catch { check(); }
+    catch (error) { check(); return afterInterruption(order, review, error); }
     return savedStatus(order);
   }
 
@@ -175,6 +184,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
         check();
         if (chosen === true) return resume(order, review);
       }
+      return afterInterruption(order, review, error);
     }
     check();
     return savedStatus(order);
@@ -284,7 +294,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     if (!claim || !supportsPrivateClaim()) throw new PaymentHostError('unsupported_feature');
     const { order, issuer, amount, noteId, noteBytes, accountId } = await privateOrder(requestId, 'privateP2idClaim', transaction);
     return place(order, async () => {
-      const { inspectPrivateClaim } = await import('../miden/private-notes.ts');
+      const { inspectPrivateClaim, matchesExpectedClaimSender } = await import('../miden/private-notes.ts');
       check();
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       let terms: ReturnType<typeof inspectPrivateClaim>;
@@ -294,7 +304,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
         info.guardian.receives === 'full-input-note' && info.rpc.noteLookup === 'input-note-id');
       let prepared: PrivateClaimReview;
       try {
-        prepared = await session.preparePrivateClaim!({ noteBytes: bytes, noteId, faucetId: issuer, amount, signal,
+        prepared = await session.preparePrivateClaim!({ noteBytes: bytes.slice(), noteId, faucetId: issuer, amount, signal,
           reusePendingProposal: false, confirmDisclosure: consent.confirm });
       } catch (error) {
         check();
@@ -309,10 +319,12 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
         check();
         if (consent.allowed === false) return await deny(order);
         if (consent.allowed !== true || review.kind !== 'claim' || review.visibility !== 'private' || review.noteId !== noteId ||
-            review.amount !== amount || review.faucetId !== issuer || review.recipientId !== session.id ||
-            (terms.senderId !== undefined && review.senderId !== terms.senderId)) throw invalid();
+            review.amount !== amount || review.faucetId !== issuer || review.recipientId !== session.id) throw invalid();
         try {
           if (accountId(review.senderId) !== review.senderId || accountId(review.feeFaucetId) !== accountId(session.tokenId)) throw invalid();
+          const creatorMatches = terms.senderId !== undefined ? review.senderId === terms.senderId :
+            matchesExpectedClaimSender(bytes, noteId, session.id, review.senderId);
+          if (!creatorMatches) throw invalid();
         } catch { throw invalid(); }
         return await approve(order, review, claim.confirmClaim, claim.confirmApprovalRetry);
       } finally { session.cancelReview(review.id); }

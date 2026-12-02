@@ -1,5 +1,5 @@
 import {
-  AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteScript, NoteTag, NoteType, Word,
+  AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteMetadata, NoteScript, NoteTag, NoteType, Word,
   type FetchedNote, type MidenClient, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../lifetime.ts';
@@ -80,6 +80,21 @@ export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipient
   return Object.freeze(readPayment(bytes, noteId, accountId(recipientId), accountId(faucetId), validateAmount(amount)));
 }
 
+function noteFromFile(bytes: Uint8Array, metadata: NoteMetadata, own: OwnNoteHandle) {
+  const { file, details } = paymentFile(bytes, own);
+  return { file, note: own(new Note(own(details.assets()), metadata, own(details.recipient()))) };
+}
+
+/** Rebuild an Expected payout with the creator shown in the host's approval sheet. */
+export function matchesExpectedClaimSender(bytes: Uint8Array, noteId: string, recipientId: string, senderId: string): boolean {
+  return withNoteHandles(own => {
+    const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
+    const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
+    const { note } = noteFromFile(bytes, metadata, own);
+    return own(note.id()).toString() === noteId;
+  });
+}
+
 function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fetched: FetchedNote, own: OwnNoteHandle) {
   const metadata = own(fetched.metadata);
   const targetTag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId)))).asU32();
@@ -87,8 +102,7 @@ function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fe
       own(metadata.tag()).asU32() !== targetTag || fetched.attachments.map(own).length) {
     throw new PilotError('The on-chain note does not match this private payment.');
   }
-  const { file, details } = paymentFile(bytes, own);
-  const note = own(new Note(own(details.assets()), metadata, own(details.recipient())));
+  const { file, note } = noteFromFile(bytes, metadata, own);
   if (own(note.id()).toString() !== noteId) throw new PilotError('The note file does not match the on-chain commitment.');
   return { note, file };
 }

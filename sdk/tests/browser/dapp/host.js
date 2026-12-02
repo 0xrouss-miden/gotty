@@ -158,6 +158,7 @@ const session = {
     await journal.onOperationUpdate(outstanding.operation, signal);
     if (verify) await verify(outstanding.operation, signal);
     signal.throwIfAborted();
+    if (outstanding.kind === 'claim' && payoutUnavailable) throw new PrivateClaimUnavailableError(payoutUnavailable, outstanding.noteId);
     effects.authorizations.push(id);
     if (interruptPublication) {
       signedId = id;
@@ -169,6 +170,7 @@ const session = {
     signal.throwIfAborted();
     if (id !== signedId || id !== outstanding?.id) throw Error('A different approval was requested.');
     effects.resumed.push(id);
+    if (outstanding.kind === 'claim' && payoutUnavailable) throw new PrivateClaimUnavailableError(payoutUnavailable, outstanding.noteId);
     await submitReviewedPayment(id, signal, verify);
   },
   async getOperationStatus(handle) {

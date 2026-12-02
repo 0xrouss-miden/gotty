@@ -254,9 +254,11 @@ export class MidenPilotWallet {
   get signal(): AbortSignal { return this.authority.signal; }
 
   static async open(
-    config: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
-    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets } = {},
+    network: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
+    preferences: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets } = {},
   ) {
+    const config = Object.freeze({ ...network });
+    const options = { ...preferences };
     const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
       ? options.noteFaucets : new Set(options.noteFaucets.map(accountId));
     const authority = createAccountAuthority(source, assertHost, options.signal);
@@ -716,7 +718,7 @@ export class MidenPilotWallet {
     const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
     const suppliedClaim = intent.kind === 'claim' ? intent.authenticated : undefined;
     const verify = async () => {
-      if (suppliedClaim) await checkClaimUnspent(this.#rpc, suppliedClaim, signal);
+      if (suppliedClaim) await checkClaimUnspent(this.#rpc, suppliedClaim, signal).catch(readFailed);
       if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
       check();
     };

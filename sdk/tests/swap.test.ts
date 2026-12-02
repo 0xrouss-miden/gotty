@@ -21,12 +21,15 @@ import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
 import type { OperationHandle, SwapFillOptions } from '../src/miden/types.ts';
 
-function useLocalProver(t: TestContext, device: MidenClient) {
+function useLocalProver(t: TestContext, device: MidenClient, expectedEndpoint?: string) {
   const execute = device.transactions.executeRequest.bind(device.transactions);
   t.mock.method(device.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
     const executed = await execute(...args);
     const prove = executed.prove.bind(executed);
-    t.mock.method(executed, 'prove', () => prove({ prover: TransactionProver.newLocalProver() }));
+    t.mock.method(executed, 'prove', (options?: Parameters<typeof prove>[0]) => {
+      if (expectedEndpoint) assert.equal(options?.prover?.endpoint(), expectedEndpoint);
+      return prove({ prover: TransactionProver.newLocalProver() });
+    });
     return executed;
   });
 }
@@ -1129,7 +1132,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const payoutSigner = new EcdsaSigner(owner);
       const sign = t.mock.method(payoutSigner, 'signCommitment');
       const saved: OperationHandle[] = [];
-      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, payoutSigner, () => {}, undefined,
+      const hostNetwork = { ...network, tokenId: session.tokenId };
+      const wallet = await MidenPilotWallet.open(hostNetwork, payoutSigner, () => {}, undefined,
         { onOperationUpdate: handle => { saved.push(handle); } });
       t.after(() => wallet.close());
       t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
@@ -1191,6 +1195,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       spent = undefined;
       const lists = listings.mock.callCount();
       const review = await wallet.preparePrivateClaim({ ...payout, confirmDisclosure(info) {
+        assert.deepEqual([info.guardian.url, info.rpc.url, info.prover.url], [network.guardianUrl, network.rpcUrl, network.proverUrl]);
+        hostNetwork.proverUrl = 'https://changed-prover.invalid';
         assert.deepEqual([info.action, info.accountId, info.recipientId, info.noteId, info.faucetId, info.amount, info.rpc.noteLookup],
           ['claim', accountId, accountId, secondId, payout.faucetId, 1n, 'input-note-id']);
         return true;
@@ -1214,9 +1220,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: localGuardian.publicKey,
           ackSig: await localGuardian.signCommitment(expectedApproval) };
       });
-      useLocalProver(t, local);
+      useLocalProver(t, local, network.proverUrl);
       const balance = await local.accounts.getBalance(taker.id(), offeredToken.id());
-      await wallet.authorize(approved.id);
+      const uncertain = { code: 'approval_publication_unknown', proposalId: approved.id };
+      post.mock.mockImplementationOnce(async () => { throw new TypeError('Guardian write response unavailable'); });
+      await assert.rejects(wallet.authorize(approved.id), uncertain);
+      checkSpent.mock.mockImplementationOnce(async () => { throw new TypeError('Nullifier RPC unavailable'); });
+      await assert.rejects(wallet.resumeSignedApproval(approved.id), uncertain);
+      await wallet.resumeSignedApproval(approved.id);
       await advance(local);
       assert.equal(sign.mock.callCount(), 1);
       assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), balance + payout.amount);

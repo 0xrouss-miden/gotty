@@ -366,6 +366,40 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(e.prompts, ['claim-disclosure', 'claim-disclosure']);
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
     }));
+    for (const file of ['full', 'expected']) {
+      await t.test('a wallet wrapper cannot substitute the creator of a ' + file + ' payout before approval', async () => fresh(async page => {
+        const partner = await sharePayoutHost(page, origins);
+        await page.evaluate(id => window.lab.changeReview({ senderId: id }), sender.id);
+        await beginClaim(partner, orders.approved, { file });
+        await decide(page, 'claim-disclosure', true);
+        const result = await Promise.race([
+          partner.evaluate(() => window.payout),
+          page.locator('#choice[data-kind="claim"]').waitFor({ state: 'visible', timeout: 8000 }).then(() => 'approval was shown'),
+        ]);
+        assert.deepEqual(result, { code: 'invalid_request' });
+        assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
+      }));
+    }
+    for (const prompt of ['claim', 'claim-resume']) {
+      await t.test('another device consumes the payout during ' + prompt, async () => fresh(async page => {
+        const partner = await sharePayoutHost(page, origins);
+        if (prompt === 'claim-resume') await page.evaluate(() => window.lab.interruptSignedPublication());
+        await beginClaim(partner, orders.lost);
+        await decide(page, 'claim-disclosure', true);
+        if (prompt === 'claim-resume') await decide(page, 'claim', true);
+        await page.locator('#choice[data-kind="' + prompt + '"]').waitFor({ state: 'visible' });
+        await page.evaluate(() => window.lab.payoutUnavailable('consumed'));
+        await decide(page, prompt, true);
+        assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'note_unavailable' });
+        assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.lost), { status: 'unknown' });
+        await beginClaim(partner, orders.lost);
+        assert.deepEqual(await partner.evaluate(() => window.payout), { value: { status: 'unknown' } });
+        const effects = await page.evaluate(() => window.lab.effects);
+        assert.equal(effects.prepares.length, 1);
+        assert.equal(effects.authorizations.length, prompt === 'claim' ? 0 : 1);
+        assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
+      }));
+    }
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
       assert.equal(new URL(partner.url()).origin, origins.third);
