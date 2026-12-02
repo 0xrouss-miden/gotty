@@ -160,6 +160,23 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Private merchant payment through Privy and Reown in 0.11.0
+
+A Privy user paid a merchant 0.001 USDCx through the two-origin checkout. Privy React Auth 3.52.1 authenticated the existing payer with SIWE and an external Ethereum test wallet. The payer’s original note file was durable before the EVM spend prompt. After the merchant committed the file to its IndexedDB, the test interrupted the first acknowledgement before it reached the wallet host. On reload, the same order recovered its funding transaction and block. The merchant downloaded the original and acknowledged a second delivery of identical bytes. That recovery made zero new proposals and requested zero spend signatures. [Run the merchant checkout](#pay-a-merchant-privately-and-deliver-its-note)
+
+| Operation | Account nonce | USDCx before | USDCx after | Fee in USDCx | Testnet receipt |
+| --- | --- | ---: | ---: | ---: | --- |
+| Privy funds the private payment | 8 → 9 | 0.018992 | 0.017866 | 0.000126 | [Block 1647243](https://testnet.midenscan.com/tx/0x625cf51fcc9c079f493f1f3deabb5c5f4f5cae1ce4849a71e5134263ec8840da) |
+| The merchant claims the downloaded note through Reown | 14 → 15 | 9.123236 | 9.124110 | 0.000126 | [Block 1647272](https://testnet.midenscan.com/tx/0x4a0f99460945bcff6535f76e0e38ee6539ec916670a0917c9847c41c3dee4784) |
+
+A separate browser profile connected the existing receiving account through Reown AppKit 2.0.0, WalletKit 1.7.0 and the live WalletConnect relay. It claimed the merchant’s downloaded copy. Both operations used the release archive and one EVM spend signature each. The two accounts kept their Guardian signer policies. Authenticated vault balances matched the signed asset changes and public account commitments. Independently, the RPC confirmed both transactions, the note’s Merkle path at funding and its nullifier at collection. Chromium exposed the successful gRPC trailer for the claim. The funding receipt was verified from the chain after the sender’s trailer was unavailable.
+
+The successful sessions used one Privy SIWE signature, six Guardian opening signatures across the payer’s initial session and reload, and three opening signatures at the recipient. An earlier Privy test login stopped when the test runner compared the lookup to the wrong account. That attempt added one SIWE and two opening signatures, with zero financial approvals.
+
+The 0.11.0 archive passed 98 SDK tests, 43 packaged Chromium checkout checks and three browser cancellation or storage checks. Chromium and WebKit recovered a receipt from an authenticated outbox in a fresh wallet profile with an empty journal. Changing the merchant recipient hid the previous order. Those two-browser fault scenarios used a simulated ledger. A separate read of the earlier real payout recovered block 1646184 from the saved pre-signature handle and the already consumed note. It queried the payer’s transactions over 33 blocks. [Recovery API](../sdk/README.md#recover-a-private-payment-on-another-device)
+
+Fresh applications built the Privy, Reown and checkout examples with all 80 package files. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx balance on both a cold visit and a reload, with zero chain submissions. The archive is 95,853 bytes with SHA-256 `6ea270abbc91228840899bda0c392817a1da86fa9b16911f36e8fd02677a9d93`. [Install the SDK](../README.md#install-the-testnet-sdk)
+
 ### Private payout through Reown and Privy in 0.10.0
 
 A Reown AppKit 2.0.0 host paired a software wallet through WalletKit 1.7.0 and the live WalletConnect relay. It recovered a funded account and saved the private P2ID file before the wallet signed. A checkout on a second origin passed the original file and note ID to a Privy React Auth 3.52.1 host. Privy authenticated the recipient’s external test wallet with SIWE. In Chromium, the recipient reviewed which services would see the note, then the creator, receiving account, gross credit and native fee. [Run the payout checkout](#claim-a-private-payout-from-the-checkout)
