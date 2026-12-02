@@ -4,13 +4,13 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 
 ## Install in another app
 
-From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/README.md#install-the-testnet-sdk)
+From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/README.md#install-the-testnet-sdk)
 
 ```bash
 mkdir -p vendor &&
-  gh release download sdk-v0.13.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.13.0.tgz --dir vendor &&
-  npm install ./vendor/gotty-miden-0.13.0.tgz
+  gh release download sdk-v0.14.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.14.0.tgz --dir vendor &&
+  npm install ./vendor/gotty-miden-0.14.0.tgz
 ```
 
 To build from source, run `npm run pack:sdk` in the repository root and install the archive from `sdk/`.
@@ -318,7 +318,7 @@ Use the same order ID and original offer file across retries. The host stores a 
 
 ## Claim a private payout supplied by an app
 
-A marketplace, game or exchange can deliver a private Miden P2ID note to its customer, then let the customer claim it with their connected EVM wallet. The app supplies the original Miden `NoteFile`, its canonical note ID, the fungible token's faucet ID and its amount in base units. This also works for a payout sent to an existing account while the user was on another device. The recipient needs access to the file. [How Darwin settles with Bread](https://docs.darwin.market/miden/wallets) · [Miden P2ID contract](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/p2id.masm)
+A marketplace, game or exchange can deliver a private Miden P2ID note to its customer, then let the customer claim it with their connected EVM wallet. The app supplies the original Miden `NoteFile` or serialized private `Note`, its canonical note ID, the fungible token’s faucet ID and its amount in base units. A wallet host from 0.14 accepts both encodings. Hosts from 0.10 through 0.13 accept `NoteFile`. This also works for a payout sent to an existing account while the user was on another device. The recipient needs access to the file. [How Darwin settles with Bread](https://docs.darwin.market/miden/wallets) · [Miden P2ID contract](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/p2id.masm)
 
 In the wallet host, let the user grant the merchant origin permission to request private payouts. Use the same journal and approved-proposal map as for public checkouts. Show the receiving account, gross credit, token issuer and native fee. For a USDCx payout, also show the amount remaining after the fee.
 
@@ -382,7 +382,7 @@ if (await ui.confirmPayout(review, screenLifetime.signal)) {
 
 ## Use Miden's React WalletProvider in a checkout
 
-A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 In the merchant app, install the adapter's peer alongside your Miden React dependencies.
 
@@ -390,7 +390,7 @@ In the merchant app, install the adapter's peer alongside your Miden React depen
 npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
 ```
 
-The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/vite.config.ts)
+The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/vite.config.ts)
 
 ```ts
 // vite.config.ts for the merchant origin
@@ -453,11 +453,11 @@ if (status.status === 'included') showReceipt(status.txId, status.block)
 
 A pending payment, a proposal confirmation without a transaction hash, or an unknown outcome can be checked using the same invoice ID. The status error also distinguishes a denial, an expiry and a replaced proposal. Reading the invoice never starts a payment. Keep a previously verified hash if a later read is unavailable. After the host revokes the grant, the provider clears the connected address. A direct `connectPaymentHost` caller can observe the returned connection’s `signal` to do the same.
 
-The adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The official provider checks each optional method before exposing it. An app that needs the payment’s output note can opt into `waitForTransaction` below. The private payment and swap examples use their own checkout permissions. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
+The adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The official provider checks each optional method before exposing it. The merchant can opt into `waitForTransaction` for its public payment outputs and `requestConsume` for its private payouts, independently or together. The private payment and swap examples use their own checkout permissions. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
 
 ### Read the public note for a purchase
 
-Enable `publicPaymentOutput` in the wallet host when granting a merchant access to the output of its own public payments. In the merchant, supply a lookup for an existing invoice. Scope that lookup to the configured wallet host, selected payer and transaction hash. The same browser can then retrieve a purchased note after reloading and reconnecting, including after the recipient has claimed it. The host needs its own original invoice reservation. A fresh device needs authenticated host-side records to establish that the purchase belongs to the merchant. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+Enable `publicPaymentOutput` in the wallet host when granting a merchant access to the output of its own public payments. In the merchant, supply a lookup for an existing invoice. Scope that lookup to the configured wallet host, selected payer and transaction hash. The same browser can then retrieve a purchased note after reloading and reconnecting, including after the recipient has claimed it. The host needs its own original invoice reservation. A fresh device needs authenticated host-side records to establish that the purchase belongs to the merchant. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 ```ts
 // In the wallet host, when the user shares their account with this merchant.
@@ -511,6 +511,50 @@ const output = await session.getPublicPaymentOutput({
 })
 if (output) showVerifiedPayment(output.txId, output.block, output.noteId)
 ```
+
+### Claim a private payout with useWallet
+
+Use this when an app already holds a private P2ID payout for the connected user. The payout must contain one fungible asset. The wallet verifies its creator, recipient, issuer, amount and network fee before requesting the user’s EVM spend signature. Give the merchant the `privateP2idClaim` permission when attaching its frame and keep the disclosure and approval prompts in the wallet host. [Host setup and service disclosures](#claim-a-private-payout-supplied-by-an-app) · [Runnable React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/README.md#claim-a-private-payout-with-the-miden-react-walletprovider)
+
+In the merchant, add a payout reservation callback to the same adapter you pass to `WalletProvider`. It receives the connected account and faucet as hex IDs, the note ID, the positive amount in base units, and a signal that aborts when the wallet connection ends. Commit an opaque request ID in your order system before returning it. Scope the payout to the host, network, recipient account and note ID. Keep the original file available for an explicit retry. The callback receives only the terms.
+
+```ts
+const adapter = new GottyWalletAdapter({
+  hostOrigin,
+  getRequestId: (purchase, signal) => invoices.idForSavedPurchase(purchase, signal),
+  privateP2idClaim: {
+    getRequestId: (claim, signal) => payouts.reserve(hostOrigin, 'testnet', claim, signal),
+  },
+})
+```
+
+In a component, read `requestConsume` from `useWallet()`. Call it from the user’s claim action. The official constructor takes a `Uint8Array` and puts its base64 representation in the payload. The host checks a pushed `Note` or `NoteFile` up to 64 KiB against the original note ID. The amount must be a positive safe integer. The connected user can decline the disclosure before any RPC lookup of the private note.
+
+```ts
+import { ConsumeTransaction } from '@miden-sdk/miden-wallet-adapter-base'
+import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError } from '@gotty/miden/wallet-adapter'
+
+async function claimPayout(payout) {
+  if (!requestConsume) return
+  const units = Number(payout.baseUnits)
+  if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('Check the payout amount.')
+  const payload = new ConsumeTransaction(payout.faucetId, payout.noteId, 'private', units, payout.originalBytes)
+  try {
+    const txId = await requestConsume(payload)
+    await payouts.saveIncludedHash(payout.id, txId)
+  } catch (error) {
+    if (error instanceof GottyPrivateClaimUnavailableError) {
+      showPayoutUnavailable(error.requestId)
+    } else if (error instanceof GottyPaymentStatusError) {
+      await payouts.saveStatus(error.requestId, error.status)
+    } else {
+      throw error
+    }
+  }
+}
+```
+
+The same grant accepts `requestTransaction(Transaction.createConsumeTransaction(faucetId, noteId, 'private', units, bytes))`. The two methods return the hash only when the host verifies this order’s inclusion. After reconnecting, call `adapter.getPaymentStatus(savedRequestId)` to read the receipt without sending the private file again. A response of `note_unavailable` means the note could not be claimed. Confirm credit from the order’s included transaction and block. Another device may already have consumed the note. For a retry of the original request, supply the exact bytes you first shared. [Miden adapter types](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L36-L62) · [Bread’s handling of carried note bytes](https://github.com/0xMiden/wallet/pull/1463)
 
 ## Send a private payment to a merchant
 
@@ -567,7 +611,7 @@ showFileDelivery(delivery.state)
 | Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
 | Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
 
-The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
 
 ### Recover a private payment on another device
 
