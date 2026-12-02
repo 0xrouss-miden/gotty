@@ -164,7 +164,7 @@ The watcher uses the existing Guardian grant. A transient read failure reaches `
 | `balance`, `notes` | Configured native fee-asset balance and claimable native payment notes. With `midenTestnet`, amounts use USDCx base units. |
 | `fungibleNotes` | Present when the app supplies `noteFaucets` on connection. Each single-fungible payment includes the issuing `faucetId` and its `amount` in base units. |
 | `pending`, `history`, `receipt` | Account availability, recent Guardian history and the current session's latest confirmed transaction receipt, when present. |
-| `retryProof`, `retrySubmission` | Whether the open session can retry proving, or can resend a previously proven transaction once. When present, `retrySubmission` identifies the transaction and its last valid block. |
+| `retryProof`, `retrySubmission` | Whether the open session can retry proving, or can resend a previously proven transaction once. When present, `retrySubmission` identifies the transaction and the block at which its proof expires. |
 
 ## Send USDCx and claim notes
 
@@ -184,6 +184,8 @@ if (await confirmWithUser(review)) {
 On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
 In 0.6, preparing a new send, claim or swap creates a local review. `authorize(review.id)` saves the operation handle, asks the selected EVM wallet to sign and publishes that same proposal and approval to Guardian. Closing a review, declining the signature, or failing to save the handle leaves a new proposal's slot free. Another device can recover proposals previously published to Guardian. A handle for an unpublished review can return `unknown` there. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
+
+If `authorize` throws `ApprovalPublicationError` with code `approval_publication_unknown`, the wallet already signed and Guardian's response is uncertain. Keep the matching review open so the user can choose **Resume approval**. Call `session.authorize(error.proposalId)` again on that session. The SDK reconciles the exact proposal and can submit the saved approval again using the original signature. For a private send, make the file-saving callback idempotent for that proposal and note ID. After a reload, use the saved handle to check status. [Operation recovery](#recover-an-operation-after-a-reload)
 
 A new account can claim its first testnet USDCx note and pay the fee from that note. Version 0.4.1 checks that the deployment uses the registered account's code and all its initial storage, including its signer policy. The review shows the incoming amount and fee before asking the wallet to authorize.
 
@@ -308,7 +310,7 @@ Lookup only reads status. After submission loses its response, keep the same han
 
 ### Resend a transaction from the same session
 
-If the node could not acknowledge submission, call `refresh()`. When `retrySubmission` is present, show its ID and expiry and let the user choose whether to resend. The session checks Guardian, inclusion and expiry again, then resubmits the saved proof and its original execution result once. Both deliveries identify the same transaction and use the same approval. Closing or reloading the tab releases the proof. The saved operation handle remains available for status lookups. [Miden submission behavior](https://github.com/0xMiden/rust-sdk/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L799-L838)
+If the node could not acknowledge submission, call `refresh()`. When `retrySubmission` is present, show its ID and expiry and let the user choose whether to resend. The session checks Guardian, inclusion and expiry again. For a claim or swap it also checks whether the input was consumed. The RPC receives a 16-bit nullifier prefix and the client matches the full value locally. The session can then resubmit the saved proof and its original execution result once. Both deliveries identify the same transaction and use the same approval. Closing or reloading the tab releases the proof. The saved operation handle remains available for status lookups. [Miden submission behavior](https://github.com/0xMiden/rust-sdk/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L799-L838) · [Miden nullifier lookup](https://github.com/0xMiden/rust-sdk/blob/v0.17.5/crates/rust-client/src/rpc/mod.rs#L553-L574)
 
 ```ts
 const state = await session.refresh()
