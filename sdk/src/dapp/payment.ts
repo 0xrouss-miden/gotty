@@ -2,29 +2,41 @@ import type { MidenSession } from '../index.ts';
 
 type PublicSend = { to: string; faucetId: string; amount: bigint; visibility: 'public' };
 
-function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
+export function hasOnlyFields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).every(key => allowed.includes(key));
 }
 
-function address(value: unknown): value is string {
+export function isMidenAddressText(value: unknown): value is string {
   return typeof value === 'string' && (/^0x[0-9a-f]{30}$/i.test(value) || /^mtst1[0-9a-z]{6,100}$/.test(value));
 }
 
-/** Decode the structured clone of Miden 0.17.8's Transaction.createSendTransaction. */
-export function readDappPayment(transaction: unknown, account: Pick<MidenSession, 'address' | 'id'>): PublicSend | undefined {
-  if (!fields(transaction, ['type', 'payload']) || transaction.type !== 'send') return;
+/** Project only the public fields of Miden 0.17.8's Transaction.createSendTransaction onto the wire. */
+export function copyPublicPayment(transaction: unknown) {
+  if (!hasOnlyFields(transaction, ['type', 'payload']) || transaction.type !== 'send') return;
   const p = transaction.payload;
-  if (!fields(p, ['senderAddress', 'recipientAddress', 'faucetId', 'noteType', 'amount', 'recallBlocks']) ||
-      !address(p.senderAddress) || (p.senderAddress !== account.address && p.senderAddress.toLowerCase() !== account.id) ||
-      !address(p.recipientAddress) || !address(p.faucetId) || p.noteType !== 'public' || p.recallBlocks !== undefined ||
-      typeof p.amount !== 'number' || !Number.isSafeInteger(p.amount) || p.amount <= 0) return;
-  return { to: p.recipientAddress.toLowerCase(), faucetId: p.faucetId.toLowerCase(), amount: BigInt(p.amount), visibility: 'public' };
+  if (!hasOnlyFields(p, ['senderAddress', 'recipientAddress', 'faucetId', 'noteType', 'amount', 'recallBlocks'])) return;
+  const { senderAddress, recipientAddress, faucetId, noteType, amount, recallBlocks } = p;
+  if (!isMidenAddressText(senderAddress) || !isMidenAddressText(recipientAddress) || !isMidenAddressText(faucetId) ||
+      noteType !== 'public' || recallBlocks !== undefined || typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) return;
+  return { type: 'send', payload: { senderAddress, recipientAddress, faucetId, noteType, amount, recallBlocks: undefined } } as const;
+}
+
+export function readDappPayment(transaction: unknown, account: Pick<MidenSession, 'address' | 'id'>): PublicSend | undefined {
+  const copy = copyPublicPayment(transaction);
+  if (!copy) return;
+  const { senderAddress, recipientAddress, faucetId, amount } = copy.payload;
+  if (senderAddress !== account.address && senderAddress.toLowerCase() !== account.id) return;
+  return { to: recipientAddress.toLowerCase(), faucetId: faucetId.toLowerCase(), amount: BigInt(amount), visibility: 'public' };
 }
 
 /** The journal can recognize the original checkout without storing its amount or recipient. */
-export async function paymentFingerprint({ to, faucetId, amount }: PublicSend): Promise<string> {
-  const input = new TextEncoder().encode(JSON.stringify(['miden:testnet:p2id:public', to, faucetId, amount.toString()]));
+export function paymentFingerprint({ to, faucetId, amount }: PublicSend): Promise<string> {
+  return requestFingerprint(['miden:testnet:p2id:public', to, faucetId, amount.toString()]);
+}
+
+export async function requestFingerprint(identity: readonly string[]): Promise<string> {
+  const input = new TextEncoder().encode(JSON.stringify(identity));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
