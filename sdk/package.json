@@ -1,6 +1,6 @@
 {
   "name": "@gotty/miden",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "description": "Connect an existing EVM wallet to a Guardian-backed Miden Testnet account",
   "type": "module",
