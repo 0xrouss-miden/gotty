@@ -11,7 +11,6 @@ type Purchase = OrderHandle & { recipient: string; faucetId: string; amount: num
 type Order = Purchase | OrderHandle;
 const isPurchase = (order: Order): order is Purchase => 'recipient' in order;
 
-const price = 10_000;
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
@@ -19,6 +18,7 @@ const requestedMode = new URLSearchParams(location.search).get('mode');
 const privateMode: PrivateCheckout | undefined = requestedMode === 'swap' || requestedMode === 'payout' ? requestedMode : undefined;
 const payout = privateMode === 'payout';
 const delivery = requestedMode === 'delivery';
+const price = delivery ? 1_000 : 10_000;
 const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || (delivery ? '0x4cbdcaffe75f0a317482224dae6436' : 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0');
 const purchaseKey = (delivery ? 'gotty:checkout:delivery:v1:testnet:' : privateMode ? `gotty:checkout:${privateMode}:v1:testnet:` : 'gotty:checkout:v1:testnet:') + hostOrigin;
 const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;

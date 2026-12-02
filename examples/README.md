@@ -82,7 +82,7 @@ The sender confirms a private Miden P2ID payment and delivers the original binar
 
 ### Pay a merchant privately and deliver its note
 
-Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both builds. The wallet host reads its own configured recipient before granting access to the checkout origin. Set `VITE_CHECKOUT_FAUCET_ID` to a 15-byte hexadecimal issuer in the merchant build. The private checkout defaults to the native USDCx issuer and requests 10,000 base units.
+Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both builds. The wallet host reads its own configured recipient before granting access to the checkout origin. Set `VITE_CHECKOUT_FAUCET_ID` to a 15-byte hexadecimal issuer in the merchant build. The private checkout defaults to the native USDCx issuer and requests 1,000 base units (0.001 USDCx).
 
 1. In Reown or Privy, open **Merchant checkout**, choose **Pay a merchant privately**, verify the recipient, then select **Share Miden address**. In the checkout select **Connect payment host**, then **Request private payment**.
 2. In the wallet, check the services that receive the payment data, the recipient, the asset and the fee. Select **Approve private payment** to fund the note. The host saves its private file before asking for the EVM signature. **Check payment status** retrieves the transaction ID and block for the saved order.
