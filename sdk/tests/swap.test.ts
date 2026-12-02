@@ -392,7 +392,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     // Independent devices start at the same funded MockChain state. Only the submission transport and
     // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
     const unrelatedDraft = drafts.get(otherDraft.id)!;
-    for (const mode of ['resend', 'lost response', 'other executor', 'replaced', 'second failure', 'apply failure', 'expired', 'session ended', 'checkpoint failure', 'rejected'] as const) {
+    for (const mode of [
+      'resend', 'lost response', 'included during scan', 'other executor', 'replaced', 'second failure',
+      'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'rejected',
+    ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
         drafts.clear();
         drafts.set(otherDraft.id, unrelatedDraft);
@@ -429,16 +432,20 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             ackSig: await ack.signCommitment(proposalId) };
         });
         let deliveredId: string | undefined, landed: { id: string; block: number } | undefined;
-        let indexed = true, head = header.blockNum(), advanceAfterRead = false;
+        let indexed = true, head = header.blockNum();
+        const ranges: [number, number][] = [];
+        let afterRange: (() => Promise<void>) | undefined;
+        async function mineBlock() { await local.proveBlock(); head++; }
         t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (requested?: number) => {
           if (requested !== undefined) return header;
           const current = head;
-          if (advanceAfterRead) { head++; advanceAfterRead = false; }
           return { blockNum: () => current };
         });
         t.mock.method(RpcClient.prototype, 'syncTransactions', async (from: number, to: number) => {
+          ranges.push([from, to]);
           if (chainUnavailable) throw new Error('RPC unavailable');
           const found = landed;
+          await afterRange?.();
           return indexed && found && found.block >= from && found.block <= to ? [{ id: () => ({ toHex: () => found.id }),
             accountId: () => taker.id(), blockNum: () => found.block }] : [];
         });
@@ -457,9 +464,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
               submissions++;
               if (mode === 'rejected') throw new Error('Invalid transaction proof');
               const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
-              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'apply failure')) throw unknown;
+              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'included during scan' && mode !== 'apply failure')) throw unknown;
               const accepted = await submit();
               deliveredId = id;
+              if (mode === 'included during scan') throw unknown;
               if (mode === 'lost response') {
                 await advance(local);
                 head = await local.getSyncHeight();
@@ -528,13 +536,28 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           base = Word.fromHex(secondId).toHex();
           await assert.rejects(session.retrySubmission(txId));
           base = commitment;
-          advanceAfterRead = true;
-          await assert.rejects(session.retrySubmission(txId), /chain moved/i);
-          await advance(local);
-          assert.equal(await local.getSyncHeight(), head);
+          const beforeRewind = head;
+          afterRange = async () => { head = beforeRewind - 1; };
+          await assert.rejects(session.retrySubmission(txId));
+          head = beforeRewind;
+          afterRange = async () => { head = beforeRewind + 1; };
+          await assert.rejects(session.retrySubmission(txId), /synchronized through the observed block/i);
+          head = beforeRewind;
+          const beforeOutage = ranges.length;
+          afterRange = async () => { await mineBlock(); chainUnavailable = true; };
+          await assert.rejects(session.retrySubmission(txId));
+          assert.deepEqual(ranges.slice(beforeOutage), [[review.operation.scanFrom, beforeRewind], [beforeRewind + 1, beforeRewind + 1]]);
+          chainUnavailable = false;
+          const before = head;
+          ranges.length = 0;
+          // Blocks arrive during both scans. One gesture still sends exactly one copy of the proof.
+          afterRange = mineBlock;
           const resend = session.retrySubmission(txId);
           await assert.rejects(session.retrySubmission(txId));
           await resend;
+          afterRange = undefined;
+          assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
+          assert.equal(head, before + 2);
           await advance(local);
           assert.equal(deliveredId, txId);
           head = await local.getSyncHeight();
@@ -542,6 +565,24 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
           assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), receive.amount);
           assert.equal(await local.accounts.getBalance(taker.id(), requestedToken.id()), 100n - pay.amount);
+        } else if (mode === 'included during scan' || mode === 'expires during scan') {
+          const before = head;
+          ranges.length = 0;
+          afterRange = async () => {
+            if (head === before) {
+              await mineBlock();
+              if (mode === 'included during scan') {
+                assert.equal(deliveredId, txId);
+                landed = { id: deliveredId, block: head };
+              }
+            } else if (mode === 'expires during scan') head = txExpiresAt;
+          };
+          await assert.rejects(session.retrySubmission(txId), mode === 'included during scan' ? /already been confirmed/i : /expired/i);
+          afterRange = undefined;
+          assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
+          if (mode === 'included during scan') {
+            assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: before + 1 });
+          }
         } else if (mode === 'lost response') {
           // The consumed note is visible locally before the transaction index returns its block.
           indexed = false;
@@ -552,9 +593,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         } else if (mode === 'second failure') {
           await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
         } else if (mode === 'other executor' || mode === 'replaced') {
-          if (mode === 'replaced') reported = drafts.get(otherDraft.id)!;
-          status = 'canonical';
+          if (mode === 'replaced') {
+            reported = drafts.get(otherDraft.id)!;
+            status = 'canonical';
+          } else {
+            afterRange = async () => { afterRange = undefined; await mineBlock(); status = 'canonical'; };
+          }
           await assert.rejects(session.retrySubmission(txId));
+          afterRange = undefined;
           assert.deepEqual((await session.refresh()).receipt, mode === 'replaced' ? undefined : { proposalId: review.id });
         } else if (mode === 'session ended') {
           lifetime.abort();

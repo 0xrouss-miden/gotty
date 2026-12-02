@@ -580,21 +580,40 @@ export class MidenPilotWallet {
       const attempt = this.#attempt;
       const submission = attempt?.submission;
       if (!attempt || !submission || submission.txId !== expectedTxId) throw new PilotError('No matching transaction is available to resend in this session.');
+      const requireEligible = () => {
+        check();
+        if (this.#receipt?.proposalId === attempt.operation.proposalId) throw new PilotError('This proposal has already been confirmed. Check its receipt.');
+        if (this.#attempt !== attempt || attempt.submission !== submission || !submission.eligible) {
+          throw new PilotError('This transaction cannot be resent. Check its status.');
+        }
+      };
+      const checkTip = async () => {
+        const tip = await this.#rpcTip();
+        check();
+        if (tip >= submission.txExpiresAt) {
+          attempt.submission = undefined;
+          throw new PilotError('The original proof expired. Check the transaction status.');
+        }
+        if (tip < attempt.scanFrom - 1) {
+          submission.eligible = false;
+          throw new PilotError('The RPC head is behind the scanned transaction history. Check its status.');
+        }
+        return tip;
+      };
       // Re-read the complete inclusion window. A restored handle alone never carries a proof.
       await this.authority.readOnly(() => this.#sync({ forResubmission: true }));
-      check();
-      if (this.#receipt?.proposalId === attempt.operation.proposalId) throw new PilotError('This proposal has already been confirmed. Check its receipt.');
-      if (this.#attempt !== attempt || attempt.submission !== submission || !submission.eligible) {
-        throw new PilotError('This transaction cannot be resent. Check its status.');
-      }
-      const tip = await this.#rpcTip();
-      if (tip >= submission.txExpiresAt) {
-        attempt.submission = undefined;
-        throw new PilotError('The original proof expired. Check the transaction status.');
-      }
-      if (tip !== attempt.scanFrom - 1) {
-        submission.eligible = false;
-        throw new PilotError('The chain moved during the submission check. Refresh the transaction status.');
+      requireEligible();
+      const tip = await checkTip();
+      if (tip >= attempt.scanFrom) {
+        // The next sync rechecks the input and account and scans from the existing cursor.
+        await this.authority.readOnly(() => this.#sync());
+        requireEligible();
+        if (attempt.scanFrom <= tip) {
+          submission.eligible = false;
+          throw new PilotError('The account has not synchronized through the observed block. Check the transaction status.');
+        }
+        // The chain can advance during every scan. The identical proof can be admitted only once.
+        await checkTip();
       }
       check();
       progress('submitting');
