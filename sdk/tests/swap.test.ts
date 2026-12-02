@@ -3,11 +3,14 @@ import { test } from 'node:test';
 import {
   AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
   MidenClient, Note, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
-  NoteStorage, NoteType, OutputNote, Poseidon2, TransactionSummary, type AccountFile, type RpcClient,
+  NoteStorage, NoteType, OutputNote, Poseidon2, RpcClient, TransactionSummary, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
-  buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip, requestBoundBlockNum,
+  buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
+  MultisigClient, requestBoundBlockNum,
 } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest } from '@openzeppelin/guardian-client';
+import { MidenPilotWallet } from '@gotty/miden/miden';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
 import type { SwapFillOptions } from '../src/miden/types.ts';
 
@@ -69,7 +72,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
   const noteId = note.id().toString();
   const [makerReturn] = tx.result.futureNotes();
   // A second genuine leaf in the same block distinguishes a correct proof from merely a matching height.
-  const second = await chain.transactions.mint({ account: offeredToken.id(), to: maker.id(), amount: 1n, type: 'private' });
+  const second = await chain.transactions.mint({ account: offeredToken.id(), to: taker.id(), amount: 1n, type: 'private' });
   await advance(chain);
   const record = (await chain.notes.get(noteId))!;
   const proof = record.inclusionProof()!;
@@ -174,6 +177,79 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     await assert.rejects(prepare(tagged, () => true), /proof/i);
     visible = rpcNote;
     assert.equal(await fresh.notes.get(noteId), null);
+  });
+
+  await t.test('a recovered Guardian session shares only the selected offer when other private drafts exist', async t => {
+    const device = await openDevice(chain, accountFile);
+    const account = (await device.accounts.get(accountId))!;
+    const signer = new EcdsaSigner(owner);
+    const now = new Date().toISOString();
+    const commitment = account.to_commitment().toHex();
+    const state = { accountId, commitment, stateJson: { data: Buffer.from(account.serialize()).toString('base64') },
+      createdAt: now, updatedAt: now };
+    const drafts = new Map<string, DeltaObject>();
+    let changedMetadata: DeltaObject['deltaPayload']['metadata'];
+    const guardianApi = GuardianHttpClient.prototype;
+    // The local Guardian holds pending wire responses. Its clients generate and verify the actual proposals.
+    t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
+      sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
+    t.mock.method(guardianApi, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId }] }));
+    t.mock.method(guardianApi, 'getState', async () => state);
+    t.mock.method(guardianApi, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions: true }));
+    t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(account.nonce().asInt()), commitment }));
+    t.mock.method(guardianApi, 'getDeltaProposals', async () => [...drafts.values()]);
+    t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, id: string) => {
+      const draft = drafts.get(id)!;
+      return changedMetadata ? { ...draft, deltaPayload: { ...draft.deltaPayload, metadata: changedMetadata } } : draft;
+    });
+    t.mock.method(guardianApi, 'pushDeltaProposal', async ({ accountId, nonce, deltaPayload }: DeltaProposalRequest) => {
+      const proposed = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(deltaPayload.txSummary.data, 'base64')));
+      const id = proposed.toCommitment().toHex();
+      const delta: DeltaObject = { accountId, nonce, deltaPayload, prevCommitment: commitment,
+        status: { status: 'pending', timestamp: now, proposerId: signer.commitment, cosignerSigs: [] } };
+      drafts.set(id, delta);
+      return { commitment: id, delta };
+    });
+    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
+    t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
+    const approvals = t.mock.method(signer, 'signCommitment', () => { throw new Error('Review requested a signature'); });
+    // Guardian 0.20 calls Word.free() when reading a summary's bound block. Node's native words are GC-owned.
+    if (typeof Word.prototype.free !== 'function') {
+      Object.defineProperty(Word.prototype, 'free', { value() {}, configurable: true });
+      t.after(() => { Reflect.deleteProperty(Word.prototype, 'free'); });
+    }
+    const previous = await new MultisigClient(chain, {
+      guardianEndpoint: network.guardianUrl, midenRpcEndpoint: network.rpcUrl,
+    }).load(accountId, signer);
+    const otherDraft = await previous.createConsumeNotesProposal([secondId], { approvalExpirationDelta: 32 });
+    const earlierOffer = await previous.createConsumeNotesProposal([noteId], { approvalExpirationDelta: 32 });
+    const otherNote = (await chain.notes.get(secondId))!.toNote();
+    const otherFetched = new FetchedNote(otherNote.id(), otherNote.metadata(), otherProof);
+    const lookedUp: string[] = [];
+    t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => ids.map(id => {
+      lookedUp.push(id.toString());
+      return id.toString() === noteId ? rpcNote : otherFetched;
+    }));
+    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => header);
+    t.mock.method(MidenClient, 'create', async () => device);
+    const session = await MidenPilotWallet.open({ ...network, tokenId: (await device.feeFaucetId()).toString() }, signer, () => {});
+    t.after(() => session.close());
+    const transfer = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 1n });
+    session.cancelReview(transfer.id);
+    assert.deepEqual(lookedUp, []);
+    const fill = () => session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full),
+      confirmDisclosure: details => details.noteId === noteId });
+    // The exported response must still describe the offer that passed the list filter.
+    changedMetadata = drafts.get(otherDraft.id)!.deltaPayload.metadata;
+    await assert.rejects(fill(), /stored proposal differs/i);
+    assert.deepEqual(lookedUp, [noteId]);
+    changedMetadata = undefined;
+    assert.equal((await fill()).id, earlierOffer.id);
+    assert.deepEqual(lookedUp, [noteId, noteId]);
+    assert.equal(approvals.mock.callCount(), 0);
+    assert.ok((await device.notes.get(noteId))?.isAuthenticated());
+    assert.equal(await device.notes.get(secondId), null);
   });
 
   await t.test('both file kinds bind an authenticated fill to the maker’s private return and the two vault changes', async () => {
