@@ -155,6 +155,8 @@ Reloading the merchant and host recovered the same order, transaction ID and blo
 
 The installed testnet archive had SHA-256 `1a64f516aa3ee15dac93b6883d2503d9db8cf5a3a6fc31667d4d2a5ea9584a3a`. The SDK passed 87 native tests, 25 browser checks for the checkout protocol and 3 browser checks for canceled authorization or failed private-file storage. In Chromium and WebKit, an interrupted purchase could be reopened only with the original terms and file. A missing order reservation stopped publication or submission at the next checkpoint. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the same historical 8.999748 USDCx balance on a cold visit and after reload. [SDK integration](../sdk/README.md#let-a-dapp-request-a-private-swap-fill)
 
+The authenticated GitHub download matched the file used in testnet. An empty ESM app installed all 70 files byte for byte with both `npm install` and `npm ci`. Reown, Privy and the separate merchant example also passed their production builds against that archive. [Private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.9.0)
+
 ### Public checkout through Reown in 0.8.0
 
 A merchant on `http://127.0.0.1:18674` requested **0.01 testnet USDCx** from a Reown host on `http://127.0.0.1:18673`. The two existing accounts paired software wallets with AppKit 2.0.0 over the WalletConnect relay using WalletKit 1.7.0 and Chromium 158. The host showed the origin and amount before checking funds, then the recipient, issuer and fee before the EVM spend signature. The installed archive had SHA-256 `7a1e12069b69116e23e304e3c26cdd105b8f0327aa027f8c0f653a9767c71bd7`. [Run the checkout](#request-a-payment-from-a-separate-checkout)
