@@ -3,16 +3,20 @@ import { test } from 'node:test';
 import {
   AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
   MidenClient, Note, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
-  NoteStorage, NoteType, OutputNote, Poseidon2, RpcClient, TransactionSummary, Word, type AccountFile, type NoteId,
+  NoteStorage, NoteType, OutputNote, Poseidon2, RpcClient, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
   MultisigClient, requestBoundBlockNum,
 } from '@openzeppelin/miden-multisig-client';
-import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest } from '@openzeppelin/guardian-client';
+import {
+  GuardianHttpClient, GuardianHttpError, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
+  type ExecutionDelta, type Signer, type SignProposalRequest,
+} from '@openzeppelin/guardian-client';
+import { ApprovalPublicationError, type MidenSession } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
-import type { SwapFillOptions } from '../src/miden/types.ts';
+import type { OperationHandle, SwapFillOptions } from '../src/miden/types.ts';
 
 test('a fresh Guardian account reviews and fills a private standard SWAP', async t => {
   const chain = await MidenClient.createMock();
@@ -179,7 +183,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     assert.equal(await fresh.notes.get(noteId), null);
   });
 
-  await t.test('a recovered Guardian session shares only the selected offer when other private drafts exist', async t => {
+  await t.test('a recovered session scopes private reads and publishes only authorized reviews', async t => {
     const device = await openDevice(chain, accountFile);
     const account = (await device.accounts.get(accountId))!;
     const signer = new EcdsaSigner(owner);
@@ -189,31 +193,65 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       createdAt: now, updatedAt: now };
     const drafts = new Map<string, DeltaObject>();
     let changedMetadata: DeltaObject['deltaPayload']['metadata'];
+    let loseWriteAndRead = false, loseRead = false, loseApprovalResponse = false;
+    let acceptsSubmissions = true, pauseWhileSigning = false;
+    const signedBy = signer.signCommitment.bind(signer);
+    let losePreflight = false;
     const guardianApi = GuardianHttpClient.prototype;
     // The local Guardian holds pending wire responses. Its clients generate and verify the actual proposals.
     t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
       sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
     t.mock.method(guardianApi, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId }] }));
     t.mock.method(guardianApi, 'getState', async () => state);
-    t.mock.method(guardianApi, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions: true }));
-    t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(account.nonce().asInt()), commitment }));
+    t.mock.method(guardianApi, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions }));
+    t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
+      if (losePreflight) { losePreflight = false; throw new Error('Account status unavailable'); }
+      return { nonce: Number(account.nonce().asInt()), commitment };
+    });
     t.mock.method(guardianApi, 'getDeltaProposals', async () => [...drafts.values()]);
     t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, id: string) => {
-      const draft = drafts.get(id)!;
+      if (loseRead) { loseRead = false; throw new Error('Read response lost'); }
+      const draft = drafts.get(id);
+      if (!draft) throw new GuardianHttpError(404, 'Not found', JSON.stringify({
+        code: 'proposal_not_found', message: 'Unknown proposal', meta: { retryable: false },
+      }));
       return changedMetadata ? { ...draft, deltaPayload: { ...draft.deltaPayload, metadata: changedMetadata } } : draft;
     });
-    t.mock.method(guardianApi, 'pushDeltaProposal', async ({ accountId, nonce, deltaPayload }: DeltaProposalRequest) => {
+    const post = t.mock.method(guardianApi, 'pushDeltaProposal', async ({ accountId, nonce, deltaPayload }: DeltaProposalRequest) => {
       const proposed = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(deltaPayload.txSummary.data, 'base64')));
       const id = proposed.toCommitment().toHex();
-      const delta: DeltaObject = { accountId, nonce, deltaPayload, prevCommitment: commitment,
-        status: { status: 'pending', timestamp: now, proposerId: signer.commitment, cosignerSigs: [] } };
+      const delta: DeltaObject = drafts.get(id) ?? { accountId, nonce, deltaPayload, prevCommitment: commitment,
+        status: { status: 'pending', timestamp: now, proposerId: signer.commitment,
+          cosignerSigs: deltaPayload.signatures.map(entry => ({ ...entry, timestamp: now })) } };
       drafts.set(id, delta);
+      if (loseWriteAndRead) {
+        loseWriteAndRead = false; loseRead = true;
+        throw new Error('Creation response lost');
+      }
       return { commitment: id, delta };
+    });
+    const put = t.mock.method(guardianApi, 'signDeltaProposal', async (request: SignProposalRequest) => {
+      const delta = drafts.get(request.commitment)!;
+      assert.equal(delta.accountId, request.accountId);
+      assert.equal(delta.status.status, 'pending');
+      delta.status.cosignerSigs = [{ signerId: signer.commitment, signature: request.signature, timestamp: now }];
+      if (loseApprovalResponse) {
+        loseApprovalResponse = false;
+        throw new GuardianHttpError(409, 'Conflict', JSON.stringify({
+          code: 'proposal_already_signed', message: 'Approval recorded', meta: { retryable: false },
+        }));
+      }
+      return delta;
     });
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
-    const approvals = t.mock.method(signer, 'signCommitment', () => { throw new Error('Review requested a signature'); });
+    let walletAllowed = false;
+    const approvals = t.mock.method(signer, 'signCommitment', async (id: string) => {
+      if (!walletAllowed) throw new Error('Wallet declined');
+      if (pauseWhileSigning) acceptsSubmissions = false;
+      return signedBy(id);
+    });
     // Guardian 0.20 calls Word.free() when reading a summary's bound block. Node's native words are GC-owned.
     if (typeof Word.prototype.free !== 'function') {
       Object.defineProperty(Word.prototype, 'free', { value() {}, configurable: true });
@@ -227,16 +265,24 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const otherNote = (await chain.notes.get(secondId))!.toNote();
     const otherFetched = new FetchedNote(otherNote.id(), otherNote.metadata(), otherProof);
     const lookedUp: string[] = [];
-    t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => ids.map(id => {
+    t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => ids.flatMap(id => {
       lookedUp.push(id.toString());
-      return id.toString() === noteId ? rpcNote : otherFetched;
+      if (id.toString() === noteId) return [rpcNote];
+      return id.toString() === secondId ? [otherFetched] : [];
     }));
     t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => header);
     t.mock.method(MidenClient, 'create', async () => device);
-    const session = await MidenPilotWallet.open({ ...network, tokenId: (await device.feeFaucetId()).toString() }, signer, () => {});
+    let allowJournal = false;
+    const session = await MidenPilotWallet.open({ ...network, tokenId: (await device.feeFaucetId()).toString() },
+      signer, () => {}, () => {}, { onOperationUpdate: () => { if (!allowJournal) throw new Error('Journal unavailable'); } });
     t.after(() => session.close());
-    const transfer = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 1n });
-    session.cancelReview(transfer.id);
+    const originalIds = [...drafts.keys()];
+    // More previews than Guardian's default 20 pending proposals must be dismissible at one nonce.
+    for (let amount = 1n; amount <= 21n; amount++) {
+      const transfer = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount });
+      session.cancelReview(transfer.id);
+    }
+    assert.deepEqual([...drafts.keys()], originalIds);
     assert.deepEqual(lookedUp, []);
     const fill = () => session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full),
       confirmDisclosure: details => details.noteId === noteId });
@@ -250,6 +296,432 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     assert.equal(approvals.mock.callCount(), 0);
     assert.ok((await device.notes.get(noteId))?.isAuthenticated());
     assert.equal(await device.notes.get(secondId), null);
+
+    await t.test('review cancellation, approval publication and recovery use the original private note', async t => {
+      // The recipient's file and the journal must be saved before a wallet prompt or Guardian write.
+      const files: { id: string; bytes: Uint8Array }[] = [];
+      const privateSend = await session.prepareSend({ to: maker.id().toString(), amount: 4n, faucetId: pay.faucetId,
+        visibility: 'private', confirmDisclosure: () => true,
+        saveNoteFile: async file => { files.push({ id: file.noteId, bytes: file.bytes }); } });
+      assert.equal(privateSend.kind, 'send');
+      assert.equal(privateSend.visibility, 'private');
+      assert.deepEqual(lookedUp, [noteId, noteId]);
+      await assert.rejects(session.authorize(privateSend.id), /journal unavailable/i);
+      assert.equal(approvals.mock.callCount(), 0);
+      allowJournal = true;
+      await assert.rejects(session.authorize(privateSend.id), /wallet declined/i);
+      assert.deepEqual([...drafts.keys()], originalIds);
+      assert.equal(put.mock.callCount(), 0);
+
+      // A changed account while the wallet is open stops the signed create before its first POST.
+      walletAllowed = true;
+      pauseWhileSigning = true;
+      await assert.rejects(session.authorize(privateSend.id), { code: 'account_busy' });
+      assert.deepEqual([...drafts.keys()], originalIds);
+      pauseWhileSigning = false;
+      acceptsSubmissions = true;
+
+      // The server stores the signed create but both its response and the first read are lost.
+      loseWriteAndRead = true;
+      const unknownPublication = (error: unknown) => error instanceof ApprovalPublicationError &&
+        error.code === 'approval_publication_unknown' && error.proposalId === privateSend.id;
+      await assert.rejects(session.authorize(privateSend.id), unknownPublication);
+      const storedPayment = drafts.get(privateSend.id)!;
+      const storedSummary = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(storedPayment.deltaPayload.txSummary.data, 'base64')));
+      assert.equal(storedSummary.toCommitment().toHex(), privateSend.id);
+      assert.ok(storedSummary.outputNotes().notes().some(output => output.id().toString() === privateSend.noteId));
+      assert.equal(storedPayment.deltaPayload.metadata?.amount, '4');
+      assert.equal(storedPayment.deltaPayload.metadata?.recipientId, maker.id().toString());
+      assert.equal(storedPayment.status.status, 'pending');
+      assert.equal(storedPayment.status.cosignerSigs.length, 1);
+      const stopAfterApproval = new Error('Operation ended after approval');
+      const untilApproved = (id: string) => session.authorize(id, undefined, stage => {
+        if (stage === 'proving') throw stopAfterApproval;
+      });
+      const afterWrite = post.mock.callCount();
+      losePreflight = true;
+      await assert.rejects(untilApproved(privateSend.id), unknownPublication);
+      loseRead = true;
+      await assert.rejects(untilApproved(privateSend.id), unknownPublication);
+      changedMetadata = { ...storedPayment.deltaPayload.metadata, requiredSignatures: 7 };
+      await assert.rejects(untilApproved(privateSend.id), /stored proposal differs/i);
+      changedMetadata = undefined;
+      await assert.rejects(untilApproved(privateSend.id), error => error === stopAfterApproval);
+      assert.equal(post.mock.callCount(), afterWrite);
+      assert.equal(approvals.mock.calls[1].arguments[0], privateSend.id);
+      assert.equal(approvals.mock.callCount(), 2); // one cancellation and one actual signature
+      assert.equal(put.mock.callCount(), 0);
+      assert.equal(drafts.size, originalIds.length + 1);
+      assert.ok(files.length > 0);
+      assert.ok(files.every(file => file.id === privateSend.noteId));
+      assert.ok(files.every(file => Buffer.from(file.bytes).equals(Buffer.from(files[0].bytes))));
+      session.cancelReview(privateSend.id);
+
+      // A legacy pending proposal accepts a relayed approval. Even a 409 is reconciled by its exact ID.
+      const legacyFill = await fill();
+      assert.equal(legacyFill.id, earlierOffer.id);
+      loseApprovalResponse = true;
+      await assert.rejects(untilApproved(legacyFill.id), error => error === stopAfterApproval);
+      assert.equal(put.mock.callCount(), 1);
+      assert.equal(put.mock.calls[0].arguments[0].commitment, earlierOffer.id);
+      assert.equal(approvals.mock.callCount(), 3);
+      assert.equal(drafts.size, originalIds.length + 1);
+      session.cancelReview(legacyFill.id);
+
+      // Execute the published approval against the real MockChain using a local Guardian acknowledgement.
+      const recoveredPayment = await session.prepareSend({ to: maker.id().toString(), amount: 4n, faucetId: pay.faucetId,
+        visibility: 'private', confirmDisclosure: () => true, saveNoteFile: async () => {} });
+      assert.equal(recoveredPayment.id, privateSend.id);
+      const localGuardian = new EcdsaSigner(guardian);
+      t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+        const summary = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(delta.deltaPayload.data, 'base64')));
+        const id = summary.toCommitment().toHex();
+        assert.equal(id, privateSend.id);
+        return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: localGuardian.publicKey,
+          ackSig: await localGuardian.signCommitment(id) };
+      });
+      const execute = device.transactions.executeRequest.bind(device.transactions);
+      t.mock.method(device.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
+        const executed = await execute(...args);
+        const prove = executed.prove.bind(executed);
+        t.mock.method(executed, 'prove', () => prove({ prover: TransactionProver.newLocalProver() }));
+        return executed;
+      });
+      await session.authorize(recoveredPayment.id);
+      await advance(device);
+      assert.equal(await device.accounts.getBalance(taker.id(), requestedToken.id()), 96n);
+      const recipient = await openDevice(device, await chain.accounts.export(maker.id()));
+      await recipient.notes.import(NoteFile.deserialize(files[0].bytes));
+      await recipient.syncChain();
+      const received = (await recipient.notes.get(privateSend.noteId))!;
+      assert.ok(received.isAuthenticated());
+      assert.equal(received.details().assets().fungibleAssets()[0].amount(), 4n);
+      assert.equal(approvals.mock.callCount(), 3);
+    });
+
+    for (const [boundary, amount] of [
+      ['absent on recovery', 8n], ['absent and still valid', 9n],
+      ['concurrent unsigned proposal', 8n], ['expired during account preflight', 10n],
+    ] as const) {
+      await t.test(`authorization rechecks the account after a delayed Guardian response: ${boundary}`, async t => {
+        const freshDevice = await openDevice(chain, accountFile);
+        t.mock.method(MidenClient, 'create', async () => freshDevice);
+        t.mock.method(guardianApi, 'pushDelta', async () => { throw new Error('Unexpected request to execute the proposal'); });
+        const wallet = await MidenPilotWallet.open({ ...network, tokenId: (await freshDevice.feeFaucetId()).toString() },
+          signer, () => {}, () => {});
+        t.after(() => wallet.close());
+        const review = await wallet.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount });
+        const signedBefore = approvals.mock.callCount();
+        const putBefore = put.mock.callCount();
+        async function expireReview() {
+          assert.ok(review.expiresAt !== undefined);
+          while (await freshDevice.getSyncHeight() < review.expiresAt) await advance(freshDevice);
+        }
+        if (boundary === 'expired during account preflight') {
+          const createsBefore = post.mock.callCount();
+          const stateTail = guardianApi.getStateTail;
+          t.mock.method(guardianApi, 'getStateTail', async function (this: GuardianHttpClient, id: string) {
+            const tail = await stateTail.call(this, id);
+            if (approvals.mock.callCount() > signedBefore) await expireReview();
+            return tail;
+          });
+          t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+            if (block !== undefined) return header;
+            const height = await freshDevice.getSyncHeight();
+            return { blockNum: () => height };
+          });
+          const result = await wallet.authorize(review.id).catch(error => error);
+          assert.equal(post.mock.callCount(), createsBefore);
+          assert.match(result.message, /review expired/i);
+        } else if (boundary !== 'concurrent unsigned proposal') {
+          const send = t.mock.method(guardianApi, 'pushDeltaProposal');
+          send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });
+          await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+          if (boundary === 'absent on recovery') {
+            const get = guardianApi.getDeltaProposal;
+            t.mock.method(guardianApi, 'getDeltaProposal', async function (this: GuardianHttpClient, account: string, id: string) {
+              assert.equal(id, review.id);
+              await expireReview();
+              return get.call(this, account, id);
+            });
+            await assert.rejects(wallet.authorize(review.id), /review expired/i);
+            assert.equal(send.mock.callCount(), 1);
+          } else {
+            const approved = new Error('Reached proving with the retained wallet approval');
+            await assert.rejects(wallet.authorize(review.id, undefined, stage => {
+              if (stage === 'proving') throw approved;
+            }), error => error === approved);
+            assert.equal(send.mock.callCount(), 2);
+            const [sent, retried] = send.mock.calls.map(call => JSON.stringify(call.arguments[0]));
+            assert.equal(retried, sent);
+          }
+        } else {
+          const create = guardianApi.pushDeltaProposal;
+          t.mock.method(guardianApi, 'pushDeltaProposal', async function (this: GuardianHttpClient, request: DeltaProposalRequest) {
+            // Guardian returns the unsigned proposal another device published while the wallet was signing.
+            const existing = await create.call(this, { ...request, deltaPayload: { ...request.deltaPayload, signatures: [] } });
+            acceptsSubmissions = false;
+            return existing;
+          });
+          try { await assert.rejects(wallet.authorize(review.id), { code: 'account_busy' }); }
+          finally { acceptsSubmissions = true; }
+          // A definitive policy refusal on a subsequent relay keeps Guardian's original code.
+          const denied = new GuardianHttpError(403, 'Forbidden', JSON.stringify({
+            code: 'GUARDIAN_MODULE_DENIED', message: 'Approval denied', meta: { retryable: false },
+          }));
+          t.mock.method(guardianApi, 'signDeltaProposal', async () => { throw denied; });
+          await assert.rejects(wallet.authorize(review.id), error => error === denied);
+          const held = drafts.get(review.id)!.status;
+          assert.equal(held.status, 'pending');
+          assert.equal(held.cosignerSigs.length, 0);
+        }
+        assert.equal(put.mock.callCount(), putBefore);
+        assert.equal(approvals.mock.callCount() - signedBefore, 1);
+      });
+    }
+
+    // Independent devices start at the same funded MockChain state. Only the submission transport and
+    // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
+    const unrelatedDraft = drafts.get(otherDraft.id)!;
+    for (const mode of [
+      'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
+      'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'rejected',
+    ] as const) {
+      await t.test(`explicit proof submission recovery: ${mode}`, async t => {
+        drafts.clear();
+        drafts.set(otherDraft.id, unrelatedDraft);
+        const priorCreates = post.mock.callCount(), priorApprovals = put.mock.callCount();
+        const local = await openDevice(chain, accountFile);
+        const signingWallet = new EcdsaSigner(owner), ack = new EcdsaSigner(guardian);
+        const signatures = t.mock.method(signingWallet, 'signCommitment');
+        const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
+        let guarded!: Signer, requestAuth = false;
+        t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => { guarded = signer; });
+        const checkpoints: OperationHandle[] = [];
+        const lifetime = new AbortController();
+        t.mock.method(MidenClient, 'create', async () => local);
+        let status: 'candidate' | 'retained' | 'canonical' = 'candidate', chainUnavailable = false;
+        let reported: DeltaObject;
+        let base = commitment;
+        t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
+          if (requestAuth) await guarded.signAccountIdWithTimestamp(accountId, Date.now());
+          return { nonce: Number(account.nonce().asInt()), commitment: base };
+        });
+        t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+        t.mock.method(guardianApi, 'getDelta', async () => ({ ...reported, status: { status, timestamp: now } }));
+        t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+          const summary = TransactionSummary.deserialize(Uint8Array.from(Buffer.from(delta.deltaPayload.data, 'base64')));
+          const proposalId = summary.toCommitment().toHex();
+          const published = drafts.get(proposalId);
+          assert.ok(published);
+          assert.equal(published.accountId, accountId);
+          assert.equal(delta.prevCommitment, published.prevCommitment);
+          assert.equal(delta.nonce, published.nonce);
+          assert.equal(published.deltaPayload.txSummary.data, delta.deltaPayload.data);
+          reported = published;
+          return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey,
+            ackSig: await ack.signCommitment(proposalId) };
+        });
+        let deliveredId: string | undefined, landed: { id: string; block: number } | undefined;
+        let indexed = true, head = header.blockNum(), spentAt: number | undefined;
+        t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async (id: Word, from: number) => {
+          assert.equal(id.toHex(), note.nullifier().toHex());
+          assert.ok(from <= head);
+          return spentAt;
+        });
+        const ranges: [number, number][] = [];
+        let afterRange: (() => Promise<void>) | undefined;
+        async function mineBlock() { await local.proveBlock(); head++; }
+        t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (requested?: number) => {
+          if (requested !== undefined) return header;
+          const current = head;
+          return { blockNum: () => current };
+        });
+        t.mock.method(RpcClient.prototype, 'syncTransactions', async (from: number, to: number) => {
+          ranges.push([from, to]);
+          if (chainUnavailable) throw new Error('RPC unavailable');
+          const found = landed;
+          await afterRange?.();
+          return indexed && found && found.block >= from && found.block <= to ? [{ id: () => ({ toHex: () => found.id }),
+            accountId: () => taker.id(), blockNum: () => found.block }] : [];
+        });
+        const execute = local.transactions.executeRequest.bind(local.transactions);
+        let proofs = 0, submissions = 0, applies = 0;
+        t.mock.method(local.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
+          const executed = await execute(...args);
+          const prove = executed.prove.bind(executed);
+          t.mock.method(executed, 'prove', async () => {
+            proofs++;
+            const proven = await prove(); // MockChain's prover, with no remote connection.
+            const submit = proven.submit.bind(proven);
+            const id = proven.proof.id().toHex();
+            assert.equal(proven.result.id().toHex(), id);
+            t.mock.method(proven, 'submit', async () => {
+              submissions++;
+              if (mode === 'rejected') throw new Error('Invalid transaction proof');
+              const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
+              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'included during scan' && mode !== 'apply failure')) throw unknown;
+              const accepted = await submit();
+              deliveredId = id;
+              if (mode === 'included during scan') throw unknown;
+              if (mode === 'lost response') {
+                await advance(local);
+                head = await local.getSyncHeight();
+                landed = { id, block: head };
+                throw unknown;
+              }
+              const apply = accepted.apply.bind(accepted);
+              t.mock.method(accepted, 'apply', () => {
+                applies++;
+                if (mode === 'apply failure') throw new Error('Local store failed after admission');
+                return apply();
+              });
+              return accepted;
+            });
+            return proven;
+          });
+          return executed;
+        });
+        const sessionNetwork = { ...network, tokenId: (await local.feeFaucetId()).toString() };
+        const session: MidenSession = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {}, undefined,
+          { signal: lifetime.signal, onOperationUpdate: handle => {
+            checkpoints.push(structuredClone(handle));
+            if (mode === 'checkpoint failure' && handle.txId) throw new Error('Could not save transaction');
+          } });
+        t.after(() => session.close());
+        const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true });
+        assert.equal(drafts.has(review.id), false);
+        assert.equal(post.mock.callCount(), priorCreates);
+        const reason = mode === 'apply failure' ? /local store failed/i : mode === 'checkpoint failure' ? /could not save/i :
+          mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
+        await assert.rejects(session.authorize(review.id), reason);
+        assert.equal(post.mock.callCount(), priorCreates + 1);
+        assert.equal(put.mock.callCount(), priorApprovals);
+        const published = post.mock.calls.at(-1)!.arguments[0];
+        assert.equal(published.accountId, accountId);
+        assert.equal(published.nonce, review.operation.nonce);
+        assert.equal(published.deltaPayload.baseCommitment, commitment);
+        assert.deepEqual(published.deltaPayload.metadata?.noteIds, [noteId]);
+        assert.equal(published.deltaPayload.metadata?.consumeNotesNotes?.[0], Buffer.from(note.serialize()).toString('base64'));
+        const [approval] = published.deltaPayload.signatures;
+        assert.equal(published.deltaPayload.signatures.length, 1);
+        assert.equal(approval.signerId, signingWallet.commitment);
+        assert.equal(signatures.mock.calls[0].arguments[0], review.id);
+        assert.equal(approval.signature.signature, await signatures.mock.calls[0].result);
+        assert.equal(checkpoints.length, 2);
+        const { txId, txExpiresAt } = checkpoints[1];
+        assert.ok(txId && txExpiresAt !== undefined);
+        assert.deepEqual(checkpoints, [review.operation, { ...review.operation, txId, txExpiresAt }]);
+        if (mode === 'resend' || mode === 'second failure' || mode === 'expired' || mode === 'session ended') {
+          assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
+        }
+        if (mode === 'resend') {
+          await assert.rejects(session.retrySubmission(secondId));
+          await assert.rejects(session.retrySubmission(txId, AbortSignal.abort()));
+          const cancellation = new AbortController();
+          await assert.rejects(session.retrySubmission(txId, cancellation.signal, () => cancellation.abort()), { name: 'AbortError' });
+          requestAuth = true;
+          await assert.rejects(session.retrySubmission(txId), /fresh Guardian authorization/);
+          requestAuth = false;
+          chainUnavailable = true;
+          await assert.rejects(session.retrySubmission(txId));
+          chainUnavailable = false;
+          status = 'retained';
+          await assert.rejects(session.retrySubmission(txId));
+          status = 'candidate';
+          base = Word.fromHex(secondId).toHex();
+          await assert.rejects(session.retrySubmission(txId));
+          base = commitment;
+          const beforeRewind = head;
+          afterRange = async () => { head = beforeRewind - 1; };
+          await assert.rejects(session.retrySubmission(txId));
+          head = beforeRewind;
+          afterRange = async () => { head = beforeRewind + 1; };
+          await assert.rejects(session.retrySubmission(txId), /synchronized through the observed block/i);
+          head = beforeRewind;
+          const beforeOutage = ranges.length;
+          afterRange = async () => { await mineBlock(); chainUnavailable = true; };
+          await assert.rejects(session.retrySubmission(txId));
+          assert.deepEqual(ranges.slice(beforeOutage), [[review.operation.scanFrom, beforeRewind], [beforeRewind + 1, beforeRewind + 1]]);
+          chainUnavailable = false;
+          const before = head;
+          ranges.length = 0;
+          // Blocks arrive during both scans. One gesture still sends exactly one copy of the proof.
+          afterRange = mineBlock;
+          const resend = session.retrySubmission(txId);
+          await assert.rejects(session.retrySubmission(txId));
+          await resend;
+          afterRange = undefined;
+          assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
+          assert.equal(head, before + 2);
+          await advance(local);
+          assert.equal(deliveredId, txId);
+          head = await local.getSyncHeight();
+          landed = { id: deliveredId, block: head };
+          assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
+          assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), receive.amount);
+          assert.equal(await local.accounts.getBalance(taker.id(), requestedToken.id()), 100n - pay.amount);
+        } else if (mode === 'included during scan' || mode === 'expires during scan') {
+          const before = head;
+          ranges.length = 0;
+          afterRange = async () => {
+            if (head === before) {
+              await mineBlock();
+              if (mode === 'included during scan') {
+                assert.equal(deliveredId, txId);
+                landed = { id: deliveredId, block: head };
+              }
+            } else if (mode === 'expires during scan') head = txExpiresAt;
+          };
+          await assert.rejects(session.retrySubmission(txId), mode === 'included during scan' ? /already been confirmed/i : /expired/i);
+          afterRange = undefined;
+          assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
+          if (mode === 'included during scan') {
+            assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: before + 1 });
+          }
+        } else if (mode === 'lost response') {
+          // The consumed note is visible locally before the transaction index returns its block.
+          indexed = false;
+          await assert.rejects(session.retrySubmission(txId));
+          indexed = true;
+          await assert.rejects(session.retrySubmission(txId));
+          assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
+        } else if (mode === 'second failure') {
+          await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
+        } else if (mode === 'filled by another account') {
+          // The node indexed another account's fill while this device still has an authenticated unspent note.
+          spentAt = ++head;
+          assert.equal((await local.notes.get(noteId))?.isConsumed(), false);
+          await assert.rejects(session.retrySubmission(txId), /already consumed/);
+        } else if (mode === 'other executor' || mode === 'replaced') {
+          if (mode === 'replaced') {
+            reported = drafts.get(otherDraft.id)!;
+            status = 'canonical';
+          } else {
+            afterRange = async () => { afterRange = undefined; await mineBlock(); status = 'canonical'; };
+          }
+          await assert.rejects(session.retrySubmission(txId));
+          afterRange = undefined;
+          assert.deepEqual((await session.refresh()).receipt, mode === 'replaced' ? undefined : { proposalId: review.id });
+        } else if (mode === 'session ended') {
+          lifetime.abort();
+          const next = await openDevice(chain, accountFile);
+          t.mock.method(MidenClient, 'create', async () => next);
+          const reopened = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {});
+          t.after(() => reopened.close());
+          assert.equal((await reopened.getOperationStatus(checkpoints[1])).status, 'pending');
+          await assert.rejects(reopened.retrySubmission(txId));
+        } else if (mode === 'expired') {
+          head = txExpiresAt;
+        }
+        await assert.rejects(session.retrySubmission(txId));
+        if (!session.signal.aborted) assert.equal((await session.refresh()).retrySubmission, undefined);
+        assert.equal(walletAuth.mock.callCount(), 0);
+        assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
+          [1, 1, mode === 'checkpoint failure' ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
+            mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
+      });
+    }
   });
 
   await t.test('both file kinds bind an authenticated fill to the maker’s private return and the two vault changes', async () => {

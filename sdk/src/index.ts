@@ -3,7 +3,7 @@ import { whileActive } from './lifetime.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
-export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
+export { AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
 export type {
@@ -21,7 +21,7 @@ export const midenTestnet = Object.freeze({
 
 export type MidenSession = Pick<MidenPilotWallet,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getHistory' | 'prepareSend' |
-  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'cancelReview' | 'authorize' | 'retryProof' | 'getOperationStatus' | 'close'
+  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'cancelReview' | 'authorize' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'close'
 >;
 
 export interface ConnectMidenOptions extends AccountSelection {

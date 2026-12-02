@@ -1,6 +1,6 @@
 import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
-  TransactionProver, TransactionSummary, type TransactionExecution,
+  TransactionProver, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage,
@@ -17,6 +17,7 @@ import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
+import { approvalReadError, buildLocalProposal, publishApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
@@ -70,8 +71,11 @@ export type Review = Readonly<{
 type Attempt = {
   operation: OperationHandle;
   scanFrom: number;
+  initialCommitment: string;
+  inputNoteId?: string;
   execution?: TransactionExecution;
   canRetryProof: boolean;
+  submission?: { proof: TransactionProof; txId: string; txExpiresAt: number; eligible: boolean };
 };
 
 export type Snapshot = {
@@ -80,6 +84,8 @@ export type Snapshot = {
   history: HistoryEntry[];
   pending: boolean;
   retryProof: boolean;
+  /** One explicit resend is available on this session for the exact transaction shown. */
+  retrySubmission?: Readonly<{ txId: string; txExpiresAt: number }>;
   receipt?: Receipt;
   expired: boolean;
   recoveryIncomplete: boolean;
@@ -189,7 +195,7 @@ export class MidenPilotWallet {
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
-  #review?: { proposal: Proposal; review: Review | SwapFillReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
+  #review?: { draft: ReviewedProposal; review: Review | SwapFillReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -381,12 +387,14 @@ export class MidenPilotWallet {
     const notes = available.filter(note => note.faucetId === this.tokenId).map(({ id, sender, amount, visibility }) => ({ id, sender, amount, visibility }));
     const selected = this.noteFaucets;
     const history = await this.account.deltaHistory({ limit: 12 });
+    const submission = this.#attempt?.submission;
     return {
       account: { id: this.id, address: this.address, nonce: local.nonce().asInt(), commitment: localCommitment, assets },
       guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
       ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
       notes, history: history.entries, balance: vault.getBalance(AccountId.fromHex(this.tokenId)),
       pending, receipt: this.#receipt, expired: this.#expired, retryProof: this.#attempt?.canRetryProof ?? false,
+      ...(submission?.eligible && { retrySubmission: { txId: submission.txId, txExpiresAt: submission.txExpiresAt } }),
       recoveryIncomplete: this.#recoveryIncomplete,
     };
   }
@@ -447,14 +455,15 @@ export class MidenPilotWallet {
     return this.#exclusive(async () => {
       const offer = await prepareSwapOffer(this.client, this.#rpc, this.config, this.id, options, this.signal);
       const intent = { kind: 'swap-fill', offer } as const;
-      const { pending, nonce, local } = await this.#sync();
+      const { pending, nonce, local, localCommitment } = await this.#sync();
       if (pending) throw new AccountConflictError('account_busy');
-      if (!local) throw new PilotError('Account unavailable. Try again in a moment.');
+      if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
       const vault = local.vault();
       if (vault.getBalance(AccountId.fromHex(offer.pay.faucetId)) < offer.pay.amount) {
         throw new PilotError('Insufficient balance for the requested swap asset.');
       }
-      const { proposal, summary } = await this.#proposalFor(intent, nonce);
+      const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+      const { proposal } = draft;
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const boundBlockNum = summaryBoundBlockNum(summary);
       if (expiresAt === undefined || expiresAt <= boundBlockNum || expiresAt > boundBlockNum + 32) {
@@ -481,7 +490,7 @@ export class MidenPilotWallet {
         pay: offer.pay, receive: offer.receive, paybackNoteId: offer.paybackNoteId, paybackVisibility: 'private',
         fee, feeFaucetId: this.tokenId, expiresAt,
       });
-      this.#review = { proposal, review, intent, lifetime: new AbortController() };
+      this.#review = { draft, review, intent, lifetime: new AbortController() };
       return review;
     });
   }
@@ -497,7 +506,8 @@ export class MidenPilotWallet {
     return this.#exclusive(async () => {
       const current = this.#review;
       if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
-      const { proposal, review, intent } = current;
+      const { draft, review, intent } = current;
+      const { proposal } = draft;
       const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
@@ -509,31 +519,31 @@ export class MidenPilotWallet {
       }
       await this.#saveOperation(review.operation, signal);
       check();
-      const { pending, nonce } = await this.#sync();
-      if (nonce + 1 !== proposal.nonce) throw new AccountConflictError('account_state_changed');
-      if (pending) throw new AccountConflictError('account_busy');
-      if (intent.kind === 'swap-fill') {
-        const record = await this.client.notes.get(intent.offer.noteId);
-        if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('This swap offer is no longer available.');
-      }
-      const height = await this.client.getSyncHeight();
-      if (review.expiresAt !== undefined && height >= review.expiresAt) {
-        this.#review = undefined;
-        throw new PilotError('The review expired. Prepare the transaction again.');
-      }
-      check();
-      progress('signing');
-      let approved: Proposal | undefined;
-      try {
-        approved = await this.authority.approve(proposal.id, signal, () => this.account.signProposal(proposal.id));
-      } catch (error) {
-        if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_already_signed') throw error;
-        // On a lost response, reload only the approval the user just reviewed.
+      const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
+      const validateState = async (beforeWrite = false) => {
+        const { pending, nonce, localCommitment, syncHeight } = await this.#sync().catch(readFailed);
+        if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
+          throw new AccountConflictError('account_state_changed');
+        }
+        if (pending) throw new AccountConflictError('account_busy');
+        if (intent.kind !== 'send') {
+          const inputId = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
+          const record = await this.client.notes.get(inputId).catch(readFailed);
+          if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('The reviewed input note is no longer available.');
+        }
+        // The Guardian queue and note reads can outlast the height captured at the start of sync.
+        if (review.expiresAt !== undefined && (syncHeight >= review.expiresAt ||
+            (beforeWrite && await this.#rpcTip().catch(readFailed) >= review.expiresAt))) {
+          this.#review = undefined;
+          throw new PilotError('The review expired. Prepare the transaction again.');
+        }
         check();
-        const stored = await this.#loadMatchingProposal(proposal.id, proposal.nonce, proposal.txSummary, intent);
-        if (stored.signatures.length) approved = stored;
-      }
-      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
+      };
+      await validateState();
+      progress('signing');
+      const approved = await this.authority.approve(proposal.id, signal, () =>
+        publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, () => validateState(true)));
+      if (approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }
       check();
@@ -542,6 +552,8 @@ export class MidenPilotWallet {
       this.#review = undefined;
       const attempt: Attempt = {
         operation: review.operation, scanFrom: review.operation.scanFrom, canRetryProof: false,
+        initialCommitment: draft.baseCommitment,
+        inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
       };
       this.#attempt = attempt;
       this.#receipt = undefined;
@@ -563,6 +575,85 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Resend this session's original proof once after an inconclusive submission. The snapshot supplies its ID and expiry. */
+  retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+    return this.#exclusive(async () => {
+      const check = () => { this.#active(); signal.throwIfAborted(); };
+      check();
+      const attempt = this.#attempt;
+      const submission = attempt?.submission;
+      if (!attempt || !submission || submission.txId !== expectedTxId) throw new PilotError('No matching transaction is available to resend in this session.');
+      const requireEligible = () => {
+        check();
+        if (this.#receipt?.proposalId === attempt.operation.proposalId) throw new PilotError('This proposal has already been confirmed. Check its receipt.');
+        if (this.#attempt !== attempt || attempt.submission !== submission || !submission.eligible) {
+          throw new PilotError('This transaction cannot be resent. Check its status.');
+        }
+      };
+      const checkTip = async () => {
+        const tip = await this.#rpcTip();
+        check();
+        if (tip >= submission.txExpiresAt) {
+          attempt.submission = undefined;
+          throw new PilotError('The original proof expired. Check the transaction status.');
+        }
+        if (tip < attempt.scanFrom - 1) {
+          submission.eligible = false;
+          throw new PilotError('The RPC head is behind the scanned transaction history. Check its status.');
+        }
+        return tip;
+      };
+      // Re-read the complete inclusion window. A restored handle alone never carries a proof.
+      await this.authority.readOnly(() => this.#sync({ forResubmission: true }));
+      requireEligible();
+      const tip = await checkTip();
+      const needsCatchUp = tip >= attempt.scanFrom;
+      if (needsCatchUp) {
+        // The next sync rechecks the input and account and scans from the existing cursor.
+        await this.authority.readOnly(() => this.#sync());
+        requireEligible();
+        if (attempt.scanFrom <= tip) {
+          submission.eligible = false;
+          throw new PilotError('The account has not synchronized through the observed block. Check the transaction status.');
+        }
+      }
+      if (attempt.inputNoteId) {
+        // A different account may have consumed this note above the local note store's sync height.
+        const note = await this.client.notes.get(attempt.inputNoteId);
+        const hex = note?.nullifier();
+        note?.free?.();
+        if (!hex) throw new PilotError('Cannot check the input note. Refresh the transaction status.');
+        const nullifier = Word.fromHex(hex);
+        try {
+          const height = await this.#rpc.getNullifierCommitHeight(nullifier, attempt.operation.scanFrom);
+          if (height !== undefined) {
+            attempt.submission = undefined;
+            throw new PilotError('The input note was already consumed. Check the transaction status.');
+          }
+        } finally { nullifier.free?.(); }
+      }
+      // The chain can advance during either check. Reuse the identical proof only within its lifetime.
+      if (needsCatchUp || attempt.inputNoteId) await checkTip();
+      check();
+      progress('submitting');
+      check();
+      // Spend the single retry before crossing the network, including if its acknowledgement is lost.
+      attempt.submission = undefined;
+      // Either delivery may be indexed later. Keep the original window for the next receipt read.
+      attempt.scanFrom = attempt.operation.scanFrom;
+      const accepted = await submission.proof.submit();
+      this.#active();
+      await accepted.apply();
+      this.#active();
+      progress('confirming');
+    });
+  }
+
+  async #rpcTip(): Promise<number> {
+    const tip = await this.#rpc.getBlockHeaderByNumber();
+    try { return tip.blockNum(); } finally { tip.free?.(); }
+  }
+
   async #saveOperation(operation: OperationHandle, signal: AbortSignal): Promise<void> {
     const save = this.onOperationUpdate;
     if (save) await whileActive(signal, () => save(operation, signal));
@@ -576,21 +667,27 @@ export class MidenPilotWallet {
     const proof = await execution.prove({ prover: TransactionProver.newRemoteProver(this.config.proverUrl, 35_000n) });
     check();
     const expiration = proof.proof.expirationBlockNumber();
-    const operation = Object.freeze({ ...attempt.operation, txId: execution.id.toHex(), txExpiresAt: expiration });
+    const txId = execution.id.toHex();
+    const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.#saveOperation(operation, signal);
     check();
     // Saving a checkpoint can take long enough for an otherwise valid proof to expire.
-    const tip = await this.#rpc.getBlockHeaderByNumber();
-    try {
-      if (tip.blockNum() >= expiration) throw new PilotError('The proof expired before submission.');
-    } finally { tip.free?.(); }
+    if (await this.#rpcTip() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
     progress('submitting');
     check();
     attempt.operation = operation;
     attempt.execution = undefined;
     attempt.canRetryProof = false;
-    const submission = await proof.submit();
+    const submission = await proof.submit().catch((error: unknown) => {
+      // Web SDK 0.17.8 conveys Rust's SubmissionOutcomeUnknown in the error chain, without a JS code.
+      // An unrecognized failure stays available for ordinary receipt tracking.
+      if (this.#attempt === attempt && !signal.aborted && error instanceof Error &&
+          error.message.startsWith(`failed to submit proven transaction: submission of transaction ${txId} came back without a definite outcome,`)) {
+        attempt.submission = { proof, txId, txExpiresAt: expiration, eligible: false };
+      }
+      throw error;
+    });
     await submission.apply();
     this.#active();
     progress('confirming');
@@ -669,13 +766,15 @@ export class MidenPilotWallet {
     return this.account.importProposal(JSON.stringify(stored));
   }
 
-  async #proposalFor(intent: Intent, nonce: number) {
+  async #proposalFor(intent: Intent, nonce: number, baseCommitment: string) {
     const height = await this.client.getSyncHeight();
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
-    let existing: Proposal | undefined;
+    let draft: ReviewedProposal | undefined;
     for (const delta of await this.multisigs.guardianClient.getDeltaProposals(this.id)) {
-      if (delta.accountId !== this.id || delta.nonce !== nonce + 1 || !matches(delta.deltaPayload.metadata, intent)) continue;
+      const metadata = delta.deltaPayload.metadata;
+      if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
+          canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent)) continue;
       const data = delta.deltaPayload.txSummary.data;
       const candidate = summaryFrom(data);
       const expiry = summaryApprovalExpirationBlockNum(candidate);
@@ -683,25 +782,24 @@ export class MidenPilotWallet {
           (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) continue;
       this.#active();
       try {
-        existing = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        const proposal = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        draft = { proposal, metadata, baseCommitment, published: true };
         break;
       } catch (error) {
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
       }
     }
     this.#active();
-    const proposal = existing ?? (intent.kind === 'send'
-      ? await this.account.createP2idProposal(intent.recipient, intent.faucetId, intent.amount, {
-        noteType: intent.visibility === 'private' ? NoteType.Private : NoteType.Public, approvalExpirationDelta: 32,
-      })
-      : await this.account.createConsumeNotesProposal([intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id], { approvalExpirationDelta: 32 }));
+    draft ??= await buildLocalProposal(this.client, this.#rpc, this.account, this.authority.signer, nonce + 1, baseCommitment,
+      intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, this.signal);
+    const { proposal } = draft;
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
       summary.toCommitment().toHex() !== proposal.id || !matches(proposal.metadata, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
     this.#active();
-    return { proposal, summary };
+    return { draft, summary };
   }
 
   #operationFor(proposal: Proposal, scanFrom: number, approvalExpiresAt?: number): OperationHandle {
@@ -712,14 +810,15 @@ export class MidenPilotWallet {
   }
 
   async #prepare(intent: PaymentIntent): Promise<Review> {
-    const { pending, nonce, local } = await this.#sync();
+    const { pending, nonce, local, localCommitment } = await this.#sync();
     if (pending) throw new AccountConflictError('account_busy');
     const amount = intent.kind === 'send' ? intent.amount : intent.note.amount;
     const faucetId = intent.kind === 'send' ? intent.faucetId : intent.note.faucetId;
-    if (!local) throw new PilotError('Account unavailable. Try again in a moment.');
+    if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
     const balance = local.vault().getBalance(AccountId.fromHex(faucetId));
     if (intent.kind === 'send' && amount > balance) throw new PilotError('Insufficient balance.');
-    const { proposal, summary } = await this.#proposalFor(intent, nonce);
+    const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+    const { proposal } = draft;
     const noteId = intent.kind === 'send' ? await this.account.getP2idNoteId(proposal) : intent.note.id;
     this.#active();
     verifyPaymentAccount(summary, local, intent.kind);
@@ -732,7 +831,8 @@ export class MidenPilotWallet {
     if (intent.kind === 'claim') {
       details = { kind: 'claim', noteId: intent.note.id, visibility: intent.note.visibility };
     } else if (intent.visibility === 'private') {
-      const bytes = Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
+      if (draft.noteFile && draft.noteFile.id !== noteId) throw new PilotError('The private note file has a different ID.');
+      const bytes = draft.noteFile?.bytes ?? Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
       this.#active();
       file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId, amount, bytes };
       details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'private', noteId };
@@ -742,11 +842,11 @@ export class MidenPilotWallet {
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
     const operation = this.#operationFor(proposal, summaryBoundBlockNum(summary), expiresAt);
     const review = Object.freeze({ ...details, id: proposal.id, amount, faucetId, fee, feeFaucetId: this.tokenId, expiresAt, operation });
-    this.#review = { proposal, review, intent, file, lifetime: new AbortController() };
+    this.#review = { draft, review, intent, file, lifetime: new AbortController() };
     return review;
   }
 
-  async #sync({ fetchPrivateNotes = false } = {}) {
+  async #sync({ fetchPrivateNotes = false, forResubmission = false } = {}) {
     const summary = await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
     await this.account.syncState();
     const guardian = this.multisigs.guardianClient;
@@ -762,20 +862,23 @@ export class MidenPilotWallet {
       ? { nonce: localNonce, commitment: tail.state.commitment }
       : await guardian.getCanonicalNonce(this.id));
     const nonce = localNonce ?? canonical.nonce;
-    await this.#reconcile(canonical.nonce);
+    await this.#reconcile(canonical, localCommitment, forResubmission);
     const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
       localCommitment !== canonicalWord(canonical.commitment) || Boolean(this.#attempt);
     return { nonce, pending, local, localCommitment, canonical, syncHeight: summary.blockNum() };
   }
 
-  async #reconcile(canonicalNonce: number): Promise<void> {
+  async #reconcile(canonical: { nonce: number; commitment: string }, localCommitment: string | undefined, forResubmission: boolean): Promise<void> {
     const attempt = this.#attempt;
     if (!attempt) return;
-    const tip = await this.client.getSyncHeight();
+    const canonicalNonce = canonical.nonce;
+    const localTip = await this.client.getSyncHeight();
+    const tip = forResubmission ? await this.#rpcTip() : localTip;
     const operation = attempt.operation;
+    const previouslyScanned = attempt.scanFrom - 1;
     // Only this in-memory attempt observed execution.id directly before submitting.
     const { delta, chain, result } = await inspectOperation(
-      operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, { tip, canonicalNonce },
+      operation, this.multisigs.guardianClient, this.#rpc, forResubmission ? operation.scanFrom : attempt.scanFrom, { tip, canonicalNonce },
     );
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
@@ -791,6 +894,22 @@ export class MidenPilotWallet {
     } else {
       attempt.canRetryProof = Boolean(attempt.execution && !operation.txId && delta?.proposalId === operation.proposalId &&
         delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce);
+      const submission = attempt.submission;
+      if (!submission) return;
+      submission.eligible = false;
+      if (tip >= submission.txExpiresAt || localTip >= submission.txExpiresAt) {
+        attempt.submission = undefined;
+        return;
+      }
+      const candidate = delta?.proposalId === operation.proposalId && delta.status === 'candidate';
+      const scannedToTip = chain?.scannedThrough === tip && chain.block === undefined &&
+        tip >= Math.max(localTip, operation.scanFrom, previouslyScanned);
+      const sameAccount = canonicalNonce + 1 === operation.nonce && canonicalWord(canonical.commitment) === attempt.initialCommitment &&
+        localCommitment === attempt.initialCommitment;
+      if (!candidate || !scannedToTip || !sameAccount) return;
+      // Another account can consume the offer without changing this account's nonce.
+      const note = attempt.inputNoteId ? await this.client.notes.get(attempt.inputNoteId) : undefined;
+      submission.eligible = !attempt.inputNoteId || Boolean(note?.isAuthenticated() && !note.isConsumed());
     }
   }
 }

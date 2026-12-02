@@ -5,7 +5,7 @@ import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../dynamic.ts';
-import { connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type Review } from '@gotty/miden';
+import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type Review } from '@gotty/miden';
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations } from './operation-journal.tsx';
@@ -23,6 +23,7 @@ const labels = {
   saving: 'Saving the private note file…',
   importing: 'Checking the private note…',
   signing: 'Waiting for your wallet signature…',
+  publishing: 'Checking the signed approval with Guardian…',
   proving: 'Generating the transaction proof…',
   submitting: 'Submitting to Miden…',
   confirming: 'Checking confirmation…',
@@ -80,7 +81,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, [client, externalCredential]);
   const binding = useRef<Binding | null>(null);
   const operation = useRef<AbortController | null>(null);
-  const saving = useRef<{ id: string; handle?: Awaited<ReturnType<typeof chooseNoteFile>>; saved: boolean }>(undefined);
+  const saving = useRef<{ id: string; noteId: string; handle?: Awaited<ReturnType<typeof chooseNoteFile>>; saved: boolean }>(undefined);
   const challengeId = useRef(0);
   const activeStage = useRef<Stage | undefined>(undefined);
   const [wallet, setWallet] = useState<MidenSession>();
@@ -90,6 +91,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [error, setError] = useState<string>();
   const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' }>();
   const [review, setReview] = useState<Review>();
+  const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
   const [noteNotice, setNoteNotice] = useState<string>();
@@ -121,6 +123,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setNoteNotice(undefined);
     setPanel(undefined);
     setReview(undefined);
+    setAuthorization(undefined);
     setPrompt(undefined);
     setError(undefined);
     setReconnect(undefined);
@@ -195,12 +198,15 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   async function saveNoteFile(file: PrivateNoteFile, signal: AbortSignal) {
     const target = saving.current;
-    if (!target || target.id !== file.proposalId) throw new PilotError('Choose a file for the reviewed private payment.');
+    signal.throwIfAborted();
+    if (!target || target.id !== file.proposalId || target.noteId !== file.noteId) throw new PilotError('Choose a file for the reviewed private payment.');
+    if (target.saved) return;
     const document = noteDocument(file.noteId, file.bytes, file.faucetId);
     if (target.handle) await writeNoteFile(target.handle, document, signal);
     else await requestInput<void>(signal, (finish, cancel) => ({ kind: 'download', document, noteId: file.noteId, finish, cancel }));
     signal.throwIfAborted();
     target.saved = true;
+    target.handle = undefined;
     setNoteNotice('Private note file saved. Share it with the recipient after this payment confirms.');
   }
 
@@ -337,22 +343,29 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (!wallet || binding.current?.wallet !== wallet || !review) return;
     operation.current?.abort();
     wallet.cancelReview(review.id);
+    saving.current = undefined;
+    if (authorization?.publicationUnknown) setAuthorization({ id: review.id });
     setReview(undefined);
   }
 
-  async function submit(approvedReview?: Review) {
+  async function submit(action: Review | { kind: 'retry-proof' } | { kind: 'retry-submission'; txId: string }) {
     const current = binding.current;
     if (!wallet || current?.wallet !== wallet || activeStage.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    const progress: Progress = next => {
-      if (operation.current === controller && !controller.signal.aborted) changeStage(next);
-    };
+    const approvedReview = action.kind === 'send' || action.kind === 'claim' ? action : undefined;
     const privateSend = approvedReview?.kind === 'send' && approvedReview.visibility === 'private';
-    changeStage(privateSend ? 'saving' : approvedReview ? 'signing' : 'sync');
+    const resuming = Boolean(approvedReview && authorization?.publicationUnknown && authorization.id === approvedReview.id);
+    const savedFile = saving.current;
+    const reuseFile = privateSend && resuming && savedFile?.saved &&
+      savedFile.id === approvedReview.id && savedFile.noteId === approvedReview.noteId;
+    const progress: Progress = next => {
+      if (operation.current === controller && !controller.signal.aborted) changeStage(resuming && next === 'signing' ? 'publishing' : next);
+    };
+    changeStage(resuming ? 'publishing' : privateSend ? 'saving' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
-    if (privateSend) {
-      const target: NonNullable<typeof saving.current> = { id: approvedReview.id, saved: false };
+    if (privateSend && !reuseFile) {
+      const target: NonNullable<typeof saving.current> = { id: approvedReview.id, noteId: approvedReview.noteId, saved: false };
       saving.current = target;
       try {
         // A native picker requires the original button click's transient user activation.
@@ -372,13 +385,26 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       }
     }
     try {
-      if (approvedReview) {
-        metrics.authorizations += 1;
-        await wallet.authorize(approvedReview.id, controller.signal, progress);
-      } else {
+      if (action.kind === 'retry-submission') {
+        setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
+        await wallet.retrySubmission(action.txId, controller.signal, progress);
+      } else if (action.kind === 'retry-proof') {
         await wallet.retryProof(controller.signal, progress);
+      } else {
+        if (!resuming) {
+          setAuthorization({ id: action.id });
+          metrics.authorizations += 1;
+        }
+        await wallet.authorize(action.id, controller.signal, progress);
       }
     } catch (failure) {
+      if (binding.current === current && !controller.signal.aborted && approvedReview &&
+          failure instanceof ApprovalPublicationError && failure.proposalId === approvedReview.id) {
+        setAuthorization({ id: approvedReview.id, publicationUnknown: true });
+        operation.current = null;
+        changeStage();
+        return;
+      }
       if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.');
     }
     if (binding.current !== current) return;
@@ -391,6 +417,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     saving.current = undefined;
     if (approvedReview) {
       wallet.cancelReview(approvedReview.id);
+      setAuthorization({ id: approvedReview.id });
       setReview(undefined);
     }
     try {
@@ -407,6 +434,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   const onSignOut = () => { clearWallet(); onLogout(); };
   const blocked = stage === 'proving' || stage === 'submitting' || stage === 'confirming';
+  const currentSnapshot = snapshot?.receipt && authorization && snapshot.receipt.proposalId !== authorization.id
+    ? { ...snapshot, receipt: undefined } : snapshot;
 
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
@@ -425,8 +454,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       {reconnect && !externalCredential && verifiedWallets().length > 1 &&
         <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
-      <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={snapshot} busy={Boolean(stage)}
-        status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()} retryProof={() => void submit()}
+      <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)}
+        status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()}
+        retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
@@ -441,7 +471,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
             ? connected.prepareSend({ ...payment, visibility, confirmDisclosure, saveNoteFile })
             : connected.prepareSend(payment);
         })} busy={Boolean(stage)} error={error} />}
-      {review && <ReviewDialog review={review} accountAddress={wallet.address} error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
+      {review && <ReviewDialog review={review} accountAddress={wallet.address} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
+        error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}

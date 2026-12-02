@@ -73,6 +73,7 @@ input::placeholder { color: #66776d; font-weight: 450; }
 .text-button { text-align: left; background: transparent; border: 0; color: #276041; padding: 2px 0; font-weight: 680; text-decoration: underline; text-underline-offset: 3px; }
 .form-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: .88rem; }
 .notice { display: flex; align-items: center; gap: 9px; line-height: 1.45; border: 1px solid; border-radius: 12px; padding: 11px 13px; font-size: .93rem; }
+.notice code { overflow-wrap: anywhere; }
 .access .notice { margin-top: 15px; }
 .form-stack .notice { margin: 0; }
 .notice.error { border-color: #f6d5d0; background: #fff4f2; color: #7e3127; }

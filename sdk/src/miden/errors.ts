@@ -1,5 +1,16 @@
 export class PilotError extends Error {}
 
+export class ApprovalPublicationError extends PilotError {
+  readonly code = 'approval_publication_unknown';
+  readonly proposalId: string;
+
+  constructor(proposalId: string, cause: unknown) {
+    super('Guardian could not confirm the wallet approval. Continue the same review in this session to reconcile it.', { cause });
+    this.name = 'ApprovalPublicationError';
+    this.proposalId = proposalId;
+  }
+}
+
 export class WalletRequestError extends PilotError {
   readonly code: 'wallet_request_rejected' | 'wallet_method_unsupported';
   readonly providerCode: number | string;
