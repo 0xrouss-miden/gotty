@@ -24,7 +24,14 @@ type Props = {
   onClose(): void;
 };
 
-type Approval = { terms: RequestedPayment; review?: PaymentApproval['review']; decide(accept: boolean): void };
+const prompts = {
+  request: { title: 'Merchant payment request', accept: 'Review checkout request', decline: 'Decline request' },
+  payment: { title: 'Review checkout payment', accept: 'Approve checkout payment', decline: 'Deny payment' },
+  retry: { title: 'Signed checkout approval', accept: 'Resume signed approval', decline: 'Check status only' },
+} as const;
+type Prompt = { step: 'request'; terms: RequestedPayment; review?: undefined } |
+  { step: 'payment' | 'retry'; terms: RequestedPayment; review: PaymentApproval['review'] };
+type Approval = Prompt & { decide(accept: boolean): void };
 type FrameGrant = { dispose?: () => void };
 
 export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, onClose }: Props) {
@@ -40,15 +47,17 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     const previous = grant.current;
     grant.current = undefined;
     previous?.dispose?.();
+    setShared(false);
+    setApproval(undefined);
   }
-  useLayoutEffect(() => revoke, [session]);
+  useLayoutEffect(() => revoke, [session, ethereumAddress]);
 
   function share() {
     if (!origin || !loaded || !frame.current || grant.current || session.signal.aborted) return;
     const active: FrameGrant = {};
     grant.current = active;
     setError(undefined);
-    function ask(terms: RequestedPayment, signal: AbortSignal, review?: PaymentApproval['review']) {
+    function ask(prompt: Prompt, signal: AbortSignal) {
       return new Promise<boolean>(resolve => {
         if (signal.aborted || grant.current !== active) { resolve(false); return; }
         let settled = false;
@@ -58,13 +67,17 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           settled = true;
           signal.removeEventListener('abort', cancel);
           const accepted = accept && !signal.aborted && grant.current === active;
-          if (accepted && review) onApprove(review.operation);
+          if (accepted && prompt.step === 'payment') onApprove(prompt.review.operation);
           if (grant.current === active) setApproval(undefined);
           resolve(accepted);
         }
         signal.addEventListener('abort', cancel, { once: true });
-        setApproval({ terms, review, decide });
+        setApproval({ ...prompt, decide });
       });
+    }
+    function askPayment(step: 'payment' | 'retry', { origin, requestId, review }: PaymentApproval, signal: AbortSignal) {
+      const terms = { origin, requestId, sender: review.operation.accountId, recipient: review.recipient, faucetId: review.faucetId, amount: review.amount };
+      return ask({ step, terms, review }, signal);
     }
     try {
       active.dispose = attachPaymentFrame({
@@ -75,10 +88,9 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           setShared(false);
           setApproval(undefined);
         },
-        reviewRequest: (terms, signal) => ask(terms, signal),
-        confirmPayment({ origin, requestId, review }, signal) {
-          return ask({ origin, requestId, sender: review.operation.accountId, recipient: review.recipient, faucetId: review.faucetId, amount: review.amount }, signal, review);
-        },
+        reviewRequest: (terms, signal) => ask({ step: 'request', terms }, signal),
+        confirmPayment: (payment, signal) => askPayment('payment', payment, signal),
+        confirmApprovalRetry: (payment, signal) => askPayment('retry', payment, signal),
       });
       if (grant.current === active) setShared(true);
     } catch (failure) {
@@ -98,13 +110,15 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
       </div>
       {error && <p role="alert">{error}</p>}
       {approval && <div role="group" aria-labelledby="checkout-approval-title">
-        <h3 key={approval.review ? 'payment' : 'request'} id="checkout-approval-title" tabIndex={-1} ref={focusHeading}>
-          {approval.review ? 'Review checkout payment' : 'Merchant payment request'}
+        <h3 key={approval.step} id="checkout-approval-title" tabIndex={-1} ref={focusHeading}>
+          {prompts[approval.step].title}
         </h3>
-        {!approval.review && <p>Continue to prepare the public payment and calculate its network fee.</p>}
+        {approval.step === 'request' && <p>Continue to prepare the public payment and calculate its network fee.</p>}
+        {approval.step === 'retry' && <p>Guardian could not confirm receipt of your signature. Resume to continue this payment with the same signature.</p>}
         <dl>
           <dt>Requesting origin</dt><dd><code>{approval.terms.origin}</code></dd>
           <dt>Payment request ID</dt><dd><code>{approval.terms.requestId}</code></dd>
+          {approval.review && <><dt>Proposal ID</dt><dd><code>{approval.review.id}</code></dd></>}
           <dt>Selected Ethereum wallet</dt><dd><code>{ethereumAddress}</code></dd>
           <dt>Paying Miden account</dt><dd><code>{session.address}</code>{approval.terms.sender !== session.address && <><br /><code>{approval.terms.sender}</code></>}</dd>
           <dt>Recipient</dt><dd><code>{approval.terms.recipient}</code></dd>
@@ -116,16 +130,14 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           </>}
         </dl>
         <div className="actions">
-          <button className="secondary" onClick={() => approval.decide(false)}>{approval.review ? 'Deny payment' : 'Decline request'}</button>
-          <button onClick={() => approval.decide(true)}>{approval.review ? 'Approve checkout payment' : 'Review checkout request'}</button>
+          <button className="secondary" onClick={() => approval.decide(false)}>{prompts[approval.step].decline}</button>
+          <button onClick={() => approval.decide(true)}>{prompts[approval.step].accept}</button>
         </div>
       </div>}
       <div hidden={!shared || Boolean(approval)}>
         <iframe ref={frame} title="Merchant checkout" src={origin + '/checkout/'} width="100%" height="640"
           sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" onLoad={() => {
             revoke();
-            setShared(false);
-            setApproval(undefined);
             setLoaded(true);
           }} />
       </div>
