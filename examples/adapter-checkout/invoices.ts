@@ -113,19 +113,20 @@ export function deniedWithoutTransaction(row: Payout) {
 }
 
 // Read every attempt and reserve in one transaction, including across tabs.
-export function reservePayout(payout: Payout, restoring: boolean) {
+export function reservePayout(payout: Payout, restoring: boolean, verifiedDenials: ReadonlySet<string>) {
   return withStore<void>(true, store => {
     const read = store.index('byNote').getAll([payout.host, payout.payer, payout.noteId]);
     read.onsuccess = () => {
       const attempts: Payout[] = read.result;
+      const verified = (row: Payout) => deniedWithoutTransaction(row) && verifiedDenials.has(row.id);
       if (!restoring) {
-        if (attempts.every(deniedWithoutTransaction)) store.add(payout);
+        if (attempts.every(verified)) store.add(payout);
         else store.transaction.abort();
         return;
       }
       const original = attempts.find(row => row.id === payout.id);
       if (!original || original.status.status !== 'unknown' || original.transactionId || !sameTerms(original, payout) ||
-          attempts.some(row => row.id !== payout.id && !deniedWithoutTransaction(row))) store.transaction.abort();
+          attempts.some(row => row.id !== payout.id && !verified(row))) store.transaction.abort();
     };
   }, payouts);
 }

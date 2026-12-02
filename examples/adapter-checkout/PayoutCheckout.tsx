@@ -14,6 +14,7 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
   const [selectedId, select] = useState('');
   const [ready, setReady] = useState(false);
   const [retry, setRetry] = useState('');
+  const [deniedId, setDeniedId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
@@ -38,6 +39,7 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
     if (!live() || working.current) return;
     working.current = true;
     setBusy(true);
+    setDeniedId('');
     setError('');
     setRetry('');
     try { await action(); }
@@ -59,7 +61,11 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
     const status = await adapter.getPaymentStatus(row.id);
     await recordStatus(row, status, undefined, payouts);
     await refresh(row.id);
-    if (live() && status.status === 'unknown') setRetry(row.id);
+    if (!live()) return;
+    if (status.status === 'denied') setDeniedId(row.id);
+    else if (deniedWithoutTransaction(row) && (status.status === 'unknown' || status.status === 'pending')) {
+      setError(`The wallet currently reports ${status.status} for this request. Check wallet history before claiming again.`);
+    } else if (status.status === 'unknown') setRetry(row.id);
   }
 
   async function claim(form: HTMLFormElement, prior?: Payout) {
@@ -86,7 +92,19 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
           terms.amount !== amount || (prior && terms.accountId !== prior.recipient)) throw new Error('The payout or receiving wallet changed.');
       const saved: Payout = prior ?? { id, host, payer: address, recipient: terms.accountId, faucetId, amount, noteId, digest,
         title: 'Private payout', createdAt: Date.now(), status: { status: 'unknown' } };
-      try { await reservePayout(saved, prior !== undefined); }
+      // A replacement requires current host evidence even when opened from the blank form.
+      const attempts = await readInvoices<Payout>(host, address, payouts);
+      const verifiedDenials = new Set<string>();
+      for (const attempt of attempts) {
+        if (attempt.noteId !== noteId || !deniedWithoutTransaction(attempt)) continue;
+        signal.throwIfAborted();
+        const status = await adapter.getPaymentStatus(attempt.id);
+        signal.throwIfAborted();
+        if (status.status === 'denied') verifiedDenials.add(attempt.id);
+        else if (status.status !== 'unknown' && status.status !== 'pending') await recordStatus(attempt, status, undefined, payouts);
+      }
+      signal.throwIfAborted();
+      try { await reservePayout(saved, prior !== undefined, verifiedDenials); }
       catch { throw new Error('Could not reserve this payout. Check the saved payout for this note and your browser storage.'); }
       row = saved;
       signal.throwIfAborted();
@@ -102,6 +120,7 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
     } catch (failure) {
       if (row && failure instanceof GottyPaymentStatusError && failure.requestId === row.id) {
         await recordStatus(row, { status: failure.status }, undefined, payouts);
+        if (live() && failure.status === 'denied') setDeniedId(row.id);
       } else if (row && failure instanceof GottyPrivateClaimUnavailableError && failure.requestId === row.id) {
         throw new Error('This payout is unavailable to claim. Check delivery with the sender, then check the saved payout.');
       } else if (row && failure instanceof Error) {
@@ -115,7 +134,7 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
   }
 
   const reselect = selected && retry === selected.id && !selected.transactionId && selected.status.status === 'unknown';
-  const canCorrect = selected && rows.filter(row => row.noteId === selected.noteId).every(deniedWithoutTransaction);
+  const canCorrect = selected && deniedId === selected.id && rows.filter(row => row.noteId === selected.noteId).every(deniedWithoutTransaction);
   const correcting = canCorrect && retry === selected.id;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
