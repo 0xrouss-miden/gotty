@@ -104,6 +104,20 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Private SWAP through Reown
+
+The Reown example installed the 0.5.0 archive with SHA-256 `8fcff4701b2701bc44e7e21a63db5ce509d8ff8a816eadf93b29276fab2c6f94`. AppKit 2.0.0 paired with a WalletKit 1.7.0 test wallet over the live relay in Chrome 158. The maker used Miden JS 0.17.8. The taker first declined the disclosure and Guardian received zero proposals. The accepted offer exchanged **0.001 USDCx for 1 base unit** from faucet `0xe6fd88960759c91135fccf4cd13e3f`. Guardian 0.20.0 co-signed the fill.
+
+| Operation | USDCx fee | USDCx balance after | GOTTY base units after | Confirmation |
+| --- | ---: | ---: | ---: | --- |
+| Maker creates the private offer | 0.000119 | 0.998762 | 0 | [Block 1633778](https://testnet.midenscan.com/tx/0x12f9d13ad46fd3e2cb93c7a716133af6add1f0acba4742d60640b91d7ca59f7c) |
+| Taker fills it through Reown | 0.000126 | 9.134740 | 1249 | [Block 1637298](https://testnet.midenscan.com/tx/0x9d18772886273e8a184ba83c1b4a7c674cc09d9ed5ce823d059eebce369becde) |
+| Maker claims the private return | 0.000119 | 0.998643 | 1 | [Block 1637317](https://testnet.midenscan.com/tx/0x86044f0b821a3427cd23220052d8416d8a42cc9d04a997123fc109cf2af7d3db) |
+
+The taker started with 9.133866 USDCx and 1250 base units. Independent RPC reads matched each transaction to its account and block. The offer `0x3be62d8241714894fe61eb062fa6dfb25fae7132b2abee18051dc2a3fe4cced7` was consumed in the fill block. The maker consumed the reviewed return `0x166b565e83de8eedf4e2d2c781f98ae755fb06a8fa8f7f0f56ba77a0a3e88d71` in the claim block. Reloading the original tab and opening an independent profile with only the saved operation handle both recovered the same fill receipt. Opening the second session required the usual Guardian signatures. The two status checks requested zero spend signatures.
+
+Three fill approvals were exercised. The first two proofs expired without inclusion and each candidate was abandoned by its own proposal ID. During the second attempt the RPC reported one of two required validator acknowledgements. After another testnet payment confirmed, the third approval landed on its first submission. The offer and return each have one confirmed consumption. [Candidate recovery](#if-a-submitted-fill-stays-pending) · [Miden validator acknowledgement handling](https://github.com/0xMiden/node/blob/v0.18.4/crates/rpc/src/server/api.rs#L94-L115)
+
 ### Privy embedded and external wallets
 
 With `@gotty/miden@0.4.0`, all three host apps built from the installable archive. A Chrome profile used the Privy example at `http://localhost:5173/privy/` to sign in with an external EIP-6963 test wallet. Privy verified the SIWE message for that origin. Selecting **Connect to Miden** requested the Guardian key discovery, lookup and session signatures. The example recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` and **8.999748 USDCx**, the same address and balance previously recovered through Reown and Dynamic. Signing out returned the user to the Privy sign-in screen.
