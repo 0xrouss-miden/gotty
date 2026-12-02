@@ -38,7 +38,7 @@ if (await ui.confirmTransfer(review)) {
 }
 ```
 
-La misma sesión expone la dirección Miden, el saldo, las notas pendientes, `prepareClaim` y `close`. El primer flujo reutiliza los envíos públicos P2ID y el cobro de notas P2ID y P2IDE públicas o privadas del piloto. Guardian recibe los datos de la nota al preparar su cobro, un detalle que el integrador debe conocer al explicar la privacidad de la operación. [Flujo de la cuenta](./src/miden/wallet.ts) · [Integración actual](./README.md#install-in-another-app)
+La misma sesión expone la dirección Miden, el saldo, las notas pendientes, `prepareClaim` y `close`. El primer flujo reutiliza los envíos públicos P2ID y el cobro de notas P2ID y P2IDE públicas o privadas del piloto. Desde la 0.6.0, Guardian recibe los datos de una nueva nota de cobro cuando se publica la aprobación firmada. El cliente puede consultar su ID en el RPC durante la revisión para comprobar la inclusión. [Flujo de la cuenta](./src/miden/wallet.ts) · [Privacidad de una nota](./README.md#deliver-a-private-payment)
 
 ## Integraciones que vamos a validar
 
