@@ -1,19 +1,21 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { EvmWallet, MidenSession, OperationHandle, OperationStatus, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
-import { GuardianSessionEndedError } from '@gotty/miden/miden/errors';
+import { GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 
 type PanelReview = Review | SwapFillReview;
 type Disclosure = PrivateNoteDisclosure | SwapFillDisclosure;
 type ConfirmDisclosure = (disclosure: Disclosure, signal: AbortSignal) => Promise<boolean>;
+type TrackedOperation = { handle: OperationHandle; receipt?: Receipt };
 
 type Binding = {
   lifetime: AbortController;
   session?: MidenSession;
   busy: boolean;
-  payment?: { handle: OperationHandle; receipt?: Receipt };
+  payment?: TrackedOperation;
   swapProposalId?: string;
+  previousSwapId?: string;
 };
 type View = {
   session?: MidenSession;
@@ -26,7 +28,9 @@ type View = {
   checkStatus?: boolean;
   leaving?: boolean;
   restoredSwap?: 'saved' | OperationStatus['status'];
-  swapSaveFailed?: boolean;
+  swapReceipt?: Receipt;
+  swapRejected?: boolean;
+  replacement?: StoredSwap;
 };
 type Props = {
   address: string;
@@ -38,12 +42,25 @@ type Props = {
 
 const swapCheckpointKey = (wallet: string, accountId: string) => `gotty.example.swap-fill.v1.${wallet.toLowerCase()}.${accountId}`;
 
-function restoreSwap(wallet: string, accountId: string): OperationHandle | undefined {
-  try {
-    const saved: OperationHandle | null = JSON.parse(sessionStorage.getItem(swapCheckpointKey(wallet, accountId)) ?? 'null');
-    // getOperationStatus validates the full handle against the connected account and Guardian.
-    if (saved?.version === 1 && saved.network === 'testnet' && saved.accountId === accountId && typeof saved.proposalId === 'string') return saved;
-  } catch { /* An empty or unavailable tab store has no previous fill to look up. */ }
+type StoredSwap = OperationHandle & { locallyRejected?: true };
+
+function operationHandle({ locallyRejected: _, ...handle }: StoredSwap): OperationHandle { return handle; }
+
+function readSwap(wallet: string, accountId: string): StoredSwap | undefined {
+  const raw = sessionStorage.getItem(swapCheckpointKey(wallet, accountId));
+  if (!raw) return;
+  let saved: StoredSwap | null;
+  try { saved = JSON.parse(raw); } catch { return; }
+  // getOperationStatus validates the full handle against the connected account and Guardian.
+  if (saved?.version === 1 && saved.network === 'testnet' && saved.accountId === accountId && typeof saved.proposalId === 'string') return saved;
+}
+
+class SwapSaveError extends Error {
+  constructor(readonly beforeApproval: boolean) {
+    super(beforeApproval
+      ? 'Could not save this swap. The wallet stopped before requesting approval.'
+      : 'Approval was recorded. The wallet stopped before broadcasting because the transaction ID could not be saved. Keep this tab open to check status.');
+  }
 }
 
 const restoredSwapText = {
@@ -56,6 +73,11 @@ const restoredSwapText = {
 
 const units = (amount: bigint) => `${formatAmount(amount)} USDCx`;
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request failed.';
+
+function Confirmation({ receipt }: { receipt: Receipt }) {
+  return <p role="status">Confirmed{receipt.block === undefined ? ' by Guardian' : ` in block ${receipt.block}`}.
+    {receipt.txId && <> <a href={`https://testnet.midenscan.com/tx/${receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>}</p>;
+}
 
 function RecentActivity({ snapshot, tokenId }: { snapshot: Snapshot; tokenId: string }) {
   const rows = snapshot.history.flatMap(({ inputNotes, outputNotes, timestamp, decodeWarnings }) => [
@@ -124,11 +146,22 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         wallet, signal, accountId: chosenId.current,
         onOperationUpdate(handle, operationSignal) {
           operationSignal.throwIfAborted();
-          current.payment = { handle };
-          if (handle.proposalId === current.swapProposalId) {
-            try { sessionStorage.setItem(swapCheckpointKey(address, handle.accountId), JSON.stringify(handle)); }
-            catch { update(current, { swapSaveFailed: true }); }
+          if (handle.proposalId !== current.swapProposalId) {
+            current.payment = { handle };
+            return;
           }
+          try {
+            const saved = readSwap(address, handle.accountId);
+            if (saved && saved.proposalId !== handle.proposalId && saved.proposalId !== current.previousSwapId) {
+              throw new Error('Another swap is being tracked in this tab.');
+            }
+            // Reopening the same proposal must retain an already saved transaction ID.
+            const checkpoint = saved?.proposalId === handle.proposalId && saved.txId && !handle.txId ? operationHandle(saved) : handle;
+            sessionStorage.setItem(swapCheckpointKey(address, handle.accountId), JSON.stringify(checkpoint));
+            const tracked = current.payment;
+            const sameTransaction = tracked?.handle.proposalId === checkpoint.proposalId && tracked.handle.txId === checkpoint.txId;
+            current.payment = { handle: checkpoint, receipt: sameTransaction ? tracked.receipt : undefined };
+          } catch { throw new SwapSaveError(!handle.txId); }
         },
         selectAccount: (ids, selectionSignal) => new Promise<string>((resolve, reject) => {
           selectionSignal.throwIfAborted();
@@ -159,12 +192,14 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       }
       if (session.signal.aborted) { ended(); return; }
       session.signal.addEventListener('abort', ended, { once: true });
-      const saved = restoreSwap(address, session.id);
+      let saved: StoredSwap | undefined;
+      try { saved = readSwap(address, session.id); } catch { /* The account can open with an unavailable tab store. */ }
       if (saved) {
-        current.payment = { handle: saved };
+        current.payment = { handle: operationHandle(saved) };
         current.swapProposalId = saved.proposalId;
       }
-      update(current, { session, snapshot: undefined, restoredSwap: saved ? 'saved' : undefined, stage: 'Reading your account…' });
+      update(current, { session, snapshot: undefined, swapReceipt: undefined, swapRejected: saved?.locallyRejected,
+        restoredSwap: saved ? 'saved' : undefined, stage: 'Reading your account…' });
       const snapshot = await session.refresh();
       update(current, { snapshot: saved ? { ...snapshot, receipt: undefined } : snapshot });
     } catch (error) {
@@ -191,32 +226,42 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     catch (error) { update(current, { error: message(error) }); }
     finally { current.busy = false; update(current, { stage: undefined }); }
   }
+  async function checkSwap(session: MidenSession, current: Binding, payment: TrackedOperation) {
+    const { handle } = payment;
+    const [account, lookup] = await Promise.allSettled([
+      session.refresh(),
+      payment.receipt?.block !== undefined ? undefined : session.getOperationStatus(handle),
+    ]);
+    const result = lookup.status === 'fulfilled' ? lookup.value : undefined;
+    const wrongProposal = result?.status === 'confirmed' && result.receipt.proposalId !== handle.proposalId;
+    const sources = [account.status === 'fulfilled' ? account.value.receipt : undefined,
+      result?.status === 'confirmed' ? result.receipt : undefined];
+    for (const receipt of sources) {
+      if (receipt?.proposalId !== handle.proposalId) continue;
+      if (handle.txId && receipt.txId === handle.txId && receipt.block !== undefined) payment.receipt = receipt;
+      else payment.receipt ??= { proposalId: handle.proposalId };
+    }
+    update(current, {
+      ...(account.status === 'fulfilled' && { snapshot: { ...account.value, receipt: undefined } }),
+      swapReceipt: payment.receipt, checkStatus: false,
+      ...(payment.receipt ? { restoredSwap: 'confirmed' } : result && !wrongProposal && { restoredSwap: result.status }),
+    });
+    if (wrongProposal) throw new Error('The saved swap receipt has a different proposal ID.');
+    if (lookup.status === 'rejected') throw lookup.reason;
+    if (account.status === 'rejected') throw account.reason;
+  }
+
   function refresh() {
     void run('Checking Miden…', async (session, current) => {
+      const payment = current.payment;
+      if (payment && current.swapProposalId === payment.handle.proposalId) {
+        await checkSwap(session, current, payment);
+        return;
+      }
       const snapshot = await session.refresh();
       const showSnapshot = (receipt = snapshot.receipt) => update(current, {
         snapshot: { ...snapshot, receipt }, checkStatus: false,
       });
-      const payment = current.payment;
-      if (payment && current.swapProposalId === payment.handle.proposalId) {
-        const { handle } = payment;
-        const known = snapshot.receipt?.proposalId === handle.proposalId ? snapshot.receipt : undefined;
-        if (known?.txId && known.txId === handle.txId && known.block !== undefined) {
-          update(current, { snapshot, checkStatus: false, restoredSwap: 'confirmed' });
-          return;
-        }
-        // An account refresh may describe a different payment, including one made on another device.
-        update(current, { snapshot: { ...snapshot, receipt: known && { proposalId: handle.proposalId } }, checkStatus: false });
-        const status = await session.getOperationStatus(handle);
-        let receipt: Receipt | undefined;
-        if (status.status === 'confirmed') {
-          if (status.receipt.proposalId !== handle.proposalId) throw new Error('The saved swap receipt has a different proposal ID.');
-          const included = handle.txId && status.receipt.txId === handle.txId && status.receipt.block !== undefined;
-          receipt = included ? status.receipt : { proposalId: handle.proposalId };
-        }
-        update(current, { snapshot: { ...snapshot, receipt }, checkStatus: false, restoredSwap: status.status });
-        return;
-      }
       if (!payment?.handle.txId || snapshot.receipt?.proposalId !== payment.handle.proposalId || snapshot.receipt.block !== undefined) {
         showSnapshot();
         return;
@@ -280,12 +325,51 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       await preparePrivateReview(current, confirmDisclosure => session.prepareSwapFill({ noteId, noteBytes, confirmDisclosure }));
     });
   }
-  function authorize(review: PanelReview) {
+  function keepPreviousSwap(review: PanelReview, saved: StoredSwap) {
+    const current = binding.current;
+    if (!current?.session || current.busy) return;
+    current.session.cancelReview(review.id);
+    const handle = operationHandle(saved);
+    if (current.payment?.handle.proposalId !== handle.proposalId) current.payment = { handle };
+    current.swapProposalId = handle.proposalId;
+    update(current, { review: undefined, replacement: undefined, checkStatus: false, swapRejected: saved.locallyRejected,
+      swapReceipt: current.payment.receipt, restoredSwap: current.payment.receipt ? 'confirmed' : 'saved' });
+  }
+
+  function authorize(review: PanelReview, replaceId?: string) {
     void run('Authorizing and submitting…', async (session, current) => {
+      if (review.kind === 'swap-fill') {
+        let saved: StoredSwap | undefined;
+        try { saved = readSwap(address, session.id); } catch { throw new SwapSaveError(true); }
+        const terminal = saved && current.payment?.handle.proposalId === saved.proposalId && current.swapProposalId === saved.proposalId &&
+          (current.payment.receipt || view.restoredSwap === 'expired' || view.restoredSwap === 'replaced');
+        if (saved && saved.proposalId !== review.id && saved.proposalId !== replaceId && !terminal) {
+          update(current, { replacement: saved });
+          return;
+        }
+        current.previousSwapId = saved?.proposalId;
+      }
+      const previousSwap = current.swapProposalId;
       current.swapProposalId = review.kind === 'swap-fill' ? review.id : undefined;
-      update(current, { checkStatus: true, restoredSwap: undefined, swapSaveFailed: false });
+      update(current, { checkStatus: true, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined });
       try { await session.authorize(review.id, current.lifetime.signal); }
-      finally { session.cancelReview(review.id); update(current, { review: undefined }); }
+      catch (error) {
+        if (review.kind === 'swap-fill' && (current.payment?.handle.proposalId !== review.id || (error instanceof SwapSaveError && error.beforeApproval))) {
+          current.swapProposalId = previousSwap;
+          update(current, { checkStatus: false, restoredSwap: view.restoredSwap, swapReceipt: view.swapReceipt, swapRejected: view.swapRejected });
+        }
+        if (review.kind !== 'swap-fill' || !(error instanceof WalletRequestError) || error.code !== 'wallet_request_rejected') throw error;
+        update(current, { checkStatus: false, swapRejected: true });
+        const handle = current.payment?.handle;
+        if (handle?.proposalId === review.id) {
+          try {
+            const saved = readSwap(address, handle.accountId);
+            if (saved?.proposalId !== review.id) throw new Error('The saved swap changed.');
+            sessionStorage.setItem(swapCheckpointKey(address, handle.accountId), JSON.stringify({ ...saved, locallyRejected: true }));
+          }
+          catch { throw new Error('This wallet declined approval. The tab could not save that decision.'); }
+        }
+      } finally { session.cancelReview(review.id); update(current, { review: undefined }); }
     });
   }
 
@@ -301,7 +385,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     if (binding.current === current) { release(); setView({ error }); }
   }
 
-  const { session, snapshot, review, stage, consent } = view;
+  const { session, snapshot, review, stage, consent, replacement } = view;
   const busy = Boolean(stage);
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
   return <>
@@ -345,17 +429,18 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <p>{snapshot ? units(snapshot.balance) : 'Balance unavailable'}</p>
         <div className="actions"><button className="secondary" disabled={busy || Boolean(review)} onClick={refresh}>Check status</button>
           <a href="https://faucet.testnet.miden.io" target="_blank" rel="noreferrer">Testnet faucet</a></div>
-        {view.swapSaveFailed && <p role="status">This tab could not save your swap for lookup after a reload.</p>}
-        {view.restoredSwap && view.restoredSwap !== 'confirmed' && <p role="status">{restoredSwapText[view.restoredSwap]}</p>}
+        {view.swapRejected && <p role="status">This wallet declined approval.{!view.swapReceipt && ' Check status to see whether another signer completed the proposal.'}</p>}
+        {view.restoredSwap && view.restoredSwap !== 'confirmed' && <p role="status">{view.swapRejected && view.restoredSwap === 'unknown'
+          ? 'The proposal’s status on Miden is still unknown.' : restoredSwapText[view.restoredSwap]}</p>}
         {view.checkStatus ? <p role="status">Check the transaction status before making another payment.</p>
+          : view.swapReceipt ? <Confirmation receipt={view.swapReceipt} />
           : snapshot?.retryProof ? <p>Proof pending. <button disabled={busy} onClick={() => void run('Retrying proof…', async (s, current) => {
             update(current, { checkStatus: true });
             await s.retryProof(current.lifetime.signal);
           })}>Retry proof</button></p>
           : snapshot?.pending ? <p role="status">Account update pending.</p>
           : snapshot?.expired ? <p role="status">Transaction expired.</p>
-          : snapshot?.receipt && <p role="status">Confirmed{snapshot.receipt.block === undefined ? ' by Guardian' : ` in block ${snapshot.receipt.block}`}.
-            {snapshot.receipt.txId && <> <a href={`https://testnet.midenscan.com/tx/${snapshot.receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>}</p>}
+          : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} />}
         {snapshot?.recoveryIncomplete && <p>Note recovery is incomplete. Check status again.</p>}
         {snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}
       </section>
@@ -365,8 +450,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <dl><dt>Amount</dt><dd>{units(review.amount)}</dd><dt>Recipient</dt><dd><code>{review.kind === 'send' ? review.recipient : session.address}</code></dd>
           {review.kind === 'claim' && <><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></>}
           <dt>Fee</dt><dd>{units(review.fee)}</dd></dl></>}
-        <div className="actions"><button disabled={busy} onClick={() => authorize(review)}>Authorize with wallet</button>
-          <button className="secondary" disabled={busy} onClick={() => { session.cancelReview(review.id); setView(v => ({ ...v, review: undefined })); }}>Cancel</button></div>
+        {replacement ? <div role="group" aria-labelledby="replace-swap-title">
+          <h3 id="replace-swap-title">Replace saved swap tracking?</h3>
+          <p>This tab tracks one swap. Authorizing this offer replaces the saved lookup for proposal <code>{replacement.proposalId}</code>.</p>
+          <div className="actions"><button className="secondary" disabled={busy} onClick={() => keepPreviousSwap(review, replacement)}>Keep previous swap</button>
+            <button disabled={busy} onClick={() => authorize(review, replacement.proposalId)}>Replace and authorize</button></div>
+        </div> : <div className="actions"><button disabled={busy} onClick={() => authorize(review)}>Authorize with wallet</button>
+          <button className="secondary" disabled={busy} onClick={() => { session.cancelReview(review.id); setView(v => ({ ...v, review: undefined })); }}>Cancel</button></div>}
       </section> : <>
         <section><h2>Send USDCx</h2><form onSubmit={send}>
           <label>Recipient Miden address<input name="recipient" placeholder="mtst1…" autoComplete="off" disabled={!canPrepare} required /></label>
