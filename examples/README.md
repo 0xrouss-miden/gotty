@@ -174,6 +174,8 @@ The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f40
 
 ### Installation and browser checks
 
+An empty EVM app downloaded `gotty-miden-0.6.0.tgz` from the private GitHub release. The downloaded SHA-256 matched the archive used for the testnet payment. Both `npm install ./vendor/gotty-miden-0.6.0.tgz` and a subsequent `npm ci` succeeded. The installed package contained all 44 original files byte-for-byte, and the app imported the EIP-1193 and typed-data entry points. [Install from the release](../README.md#install-the-testnet-sdk)
+
 The 0.6.0 archive installed byte-for-byte (44 files) in the Reown and Privy Vite examples and two fresh Next.js 16.4.6 hosts. Both Vite entry points and the Dynamic demo built, and the ethers signer test passed. Chrome 158 recovered the same testnet account with 8.999748 USDCx after a cold visit and a reload under each Next.js compiler (Turbopack and webpack). These four reads submitted zero transactions. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Verified payment](#private-payment-with-local-reviews-in-060)
 
 Two clean Next.js 16.4.6 installations reproduced all 42 files from the 0.5.0 archive. Both Turbopack and webpack prerendered the host's wallet action. Chrome 158 requested zero Miden services, WASM files or signatures before activation. Activating the wallet after a cold load and after a reload recovered **8.999748 USDCx** with three Guardian signatures each time. The four recoveries submitted zero transactions. The same archive passed the ethers signer test and production builds of both Vite hosts. [Next.js integration](../sdk/README.md#nextjs-app-router)
