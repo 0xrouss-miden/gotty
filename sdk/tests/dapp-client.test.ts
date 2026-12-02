@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { connectPaymentHost } from '../src/dapp/client.ts';
-import { paymentDisconnect, paymentError, paymentReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
+import { paymentDisconnect, paymentError, paymentReply, privateAckReply, privateFileReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
 
 const merchant = 'https://shop.example', wallet = 'https://wallet.example';
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
@@ -272,4 +273,160 @@ test('host replies exclude private fields and remain safe if the original result
   Object.assign(status, { operation: tracked.operation });
   assert.equal(reply.type, 'result');
   assert.deepEqual(reply.result, { status: 'pending' });
+});
+
+const privateSend = { ...transaction, payload: { ...transaction.payload, noteType: 'private' } };
+const original = { state: 'ready' as const, noteId: offer.payload.noteId, noteBytes: btoa('merchant original') };
+async function grantSend(t: TestContext) {
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const frame = merchantFrame(t);
+  const connected = connectPaymentHost({ hostOrigin: wallet, signal: lifetime.signal, requiredFeatures: ['privateP2idSend'] });
+  const hello = frame.sent[0];
+  frame.receive(paymentReply(hello, { ...account, features: ['privateP2idSend'] }));
+  return { ...frame, client: await connected };
+}
+
+test('a merchant receives the original only on its delivery call and acknowledges the durable bytes', async t => {
+  const { sent, receive, client } = await grantSend(t);
+  assert.equal('requestSwapFill' in client, false);
+  assert.equal('requestPrivateClaim' in client, false);
+  assert.doesNotMatch(JSON.stringify(sent[0]), /order|noteId|noteBytes|transaction/);
+  await assert.rejects(client.requestPrivatePayment('purchase', transaction), { code: 'invalid_request' });
+  await assert.rejects(client.requestPayment('purchase', privateSend), { code: 'invalid_request' });
+  const purchase = client.requestPrivatePayment('purchase', privateSend);
+  const request = sent.at(-1)!;
+  assert.equal(request.method, 'requestPrivatePayment');
+  assert.deepEqual(request.transaction, privateSend);
+  receive(paymentReply(request, { status: 'pending' }));
+  assert.deepEqual(await purchase, { status: 'pending' });
+  const status = client.getPaymentStatus('purchase');
+  const statusCall = sent.at(-1)!;
+  assert.throws(() => privateFileReply(statusCall, original), { code: 'invalid_request' });
+  receive({ ...paymentReply(statusCall, { status: 'confirmed' }), result: original });
+  receive(paymentReply(statusCall, { status: 'confirmed' }));
+  assert.deepEqual(await status, { status: 'confirmed' });
+
+  const waiting = client.receivePrivatePayment('purchase', () => assert.fail('An unfunded payment has no file.'));
+  receive(privateFileReply(sent.at(-1)!, { state: 'awaiting-funding' }));
+  assert.deepEqual(await waiting, { state: 'awaiting-funding' });
+  const saving = Promise.withResolvers<void>(), saved = Promise.withResolvers<void>();
+  const delivery = client.receivePrivatePayment('purchase', async ({ noteId, bytes }, signal) => {
+    assert.equal(noteId, original.noteId);
+    assert.equal(new TextDecoder().decode(bytes), 'merchant original');
+    assert.equal(signal.aborted, false);
+    bytes.fill(0);
+    saving.resolve();
+    await saved.promise;
+  });
+  const get = sent.at(-1)!;
+  assert.equal(get.method, 'getPrivatePaymentFile');
+  const file = privateFileReply(get, original);
+  for (const other of [{ ...file, requestId: 'other' }, { ...file, messageId: crypto.randomUUID() }, { ...file, nonce: crypto.randomUUID() }]) receive(other);
+  receive(file, 'https://other.example');
+  receive(file, wallet, {});
+  receive(file, wallet, undefined, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent.at(-1), get);
+  receive(file);
+  await saving.promise;
+  assert.equal(sent.at(-1), get);
+  saved.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  const ack = sent.at(-1)!;
+  assert.equal(ack.method, 'ackPrivatePaymentFile');
+  assert.equal(ack.requestId, 'purchase');
+  assert.equal(ack.noteId, original.noteId);
+  assert.equal(ack.digest, createHash('sha256').update('merchant original').digest('hex'));
+  assert.doesNotMatch(JSON.stringify(ack), /noteBytes|transaction/);
+  receive(privateAckReply(ack, { state: 'acknowledged' }));
+  assert.deepEqual(await delivery, { state: 'acknowledged' });
+});
+
+test('a failed save or a closed grant cannot acknowledge a delivered note', async t => {
+  const { sent, receive, client } = await grantSend(t);
+  const failure = new Error('Storage quota reached');
+  const failed = assert.rejects(client.receivePrivatePayment('order', () => { throw failure; }), err => err === failure);
+  receive(privateFileReply(sent.at(-1)!, original));
+  await failed;
+  const saving = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+  const interrupted = assert.rejects(client.receivePrivatePayment('order', (_, signal) => {
+    saving.resolve(signal);
+    return release.promise;
+  }), { code: 'disconnected' });
+  const file = sent.at(-1)!;
+  receive(privateFileReply(file, original));
+  const signal = await saving.promise;
+  receive(paymentDisconnect(file.nonce, 2));
+  await interrupted;
+  assert.equal(signal.aborted, true);
+  release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'getPrivatePaymentFile', 'getPrivatePaymentFile']);
+});
+
+test('a lost payment, file, or ACK response preserves its own uncertainty without automatic retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { sent, receive, client } = await grantSend(t);
+  const payment = client.requestPrivatePayment('order', privateSend);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await payment, { status: 'unknown' });
+  const absent = client.receivePrivatePayment('order', () => assert.fail('A timed-out read has no file.'));
+  const firstGet = sent.at(-1)!;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await absent, { state: 'unavailable' });
+  receive(privateFileReply(firstGet, original));
+  const saved = Promise.withResolvers<void>();
+  const last = client.receivePrivatePayment('order', () => saved.resolve());
+  receive(privateFileReply(sent.at(-1)!, original));
+  await saved.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await last, { state: 'unavailable' });
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'requestPrivatePayment', 'getPrivatePaymentFile', 'getPrivatePaymentFile', 'ackPrivatePaymentFile']);
+});
+
+test('private send combines with existing grants only when the host returns the complete set', async t => {
+  const { sent, receive } = merchantFrame(t);
+  const signal = new AbortController().signal;
+  for (const requested of [['privateP2idSend', 'privateSwapFill'], ['privateP2idSend', 'privateP2idClaim'],
+    ['privateP2idSend', 'privateP2idClaim', 'privateSwapFill']] as const) {
+    const connected = connectPaymentHost({ hostOrigin: wallet, signal, requiredFeatures: requested });
+    const hello = sent.at(-1)!;
+    const reply = paymentReply(hello, { ...account, features: requested });
+    for (const features of [['privateP2idClaim'], ['privateP2idSend', 'privateP2idSend']]) {
+      receive({ ...reply, result: { ...account, features } });
+    }
+    receive(reply);
+    const client = await connected;
+    assert.equal('requestPrivatePayment' in client, true);
+    assert.equal('receivePrivatePayment' in client, true);
+    assert.equal('requestSwapFill' in client, requested.some(f => f === 'privateSwapFill'));
+    assert.equal('requestPrivateClaim' in client, requested.some(f => f === 'privateP2idClaim'));
+    client.close();
+  }
+});
+
+test('private file and ACK envelopes enforce canonical encoding, limited size, and a dedicated v2 method', () => {
+  const get: PaymentRequestFrame = { protocol: 'gotty:payment', version: 2, type: 'request', method: 'getPrivatePaymentFile',
+    nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), requestId: 'delivery' };
+  const ack = { ...get, method: 'ackPrivatePaymentFile' as const, noteId: original.noteId, digest: 'ad'.repeat(32) };
+  assert.deepEqual(readPaymentRequest(ack), ack);
+  for (const invalid of [{ ...get, version: 1 }, { ...ack, version: 1 }, { ...get, noteId: original.noteId },
+    { ...ack, digest: ack.digest.toUpperCase() }, { ...ack, noteBytes: original.noteBytes }, { ...ack, noteId: 'other' }]) {
+    assert.equal(readPaymentRequest(invalid), undefined);
+  }
+  const reply = privateFileReply(get, { ...original, noteBytes: Buffer.alloc(65536).toString('base64') });
+  assert.ok(readPaymentResponse(reply));
+  const extraByte = Buffer.alloc(65537).toString('base64');
+  for (const invalid of [{ ...original, noteBytes: extraByte }, { ...original, noteBytes: 'Zh==' }, { ...original, noteBytes: '' },
+    { ...original, txId: 'private' }, { state: 'awaiting-funding', noteBytes: original.noteBytes }]) {
+    assert.equal(readPaymentResponse({ ...reply, result: invalid }), undefined);
+    assert.throws(() => privateFileReply(get, invalid as typeof original), { code: 'invalid_request' });
+  }
+  for (const method of ['getPaymentStatus', 'requestPrivatePayment', 'ackPrivatePaymentFile']) {
+    assert.equal(readPaymentResponse({ ...reply, method }), undefined);
+  }
+  assert.equal(readPaymentResponse({ ...reply, version: 1 }), undefined);
+  assert.throws(() => paymentReply(get, { status: 'confirmed' }), { code: 'invalid_request' });
 });
