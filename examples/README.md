@@ -131,6 +131,19 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Public checkout through Reown in 0.8.0
+
+A merchant on `http://127.0.0.1:18674` requested **0.01 testnet USDCx** from a Reown host on `http://127.0.0.1:18673`. The two existing accounts paired software wallets with AppKit 2.0.0 over the WalletConnect relay using WalletKit 1.7.0 and Chromium 158. The host showed the origin and amount before checking funds, then the recipient, issuer and fee before the EVM spend signature. The installed archive had SHA-256 `7a1e12069b69116e23e304e3c26cdd105b8f0327aa027f8c0f653a9767c71bd7`. [Run the checkout](#request-a-payment-from-a-separate-checkout)
+
+| Account and operation | USDCx before | USDCx after | USDCx fee | Confirmed transaction |
+| --- | ---: | ---: | ---: | --- |
+| `0x1fada90866c7f5c1202507f3a1a8e0` pays | 9.135614 | 9.125488 | 0.000126 | [Block 1644585](https://testnet.midenscan.com/tx/0xce08916a18d80d64f4fe1434d4b014a0216e186d853861e62f44f13255a37e33) |
+| `0xb9a2ea7ab0d467413c70651465a4f9` claims | 0.007496 | 0.017370 | 0.000126 | [Block 1644633](https://testnet.midenscan.com/tx/0xaf37e5252618f709000626a2c3a9590db2e8bcdecaa228410f9b9b7df53bfd0b) |
+
+For order `91a77174-8b54-4a29-a8c3-cfdf09dc8b53`, the test interrupted the first publication after the wallet signed. **Resume signed approval** sent the identical signed proposal to Guardian. The payment required one spend signature. Reloading the host and reconnecting the commerce frame recovered the same order, transaction ID and block with zero additional spend signatures. A separate recipient profile claimed note `0xfb6f7aa1d668987e7279a29fbe5a3e789c0fcd2287cd5f768d3e77cf6189aada` with its own signature. An independent Miden RPC check verified both account transactions, the note's inclusion proof and its nullifier in the claim block. Both accounts kept their signer policies. [Merchant and host API](../sdk/README.md#accept-a-payment-request-from-a-miden-dapp)
+
+An earlier test filter stopped a separate order before its proposal reached Guardian. It required an explicit public visibility field that Guardian 0.20.0 can omit. After expiry, the exact proposal and nonce both returned `404`. The payer's nonce and balance stayed unchanged throughout that order's validity window. Its single local spend signature produced zero transfers. [Guardian P2ID visibility](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/types/proposal.ts)
+
 ### Private payment with local reviews in 0.6.0
 
 Two Chrome sessions recovered existing accounts on Miden testnet using the installed `@gotty/miden@0.6.0` archive. The sender connected its selected EVM wallet through EIP-1193 and saved the private P2ID note file before signing. The recipient imported that file and authorized the claim through its `signTypedData` callback. The payment was **0.001 USDCx** from faucet `0x4cbdcaffe75f0a317482224dae6436`. The archive’s SHA-256 was `e6640427723ec1dbbb79130a832e893c1fdba555471de214c689c1308d31133a`.
