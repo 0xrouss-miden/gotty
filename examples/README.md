@@ -108,6 +108,19 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Private payment with local reviews in 0.6.0
+
+Two Chrome sessions recovered existing accounts on Miden testnet using the installed `@gotty/miden@0.6.0` archive. The sender connected its selected EVM wallet through EIP-1193 and saved the private P2ID note file before signing. The recipient imported that file and authorized the claim through its `signTypedData` callback. The payment was **0.001 USDCx** from faucet `0x4cbdcaffe75f0a317482224dae6436`. The archive’s SHA-256 was `e6640427723ec1dbbb79130a832e893c1fdba555471de214c689c1308d31133a`.
+
+| Account and operation | USDCx before | USDCx after | Fee in USDCx | Confirmation |
+| --- | ---: | ---: | ---: | --- |
+| `0xb9a2ea7ab0d467413c70651465a4f9` sends | 0.009874 | 0.008748 | 0.000126 | [Block 1637748](https://testnet.midenscan.com/tx/0x361f6fa65bb53d6a5e17a7a4f92fe8a4ee69e985529798db3d31714c4941b8a3) |
+| `0x9e7fe3f8af2284c129917616534fdf` claims | 0.999874 | 1.000748 | 0.000126 | [Block 1637776](https://testnet.midenscan.com/tx/0x63920d90a9d1b4369c96af223b4e161ec7671b0881658e374e3e8e0b4ceb617f) |
+
+Miden recorded the nullifier of note `0xa561b4d8b924260c484cbaa92bb8a719c3e958625031725240d47ff47376e16d` in the claim block. Both account nonces advanced from 1 to 2 with their existing signer policies. For each transaction Guardian 0.20.0 accepted one proposal POST containing the wallet's EIP-712 signature and returned the matching approval and metadata. One earlier wallet rejection (EIP-1193 code `4001`) produced zero proposal writes. The historical account with 20 expired drafts also passed the cancellation and failed-storage browser checks with zero proposal writes. [Runnable cancellation checks](../README.md#browser-regression-on-testnet)
+
+Two fresh browser contexts reopened the accounts and recovered the original transaction IDs and blocks from the saved handles, with zero spend signatures or additional submissions. The live node acknowledged each original submission. The lost-response and single-resend cases were exercised separately on MockChain. [Recovery API](../sdk/README.md#recover-an-operation-after-a-reload) · [MockChain scenarios](../sdk/tests/swap.test.ts)
+
 ### Private SWAP through Reown
 
 The Reown example installed the 0.5.0 archive with SHA-256 `8fcff4701b2701bc44e7e21a63db5ce509d8ff8a816eadf93b29276fab2c6f94`. AppKit 2.0.0 paired with a WalletKit 1.7.0 test wallet over the live relay in Chrome 158. The maker used Miden JS 0.17.8. The taker first declined the disclosure and Guardian received zero proposals. The accepted offer exchanged **0.001 USDCx for 1 base unit** from faucet `0xe6fd88960759c91135fccf4cd13e3f`. Guardian 0.20.0 co-signed the fill.
@@ -160,6 +173,8 @@ The same AppKit example then paired with Reown's native Swift WalletApp 1.0 (184
 The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested. The MetaMask Mobile 8.24.0 simulator test build opened the deep link, then requested wallet restoration. Its pairing and signatures remain unverified.
 
 ### Installation and browser checks
+
+The 0.6.0 archive installed byte-for-byte (44 files) in the Reown and Privy Vite examples and two fresh Next.js 16.4.6 hosts. Both Vite entry points and the Dynamic demo built, and the ethers signer test passed. Chrome 158 recovered the same testnet account with 8.999748 USDCx after a cold visit and a reload under each Next.js compiler (Turbopack and webpack). These four reads submitted zero transactions. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Verified payment](#private-payment-with-local-reviews-in-060)
 
 Two clean Next.js 16.4.6 installations reproduced all 42 files from the 0.5.0 archive. Both Turbopack and webpack prerendered the host's wallet action. Chrome 158 requested zero Miden services, WASM files or signatures before activation. Activating the wallet after a cold load and after a reload recovered **8.999748 USDCx** with three Guardian signatures each time. The four recoveries submitted zero transactions. The same archive passed the ethers signer test and production builds of both Vite hosts. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
