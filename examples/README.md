@@ -72,7 +72,7 @@ The maker confirms offer creation, then shares the **Download offer for taker** 
 
 ### Claim a private payout from the checkout
 
-The sender confirms a private Miden P2ID payment and delivers the original binary note file and its note ID to the recipient. A Gotty sender can save the `bytes` from the private send's `saveNoteFile` callback as a `.miden` file and share it after confirmation. The checkout accepts one fungible asset. Enter the issuer and amount in base units as agreed with the sender.
+The sender confirms a private Miden P2ID payment and delivers the original binary note file and its note ID to the recipient. A Gotty sender can save the `bytes` from the private send's `saveNoteFile` callback as a `.miden` file and share it after confirmation. The checkout accepts a standard private P2ID with one fungible asset, the recipient’s account tag and zero attachments. Enter the issuer and amount in base units as agreed with the sender.
 
 1. In Reown or Privy, select **Open merchant checkout**, choose **Claim a private payout** under **Checkout permission**, and share the receiving Miden address. Select **Connect payment host** in the frame. The checkout enables the file input when the host grants `privateP2idClaim`.
 2. Select the original `.miden` file (up to 64 KiB), enter its note ID, issuer and amount, then choose **Share payout with wallet host**. The frame passes Miden’s `Transaction.createConsumeTransaction` to `requestPrivateClaim`.
@@ -150,6 +150,19 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
 ## Verification
+
+### Private payout through Reown and Privy in 0.10.0
+
+A Reown AppKit 2.0.0 host paired a software wallet through WalletKit 1.7.0 and the live WalletConnect relay. It recovered a funded account and saved the private P2ID file before the wallet signed. A checkout on a second origin passed the original file and note ID to a Privy React Auth 3.52.1 host. Privy authenticated the recipient’s external test wallet with SIWE. In Chromium, the recipient reviewed which services would see the note, then the creator, receiving account, gross credit and native fee. [Run the payout checkout](#claim-a-private-payout-from-the-checkout)
+
+| Action | Nonce | USDCx before | USDCx after | Fee in USDCx | Testnet receipt |
+| --- | --- | ---: | ---: | ---: | --- |
+| Reown sends 0.001 USDCx to the recipient | 13 → 14 | 9.124362 | 9.123236 | 0.000126 | [Block 1646184](https://testnet.midenscan.com/tx/0xb2e21f65f41175535075dabb7124fbbf13893963ea1da2daba02377eda01b82b) |
+| Privy claims the same private note | 7 → 8 | 0.018118 | 0.018992 | 0.000126 | [Block 1646354](https://testnet.midenscan.com/tx/0xfed7719915219a9dc7308559c9308bffebd84da9169e980e02a0a59520c15846) |
+
+The sender used candidate `79ef15e026919d1bef9419f23a7e121bbc9770e9ec395c21ce867c4be2e3950e`. On that candidate, opening the payout in Privy twice surfaced a browser WASM ownership error after the note lookup and before financial approval. The released archive (`0b69476da3d3000cc0c9022d75068548c8d77182cc281266ff3f9ced9bed701a`) fixed note lookup and import. The recipient reopened the original order and claimed the original note. Each of the two confirmed operations used one EVM spend signature. Across pairing, three Privy logins, reload and independent profiles, the run recorded three SIWE signatures and 21 Guardian opening signatures. Both accounts kept their signer policies. [Browser RPC binding](https://github.com/0xMiden/web-sdk/blob/07b734066f2ee2a7d28cb418aae88315387e67e6/crates/web-client/src/rpc_client/mod.rs#L74-L81) · [Browser note import](https://github.com/0xMiden/web-sdk/blob/07b734066f2ee2a7d28cb418aae88315387e67e6/crates/web-client/src/import.rs#L102-L106)
+
+The RPC verified the original private note’s Merkle path in the send block and its nullifier in the claim block. Authenticated account state matched both balance changes. Chromium did not expose the sender’s gRPC trailer. After reloading Privy, the checkout recovered the same transaction ID and block with zero additional file transmissions or spend signatures. A fresh Reown profile opened the recipient account. Presenting the already consumed note under a different order ID returned `note_unavailable`, and the new order’s status was `unknown`. [Receipt semantics](../sdk/README.md#claim-a-private-payout-supplied-by-an-app)
 
 ### Private marketplace through Reown in 0.9.0
 
