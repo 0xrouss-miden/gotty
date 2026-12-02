@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AllowedPrivateData, PrivateDataPermission, Transaction, TransactionType, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
+import { AllowedPrivateData, PrivateDataPermission, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
-import { GottyPaymentStatusError, GottyWalletAdapter, type GottyPaymentTransaction } from '@gotty/miden/wallet-adapter';
+import { GottyPaymentStatusError, GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
 import { readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import '../shared/styles.css';
 
@@ -197,10 +197,7 @@ async function findInvoice(txHash: string, payer: string, signal: AbortSignal) {
   const matches = invoices.filter(invoice => invoice.transactionId === txHash);
   if (matches.length !== 1) return;
   const invoice = matches[0];
-  const transaction: GottyPaymentTransaction = { type: TransactionType.Send, payload: {
-    senderAddress: invoice.payer, recipientAddress: invoice.recipient, faucetId: invoice.faucetId,
-    noteType: 'public', amount: invoice.amount,
-  } };
+  const transaction = Transaction.createSendTransaction(invoice.payer, invoice.recipient, invoice.faucetId, 'public', invoice.amount);
   return { requestId: invoice.id, transaction };
 }
 
