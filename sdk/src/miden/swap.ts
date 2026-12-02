@@ -20,7 +20,7 @@ function swapAsset(asset: FungibleAsset): SwapAsset {
   return Object.freeze({ faucetId: asset.faucetId().toString(), amount: validateAmount(asset.amount()) });
 }
 
-function readTerms(details: Note | NoteDetails) {
+export function readTerms(details: Note | NoteDetails) {
   const recipient = details.recipient();
   const slots = recipient.storage().items().map(item => item.asInt());
   if (recipient.script().root().toHex() !== NoteScript.swap().root().toHex() || slots.length !== 16 ||
@@ -46,13 +46,26 @@ function readTerms(details: Note | NoteDetails) {
   return { pay, receive, tag, serial: recipient.serialNum().toU64s(), paybackDigest: word(8).toHex(), paybackTag: slots[13] };
 }
 
+const GOLDILOCKS_MODULUS = 0xffffffff00000001n;
+
+export function randomSwapWord(): BigUint64Array {
+  // Reject out-of-field samples instead of reducing a uniformly random u64 modulo the field.
+  const values = new BigUint64Array(4);
+  do { crypto.getRandomValues(values); } while (values.some(value => value >= GOLDILOCKS_MODULUS));
+  return values;
+}
+
+export function swapPaybackRecipient(offerSerial: BigUint64Array, maker: AccountId): NoteRecipient {
+  const serial = offerSerial.slice();
+  // miden-standards 0.17.1 derives the return serial by incrementing the first Goldilocks element.
+  serial[0] = (serial[0] + 1n) % GOLDILOCKS_MODULUS;
+  return new NoteRecipient(new Word(serial), NoteScript.p2id(),
+    new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])));
+}
+
 function expectedPayback(terms: ReturnType<typeof readTerms>, maker: AccountId, takerId: string): string {
   const tag = NoteTag.withAccountTarget(maker);
-  const serial = terms.serial.slice();
-  // miden-standards 0.17.1 derives the return serial by incrementing the first Goldilocks element.
-  serial[0] = (serial[0] + 1n) % 0xffffffff00000001n;
-  const target = new NoteRecipient(new Word(serial), NoteScript.p2id(),
-    new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])));
+  const target = swapPaybackRecipient(terms.serial, maker);
   if (terms.paybackDigest !== target.digest().toHex() || terms.paybackTag !== BigInt(tag.asU32())) {
     throw new PilotError('The private swap return does not target the maker of this offer.');
   }
