@@ -3,8 +3,8 @@
 Gotty connects an existing EVM signing wallet to a Miden account on testnet through Guardian.
 
 - [Demo](./demo/) — the React app with Dynamic sign-in, transfers and note claims. The walkthrough includes [confirmed testnet transactions](./demo/README.md#testnet-evidence).
-- [SDK](./sdk/) — the TypeScript client for EIP-1193 providers and typed-data signers, with an optional Dynamic adapter. It supports public and private payments in USDCx and other fungible tokens. [Fungible payment guide](./sdk/README.md#transfer-another-fungible-token) · [SDK plan](./sdk/PLAN.md)
-- [Reown and Privy examples](./examples/) run the same Miden payment flow using an app-selected provider or a viem signing callback.
+- [SDK](./sdk/) — the TypeScript client for EIP-1193 providers and typed-data signers, with an optional Dynamic adapter. It supports public and private fungible payments and can fill a private standard SWAP. [Fungible payments](./sdk/README.md#transfer-another-fungible-token) · [Private swaps](./sdk/README.md#accept-a-private-swap-offer) · [SDK plan](./sdk/PLAN.md)
+- [Reown and Privy examples](./examples/) use the wallet selected by the host app to send payments, claim notes and accept private swap offers.
 
 ## Run the demo
 

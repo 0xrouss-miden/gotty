@@ -6,7 +6,10 @@ export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provide
 export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
-export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './miden/types.ts';
+export type {
+  ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile,
+  SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview,
+} from './miden/types.ts';
 
 export const midenTestnet = Object.freeze({
   guardianUrl: 'https://guardian-testnet.openzeppelin.com',
@@ -18,7 +21,7 @@ export const midenTestnet = Object.freeze({
 
 export type MidenSession = Pick<MidenPilotWallet,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getHistory' | 'prepareSend' |
-  'importPrivateNote' | 'prepareClaim' | 'cancelReview' | 'authorize' | 'retryProof' | 'getOperationStatus' | 'close'
+  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'cancelReview' | 'authorize' | 'retryProof' | 'getOperationStatus' | 'close'
 >;
 
 export interface ConnectMidenOptions extends AccountSelection {

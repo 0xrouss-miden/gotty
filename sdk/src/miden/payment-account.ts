@@ -58,7 +58,7 @@ function matchesCode(delta: AccountDelta, storageBytes: number, vaultBytes: numb
 }
 
 /** A payment preserves the account's policy, including when its first claim deploys it. */
-export function verifyPaymentAccount(summary: TransactionSummary, account: Account, kind: 'send' | 'claim'): void {
+export function verifyPaymentAccount(summary: TransactionSummary, account: Account, kind: 'send' | 'claim' | 'swap-fill'): void {
   const handles: { free(): void }[] = [];
   const own: Own = handle => { handles.push(handle); return handle; };
   const mismatch = () => { throw new PilotError('The proposed account state differs from the account being reviewed.'); };

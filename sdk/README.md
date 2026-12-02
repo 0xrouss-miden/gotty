@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.4.1.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.5.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -220,6 +220,36 @@ Use the token's verified decimal precision for display. If the app has no metada
 
 For a private payment set `visibility: 'private'` and provide the same disclosure and file-delivery callbacks used for USDCx. The recipient imports the original bytes with `importPrivateNote(bytes, expectedNoteId, { faucetId: expectedFaucetId })`. The recipient can compare that issuer with the payment instructions. The SDK checks the asset in the file and authenticates the note against Miden before a claim.
 
+## Accept a private swap offer
+
+`session.prepareSwapFill` accepts a standard Miden `SWAP` with two distinct fungible issuers and a private P2ID return to the maker. Supply the original offer ID from the maker or order and the binary Miden note file. Both a complete note with proof and a file containing its private details are supported. The maker keeps the expected return note details generated when creating the offer. [Miden SWAP and return note](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/src/note/swap.rs#L189-L196)
+
+```ts
+const review = await session.prepareSwapFill({
+  noteId: order.noteId,
+  noteBytes: new Uint8Array(await offerFile.arrayBuffer()),
+  confirmDisclosure(details, signal) {
+    // Both amounts are bigint in their respective issuers' base units.
+    if (details.pay.faucetId !== order.pay.faucetId || details.pay.amount !== order.pay.amount ||
+        details.receive.faucetId !== order.receive.faucetId || details.receive.amount !== order.receive.amount) {
+      return false
+    }
+    return ui.confirmPrivateSwapData(details, signal)
+  },
+})
+
+// Show the maker, both issuers and amounts, the return note ID, and the native fee.
+if (await ui.confirmSwap(review)) {
+  await session.authorize(review.id)
+} else {
+  session.cancelReview(review.id)
+}
+```
+
+The disclosure callback runs before the SDK looks up or imports this offer. Show the host origin, selected account and services in that prompt. On consent the RPC receives the original note ID and sync queries. The SDK checks inclusion against its block and verifies the return recipient against the maker. Preparing the proposal shares the full input note with Guardian. On authorization the remote prover receives the witness and Miden RPC submits the proof with encrypted inputs for the validators. The public SWAP tag reveals a prefix of each issuer. [SWAP tag](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/src/note/swap.rs#L201-L237) · [Guardian consume proposal](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2135-L2182)
+
+The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+
 ## Read account history
 
 `session.getHistory()` returns canonical transactions from Guardian, newest first. The default page contains up to 50 entries. For a “Load more” button, keep the opaque cursor returned by the previous page. Page sizes range from 1 to 500. [Guardian history API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts)
@@ -235,7 +265,7 @@ if (first.nextCursor) {
 
 ## Recover an operation after a reload
 
-Each send or claim review exposes a JSON-safe `review.operation`. Pass `onOperationUpdate` to `connectMiden` to save it before the wallet is asked to approve. The SDK calls the same hook with the exact transaction ID and proof expiry before broadcasting. It awaits each save. If storage rejects, authorization or submission stops at that checkpoint.
+Each send, claim or swap review exposes a JSON-safe `review.operation`. Pass `onOperationUpdate` to `connectMiden` to save it before the wallet is asked to approve. The SDK calls the same hook with the exact transaction ID and proof expiry before broadcasting. It awaits each save. If storage rejects, authorization or submission stops at that checkpoint.
 
 ```ts
 import { connectMiden, type OperationHandle } from '@gotty/miden'
@@ -332,4 +362,4 @@ For external accounts, the adapter subscribes to Dynamic's account and disconnec
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.4.1` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.5.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.

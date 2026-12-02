@@ -1,6 +1,6 @@
 import {
   AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteScript, NoteTag, NoteType,
-  type MidenClient, type RpcClient,
+  type MidenClient, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { PilotError } from './errors.ts';
 
@@ -52,12 +52,20 @@ export async function importPrivateP2id(
   const note = new Note(assets, metadata, recipient);
   if (note.id().toString() !== noteId) throw new PilotError('The note file does not match the on-chain commitment.');
 
+  return storeAuthenticatedNote(client, note, fetched.inclusionProof, signal);
+}
+
+/** Import using the on-chain inclusion proof and check the local client's resulting state. */
+export async function storeAuthenticatedNote(
+  client: MidenClient, note: Note, proof: NoteInclusionProof, signal: AbortSignal,
+): Promise<PrivateNoteImport> {
+  const noteId = note.id().toString();
   await client.syncChain();
   signal.throwIfAborted();
   const previous = await client.notes.get(noteId);
   signal.throwIfAborted();
   if (!previous?.isAuthenticated() && !previous?.isConsumed()) {
-    const imported = await client.notes.import(NoteFile.fromInputNote(InputNote.authenticated(note, fetched.inclusionProof)));
+    const imported = await client.notes.import(NoteFile.fromInputNote(InputNote.authenticated(note, proof)));
     if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
     signal.throwIfAborted();
     await client.syncChain();

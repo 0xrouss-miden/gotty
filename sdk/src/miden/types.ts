@@ -36,6 +36,38 @@ export type PrivateNoteDisclosure = Readonly<{
 }>;
 export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
 
+export type SwapAsset = Readonly<{ faucetId: string; amount: bigint }>;
+export type SwapFillDisclosure = Readonly<{
+  action: 'swap-fill';
+  accountId: string;
+  noteId: string;
+  pay: SwapAsset;
+  receive: SwapAsset;
+  guardian: { url: string; receives: 'full-input-note' };
+  rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'input-note-id' };
+}> & Pick<PrivateNoteDisclosure, 'prover' | 'validators'>;
+export type SwapFillOptions = {
+  /** The original offer ID supplied by the maker or the host's order. */
+  noteId: string;
+  noteBytes: Uint8Array;
+  confirmDisclosure: (details: SwapFillDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+};
+
+export type SwapFillReview = Readonly<{
+  kind: 'swap-fill';
+  id: string;
+  operation: OperationHandle;
+  noteId: string;
+  makerId: string;
+  pay: SwapAsset;
+  receive: SwapAsset;
+  paybackNoteId: string;
+  paybackVisibility: 'private';
+  fee: bigint;
+  feeFaucetId: string;
+  expiresAt: number;
+}>;
+
 export type PrivateNoteFile = Readonly<{
   proposalId: string;
   noteId: string;
