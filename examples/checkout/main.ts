@@ -1,9 +1,9 @@
-import type { PaymentHostConnection, PaymentRequestStatus, SwapPaymentHostConnection } from '@gotty/miden/dapp';
+import type { PaymentHostConnection, PaymentRequestStatus, PrivateClaimHostConnection, SwapPaymentHostConnection } from '@gotty/miden/dapp';
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
-import { readSwapOffer, swapOrderNonce } from './swap';
+import { privateOrderNonce, readPrivateOrder, type PrivateCheckout } from './swap';
 import '../shared/styles.css';
 
-type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection;
+type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection | PrivateClaimHostConnection;
 type PaymentStatus = PaymentRequestStatus;
 type OrderHandle = { id: string; account: string };
 type Purchase = OrderHandle & { recipient: string; faucetId: string; amount: number };
@@ -15,13 +15,15 @@ const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
 const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0';
-const swapMode = new URLSearchParams(location.search).get('mode') === 'swap';
-const purchaseKey = (swapMode ? 'gotty:checkout:swap:v1:testnet:' : 'gotty:checkout:v1:testnet:') + hostOrigin;
+const requestedMode = new URLSearchParams(location.search).get('mode');
+const privateMode: PrivateCheckout | undefined = requestedMode === 'swap' || requestedMode === 'payout' ? requestedMode : undefined;
+const payout = privateMode === 'payout';
+const purchaseKey = (privateMode ? `gotty:checkout:${privateMode}:v1:testnet:` : 'gotty:checkout:v1:testnet:') + hostOrigin;
 const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;
 
 const form = document.querySelector<HTMLFormElement>('#purchase')!;
-const swapForm = document.querySelector<HTMLFormElement>('#swap-offer')!;
-const swapFields = document.querySelector<HTMLFieldSetElement>('#swap-fields')!;
+const noteForm = document.querySelector<HTMLFormElement>('#swap-offer')!;
+const noteFields = document.querySelector<HTMLFieldSetElement>('#swap-fields')!;
 const recipient = document.querySelector<HTMLInputElement>('#recipient')!;
 const faucet = document.querySelector<HTMLInputElement>('#faucet')!;
 const connect = document.querySelector<HTMLButtonElement>('#connect')!;
@@ -43,12 +45,13 @@ let busy = false;
 
 const statusText = {
   unknown: 'The host has no verified result for this request. Check again with the same account.',
-  pending: 'Payment pending. You can check this request again.',
-  denied: 'Payment denied.',
-  expired: 'Payment request expired.',
-  replaced: 'Another operation replaced this payment.',
-  confirmed: 'Payment confirmed by the host. Check again for the transaction ID and block.',
-  included: swapMode ? 'The swap fill was included. The maker can claim the return separately.'
+  pending: payout ? 'Payout claim pending. You can check this request again.' : 'Payment pending. You can check this request again.',
+  denied: payout ? 'Payout claim denied.' : 'Payment denied.',
+  expired: payout ? 'Payout claim expired.' : 'Payment request expired.',
+  replaced: payout ? 'Another operation replaced this payout claim.' : 'Another operation replaced this payment.',
+  confirmed: payout ? 'The host confirmed this claim. Check again for its transaction ID and block.'
+    : 'Payment confirmed by the host. Check again for the transaction ID and block.',
+  included: payout ? 'This payout claim was included.' : privateMode === 'swap' ? 'The swap fill was included. The maker can claim the return separately.'
     : 'The public payment transaction was included. Claiming its note is a separate transaction.',
 };
 
@@ -59,7 +62,7 @@ function readPurchase(): Order | undefined {
   if (!value || typeof value.id !== 'string' || !value.id || typeof value.account !== 'string' || !value.account) {
     throw new Error('Invalid saved order');
   }
-  if (swapMode) return { id: value.id, account: value.account };
+  if (privateMode) return { id: value.id, account: value.account };
   if (typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
       !Number.isSafeInteger(value.amount) || value.amount <= 0) throw new Error('Invalid saved purchase');
   return value;
@@ -83,23 +86,23 @@ function render() {
   connect.disabled = !hostOrigin || window.parent === window || Boolean(lifetime);
   connect.hidden = Boolean(lifetime);
   disconnect.hidden = !lifetime;
-  form.hidden = swapMode;
+  form.hidden = Boolean(privateMode);
   const reselect = Boolean(mine && mine === checkedUnknown && mine === reselecting);
-  swapForm.hidden = !swapMode || Boolean(mine && !reselect);
-  swapFields.disabled = !canRequest && (!reselect || busy);
-  swapForm.querySelector('button')!.textContent = reselect ? 'Share original offer with wallet host' : 'Share offer with wallet host';
+  noteForm.hidden = !privateMode || Boolean(mine && !reselect);
+  noteFields.disabled = !canRequest && (!reselect || busy);
+  noteForm.querySelector('button')!.textContent = `Share ${reselect ? 'original ' : ''}${payout ? 'payout' : 'offer'} with wallet host`;
   recipient.disabled = faucet.disabled = request.disabled = !canRequest;
   request.hidden = Boolean(mine);
   document.getElementById('tracking')!.hidden = !mine;
   document.getElementById('request-id')!.textContent = mine?.id ?? '';
   document.getElementById('payment-status')!.textContent = status ? statusText[status.status]
-    : busy ? 'Waiting for the payment host…' : 'A request was saved for this purchase. Check its current status.';
+    : busy ? 'Waiting for the payment host…' : payout ? 'Your payout request is saved. Check its current status.' : 'A request was saved for this purchase. Check its current status.';
   const receipt = status?.status === 'included' ? status : undefined;
   document.getElementById('receipt')!.hidden = !receipt;
   document.getElementById('tx-id')!.textContent = receipt?.txId ?? '';
   document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
   check.disabled = !mine || busy;
-  document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy || reselect || (swapMode && !swapOrderNonce(mine.id));
+  document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy || reselect || Boolean(privateMode && !privateOrderNonce(privateMode, mine.id));
   startAnother.hidden = !mine || !terminalStatus();
   startAnother.disabled = busy;
 }
@@ -115,7 +118,7 @@ function closeHost() {
   host?.close();
   lifetime = undefined;
   host = undefined;
-  swapForm.reset();
+  noteForm.reset();
   purchase = undefined;
   reselecting = undefined;
   status = undefined;
@@ -137,8 +140,8 @@ connect.addEventListener('click', async () => {
     const { connectPaymentHost } = await import('@gotty/miden/dapp');
     attempt.signal.throwIfAborted();
     const options = { hostOrigin, signal: attempt.signal };
-    const selected = swapMode ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
-      : await connectPaymentHost(options);
+    const selected = privateMode === 'swap' ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
+      : payout ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idClaim'] }) : await connectPaymentHost(options);
     if (attempt.signal.aborted) { selected.close(); return; }
     host = selected;
     try {
@@ -151,7 +154,8 @@ connect.addEventListener('click', async () => {
   } catch {
     if (attempt.signal.aborted) return;
     closeHost();
-    error.textContent = swapMode ? 'The wallet host did not grant private SWAP access. Select the private checkout in the host and reconnect.'
+    error.textContent = payout ? 'The wallet host did not grant private payout access. Select Claim a private payout in the host and reconnect.'
+      : privateMode === 'swap' ? 'The wallet host did not grant private SWAP access. Select the private checkout in the host and reconnect.'
       : 'The payment host did not share an account. You can connect again.';
   }
   render();
@@ -161,7 +165,7 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
   const active = lifetime;
   const submitted = action === 'new' ? purchase : undefined;
   reselecting = undefined;
-  swapForm.reset();
+  noteForm.reset();
   checkedUnknown = undefined;
   error.textContent = '';
   busy = true;
@@ -174,7 +178,13 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
     }
   } catch (failure) {
     if (active !== lifetime) return;
-    if (submitted && failure instanceof Error && 'code' in failure && failure.code === 'invalid_request') {
+    const code = failure instanceof Error && 'code' in failure ? failure.code : undefined;
+    if (code === 'note_unavailable' && payout && action !== 'check') {
+      error.textContent = 'This payout is unavailable to claim. Check delivery with the sender, then check this request before sharing the original file again.';
+    } else if (code === 'disconnected') {
+      closeHost();
+      error.textContent = 'The wallet disconnected. Reconnect the same account to check this request.';
+    } else if (submitted && code === 'invalid_request') {
       try {
         const saved = readPurchase();
         if (saved && saved.id !== submitted.id) {
@@ -184,7 +194,8 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
         } else {
           if (saved) sessionStorage.removeItem(purchaseKey);
           purchase = undefined;
-          error.textContent = swapMode ? 'The wallet host rejected the offer. Check the file, offer ID and asset terms.'
+          error.textContent = payout ? 'The wallet host rejected the payout details. Check the original file, note ID, asset issuer and amount.'
+            : privateMode === 'swap' ? 'The wallet host rejected the offer. Check the file, offer ID and asset terms.'
             : 'The host rejected the payment details before wallet approval. Check the recipient and asset issuer.';
         }
         status = undefined;
@@ -221,7 +232,7 @@ function submitOrder(order: Order, submit: () => Promise<PaymentStatus>) {
 form.addEventListener('submit', event => {
   event.preventDefault();
   const selected = host;
-  if (swapMode || !selected || !storageReady || purchase || busy) return;
+  if (privateMode || !selected || !storageReady || purchase || busy) return;
   recipient.value = recipient.value.trim();
   faucet.value = faucet.value.trim();
   if (!form.reportValidity()) return;
@@ -234,40 +245,43 @@ form.addEventListener('submit', event => {
   submitOrder(order, () => sendOrder(selected, order));
 });
 
-swapForm.addEventListener('submit', async event => {
+noteForm.addEventListener('submit', async event => {
   event.preventDefault();
   const selected = host;
   const active = lifetime;
   const previous = purchase;
-  if (!swapMode || !selected || !('requestSwapFill' in selected) || !active || !storageReady || busy || !swapForm.reportValidity()) return;
+  if (!privateMode || !selected || !active || !storageReady || busy || !noteForm.reportValidity()) return;
+  const submit = privateMode === 'swap' && 'requestSwapFill' in selected ? selected.requestSwapFill
+    : payout && 'requestPrivateClaim' in selected ? selected.requestPrivateClaim : undefined;
+  if (!submit) return;
   if (previous && (previous !== reselecting || previous !== checkedUnknown || previous.account !== selected.address)) return;
-  const nonce = previous ? swapOrderNonce(previous.id) : crypto.randomUUID();
+  const nonce = previous ? privateOrderNonce(privateMode, previous.id) : crypto.randomUUID();
   if (!nonce) return;
-  const data = new FormData(swapForm);
+  const data = new FormData(noteForm);
   busy = true;
   error.textContent = '';
   render();
   try {
-    const { transaction, id } = await readSwapOffer(data, testnetId, selected.address, hostOrigin, nonce);
+    const { transaction, id } = await readPrivateOrder(privateMode, data, testnetId, selected.address, hostOrigin, nonce);
     if (active.signal.aborted || host !== selected) return;
     if (previous) {
       const saved = readPurchase();
       if (previous.id !== id || saved?.id !== id || saved.account !== selected.address) {
-        throw new Error('The saved order, offer file or terms differ. Check the order status again before resuming.');
+        throw new Error('The saved order, private file or terms differ. Check the order status again before resuming.');
       }
-      await track('resume', () => selected.requestSwapFill(id, transaction));
+      await track('resume', () => submit(id, transaction));
     } else {
       busy = false;
-      swapForm.reset();
-      submitOrder({ id, account: selected.address }, () => selected.requestSwapFill(id, transaction));
+      noteForm.reset();
+      submitOrder({ id, account: selected.address }, () => submit(id, transaction));
     }
   } catch (failure) {
     if (active.signal.aborted || host !== selected) return;
     if (previous) {
       checkedUnknown = reselecting = undefined;
-      swapForm.reset();
+      noteForm.reset();
     }
-    error.textContent = failure instanceof Error ? failure.message : 'Could not read the selected offer.';
+    error.textContent = failure instanceof Error ? failure.message : 'Could not read the selected file.';
   } finally {
     if (active === lifetime && (previous || !purchase)) { busy = false; render(); }
   }
@@ -298,11 +312,11 @@ resume.addEventListener('click', () => {
   }
   if (isPurchase(order)) {
     void track('resume', () => sendOrder(selected, order));
-  } else if (swapMode && swapOrderNonce(order.id)) {
+  } else if (privateMode && privateOrderNonce(privateMode, order.id)) {
     reselecting = order;
-    swapForm.reset();
+    noteForm.reset();
     render();
-    swapForm.querySelector('input')?.focus();
+    noteForm.querySelector('input')?.focus();
   }
 });
 
@@ -324,11 +338,17 @@ startAnother.addEventListener('click', () => {
 disconnect.addEventListener('click', closeHost);
 window.addEventListener('pagehide', closeHost);
 document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';
-if (swapMode) {
-  document.getElementById('purchase-title')!.textContent = 'Accept a private SWAP offer';
-  startAnother.textContent = 'Start another swap';
-  resume.textContent = 'Reselect the original offer';
-  document.getElementById('resume-hint')!.textContent = 'If the host lost its saved data, check your wallet history before sharing the original offer again.';
+if (privateMode) {
+  document.getElementById('purchase-title')!.textContent = payout ? 'Claim a private payout' : 'Accept a private SWAP offer';
+  startAnother.textContent = payout ? 'Start another payout' : 'Start another swap';
+  resume.textContent = payout ? 'Reselect the original payout' : 'Reselect the original offer';
+  document.getElementById('resume-hint')!.textContent = 'If the host lost its saved data, check your wallet history before sharing the original file again.';
+  if (payout) {
+    document.getElementById('account-label')!.textContent = 'Receiving account';
+    document.getElementById('private-note-legend')!.textContent = 'Payout from the sender';
+    document.getElementById('private-file-label')!.textContent = 'Private payout file (.miden, up to 64 KiB)';
+    document.getElementById('private-id-label')!.textContent = 'Original payout note ID';
+  }
 }
 recipient.readOnly = Boolean(initialRecipient);
 faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);

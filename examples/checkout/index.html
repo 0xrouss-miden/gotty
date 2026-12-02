@@ -13,7 +13,7 @@
         <h2 id="wallet-title">Payment host</h2>
         <dl>
           <dt>Trusted origin</dt><dd><code id="host-origin"></code></dd>
-          <dt>Paying account</dt><dd><code id="account">Disconnected</code></dd>
+          <dt id="account-label">Paying account</dt><dd><code id="account">Disconnected</code></dd>
         </dl>
         <p id="connection" role="status"></p>
         <div class="actions">
@@ -35,11 +35,11 @@
         </form>
         <form id="swap-offer" hidden>
           <fieldset id="swap-fields" disabled>
-            <legend>Funded maker offer</legend>
-            <label>Private SWAP offer file (.miden, up to 64 KiB)
+            <legend id="private-note-legend">Funded maker offer</legend>
+            <label><span id="private-file-label">Private SWAP offer file (.miden, up to 64 KiB)</span>
               <input type="file" name="offerFile" accept=".miden" required />
             </label>
-            <label>Original offer note ID
+            <label><span id="private-id-label">Original offer note ID</span>
               <input name="noteId" placeholder="0x…" autocomplete="off" spellcheck="false" required />
             </label>
             <label>Issuer of the asset you receive

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { MidenSession, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
-import { attachPaymentFrame, type PaymentApproval, type PaymentJournal, type RequestedPayment } from '@gotty/miden/dapp';
+import type { MidenSession, PrivateClaimDisclosure, PrivateClaimReview, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
+import { attachPaymentFrame, type PaymentApproval, type PaymentJournal, type PrivateClaimApproval, type RequestedPayment } from '@gotty/miden/dapp';
 import { formatAmount } from '@gotty/miden/miden/amount';
 import { focusHeading, SwapAssetTerms, SwapProviders, SwapSettlement } from './SwapFill';
 
@@ -31,17 +31,48 @@ const prompts = {
   swapDisclosure: { title: 'Share private swap details', accept: 'Continue to swap review', decline: 'Decline swap' },
   swapFill: { title: 'Review checkout swap fill', accept: 'Approve swap fill', decline: 'Deny swap fill' },
   swapRetry: { title: 'Signed swap approval', accept: 'Resume signed approval', decline: 'Check status only' },
+  claimDisclosure: { title: 'Share private payout details', accept: 'Continue to claim review', decline: 'Decline payout' },
+  claim: { title: 'Review private payout claim', accept: 'Approve payout claim', decline: 'Deny payout claim' },
+  claimRetry: { title: 'Signed payout approval', accept: 'Resume signed approval', decline: 'Check status only' },
 } as const;
-type SwapContext = Pick<RequestedPayment, 'origin' | 'requestId' | 'sender'>;
+type PrivateContext = Pick<RequestedPayment, 'origin' | 'requestId' | 'sender'>;
 type Prompt = { step: 'request'; terms: RequestedPayment; review?: undefined } |
   { step: 'payment' | 'retry'; terms: RequestedPayment; review: PaymentApproval['review'] } |
-  { step: 'swapDisclosure'; terms: SwapContext; disclosure: SwapFillDisclosure; review?: undefined } |
-  { step: 'swapFill' | 'swapRetry'; terms: SwapContext; review: SwapFillReview };
+  { step: 'swapDisclosure'; terms: PrivateContext; disclosure: SwapFillDisclosure; review?: undefined } |
+  { step: 'swapFill' | 'swapRetry'; terms: PrivateContext; review: SwapFillReview } |
+  { step: 'claimDisclosure'; terms: PrivateContext; disclosure: PrivateClaimDisclosure; review?: undefined } |
+  { step: 'claim' | 'claimRetry'; terms: PrivateContext; review: PrivateClaimReview };
 type Approval = Prompt & { decide(accept: boolean): void };
 type FrameGrant = { dispose?: () => void };
 
 function ApprovalTerms({ approval, tokenId }: { approval: Approval; tokenId: string }) {
+  const amount = (value: bigint, faucet: string) => <>{value.toString()} base units{faucet === tokenId &&
+    <> ({value < 0n ? '−' : ''}{formatAmount(value < 0n ? -value : value)} USDCx)</>}</>;
   switch (approval.step) {
+    case 'claimDisclosure':
+    case 'claim':
+    case 'claimRetry': {
+      const { review } = approval;
+      const terms = approval.step === 'claimDisclosure' ? approval.disclosure : approval.review;
+      return <>
+        <dt>Payout note ID</dt><dd><code>{terms.noteId}</code></dd>
+        <dt>Payout amount</dt><dd>{amount(terms.amount, terms.faucetId)}</dd>
+        <dt>Asset issuer</dt><dd><code>{terms.faucetId}</code></dd>
+        {approval.step === 'claimDisclosure' && <>
+          <dt>Miden RPC</dt><dd><code>{approval.disclosure.rpc.url}</code> receives the note ID to check inclusion and a 16-bit nullifier prefix to check whether it was spent. Submission sends the proven transaction.</dd>
+          <dt>Guardian</dt><dd><code>{approval.disclosure.guardian.url}</code> receives the full private input note when you approve a new claim.</dd>
+          <dt>Remote prover</dt><dd><code>{approval.disclosure.prover.url}</code> receives the transaction witness if you authorize the claim.</dd>
+          <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
+        </>}
+        {review && <>
+          <dt>Authenticated note creator</dt><dd><code>{review.senderId}</code></dd>
+          <dt>Network fee</dt><dd>{amount(review.fee, review.feeFaucetId)}</dd>
+          <dt>Fee issuer</dt><dd><code>{review.feeFaucetId}</code></dd>
+          {review.faucetId === tokenId && review.feeFaucetId === tokenId &&
+            <><dt>Net balance change</dt><dd>{amount(review.amount - review.fee, tokenId)}</dd></>}
+        </>}
+      </>;
+    }
     case 'swapDisclosure':
       return <>
         <SwapAssetTerms terms={approval.disclosure} tokenId={tokenId} />
@@ -55,7 +86,6 @@ function ApprovalTerms({ approval, tokenId }: { approval: Approval; tokenId: str
       </>;
     default: {
       const { terms, review } = approval;
-      const amount = (value: bigint, faucet: string) => <>{value.toString()} base units{faucet === tokenId && <> ({formatAmount(value)} USDCx)</>}</>;
       return <>
         <dt>Recipient</dt><dd><code>{terms.recipient}</code></dd>
         <dt>{review ? 'Public payment' : 'Requested amount'}</dt><dd>{amount(terms.amount, terms.faucetId)}</dd>
@@ -74,7 +104,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   const frame = useRef<HTMLIFrameElement>(null);
   const grant = useRef<FrameGrant>(undefined);
   const [loadedFrame, setLoadedFrame] = useState<HTMLIFrameElement | null>(null);
-  const [privateOffers, setPrivateOffers] = useState(false);
+  const [permission, setPermission] = useState<'payment' | 'swap' | 'payout'>('payment');
   const [shared, setShared] = useState(false);
   const [approval, setApproval] = useState<Approval>();
   const [error, setError] = useState<string>();
@@ -88,7 +118,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   }
   useLayoutEffect(() => () => {
     revoke();
-    setPrivateOffers(false);
+    setPermission('payment');
   }, [session, ethereumAddress]);
 
   function share() {
@@ -106,7 +136,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           settled = true;
           signal.removeEventListener('abort', cancel);
           const accepted = accept && !signal.aborted && grant.current === active;
-          if (accepted && (prompt.step === 'payment' || prompt.step === 'swapFill')) onApprove(prompt.review.operation);
+          if (accepted && (prompt.step === 'payment' || prompt.step === 'swapFill' || prompt.step === 'claim')) onApprove(prompt.review.operation);
           if (grant.current === active) setApproval(undefined);
           resolve(accepted);
         }
@@ -121,6 +151,9 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     function askSwap(step: 'swapFill' | 'swapRetry', origin: string, requestId: string, review: SwapFillReview, signal: AbortSignal) {
       return ask({ step, terms: { origin, requestId, sender: review.operation.accountId }, review }, signal);
     }
+    function askClaim(step: 'claim' | 'claimRetry', { origin, requestId, review }: PrivateClaimApproval, signal: AbortSignal) {
+      return ask({ step, terms: { origin, requestId, sender: review.recipientId }, review }, signal);
+    }
     try {
       active.dispose = attachPaymentFrame({
         frame: frame.current, expectedOrigin: origin, session, journal, signal: session.signal,
@@ -133,11 +166,17 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         reviewRequest: (terms, signal) => ask({ step: 'request', terms }, signal),
         confirmPayment: (payment, signal) => askPayment('payment', payment, signal),
         confirmApprovalRetry: (payment, signal) => askPayment('retry', payment, signal),
-        privateSwapFill: privateOffers ? {
+        privateSwapFill: permission === 'swap' ? {
           confirmDisclosure: ({ origin, requestId, disclosure }, signal) =>
             ask({ step: 'swapDisclosure', terms: { origin, requestId, sender: disclosure.accountId }, disclosure }, signal),
           confirmSwapFill: ({ origin, requestId, review }, signal) => askSwap('swapFill', origin, requestId, review, signal),
           confirmApprovalRetry: ({ origin, requestId, review }, signal) => askSwap('swapRetry', origin, requestId, review, signal),
+        } : undefined,
+        privateP2idClaim: permission === 'payout' ? {
+          confirmDisclosure: ({ origin, requestId, disclosure }, signal) =>
+            ask({ step: 'claimDisclosure', terms: { origin, requestId, sender: disclosure.recipientId }, disclosure }, signal),
+          confirmClaim: (claim, signal) => askClaim('claim', claim, signal),
+          confirmApprovalRetry: (claim, signal) => askClaim('claimRetry', claim, signal),
         } : undefined,
       });
       if (grant.current === active) setShared(true);
@@ -152,13 +191,15 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     {!origin ? <p role="alert">Set VITE_CHECKOUT_ORIGIN to a separate HTTPS origin or a local development origin.</p> : <>
       <p>Share <code>{session.address}</code> and the testnet network with <code>{origin}</code>.</p>
       {!shared && <label>Checkout permission
-        <select value={privateOffers ? 'swap' : 'payment'} onChange={event => {
+        <select value={permission} onChange={event => {
           revoke();
           setLoadedFrame(null);
-          setPrivateOffers(event.target.value === 'swap');
+          const value = event.target.value;
+          setPermission(value === 'swap' || value === 'payout' ? value : 'payment');
         }}>
           <option value="payment">Public payments</option>
           <option value="swap">Allow private SWAP offers</option>
+          <option value="payout">Claim a private payout</option>
         </select>
       </label>}
       <div className="actions">
@@ -171,14 +212,16 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           {prompts[approval.step].title}
         </h3>
         {approval.step === 'request' && <p>Continue to prepare the public payment and calculate its network fee.</p>}
-        {(approval.step === 'retry' || approval.step === 'swapRetry') && <p>Guardian could not confirm receipt of your signature. Resume with the same signature.</p>}
+        {(approval.step === 'retry' || approval.step === 'swapRetry' || approval.step === 'claimRetry') && <p>Guardian could not confirm receipt of your signature. Resume with the same signature.</p>}
         {approval.step === 'swapDisclosure' && <p>These terms come from the offer file. Continue to verify the offer and calculate its fee.</p>}
+        {approval.step === 'claimDisclosure' && <p>These terms come from the payout file. Continue to check the note on Miden and calculate the claim fee.</p>}
         <dl>
           <dt>Requesting origin</dt><dd><code>{approval.terms.origin}</code></dd>
           <dt>Payment request ID</dt><dd><code>{approval.terms.requestId}</code></dd>
           {approval.review && <><dt>Proposal ID</dt><dd><code>{approval.review.id}</code></dd></>}
           <dt>Selected Ethereum wallet</dt><dd><code>{ethereumAddress}</code></dd>
-          <dt>Paying Miden account</dt><dd><code>{session.address}</code>{approval.terms.sender !== session.address && <><br /><code>{approval.terms.sender}</code></>}</dd>
+          <dt>{approval.step === 'claimDisclosure' || approval.step === 'claim' || approval.step === 'claimRetry' ? 'Receiving Miden account' : 'Paying Miden account'}</dt>
+          <dd><code>{session.address}</code>{approval.terms.sender !== session.address && <><br /><code>{approval.terms.sender}</code></>}</dd>
           <ApprovalTerms approval={approval} tokenId={session.tokenId} />
         </dl>
         <div className="actions">
@@ -187,7 +230,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         </div>
       </div>}
       <div hidden={!shared || Boolean(approval)}>
-        <iframe key={privateOffers ? 'swap' : 'payment'} ref={frame} title="Merchant checkout" src={origin + (privateOffers ? '/checkout/?mode=swap' : '/checkout/')} width="100%" height="640"
+        <iframe key={permission} ref={frame} title="Merchant checkout" src={origin + (permission === 'payment' ? '/checkout/' : '/checkout/?mode=' + permission)} width="100%" height="640"
           sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" onLoad={event => {
             if (event.currentTarget !== frame.current) return;
             revoke();

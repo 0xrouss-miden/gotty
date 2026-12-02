@@ -70,6 +70,16 @@ The maker confirms offer creation, then shares the **Download offer for taker** 
 4. To recover the receipt after a reload, choose the private checkout again, share the same account, reconnect and select **Check payment status**. The frame saves the order ID and selected account in tab session storage. Files and offer terms stay out of that record. Inclusion identifies the taker’s fill. The maker can claim the return separately.
 5. If that check returns **unknown**, select **Reselect the original offer** and enter its original file, note ID, issuer and amount. The checkout verifies them locally against the saved order ID before sharing anything. The host checks its existing decision. An interrupted, undecided request returns to the disclosure step. If the host lost or replaced its saved data, check the wallet’s history before continuing.
 
+### Claim a private payout from the checkout
+
+The sender confirms a private Miden P2ID payment and delivers the original binary note file and its note ID to the recipient. A Gotty sender can save the `bytes` from the private send's `saveNoteFile` callback as a `.miden` file and share it after confirmation. The checkout accepts one fungible asset. Enter the issuer and amount in base units as agreed with the sender.
+
+1. In Reown or Privy, select **Open merchant checkout**, choose **Claim a private payout** under **Checkout permission**, and share the receiving Miden address. Select **Connect payment host** in the frame. The checkout enables the file input when the host grants `privateP2idClaim`.
+2. Select the original `.miden` file (up to 64 KiB), enter its note ID, issuer and amount, then choose **Share payout with wallet host**. The frame passes Miden’s `Transaction.createConsumeTransaction` to `requestPrivateClaim`.
+3. Under **Share private payout details**, check the receiving account, amount, issuer and services that will receive data. **Continue to claim review** permits the RPC to look up the note ID and a 16-bit nullifier prefix used to check whether it was spent. The next review shows the authenticated note creator, native fee and fee issuer. For a native payout it also shows the net balance change. **Approve payout claim** opens the wallet for this claim.
+4. After a reload, reconnect the same account with the payout permission and choose **Check payment status**. The merchant saves the account and a salted order ID in this tab. The host's journal is local to this browser. An included receipt identifies this specific claim.
+5. If the note is unavailable, check delivery with the sender and consult the original request. The note may be missing or consumed. If the status check returns **unknown**, **Reselect the original payout** verifies the file, ID, issuer and amount against the saved order before you can share it again. If you switched browsers or cleared the host's data, check your wallet history first.
+
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
