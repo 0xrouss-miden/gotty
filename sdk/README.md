@@ -42,21 +42,26 @@ Use the address and wallet that the user already selected in your app. In the **
 | A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.14.0/demo/src/ui/session.tsx) |
 
 ```ts
-// The host creates walletSelection when its active wallet changes.
-const walletSelection = new AbortController()
+import type { MidenSession } from '@gotty/miden'
 
-// Inside the Connect to Miden button handler:
-const { connectMiden, fromEip1193, formatAmount } = await import('@gotty/miden')
-const session = await connectMiden({
-  wallet: fromEip1193({ provider, address }),
-  signal: walletSelection.signal,
-})
-const { balance } = await session.refresh()
-showAccount(session.address, formatAmount(balance)) // testnet USDCx, six decimals
+// Create one lifetime for each selected EVM wallet.
+const lifetime = new AbortController()
+let session: MidenSession | undefined
 
-// In the host's wallet-change, sign-out or teardown handler:
-walletSelection.abort()
-await session.close()
+async function onConnectToMiden() {
+  const { connectMiden, fromEip1193, formatAmount } = await import('@gotty/miden')
+  session = await connectMiden({
+    wallet: fromEip1193({ provider, address }),
+    signal: lifetime.signal,
+  })
+  const { balance } = await session.refresh()
+  showAccount(session.address, formatAmount(balance)) // testnet USDCx, six decimals
+}
+
+async function onWalletDeselected() {
+  lifetime.abort()
+  await session?.close()
+}
 ```
 
 Opening an existing account normally asks the EVM wallet to sign Guardian’s discovery, lookup and session requests. A balance refresh uses that session. An incoming payment adds to the vault when its recipient claims the note. [Use the same account on two devices](#use-the-same-account-on-two-devices) · [Send USDCx and claim notes](#send-usdcx-and-claim-notes)
