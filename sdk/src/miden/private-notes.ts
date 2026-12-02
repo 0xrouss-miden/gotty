@@ -7,7 +7,7 @@ import { accountId, isMidenDecodeError } from './address.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from './errors.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
-import type { PrivateClaimDisclosure, PrivateClaimOptions, PrivateNoteImport } from './types.ts';
+import type { FungibleAmount, PrivateFungibleClaimDisclosure, PrivateFungibleClaimOptions, PrivateNoteImport } from './types.ts';
 import type { MidenNetwork } from './wallet.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './types.ts';
 
@@ -29,11 +29,12 @@ function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boo
   return { file, full, details, encoding: file };
 }
 
-function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: string, faucetId: string, amount?: bigint) {
+function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: string, expected: string | ReadonlyMap<string, bigint>) {
+  const exact = typeof expected !== 'string';
   return withNoteHandles(own => {
     let source: ReturnType<typeof paymentSource>, id: NoteId;
     try {
-      source = paymentSource(bytes, own, amount !== undefined);
+      source = paymentSource(bytes, own, exact);
       id = own(NoteId.fromHex(expectedNoteId));
     } catch (error) {
       if (!isMidenDecodeError(error, 'notefile deserialization failed', 'failed to deserialize miden_protocol::note::Note',
@@ -42,7 +43,7 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
     }
     const noteId = id.toString();
     const { file, full, details } = source;
-    if (amount !== undefined && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(source.encoding, bytes))) {
+    if (exact && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(source.encoding, bytes))) {
       throw new InvalidPrivatePaymentInput('The note ID or supplied bytes differ from their canonical encoding.');
     }
     const account = own(AccountId.fromHex(recipientId));
@@ -52,11 +53,15 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
         storage[0].asInt() !== own(account.suffix()).asInt() || storage[1].asInt() !== own(account.prefix()).asInt()) {
       throw new InvalidPrivatePaymentInput('This private P2ID note does not target the selected account.');
     }
-    const assets = own(details.assets());
-    const [asset, extra] = assets.fungibleAssets().map(own);
-    if (!asset || extra || assets.nonFungibleAssets().map(own).length || own(asset.faucetId()).toString() !== faucetId ||
-        asset.amount() <= 0n || (amount !== undefined && asset.amount() !== amount)) {
-      throw new InvalidPrivatePaymentInput('The private payment must contain exactly the expected fungible asset and amount.');
+    const noteAssets = own(details.assets());
+    const assets = Object.freeze(noteAssets.fungibleAssets().map(own).map(asset =>
+      Object.freeze({ faucetId: own(asset.faucetId()).toString(), amount: asset.amount() })));
+    const matches = exact
+      ? assets.length === expected.size && new Set(assets.map(asset => asset.faucetId)).size === assets.length &&
+        assets.every(asset => expected.get(asset.faucetId) === asset.amount)
+      : assets.length === 1 && assets[0].faucetId === expected;
+    if (!matches || noteAssets.nonFungibleAssets().map(own).length || assets.some(asset => asset.amount <= 0n)) {
+      throw new InvalidPrivatePaymentInput('The private payment must contain exactly the expected fungible assets and amounts.');
     }
     const tag = own(NoteTag.withAccountTarget(account)).asU32();
     let senderId: string | undefined;
@@ -72,9 +77,9 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
       const hint = fileTag ? own(fileTag).asU32() : undefined;
       // The generic Expected export uses a zero hint. The committed note still requires the target tag.
       const unspecifiedHint = hint === undefined || hint === 0;
-      if (hint !== tag && (amount === undefined || !unspecifiedHint)) throw new InvalidPrivatePaymentInput('The private note tag does not match the payment.');
+      if (hint !== tag && (!exact || !unspecifiedHint)) throw new InvalidPrivatePaymentInput('The private note tag does not match the payment.');
     }
-    return { noteId, recipientId, faucetId, amount: asset.amount(), senderId };
+    return Object.freeze({ noteId, recipientId, assets, senderId });
   });
 }
 
@@ -86,11 +91,26 @@ export function checkPrivateClaimFileSize(bytes: Uint8Array): void {
 
 /** Read one private P2ID locally. An Expected file acquires its sender and canonical ID upon inclusion. */
 export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipientId: string, faucetId: string, amount: bigint) {
+  const { assets, ...note } = inspectPrivateFungibleClaim(bytes, noteId, recipientId, [{ faucetId, amount }]);
+  return Object.freeze({ ...note, ...assets[0] });
+}
+
+/** Match by issuer while retaining the committed asset order in the review and original bytes. */
+export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expectedAssets: readonly FungibleAmount[]) {
   checkPrivateClaimFileSize(bytes);
   if (typeof noteId !== 'string' || noteId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
     throw new InvalidPrivatePaymentInput('Supply the original 32-byte private note ID.');
   }
-  return Object.freeze(readPayment(bytes, noteId, accountId(recipientId), accountId(faucetId), validateAmount(amount)));
+  if (!Array.isArray(expectedAssets) || expectedAssets.length < 1 || expectedAssets.length > 16) {
+    throw new InvalidPrivatePaymentInput('Supply between one and sixteen expected fungible assets for this note.');
+  }
+  const expected = new Map<string, bigint>();
+  for (const asset of expectedAssets) {
+    const id = accountId(asset?.faucetId);
+    if (expected.has(id)) throw new InvalidPrivatePaymentInput('Each expected fungible issuer must appear exactly once.');
+    expected.set(id, validateAmount(asset.amount));
+  }
+  return readPayment(bytes, noteId, accountId(recipientId), expected);
 }
 
 function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, own: OwnNoteHandle) {
@@ -157,13 +177,13 @@ export async function checkClaimUnspent(rpc: Pick<RpcClient, 'getNullifierCommit
   } finally { nullifier.free?.(); }
 }
 
-export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRpc, network: MidenNetwork, recipientId: string,
-  options: PrivateClaimOptions, signal: AbortSignal): Promise<VerifiedClaimInput> {
+export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRpc, network: MidenNetwork,
+  noteBytes: Uint8Array, payment: ReturnType<typeof inspectPrivateFungibleClaim>,
+  confirmDisclosure: PrivateFungibleClaimOptions['confirmDisclosure'], signal: AbortSignal): Promise<VerifiedClaimInput> {
   signal.throwIfAborted();
-  const { noteBytes, confirmDisclosure } = options;
-  const { noteId, faucetId, amount } = inspectPrivateClaim(noteBytes, options.noteId, recipientId, options.faucetId, options.amount);
-  const disclosure: PrivateClaimDisclosure = {
-    action: 'claim', accountId: recipientId, recipientId, faucetId, amount, noteId,
+  const { noteId, recipientId, assets } = payment;
+  const disclosure: PrivateFungibleClaimDisclosure = {
+    action: 'claim', accountId: recipientId, recipientId, assets, noteId,
     guardian: { url: network.guardianUrl, receives: 'full-input-note' },
     rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
     prover: { url: network.proverUrl, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },

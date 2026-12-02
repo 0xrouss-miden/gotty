@@ -85,6 +85,7 @@ export function reviewFungibleEffects(summary: TransactionSummary, expected: {
     // The pinned ABI counts NFT changes but only enumerates fungible changes.
     if (Number(vault.numAssets()) !== added.length + removed.length) mismatch();
     const remaining = new Map(expected.changes);
+    if (remaining.size !== expected.changes.length) mismatch();
     remaining.set(expected.feeFaucetId, (remaining.get(expected.feeFaucetId) ?? 0n) - fee);
     for (const [changes, sign] of [[added, 1n], [removed, -1n]] as const) {
       for (const asset of changes) {

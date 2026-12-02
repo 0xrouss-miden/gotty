@@ -67,7 +67,22 @@ export type PrivateClaimReview = Readonly<{
   expiresAt: number | undefined;
 }>;
 
-export type SwapAsset = Readonly<{ faucetId: string; amount: bigint }>;
+/** One fungible issuer and its gross amount in integer base units. */
+export type FungibleAmount = Readonly<{ faucetId: string; amount: bigint }>;
+export type PrivateFungibleClaimDisclosure = Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> & Readonly<{
+  assets: readonly FungibleAmount[];
+}>;
+export type PrivateFungibleClaimOptions = Omit<PrivateClaimOptions, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
+  /** One to sixteen distinct issuers. Every asset in the original P2ID must match. */
+  expectedAssets: readonly FungibleAmount[];
+  confirmDisclosure: (details: PrivateFungibleClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+};
+export type PrivateFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | 'amount'> & Readonly<{
+  /** Gross credits in note order. The network fee is charged once in feeFaucetId. */
+  assets: readonly FungibleAmount[];
+}>;
+
+export type SwapAsset = FungibleAmount;
 export type SwapOfferDisclosure = Readonly<{
   action: 'swap-offer';
   accountId: string;
