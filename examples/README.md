@@ -166,6 +166,8 @@ The RPC verified the original private note’s Merkle path in the send block and
 
 The archive passed 91 SDK tests, 37 checkout and browser import checks, and three browser checks for canceled authorization or failed storage. The import regression uses the real browser WASM bindings, a local test ledger and an empty IndexedDB database. It covers a missing note, a first import and a repeated import. Chromium and WebKit also interoperated with the 0.9.0 private SWAP protocol. Fresh Reown, Privy and checkout installations built with all 72 files from the archive. Two Next.js 16.4.6 hosts, one using Turbopack and one using webpack, recovered the historical 8.999748 USDCx account on a cold visit and after reload, with zero submissions. [Browser regression](../sdk/tests/browser/payout-import.mjs) · [Next.js integration](../sdk/README.md#nextjs-app-router)
 
+An empty ESM app downloaded the release from private GitHub, verified its SHA-256, then ran `npm install` and `npm ci`. Each installation reproduced all 72 files byte for byte and loaded the public wallet and checkout exports. [Download the private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.10.0)
+
 ### Private marketplace through Reown in 0.9.0
 
 A maker offered one base unit of the GOTTY test token for 0.001 USDCx. A checkout on a second origin passed the offer file and its note ID to the taker after negotiating the private SWAP permission. The maker kept the return file. Three isolated Chromium profiles used Reown AppKit 2.0.0 and WalletKit 1.7.0 over the WalletConnect relay. Each operation used one wallet spend signature and paid 0.000126 USDCx. [Run the marketplace](#accept-a-funded-private-swap-from-the-checkout)
