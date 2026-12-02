@@ -1,11 +1,11 @@
 import { connectEvmSigner, type EvmWallet } from './evm.ts';
 import { whileActive } from './lifetime.ts';
-import type { AccountSelection, MidenNetwork, MidenPilotWallet, OperationUpdate, Progress } from './miden/wallet.ts';
+import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
 export { AccountConflictError, AccountSelectionRequiredError, GuardianSessionEndedError, PilotError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
-export type { AccountAsset, AccountSnapshot, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
+export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './miden/types.ts';
 
 export const midenTestnet = Object.freeze({
@@ -27,18 +27,20 @@ export interface ConnectMidenOptions extends AccountSelection {
   network?: MidenNetwork;
   onProgress?: Progress;
   onOperationUpdate?: OperationUpdate;
+  noteFaucets?: NoteFaucets;
 }
 
 export async function connectMiden({
-  wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount,
+  wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets,
 }: ConnectMidenOptions): Promise<MidenSession> {
   const config = { ...network };
+  const selectedFaucets = typeof noteFaucets === 'string' || noteFaucets === undefined ? noteFaucets : [...noteFaucets];
   const binding = await connectEvmSigner({ wallet, signal });
   try {
     return await whileActive(binding.signal, async () => {
       const { MidenPilotWallet } = await import('./miden/wallet.ts');
       return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
-        accountId, selectAccount, signal: binding.signal, onClose: binding.close, onOperationUpdate,
+        accountId, selectAccount, signal: binding.signal, onClose: binding.close, onOperationUpdate, noteFaucets: selectedFaucets,
       });
     });
   } catch (error) {

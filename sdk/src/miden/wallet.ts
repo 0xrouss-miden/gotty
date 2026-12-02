@@ -1,5 +1,5 @@
 import {
-  AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
+  AccountId, Address, Endpoint, FungibleAsset, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
@@ -33,6 +33,8 @@ export type MidenPilotConfig = MidenNetwork;
 
 type Visibility = 'public' | 'private';
 export type NoteToClaim = { id: string; sender: string; amount: bigint; visibility: Visibility };
+export type FungibleNoteToClaim = NoteToClaim & { faucetId: string };
+export type NoteFaucets = 'all' | readonly string[];
 export type SendOptions = { to: string; amount: bigint } & (
   { visibility?: 'public' } |
   { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
@@ -66,6 +68,8 @@ export type Snapshot = {
 };
 
 export type AccountSnapshot = Snapshot & {
+  /** Single-fungible notes matching this session’s explicit noteFaucets selection. */
+  fungibleNotes?: FungibleNoteToClaim[];
   /** Block height returned by this Miden chain and note sync. */
   syncHeight: number;
   account: {
@@ -121,6 +125,17 @@ function accountId(input: string): string {
     return Address.fromBech32(input).accountId().toString();
   } catch {
     throw new PilotError('Enter a valid Miden Testnet address.');
+  }
+}
+
+function fungibleFaucet(input: string): string {
+  const id = accountId(input);
+  try {
+    // Miden validates the encoded account type, including asset callback flags.
+    new FungibleAsset(AccountId.fromHex(id), 1n);
+    return id;
+  } catch {
+    throw new PilotError('Choose a fungible faucet account on Miden Testnet.');
   }
 }
 
@@ -181,6 +196,7 @@ export class MidenPilotWallet {
     private readonly progress: Progress,
     private readonly onClose?: () => void,
     private readonly onOperationUpdate?: OperationUpdate,
+    private readonly noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
     this.id = account.accountId;
     this.address = testnetAddress(this.id);
@@ -193,8 +209,10 @@ export class MidenPilotWallet {
 
   static async open(
     config: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
-    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate } = {},
+    options: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets } = {},
   ) {
+    const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
+      ? options.noteFaucets : new Set(options.noteFaucets.map(fungibleFaucet));
     const authority = createAccountAuthority(source, assertHost, options.signal);
     const { signer, signal, assertActive: assertSession } = authority;
     const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
@@ -287,7 +305,7 @@ export class MidenPilotWallet {
       if (!supportsSigner(account, signer)) {
         throw new PilotError('The selected account requires a different signing policy.');
       }
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose, options.onOperationUpdate);
+      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose, options.onOperationUpdate, noteFaucets);
       if (wallet.recovered) await wallet.#recoverPublicNotes();
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
@@ -346,11 +364,14 @@ export class MidenPilotWallet {
     if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
     const vault = local.vault();
     const assets = vault.assets().map(describeAsset);
-    const notes = await this.#notes();
+    const available = await this.#notes();
+    const notes = available.filter(note => note.faucetId === this.tokenId).map(({ id, sender, amount, visibility }) => ({ id, sender, amount, visibility }));
+    const selected = this.noteFaucets;
     const history = await this.account.deltaHistory({ limit: 12 });
     return {
       account: { id: this.id, address: this.address, nonce: local.nonce().asInt(), commitment: localCommitment, assets },
       guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
+      ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
       notes, history: history.entries, balance: vault.getBalance(AccountId.fromHex(this.tokenId)),
       pending, receipt: this.#receipt, expired: this.#expired, retryProof: this.#attempt?.canRetryProof ?? false,
       recoveryIncomplete: this.#recoveryIncomplete,
@@ -395,7 +416,7 @@ export class MidenPilotWallet {
   prepareClaim(noteId: string, options: { confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
     return this.#exclusive(async () => {
       await this.client.syncChain();
-      const note = (await this.#notes()).find(item => item.id === noteId);
+      const note = (await this.#notes()).find(item => item.id === noteId && item.faucetId === this.tokenId);
       if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
       if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.amount, options.confirmDisclosure, note.id);
       return this.#prepare({ kind: 'claim', note });
@@ -533,7 +554,7 @@ export class MidenPilotWallet {
     return account.vault().getBalance(AccountId.fromHex(this.tokenId));
   }
 
-  async #notes(): Promise<NoteToClaim[]> {
+  async #notes(): Promise<FungibleNoteToClaim[]> {
     const records = await this.client.notes.listAvailable({ account: this.id });
     const p2id = NoteScript.p2id().root().toHex();
     const p2ide = NoteScript.p2ide().root().toHex();
@@ -554,9 +575,9 @@ export class MidenPilotWallet {
       if (storage[targetIndex]?.asInt() !== targetSuffix || storage[targetIndex + 1]?.asInt() !== targetPrefix) return [];
       const assets = details.assets();
       const [asset, extra] = assets.fungibleAssets();
-      if (!asset || extra || assets.nonFungibleAssets().length || asset.faucetId().toString() !== this.tokenId) return [];
+      if (!asset || extra || assets.nonFungibleAssets().length) return [];
       const visibility = metadata.noteType() === NoteType.Private ? 'private' as const : 'public' as const;
-      return [{ id, sender: metadata.sender().toString(), amount: asset.amount(), visibility }];
+      return [{ id, sender: metadata.sender().toString(), faucetId: asset.faucetId().toString(), amount: asset.amount(), visibility }];
     });
   }
 
