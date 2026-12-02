@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { chromium } from 'playwright-core';
+import { build } from 'vite';
+import { issuer, native, recipient, sender } from './dapp/accounts.js';
+
+const exec = promisify(execFile);
+const orders = { declined: 'aba00000-0000-4000-8000-000000000001', approved: 'aba00000-0000-4000-8000-000000000002',
+  pending: 'aba00000-0000-4000-8000-000000000003', lost: 'aba00000-0000-4000-8000-000000000004' };
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const merchantHtml = '<!doctype html><meta charset="utf-8"><script type="module" src="/merchant.js"></script>';
+const hostHtml = `<!doctype html><meta charset="utf-8">
+  <iframe id="partner"></iframe><iframe id="sibling"></iframe><iframe id="third"></iframe>
+  <button id="share">Share Miden address</button>
+  <div id="choice" hidden><output></output><button id="yes">Allow</button><button id="no">Decline</button></div>
+  <script type="module" src="/host.js"></script>`;
+
+async function bundle(dir, signal) {
+  const npm = process.env.npm_execpath;
+  if (!npm) throw Error('Run this browser test through npm.');
+  let archive = process.env.GOTTY_DAPP_TARBALL;
+  if (!archive) {
+    const { stdout } = await exec(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', dir],
+      { cwd: root, signal });
+    archive = join(dir, JSON.parse(stdout)[0].filename);
+  } else archive = resolve(archive);
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
+    archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8'], { cwd: dir, signal });
+  for (const name of ['accounts.js', 'host.js', 'merchant.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  await writeFile(join(dir, 'host.html'), hostHtml);
+  await writeFile(join(dir, 'merchant.html'), merchantHtml);
+  await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
+    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html')] } } });
+}
+
+// A redirect through the expected origin keeps the same iframe WindowProxy while changing the document's origin.
+async function serve(dir, redirectOrigin) {
+  const types = { '.html': 'text/html', '.js': 'application/javascript', '.wasm': 'application/wasm' };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/redirect' && redirectOrigin) {
+      res.writeHead(302, { location: redirectOrigin + '/merchant.html' + url.search }).end();
+      return;
+    }
+    const file = resolve(dir, '.' + url.pathname);
+    if (!file.startsWith(dir + sep)) { res.writeHead(404).end(); return; }
+    try { const bytes = await readFile(file); res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(bytes); }
+    catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { origin: 'http://127.0.0.1:' + server.address().port, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+async function start(page, origins, redirect = false) {
+  const url = new URL('/host.html', origins.host);
+  url.searchParams.set('merchant', origins.merchant);
+  url.searchParams.set('third', origins.third);
+  if (redirect) url.searchParams.set('redirect', '1');
+  await page.goto(url.href);
+  await page.evaluate(() => window.lab.start());
+  for (const f of page.frames().slice(1)) await f.waitForFunction(() => window.merchant);
+  const partner = await (await page.locator('#partner').elementHandle()).contentFrame();
+  const sibling = await (await page.locator('#sibling').elementHandle()).contentFrame();
+  const third = await (await page.locator('#third').elementHandle()).contentFrame();
+  return { partner, sibling, third };
+}
+async function beginConnect(frame) {
+  await frame.evaluate(() => { window.answer = window.merchant.connect().then(address => ({ address }), err => ({ code: err.code })); });
+}
+async function barrier(page, frame, token) {
+  await frame.evaluate(id => window.merchant.barrier(id), token);
+  await page.waitForFunction(id => window.lab.ownsBarrier(id), token);
+}
+async function decide(page, kind, allow) {
+  const prompt = page.locator('#choice[data-kind="' + kind + '"]');
+  await prompt.waitFor({ state: 'visible', timeout: 8000 });
+  const review = JSON.parse(await prompt.locator('output').innerText());
+  await prompt.getByRole('button', { name: allow ? 'Allow' : 'Decline' }).click();
+  return review;
+}
+async function beginPay(frame, id, amount = 1000) {
+  await frame.evaluate(([key, n]) => { window.payment = window.merchant.pay(key, n).then(v => ({ value: v }), e => ({ error: String(e) })); }, [id, amount]);
+}
+
+test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-'));
+  const services = [];
+  let browser;
+  try {
+    await bundle(dir, t.signal);
+    const dist = join(dir, 'dist');
+    const third = await serve(dist); services.push(third);
+    const merchant = await serve(dist, third.origin); services.push(merchant);
+    const host = await serve(dist); services.push(host);
+    const origins = { host: host.origin, merchant: merchant.origin, third: third.origin };
+    browser = await chromium.launch({ channel: 'chrome' });
+    async function fresh(run) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      try { await run(page); } finally { await context.close(); }
+    }
+    await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
+      const { partner, sibling, third } = await start(page, origins, true);
+      assert.equal(new URL(partner.url()).origin, origins.third);
+      assert.equal(new URL(sibling.url()).origin, origins.merchant);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      const addresses = await Promise.all([partner, sibling, third].map(async f => {
+        await beginConnect(f);
+        return f.evaluate(() => window.answer);
+      }));
+      assert.deepEqual(addresses.map(a => a.address), [undefined, undefined, undefined]);
+      assert(addresses.every(a => typeof a.code === 'string'));
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+    }));
+    await t.test('a loaded partner cannot obtain the address until the host shares it', async () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      await beginConnect(partner); await barrier(page, partner, 'connect-sent');
+      assert.deepEqual(await partner.evaluate(() => window.answer), { code: 'unavailable' });
+      await beginConnect(partner); await barrier(page, partner, 'connecting-again');
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
+    }));
+    await t.test('public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(partner);
+      assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
+      await beginPay(partner, orders.declined);
+      const confirmation = await decide(page, 'payment', false);
+      assert.equal(confirmation.origin, origins.merchant);
+      assert.equal(confirmation.requestId, orders.declined);
+      const review = confirmation.review;
+      assert.deepEqual([review.recipient, review.faucetId, review.amount, review.feeFaucetId, review.fee], [recipient.address, issuer.id, '1000', native, '126']);
+      assert.deepEqual(await partner.evaluate(() => window.payment), { value: { status: 'denied' } });
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
+      await beginPay(partner, orders.approved);
+      await page.locator('#choice[data-kind="payment"]').waitFor({ state: 'visible' });
+      await partner.evaluate(id => {
+        window.duplicate = window.merchant.pay(id).then(r => r.status, error => error.code);
+      }, orders.approved);
+      await barrier(page, partner, 'duplicate-sent');
+      await decide(page, 'payment', true);
+      const result = await partner.evaluate(() => window.payment);
+      assert(['busy', 'pending', 'unknown', 'confirmed', 'included'].includes(await partner.evaluate(() => window.duplicate)));
+      assert.equal(result.value.status, 'included');
+      assert.equal(result.value.block, 29);
+      assert.match(result.value.txId, /^0x[\da-f]{64}$/);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), result.value);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.pay(id), orders.approved), result.value);
+      assert.equal(await partner.evaluate(id => window.merchant.pay(id, 1001).then(x => x.status, e => e.code), orders.approved), 'conflict');
+      const e = await page.evaluate(() => window.lab.effects);
+      assert.equal(e.authorizations.length, 1);
+      assert.deepEqual(e.prepares.map(p => p.amount), ['1000', '1000']);
+      assert.deepEqual(e.prompts, ['payment', 'payment']);
+    }));
+    await t.test('a reload after submission recovers the original order without another approval', async () => fresh(async page => {
+      const first = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(first.partner); await first.partner.evaluate(() => window.answer);
+      await page.evaluate(() => window.lab.loseNextResponse());
+      await beginPay(first.partner, orders.lost);
+      await decide(page, 'payment', true);
+      await page.waitForFunction(() => window.lab.observedOnChain() === 1);
+      const reopened = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(reopened.partner); await reopened.partner.evaluate(() => window.answer);
+      const result = await reopened.partner.evaluate(id => window.merchant.status(id), orders.lost);
+      assert.deepEqual(result, { status: 'included', txId: '0x' + (500).toString(16).padStart(64, '0'), block: 29 });
+      assert.deepEqual(await reopened.partner.evaluate(id => window.merchant.pay(id), orders.lost), result);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+      // The user explicitly grants a second merchant this account's address, not the first one's receipts.
+      const other = await start(page, { host: origins.host, merchant: origins.third, third: origins.merchant });
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(other.partner); await other.partner.evaluate(() => window.answer);
+      assert.deepEqual(await other.partner.evaluate(id => window.merchant.status(id), orders.lost), { status: 'unknown' });
+
+    }));
+    for (const cause of ['revoke', 'navigate']) {
+      await t.test(cause + ' before approval disposes the pending review', async () => fresh(async page => {
+        const { partner } = await start(page, origins);
+        await page.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(partner); await partner.evaluate(() => window.answer);
+        await beginPay(partner, orders.pending);
+        await page.locator('#choice[data-kind="payment"]').waitFor({ state: 'visible' });
+        await page.evaluate(action => window.lab[action](), cause);
+        await page.locator('#choice').waitFor({ state: 'hidden' });
+        const e = await page.evaluate(() => window.lab.effects);
+        assert.equal(e.cancellations.length, 1); assert.equal(e.authorizations.length, 0);
+      }));
+    }
+  } finally {
+    await browser?.close();
+    await Promise.all(services.map(service => service.close()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
