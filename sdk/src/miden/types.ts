@@ -79,6 +79,12 @@ export type SwapOfferReview = Readonly<{
   expiresAt: number;
 }>;
 
+export type RestoreSwapOfferOptions = {
+  operation: OperationHandle;
+  files: SwapOfferFiles;
+  confirmDisclosure: SwapOfferOptions['confirmDisclosure'];
+};
+
 export type SwapFillDisclosure = Readonly<{
   action: 'swap-fill';
   accountId: string;

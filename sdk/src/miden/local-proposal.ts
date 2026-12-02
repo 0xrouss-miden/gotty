@@ -5,9 +5,10 @@ import {
 } from '@openzeppelin/guardian-client';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, CONSUME_NOTES_METADATA_VERSION_V2,
-  executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum,
+  EcdsaFormat, executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum,
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
+import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 
@@ -128,6 +129,30 @@ function hasApproval(draft: ReviewedProposal, delta: DeltaObject, signerId: stri
     throw new PilotError('Guardian returned a different wallet approval for this review.');
   }
   return true;
+}
+
+/** Reopen a maker approval by verifying the selected wallet's stored signature on this exact summary. */
+export async function readMakerApproval(draft: ReviewedProposal, delta: DeltaObject, signer: Signer): Promise<Proposal> {
+  const [entry, extra] = storedApprovals(draft, delta);
+  const signed = entry?.signature;
+  if (!entry || extra || entry.signerId.toLowerCase() !== signer.commitment.toLowerCase() ||
+      signed?.scheme !== 'ecdsa' || !signed.publicKey || !signer.publicKey ||
+      signed.messageFormat !== signer.proposalMessageFormat) {
+    throw new PilotError('Guardian does not hold this wallet’s approval for the saved offer.');
+  }
+  const hash = draft.proposal.id as Hex;
+  const signature = EcdsaFormat.normalizeRecoveryByte(signed.signature) as Hex;
+  // Guardian 0.20 EIP-712 covers the Miden summary word in its serialized byte order.
+  const recovered = signed.messageFormat === 'eip712'
+    ? await recoverPublicKey({ hash: hashTypedData({ domain: { name: 'Miden Transaction', version: '1' },
+      primaryType: 'MidenTransaction', types: { MidenTransaction: [{ name: 'txSummaryHash', type: 'bytes32' }] },
+      message: { txSummaryHash: hash } }), signature })
+    : EcdsaFormat.recoverCompressedPublicKeyHex(hexToBytes(hash), hexToBytes(signature));
+  const key = EcdsaFormat.compressPublicKey(signer.publicKey).toLowerCase();
+  if (EcdsaFormat.compressPublicKey(recovered).toLowerCase() !== key || EcdsaFormat.compressPublicKey(signed.publicKey).toLowerCase() !== key) {
+    throw new PilotError('The saved approval does not verify for this wallet and offer.');
+  }
+  return { ...draft.proposal, status: 'ready', signatures: [entry] };
 }
 
 function inconclusiveResponse(error: unknown): boolean {

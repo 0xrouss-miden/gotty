@@ -1,6 +1,6 @@
 import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
-  TransactionProver, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
+  TransactionProver, TransactionRequest, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage,
@@ -17,15 +17,18 @@ import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
-import { approvalReadError, buildLocalProposal, publishApproval, type ReviewedProposal } from './local-proposal.ts';
+import { approvalReadError, buildLocalProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { importPrivateP2id } from './private-notes.ts';
 import { prepareSwapOffer, reviewSwapEffects, type VerifiedSwapOffer } from './swap.ts';
+import { buildSwapOfferProposal, restoreSwapOfferProposal } from './swap-maker.ts';
+import { importSwapReturn, type SwapReturnImport, type SwapReturnOptions } from './swap-return.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateNoteDisclosure,
-  PrivateNoteFile, PrivateNoteImport, Receipt, SavePrivateNoteFile, SwapFillOptions, SwapFillReview, WatchOptions,
+  PrivateNoteFile, PrivateNoteImport, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
+  SwapFillOptions, SwapFillReview, SwapOfferFiles, SwapOfferOptions, SwapOfferReview, WatchOptions,
 } from './types.ts';
 
 export type { AccountAsset, OperationHandle, OperationStatus, OperationUpdate, Receipt } from './types.ts';
@@ -53,7 +56,10 @@ type PaymentIntent = ({ kind: 'send'; recipient: string; amount: bigint; faucetI
   { visibility: 'public' } | { visibility: 'private'; saveNoteFile: SavePrivateNoteFile }
 )) |
   { kind: 'claim'; note: FungibleNoteToClaim };
-type Intent = PaymentIntent | { kind: 'swap-fill'; offer: VerifiedSwapOffer };
+type StandardIntent = PaymentIntent | { kind: 'swap-fill'; offer: VerifiedSwapOffer };
+type MakerSource = { restored: true } | { restored: false; saveOfferFiles: SwapOfferOptions['saveOfferFiles'] };
+type MakerIntent = { kind: 'swap-offer'; requestBytes: Uint8Array; files: SwapOfferFiles } & MakerSource;
+type Intent = StandardIntent | MakerIntent;
 type ReviewDetails =
   { kind: 'send'; recipient: string; visibility: 'public' } |
   { kind: 'send'; recipient: string; visibility: 'private'; noteId: string } |
@@ -161,10 +167,11 @@ function canonicalWord(hex: string): string {
 }
 
 type IntentMetadata = Pick<GuardianProposalMetadata, 'proposalType' | 'noteIds' | 'consumeNotesMetadataVersion' |
-  'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> & { metadataVersion?: number };
+  'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> & { metadataVersion?: number; rawProposalType?: string };
 
 function matches(meta: IntentMetadata | undefined, intent: Intent): boolean {
   if (!meta) return false;
+  if (intent.kind === 'swap-offer') return meta.proposalType === 'custom' && meta.rawProposalType === 'swap_offer';
   if (intent.kind !== 'send') {
     const swap = intent.kind === 'swap-fill';
     const id = swap ? intent.offer.noteId : intent.note.id;
@@ -174,6 +181,15 @@ function matches(meta: IntentMetadata | undefined, intent: Intent): boolean {
   return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
     meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
     meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
+}
+
+function swapAsset(input: SwapAsset): SwapAsset {
+  return Object.freeze({ faucetId: accountId(input.faucetId), amount: validateAmount(input.amount) });
+}
+
+function copyOfferFiles(files: SwapOfferFiles): SwapOfferFiles {
+  return { ...files, offer: swapAsset(files.offer), request: swapAsset(files.request),
+    offerFile: Uint8Array.from(files.offerFile), returnFile: Uint8Array.from(files.returnFile) };
 }
 
 async function releaseStore(client: MidenClient | undefined, name: string): Promise<void> {
@@ -195,7 +211,7 @@ export class MidenPilotWallet {
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
-  #review?: { draft: ReviewedProposal; review: Review | SwapFillReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
+  #review?: { draft: ReviewedProposal; review: Review | SwapFillReview | SwapOfferReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -438,6 +454,13 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Locate and import a funded offer's private return using only the maker's saved files. */
+  async importSwapReturn({ noteId, offerFile, returnFile, confirmDisclosure }: SwapReturnOptions): Promise<SwapReturnImport> {
+    const options = { noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile), confirmDisclosure };
+    return this.#exclusive(() => this.authority.readOnly(() =>
+      importSwapReturn(this.client, this.#rpc, this.config, this.id, options, this.signal)));
+  }
+
   prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
     return this.#exclusive(async () => {
       const faucetId = requested === undefined ? this.tokenId : accountId(requested);
@@ -447,6 +470,84 @@ export class MidenPilotWallet {
       if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.faucetId, note.amount, confirmDisclosure, note.id);
       return this.#prepare({ kind: 'claim', note });
     });
+  }
+
+  /** Fund a new standard private SWAP. Identical prices can describe different offers. */
+  async prepareSwapOffer(options: SwapOfferOptions): Promise<SwapOfferReview> {
+    const offer = swapAsset(options.offer), request = swapAsset(options.request);
+    const { saveOfferFiles, confirmDisclosure } = options;
+    return this.#exclusive(() => this.authority.readOnly(async () => {
+      if (typeof saveOfferFiles !== 'function') throw new PilotError('Choose where to save the offer and its return before signing.');
+      await this.#confirmOffer(offer, request, confirmDisclosure);
+      const { nonce, local } = await this.#availableMaker();
+      const built = await buildSwapOfferProposal(this.client, this.account, local, nonce + 1, offer, request, this.tokenId);
+      return this.#stageOffer(built, { restored: false, saveOfferFiles });
+    }));
+  }
+
+  /** Review the exact creation approval already held by Guardian, before any candidate or submission. */
+  async restoreSwapOffer(options: RestoreSwapOfferOptions): Promise<SwapOfferReview> {
+    const operation = readOperationHandle(options.operation, this.id, this.account.guardianCommitment);
+    const files = copyOfferFiles(options.files);
+    const { confirmDisclosure } = options;
+    return this.#exclusive(() => this.authority.readOnly(async () => {
+      if (files.makerId !== this.id || files.proposalId !== operation.proposalId || operation.txId) {
+        throw new PilotError('Use the backup for this account and an approval that has no transaction ID.');
+      }
+      await this.#confirmOffer(files.offer, files.request, confirmDisclosure);
+      const { nonce, local } = await this.#availableMaker();
+      if (operation.nonce !== nonce + 1) throw new AccountConflictError('account_state_changed');
+      await this.#requireUnexecutedOffer(operation);
+      const delta = await this.multisigs.guardianClient.getDeltaProposal(this.id, operation.proposalId);
+      this.#active();
+      const built = await restoreSwapOfferProposal(this.client, this.account, local, operation.nonce,
+        files, delta.deltaPayload.txSummary.data, this.tokenId);
+      if (operation.scanFrom !== built.boundBlock || operation.approvalExpiresAt !== built.expiresAt) {
+        throw new PilotError('The saved operation does not match the approval window.');
+      }
+      await readMakerApproval(built.draft, delta, this.authority.signer);
+      if (await this.#rpcTip() >= built.expiresAt) throw new PilotError('This creation approval expired. Check its status.');
+      built.draft.published = true;
+      return this.#stageOffer(built, { restored: true });
+    }));
+  }
+
+  async #requireUnexecutedOffer(operation: OperationHandle) {
+    const delta = await this.multisigs.guardianClient.getDelta(this.id, operation.nonce).catch(error => {
+      if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return undefined;
+      throw error;
+    });
+    this.#active();
+    if (delta) throw new PilotError('Guardian has already recorded a delta at this nonce. Check the original operation.');
+  }
+
+  async #confirmOffer(offer: SwapAsset, request: SwapAsset, confirm: SwapOfferOptions['confirmDisclosure']) {
+    if (offer.faucetId === request.faucetId) throw new PilotError('Choose two different fungible assets for the swap.');
+    if (typeof confirm !== 'function' || await whileActive(this.signal, () => confirm({
+      action: 'swap-offer', accountId: this.id, offer, request,
+      guardian: { url: this.config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
+      rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
+      prover: { url: this.config.proverUrl, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+    }, this.signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
+    this.#active();
+  }
+
+  async #availableMaker() {
+    const { pending, nonce, local } = await this.#sync();
+    this.#active();
+    if (pending) throw new AccountConflictError('account_busy');
+    if (!local) throw new PilotError('The maker account is unavailable. Refresh its state.');
+    return { nonce, local };
+  }
+
+  #stageOffer(built: Awaited<ReturnType<typeof buildSwapOfferProposal>>, source: MakerSource): SwapOfferReview {
+    this.#active();
+    const { draft, files, requestBytes, boundBlock, expiresAt, fee } = built;
+    const operation = this.#operationFor(draft.proposal, boundBlock, expiresAt);
+    const review: SwapOfferReview = Object.freeze({ kind: 'swap-offer', id: draft.proposal.id, operation, makerId: this.id,
+      noteId: files.noteId, offer: files.offer, request: files.request, fee, feeFaucetId: this.tokenId, expiresAt });
+    this.#review = { draft, review, intent: { kind: 'swap-offer', files, requestBytes, ...source }, lifetime: new AbortController() };
+    return review;
   }
 
   /** Fill a standard private two-fungible SWAP. The caller reviews both sides before authorizing. */
@@ -511,6 +612,10 @@ export class MidenPilotWallet {
       const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
+      if (intent.kind === 'swap-offer' && !intent.restored) {
+        await whileActive(signal, () => intent.saveOfferFiles(copyOfferFiles(intent.files), signal));
+        check();
+      }
       if (intent.kind === 'send' && intent.visibility === 'private') {
         if (!current.file) throw new PilotError('The verified private note file is unavailable.');
         const file = { ...current.file, bytes: current.file.bytes.slice() };
@@ -526,7 +631,7 @@ export class MidenPilotWallet {
           throw new AccountConflictError('account_state_changed');
         }
         if (pending) throw new AccountConflictError('account_busy');
-        if (intent.kind !== 'send') {
+        if (intent.kind === 'claim' || intent.kind === 'swap-fill') {
           const inputId = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
           const record = await this.client.notes.get(inputId).catch(readFailed);
           if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('The reviewed input note is no longer available.');
@@ -540,9 +645,21 @@ export class MidenPilotWallet {
         check();
       };
       await validateState();
-      progress('signing');
-      const approved = await this.authority.approve(proposal.id, signal, () =>
-        publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, () => validateState(true)));
+      let approved: Proposal;
+      if (intent.kind === 'swap-offer' && intent.restored) {
+        // A restored approval is read again. It must never fall back to collecting a fresh signature.
+        approved = await this.authority.readOnly(async () => {
+          await this.#requireUnexecutedOffer(review.operation);
+          const held = await this.multisigs.guardianClient.getDeltaProposal(this.id, proposal.id);
+          const approval = await readMakerApproval(draft, held, this.authority.signer);
+          await validateState(true);
+          return approval;
+        });
+      } else {
+        progress('signing');
+        approved = await this.authority.approve(proposal.id, signal, () =>
+          publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, () => validateState(true)));
+      }
       if (approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }
@@ -558,11 +675,22 @@ export class MidenPilotWallet {
       this.#attempt = attempt;
       this.#receipt = undefined;
       this.#expired = false;
-      const request = await this.account.createTransactionProposalRequest(proposal.id);
+      const request = intent.kind === 'swap-offer' ? await this.#signedOfferRequest(proposal.id, intent.requestBytes, check)
+        : await this.account.createTransactionProposalRequest(proposal.id);
       check();
       attempt.execution = await this.client.transactions.executeRequest(this.id, request);
       await this.#proveAndSubmit(attempt, signal, progress);
     });
+  }
+
+  async #signedOfferRequest(id: string, bytes: Uint8Array, check: () => void) {
+    // Guardian re-executes the original recipe, verifies approvals and supplies its acknowledgement.
+    const advice = await this.account.prepareCustomExecution(id, bytes);
+    try {
+      check();
+      const request = TransactionRequest.deserialize(bytes);
+      try { return request.extendAdviceMap(advice); } finally { request.free?.(); }
+    } finally { advice.free?.(); }
   }
 
   retryProof(signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
@@ -755,7 +883,7 @@ export class MidenPilotWallet {
     this.#active();
   }
 
-  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: Intent): Promise<Proposal> {
+  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: StandardIntent): Promise<Proposal> {
     const stored = await this.account.exportProposal(id);
     this.#active();
     if (stored.commitment !== id || stored.accountId !== this.id || stored.nonce !== nonce ||
@@ -766,7 +894,7 @@ export class MidenPilotWallet {
     return this.account.importProposal(JSON.stringify(stored));
   }
 
-  async #proposalFor(intent: Intent, nonce: number, baseCommitment: string) {
+  async #proposalFor(intent: StandardIntent, nonce: number, baseCommitment: string) {
     const height = await this.client.getSyncHeight();
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
