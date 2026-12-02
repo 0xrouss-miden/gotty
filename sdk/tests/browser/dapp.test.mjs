@@ -13,6 +13,7 @@ import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
 import { testPublicOutput } from './public-output.mjs';
+import { testMerchantInbox } from './merchant-inbox.mjs';
 import { testPrivateSendAdapter } from './adapter-private-send.mjs';
 import { testPayoutAdapter, testRawPayoutAdapter } from './adapter-payout.mjs';
 import { payoutId } from './dapp/payout.js';
@@ -49,10 +50,18 @@ async function bundle(dir, signal) {
     build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
   await cp(new URL('./dapp/react-wallet.jsx', import.meta.url), join(dir, 'react-wallet.jsx'));
   await writeFile(join(dir, 'wallet.html'), '<!doctype html><main></main><script type="module" src="/react-wallet.jsx"></script>');
+  for (const name of ['adapter-checkout', 'checkout', 'shared/styles.css']) {
+    await cp(join(root, 'examples', name), join(dir, name), { recursive: true });
+  }
   // The official React barrel also exports a signer provider. Keep its optional WASM lazy in this merchant build.
   await build({ root: dir, base: '/react/', configFile: false, logLevel: 'error', worker: { format: 'es' },
+    esbuild: { jsx: 'automatic' },
+    define: {
+      'import.meta.env.VITE_CHECKOUT_HOST_ORIGIN': 'window.fixtureHost',
+      'import.meta.env.VITE_CHECKOUT_RECIPIENT': 'window.fixtureRecipient',
+    },
     resolve: { alias: [{ find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' }] },
-    build: { target: 'esnext', outDir: join(dir, 'dist', 'react'), rollupOptions: { input: join(dir, 'wallet.html') } } });
+    build: { target: 'esnext', outDir: join(dir, 'dist', 'react'), rollupOptions: { input: ['wallet.html', 'adapter-checkout/index.html', 'checkout/index.html'].map(path => join(dir, path)) } } });
 }
 
 // A redirect through the expected origin keeps the same iframe WindowProxy while changing the document's origin.
@@ -255,6 +264,8 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       fresh(async page => testRawPayoutAdapter(page, origins, (await start(page, origins)).partner, decide)));
     await t.test('React reserves a private merchant payment once and redelivers its original after a lost acknowledgment', () =>
       fresh(async page => testPrivateSendAdapter(page, origins, (await start(page, origins)).partner, decide)));
+    await t.test('the React merchant inbox isolates another recipient and the classic checkout, and recovers the original by address alias', () =>
+      fresh(async page => testMerchantInbox(page, origins, (await start(page, origins)).partner, decide)));
     await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
