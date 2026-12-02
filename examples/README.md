@@ -177,6 +177,8 @@ The 0.11.0 archive passed 98 SDK tests, 43 packaged Chromium checkout checks and
 
 Fresh applications built the Privy, Reown and checkout examples with all 80 package files. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx balance on both a cold visit and a reload, with zero chain submissions. The archive is 95,853 bytes with SHA-256 `6ea270abbc91228840899bda0c392817a1da86fa9b16911f36e8fd02677a9d93`. [Install the SDK](../README.md#install-the-testnet-sdk)
 
+A new ESM app downloaded the private GitHub release. Both `npm install` and `npm ci` reproduced all 80 files byte for byte and loaded the public wallet, checkout and outbox exports. [Download the private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.11.0)
+
 ### Private payout through Reown and Privy in 0.10.0
 
 A Reown AppKit 2.0.0 host paired a software wallet through WalletKit 1.7.0 and the live WalletConnect relay. It recovered a funded account and saved the private P2ID file before the wallet signed. A checkout on a second origin passed the original file and note ID to a Privy React Auth 3.52.1 host. Privy authenticated the recipient’s external test wallet with SIWE. In Chromium, the recipient reviewed which services would see the note, then the creator, receiving account, gross credit and native fee. [Run the payout checkout](#claim-a-private-payout-from-the-checkout)
