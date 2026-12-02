@@ -1,17 +1,19 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { EvmWallet, MidenSession, OperationHandle, OperationStatus, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import type { EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError, GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createPaymentJournal } from '@gotty/miden/dapp';
 import { PaymentCheckout } from './PaymentCheckout';
+import { FungibleClaimConsent, FungibleClaimForm, FungibleClaimTerms } from './FungibleClaim';
+import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
 import { makeBackup, readBackup, sameBytes } from './swapBackup';
 
-type PanelReview = Review | SwapFillReview | SwapOfferReview;
+type PanelReview = Review | PrivateFungibleClaimReview | SwapFillReview | SwapOfferReview;
 type SwapKind = SwapFillReview['kind'] | SwapOfferReview['kind'];
 const isSwap = (review: PanelReview): review is SwapFillReview | SwapOfferReview => review.kind === 'swap-fill' || review.kind === 'swap-offer';
-type Disclosure = PrivateNoteDisclosure | SwapFillDisclosure | SwapOfferDisclosure | ReturnDisclosure;
+type Disclosure = PrivateNoteDisclosure | PrivateFungibleClaimDisclosure | SwapFillDisclosure | SwapOfferDisclosure | ReturnDisclosure;
 type ConfirmDisclosure = (disclosure: Disclosure, signal: AbortSignal) => Promise<boolean>;
 type TrackedOperation = { handle: OperationHandle; receipt?: Receipt };
 
@@ -21,6 +23,8 @@ type Binding = {
   busy: boolean;
   recoveryFile?: File;
   payment?: TrackedOperation;
+  fungibleClaim?: OperationHandle;
+  claimHandles?: OperationHandle[];
   checkoutProposals?: Map<string, number>;
   swapProposalId?: string;
   swapKind?: SwapKind;
@@ -28,6 +32,7 @@ type Binding = {
   previousSwapId?: string;
 };
 type View = {
+  claimHandles?: OperationHandle[];
   checkoutOpen?: boolean;
   checkoutJournal?: ReturnType<typeof createPaymentJournal>;
   session?: MidenSession;
@@ -118,7 +123,7 @@ function RecentActivity({ snapshot, tokenId }: { snapshot: Snapshot; tokenId: st
     const asset = note.assets.find(item => item.assetId === tokenId);
     return asset?.amount ? [{ noteId: note.noteId, action, amount: BigInt(asset.amount), timestamp }] : [];
   }));
-  return <details><summary>Recent confirmed payments</summary>
+  return <details><summary>Recent confirmed USDCx payments</summary>
     {rows.length ? <ul>{rows.map(row => <li key={`${row.action}:${row.noteId}`}>
       {row.action} {units(row.amount)} · <time dateTime={row.timestamp}>{new Date(row.timestamp).toLocaleString()}</time><br />
       <code>{row.noteId}</code>
@@ -179,6 +184,17 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
             await checkoutJournal.onOperationUpdate(handle, operationSignal);
             return;
           }
+          if (current.fungibleClaim?.proposalId === handle.proposalId && current.fungibleClaim.nonce === handle.nonce) {
+            const handles = mergeClaimHandle(current.claimHandles ?? [], handle);
+            current.claimHandles = handles;
+            current.payment = { handle: handles[0] };
+            update(current, { claimHandles: handles });
+            try { saveClaimHandles(address, handle.accountId, handles); }
+            catch { throw new Error(handle.txId
+              ? 'The signed claim stopped before broadcast because the transaction ID could not be saved. Download the operation handle to check its status.'
+              : 'The claim stopped before requesting a new approval because its operation handle could not be saved.'); }
+            return;
+          }
           if (handle.proposalId !== current.swapProposalId) {
             current.payment = { handle };
             return;
@@ -228,12 +244,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       session.signal.addEventListener('abort', ended, { once: true });
       let saved: StoredSwap | undefined;
       try { saved = readSwap(address, session.id); } catch { /* The account can open with an unavailable tab store. */ }
+      try { current.claimHandles = readClaimHandles(address, session.id); } catch { /* Portable handles still work without tab storage. */ }
       if (saved) {
         current.payment = { handle: operationHandle(saved) };
         current.swapProposalId = saved.proposalId;
         current.swapKind = saved.swapKind ?? 'swap-fill';
       }
-      update(current, { session, checkoutJournal, snapshot: undefined, swapReceipt: undefined, swapRejected: saved?.locallyRejected,
+      update(current, { session, checkoutJournal, claimHandles: current.claimHandles, snapshot: undefined, swapReceipt: undefined, swapRejected: saved?.locallyRejected,
         restoredSwap: saved ? 'saved' : undefined, swapKind: current.swapKind, stage: 'Reading your account…' });
       const snapshot = await session.refresh();
       update(current, { snapshot: saved ? { ...snapshot, receipt: undefined } : snapshot });
@@ -364,6 +381,15 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       }
       return review;
     }));
+  }
+  function prepareFungibleClaim({ noteId, file, expectedAssets }: { noteId: string; file: File; expectedAssets: FungibleAmount[] }) {
+    void run('Preparing private asset claim…', async (session, current) => {
+      const noteBytes = new Uint8Array(await file.arrayBuffer());
+      session.signal.throwIfAborted();
+      await preparePrivateReview(current, confirmDisclosure => session.preparePrivateFungibleClaim({
+        noteId, noteBytes, expectedAssets, confirmDisclosure, signal: current.lifetime.signal,
+      }));
+    });
   }
   function prepareSwap(noteId: string, file: File) {
     void run('Reading private swap offer…', async (session, current) => {
@@ -498,12 +524,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         }
         current.previousSwapId = saved?.proposalId;
       }
+      current.fungibleClaim = 'assets' in review ? review.operation : undefined;
       const previousSwap = current.swapProposalId;
       const previousKind = current.swapKind;
       current.swapProposalId = isSwap(review) ? review.id : undefined;
       current.swapKind = isSwap(review) ? review.kind : undefined;
       const returnResult = view.checkedReturn?.result;
-      const returnClaim = review.kind === 'claim' && returnResult?.status === 'imported' && returnResult.noteId === review.noteId
+      const returnClaim = review.kind === 'claim' && !('assets' in review) && returnResult?.status === 'imported' && returnResult.noteId === review.noteId
         ? { proposalId: review.id, noteId: review.noteId } : undefined;
       update(current, { checkStatus: true, swapKind: current.swapKind, returnClaim, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined,
         snapshot: view.snapshot && { ...view.snapshot, receipt: undefined } });
@@ -585,6 +612,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       ? <SwapConsent disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
       : consent.disclosure.action === 'swap-offer' || consent.disclosure.action === 'swap-return'
       ? <MakerConsent restoring={consent.restoring} disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
+      : 'assets' in consent.disclosure ? <FungibleClaimConsent disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
       : <section aria-labelledby="private-claim-title">
       <h2 id="private-claim-title">Prepare a private claim</h2>
       <p>Claim {consent.disclosure.faucetId === session.tokenId ? units(consent.disclosure.amount) : `${consent.disclosure.amount} base units`} from note <code>{consent.disclosure.noteId}</code>.</p>
@@ -640,7 +668,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       </section>
       {review ? <section aria-labelledby="operation-review-title">
         {review.kind === 'swap-fill' ? <SwapReviewTerms review={review} tokenId={session.tokenId} />
-          : review.kind === 'swap-offer' ? <MakerReview review={review} tokenId={session.tokenId} /> : <>
+          : review.kind === 'swap-offer' ? <MakerReview review={review} tokenId={session.tokenId} />
+          : 'assets' in review ? <FungibleClaimTerms review={review} tokenId={session.tokenId} /> : <>
           <h2 id="operation-review-title">{review.kind === 'send' ? 'Review public transfer' : 'Review note claim'}</h2>
           <dl><dt>Amount</dt><dd><AssetAmount asset={{ faucetId: review.faucetId, amount: review.amount }} tokenId={session.tokenId} /></dd><dt>Recipient</dt><dd><code>{review.kind === 'send' ? review.recipient : session.address}</code></dd>
           {review.kind === 'claim' && <><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></>}
@@ -665,6 +694,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <label>Amount in USDCx<input name="amount" inputMode="decimal" placeholder="1.00" disabled={!canPrepare} required /></label>
           <button disabled={!canPrepare}>Review transfer</button>
         </form></section>
+        <FungibleClaimForm disabled={!canPrepare} prepare={prepareFungibleClaim} />
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
         <MakerForm disabled={!canPrepare} tokenId={session.tokenId} prepare={createOffer} />
         <MakerRecovery disabled={busy} canClaim={canPrepare} tokenId={session.tokenId} lookup={lookupReturn} restore={restoreCreation}
@@ -678,6 +708,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
         </section>
       </>}
+      <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
     </>}
   </>;
 }

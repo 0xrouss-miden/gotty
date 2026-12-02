@@ -23,3 +23,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 ul { padding-left: 1.1rem; }
 li { margin-block: .6rem; }
 [role="alert"] { color: #972e22; }
+.claim-assets-form fieldset { min-width: 0; }
+.claim-assets { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.claim-assets caption { text-align: left; font-weight: 600; }
+.claim-assets th, .claim-assets td { text-align: left; vertical-align: top; padding: .5rem .3rem; overflow-wrap: anywhere; border-bottom: 1px solid #cbd9d6; }
+.claim-assets th[scope="row"] { font-weight: normal; }
