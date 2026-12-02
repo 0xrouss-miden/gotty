@@ -52,15 +52,13 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     browser = await chromium.launch(process.env.GOTTY_CHROME_PATH ? { executablePath: process.env.GOTTY_CHROME_PATH } : { channel: 'chrome' });
     const page = await browser.newPage();
     const writes = [];
-    let proposals = 0;
     let transactionPrompts = 0;
     // Intercept the side effects even if the regression returns.
     await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTx\b/, async route => {
       const request = route.request();
-      if (new URL(request.url()).pathname === '/delta/proposal' && request.method() !== 'PUT') {
-        if (request.method() === 'POST') proposals++;
-        return route.continue();
-      }
+      const path = new URL(request.url()).pathname;
+      // A new proposal can carry the wallet approval in the initial POST.
+      if (request.method() === 'OPTIONS' || (path.startsWith('/delta/proposal') && request.method() === 'GET')) return route.continue();
       writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
       await route.abort();
     });
@@ -103,9 +101,8 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     reviewedId = undefined;
 
     await t.test('declining disclosure sends no private proposal to Guardian', async () => {
-      const before = proposals;
       await assert.rejects(page.evaluate(to => window.fixture.preparePrivate(to, false), recipient), /Permission is required/);
-      assert.equal(proposals, before);
+      assert.deepEqual(writes, []);
     });
     await t.test('failed saves preserve the original file and never open the wallet', async () => {
       const before = transactionPrompts;
