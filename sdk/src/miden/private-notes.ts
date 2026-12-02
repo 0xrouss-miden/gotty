@@ -3,13 +3,16 @@ import {
   type FetchedNote, type MidenClient, type NoteDetails, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../lifetime.ts';
-import { accountId } from './address.ts';
+import { accountId, isMidenDecodeError } from './address.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from './errors.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
 import type { PrivateClaimDisclosure, PrivateClaimOptions, PrivateNoteImport } from './types.ts';
 import type { MidenNetwork } from './wallet.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './types.ts';
+
+/** The payment bytes or requested terms are demonstrably invalid without consulting a service. */
+export class InvalidPrivatePaymentInput extends PilotError {}
 
 function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boolean) {
   // Protocol 0.17 serializes a Note starting with the u8 metadata version 1. A v1 NoteFile
@@ -21,7 +24,7 @@ function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boo
   const file = own(NoteFile.deserialize(bytes));
   const full = file.note();
   const details = full ?? file.noteDetails();
-  if (!details) throw new PilotError('The file has no private payment details.');
+  if (!details) throw new InvalidPrivatePaymentInput('The file has no private payment details.');
   own(details);
   return { file, full, details, encoding: file };
 }
@@ -32,24 +35,28 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
     try {
       source = paymentSource(bytes, own, amount !== undefined);
       id = own(NoteId.fromHex(expectedNoteId));
-    } catch { throw new PilotError('Supply the original Miden private payment bytes and note ID.'); }
+    } catch (error) {
+      if (!isMidenDecodeError(error, 'notefile deserialization failed', 'failed to deserialize miden_protocol::note::Note',
+        'error instantiating NoteId from hex')) throw error;
+      throw new InvalidPrivatePaymentInput('Supply the original Miden private payment bytes and note ID.');
+    }
     const noteId = id.toString();
     const { file, full, details } = source;
     if (amount !== undefined && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(source.encoding, bytes))) {
-      throw new PilotError('The note ID or supplied bytes differ from their canonical encoding.');
+      throw new InvalidPrivatePaymentInput('The note ID or supplied bytes differ from their canonical encoding.');
     }
     const account = own(AccountId.fromHex(recipientId));
     const recipient = own(details.recipient());
     const storage = own(recipient.storage()).items().map(own);
     if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() || storage.length !== 4 ||
         storage[0].asInt() !== own(account.suffix()).asInt() || storage[1].asInt() !== own(account.prefix()).asInt()) {
-      throw new PilotError('This private P2ID note does not target the selected account.');
+      throw new InvalidPrivatePaymentInput('This private P2ID note does not target the selected account.');
     }
     const assets = own(details.assets());
     const [asset, extra] = assets.fungibleAssets().map(own);
     if (!asset || extra || assets.nonFungibleAssets().map(own).length || own(asset.faucetId()).toString() !== faucetId ||
         asset.amount() <= 0n || (amount !== undefined && asset.amount() !== amount)) {
-      throw new PilotError('The private payment must contain exactly the expected fungible asset and amount.');
+      throw new InvalidPrivatePaymentInput('The private payment must contain exactly the expected fungible asset and amount.');
     }
     const tag = own(NoteTag.withAccountTarget(account)).asU32();
     let senderId: string | undefined;
@@ -57,7 +64,7 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
       const metadata = own(full.metadata());
       if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
           own(metadata.tag()).asU32() !== tag || full.attachments().map(own).length) {
-        throw new PilotError('The private note ID, tag or metadata does not match the payment.');
+        throw new InvalidPrivatePaymentInput('The private note ID, tag or metadata does not match the payment.');
       }
       senderId = own(metadata.sender()).toString();
     } else {
@@ -65,7 +72,7 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
       const hint = fileTag ? own(fileTag).asU32() : undefined;
       // The generic Expected export uses a zero hint. The committed note still requires the target tag.
       const unspecifiedHint = hint === undefined || hint === 0;
-      if (hint !== tag && (amount === undefined || !unspecifiedHint)) throw new PilotError('The private note tag does not match the payment.');
+      if (hint !== tag && (amount === undefined || !unspecifiedHint)) throw new InvalidPrivatePaymentInput('The private note tag does not match the payment.');
     }
     return { noteId, recipientId, faucetId, amount: asset.amount(), senderId };
   });
@@ -73,7 +80,7 @@ function readPayment(bytes: Uint8Array, expectedNoteId: string, recipientId: str
 
 export function checkPrivateClaimFileSize(bytes: Uint8Array): void {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > 64 * 1024) {
-    throw new PilotError('Choose a nonempty private note file of at most 64 KiB.');
+    throw new InvalidPrivatePaymentInput('Choose a nonempty private note file of at most 64 KiB.');
   }
 }
 
@@ -81,7 +88,7 @@ export function checkPrivateClaimFileSize(bytes: Uint8Array): void {
 export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipientId: string, faucetId: string, amount: bigint) {
   checkPrivateClaimFileSize(bytes);
   if (typeof noteId !== 'string' || noteId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
-    throw new PilotError('Supply the original 32-byte private note ID.');
+    throw new InvalidPrivatePaymentInput('Supply the original 32-byte private note ID.');
   }
   return Object.freeze(readPayment(bytes, noteId, accountId(recipientId), accountId(faucetId), validateAmount(amount)));
 }
@@ -111,6 +118,7 @@ function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fe
   const { file, full, details } = paymentSource(bytes, own, allowBareNote);
   const committed = noteWithMetadata(details, metadata, own);
   if (own(committed.id()).toString() !== noteId || (full && own(full.id()).toString() !== noteId)) {
+    // GetNotesById supplies private metadata separately from the proven ID. This mismatch cannot identify which input is wrong.
     throw new PilotError('The supplied note does not match the on-chain commitment.');
   }
   // A bare or authenticated Note carries its original creator. Only Expected needs the RPC metadata to form a Note.

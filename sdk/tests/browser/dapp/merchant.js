@@ -21,8 +21,8 @@ window.merchant = {
   claim(id, options = {}) {
     const file = options.file === 'offer' ? encodedOffer : options.file === 'expected' ? expectedPayoutFile : payoutFile;
     const noteId = options.file === 'offer' ? offerId : payoutId;
-    const transaction = Transaction.createConsumeTransaction(options.issuer ?? issuer.id, noteId, 'private', options.amount ?? 211,
-      Uint8Array.from(atob(file), c => c.charCodeAt(0)));
+    const bytes = options.file === 'malformed' ? Uint8Array.of(1, 7) : Uint8Array.from(atob(file), c => c.charCodeAt(0));
+    const transaction = Transaction.createConsumeTransaction(options.issuer ?? issuer.id, noteId, 'private', options.amount ?? 211, bytes);
     return connection.requestPrivateClaim(id, transaction);
   },
   pay(id, amount = 1000, encoding = 'address') {

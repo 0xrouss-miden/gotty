@@ -472,10 +472,19 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const partner = await sharePayoutHost(page, origins, ['privateP2idClaim', 'privateSwapFill']);
       const lookups = [];
       page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) lookups.push(request.url()); });
-      for (const mismatch of [{ amount: 212 }, { issuer: native }, { file: 'offer' }]) {
-        await beginClaim(partner, orders.approved, mismatch);
+      for (const mismatch of [{ amount: 212 }, { issuer: native }, { issuer: '0x' + '00'.repeat(15) }, { file: 'offer' }, { file: 'malformed' }]) {
+        const id = crypto.randomUUID();
+        await beginClaim(partner, id, mismatch);
         assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'invalid_request' });
+        assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), id), { status: 'denied' });
+        await beginClaim(partner, id);
+        assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'conflict' });
       }
+      const interrupted = crypto.randomUUID();
+      await page.evaluate(() => window.lab.interruptIssuerDecoder());
+      await beginClaim(partner, interrupted);
+      assert.deepEqual(await partner.evaluate(() => window.payout), { code: 'unavailable' });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), interrupted), { status: 'unknown' });
       assert.deepEqual(lookups, []);
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
       await beginClaim(partner, orders.approved);
@@ -503,6 +512,30 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await reopened.evaluate(() => window.payout), { code: 'note_unavailable' });
       assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.pending), { status: 'unknown' });
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
+    await t.test('an invalid payout cannot replace a decision made in another host tab', async () => fresh(async page => {
+      const slow = await sharePayoutHost(page, origins);
+      const other = await page.context().newPage();
+      const fast = await sharePayoutHost(other, origins);
+      const wrong = { amount: 212 };
+      for (const [id, sameTerms] of [[orders.declined, true], [orders.approved, false]]) {
+        await page.evaluate(() => window.lab.pauseNextLookup());
+        await beginClaim(slow, id, wrong);
+        await page.waitForFunction(() => window.lab.lookupHeld());
+        await beginClaim(fast, id, sameTerms ? wrong : {});
+        if (!sameTerms) {
+          await decide(other, 'claim-disclosure', true);
+          await decide(other, 'claim', true);
+        }
+        const winner = await fast.evaluate(() => window.payout);
+        if (sameTerms) assert.deepEqual(winner, { code: 'invalid_request' });
+        else assert.equal(winner.value.status, 'included');
+        await page.evaluate(() => window.lab.resumeLookup());
+        assert.deepEqual(await slow.evaluate(() => window.payout), sameTerms ? { value: { status: 'denied' } } : { code: 'conflict' });
+        assert.deepEqual(await fast.evaluate(id => window.merchant.status(id), id), sameTerms ? { status: 'denied' } : winner.value);
+      }
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      assert.equal((await other.evaluate(() => window.lab.effects.authorizations)).length, 1);
     }));
     await t.test('losing a known payout reservation keeps its existence private from other grants', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins);
@@ -571,6 +604,16 @@ test('the packaged payment bridge authenticates the requesting frame and authori
           page.locator('#choice[data-kind="claim"]').waitFor({ state: 'visible', timeout: 8000 }).then(() => 'approval was shown'),
         ]);
         assert.deepEqual(result, { code: 'invalid_request' });
+        assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), { status: 'unknown' });
+        if (file === 'expected') {
+          const lookups = [];
+          page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) lookups.push(request.url()); });
+          await beginClaim(partner, orders.approved, { file });
+          await decide(page, 'claim-disclosure', false);
+          assert.deepEqual(await partner.evaluate(() => window.payout), { value: { status: 'denied' } });
+          assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), { status: 'denied' });
+          assert.deepEqual(lookups, []);
+        }
         assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
       }));
     }

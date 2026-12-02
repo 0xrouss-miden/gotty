@@ -1490,8 +1490,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       badProof = false;
       const otherCreator = new NoteMetadata(otherToken.id(), NoteType.Private, otherNote.metadata().tag());
       assert.notEqual(otherCreator.sender().toString(), otherNote.metadata().sender().toString());
-      lookup.mock.mockImplementationOnce(async () => [new FetchedNote(otherNote.id(), otherCreator, otherProof)]);
-      await assert.rejects(wallet.preparePrivateClaim(rawPayout), /on-chain commitment/);
+      for (const original of [payout, rawPayout]) {
+        lookup.mock.mockImplementationOnce(async () => [new FetchedNote(otherNote.id(), otherCreator, otherProof)]);
+        await assert.rejects(wallet.preparePrivateClaim(original), /on-chain commitment/);
+      }
       const crossedProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(otherNote, proof)).serialize());
       await assert.rejects(wallet.preparePrivateClaim({ ...payout, noteBytes: crossedProof }), /file.*inclusion proof/i);
       spent = block + 1;

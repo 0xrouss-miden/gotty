@@ -272,6 +272,15 @@ function shareFrame(selected = session) {
 window.lab = {
   setPublicOutput(note) { publicOutput = note; },
   effects, ownsBarrier: id => barriers.has(id),
+  async interruptIssuerDecoder() {
+    const { AccountId } = await import('@miden-sdk/miden-sdk');
+    const parse = AccountId.fromHex;
+    AccountId.fromHex = hex => {
+      if (hex !== issuer.id) return parse(hex);
+      AccountId.fromHex = parse;
+      throw new WebAssembly.RuntimeError('The issuer decoder was interrupted.');
+    };
+  },
   async start() {
     const redirect = params.has('redirect');
     await Promise.all([load(frame, appUrl(merchantOrigin, redirect ? '/redirect' : '/merchant.html')),
@@ -301,7 +310,8 @@ window.lab = {
   pauseNextLookup() { holdLookup = true; },
   revokeAfterNextLookup() { revokeAfterLookup = true; },
   lookupHeld() { return Boolean(releaseLookup); },
-  stopSharingAndReleaseLookup() { stopSharing(); holdLookup = false; releaseLookup(); releaseLookup = undefined; },
+  resumeLookup() { holdLookup = false; releaseLookup(); releaseLookup = undefined; },
+  stopSharingAndReleaseLookup() { stopSharing(); this.resumeLookup(); },
   replaceGrantEndingSession() {
     endWalletOnClose = true;
     try { stopSharing = shareFrame(); return true; }

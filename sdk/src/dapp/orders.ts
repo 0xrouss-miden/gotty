@@ -1,7 +1,7 @@
 import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
-import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../miden/errors.ts';
+import { ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from '../miden/errors.ts';
 import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
 import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
@@ -169,6 +169,12 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     return await record(order, { denied: true }) ?? { status: 'denied' };
   }
 
+  async function rejectInvalidClaim(order: Order): Promise<PaymentRequestStatus> {
+    const winner = await record(order, { denied: true });
+    if (winner) return winner;
+    throw invalid();
+  }
+
   async function savedStatus(order: Order): Promise<PaymentRequestStatus> {
     const saved = await journal.get(order.key);
     check();
@@ -315,11 +321,18 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     if (!payload) throw invalid();
     const { accountId } = await import('../miden/address.ts');
     check();
-    let issuer: string;
-    try { issuer = accountId(payload.faucetId); } catch { throw invalid(); }
-    const { amount, noteId, noteBytes } = payload;
-    const fingerprint = feature + ':' + await requestFingerprint([privateIntents[feature], noteId, issuer, String(amount), noteBytes]);
-    return { order: { key: keyFor(requestId), fingerprint }, issuer, amount: BigInt(amount), noteId, noteBytes, accountId };
+    const { faucetId, amount, noteId, noteBytes } = payload;
+    let issuer = faucetId, invalidIssuer = false;
+    try { issuer = accountId(faucetId); }
+    catch (error) {
+      if (!(error instanceof PilotError)) throw error;
+      if (feature !== 'privateP2idClaim') throw invalid();
+      invalidIssuer = true;
+    }
+    const identity = [privateIntents[feature], noteId, issuer, String(amount), noteBytes];
+    if (invalidIssuer) identity.unshift('invalid-faucet');
+    const fingerprint = feature + ':' + await requestFingerprint(identity);
+    return { order: { key: keyFor(requestId), fingerprint }, issuer, invalidIssuer, amount: BigInt(amount), noteId, noteBytes, accountId };
   }
 
   function disclosure<T>(requestId: string, ask: Confirm<{ origin: string; requestId: string; disclosure: T }>, matches: (info: T) => boolean) {
@@ -375,13 +388,18 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
 
   async function requestPrivateClaim(requestId: string, transaction: unknown) {
     if (!claim || !supportsPrivateClaim()) throw new PaymentHostError('unsupported_feature');
-    const { order, issuer, amount, noteId, noteBytes, accountId } = await privateOrder(requestId, 'privateP2idClaim', transaction);
+    const { order, issuer, invalidIssuer, amount, noteId, noteBytes, accountId } = await privateOrder(requestId, 'privateP2idClaim', transaction);
     return place(order, async () => {
-      const { inspectPrivateClaim, matchesExpectedClaimSender } = await import('../miden/private-notes.ts');
+      if (invalidIssuer) return rejectInvalidClaim(order);
+      const { InvalidPrivatePaymentInput, inspectPrivateClaim, matchesExpectedClaimSender } = await import('../miden/private-notes.ts');
       check();
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       let terms: ReturnType<typeof inspectPrivateClaim>;
-      try { terms = inspectPrivateClaim(bytes, noteId, session.id, issuer, amount); } catch { throw invalid(); }
+      try { terms = inspectPrivateClaim(bytes, noteId, session.id, issuer, amount); }
+      catch (error) {
+        if (error instanceof InvalidPrivatePaymentInput) return rejectInvalidClaim(order);
+        throw error;
+      }
       const consent = disclosure(requestId, claim.confirmDisclosure, info => info.action === 'claim' && info.noteId === noteId &&
         info.accountId === session.id && info.recipientId === session.id && info.faucetId === issuer && info.amount === amount &&
         info.guardian.receives === 'full-input-note' && info.rpc.noteLookup === 'input-note-id');
