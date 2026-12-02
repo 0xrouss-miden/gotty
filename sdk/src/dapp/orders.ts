@@ -1,7 +1,7 @@
-import type { MidenSession, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
+import type { MidenSession, OperationHandle, OperationUpdate, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError } from '../miden/errors.ts';
-import type { PaymentDecision, PaymentJournal, PaymentRequestKey, SavedPayment } from './journal.ts';
+import { sameReviewedOperation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
 import { paymentFingerprint, readDappPayment, requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 import { copyPrivateSwap } from './swap.ts';
@@ -37,6 +37,22 @@ const unknown = { status: 'unknown' } as const;
 type Order = { key: PaymentRequestKey; fingerprint: string };
 const invalid = () => new PaymentHostError('invalid_request');
 const sameAsset = (a: SwapAsset, b: SwapAsset) => a.amount === b.amount && a.faucetId === b.faucetId;
+
+async function reservation(journal: PaymentJournal, order: Order, expected: OperationHandle, signal: AbortSignal) {
+  const saved = await journal.get(order.key);
+  signal.throwIfAborted();
+  if (saved?.fingerprint !== order.fingerprint || saved.denied || !saved.operation || !sameReviewedOperation(saved.operation, expected)) {
+    throw new PaymentHostError('unavailable');
+  }
+  return saved.operation;
+}
+
+function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate {
+  return async (handle, signal) => {
+    const saved = await reservation(journal, order, handle, signal);
+    if (handle.txId !== saved.txId || handle.txExpiresAt !== saved.txExpiresAt) throw new PaymentHostError('unavailable');
+  };
+}
 
 /** Storage and authorization for the orders placed under one host grant. */
 export function checkoutOrders(options: CheckoutOptions, origin: string, signal: AbortSignal, check: () => void) {
@@ -108,18 +124,15 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   }
 
   async function resume(order: Order, review: CheckoutReview): Promise<PaymentRequestStatus> {
-    const saved = await journal.get(order.key);
-    check();
-    const held = saved?.operation, original = review.operation;
-    if (saved?.fingerprint !== order.fingerprint || !held || saved.denied || held.version !== original.version ||
-        held.network !== original.network || held.accountId !== original.accountId || held.guardianCommitment !== original.guardianCommitment ||
-        held.proposalId !== review.id || held.nonce !== original.nonce || held.scanFrom !== original.scanFrom ||
-        held.approvalExpiresAt !== original.approvalExpiresAt) throw new PaymentHostError('unavailable');
-    const state = await statusOf(saved);
+    const held = await reservation(journal, order, review.operation, signal);
+    const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
     check();
     if (held.txId || state.status !== 'unknown') return state;
-    // The session checks that it still holds the exact signed draft. No fallback to authorize.
-    try { await session.resumeSignedApproval!(review.id, signal); }
+    // Account reconciliation can outlive the local order or another tab can have recorded its transaction.
+    const latest = await reservation(journal, order, review.operation, signal);
+    check();
+    if (latest.txId) return statusOf({ fingerprint: order.fingerprint, operation: latest });
+    try { await session.resumeSignedApproval!(review.id, signal, undefined, verifyCheckout(journal, order)); }
     catch { check(); }
     return savedStatus(order);
   }
@@ -135,7 +148,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     const prior = await record(order, { operation: review.operation });
     if (prior) return prior;
     check();
-    try { await session.authorize(review.id, signal); }
+    try { await session.authorize(review.id, signal, undefined, verifyCheckout(journal, order)); }
     catch (error) {
       check();
       if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {

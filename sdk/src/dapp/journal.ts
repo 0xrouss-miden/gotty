@@ -13,8 +13,24 @@ export interface PaymentJournal {
 }
 
 type Row = PaymentRequestKey & SavedPayment;
+type Reservation = { key: PaymentRequestKey; fingerprint: string; operation: OperationHandle };
 const storeName = 'payments';
 const keyParts = (key: PaymentRequestKey) => [key.origin, key.network, key.accountId, key.requestId];
+
+export function sameReviewedOperation(a: OperationHandle, b: OperationHandle): boolean {
+  return a.version === b.version && a.network === b.network && a.accountId === b.accountId &&
+    a.guardianCommitment === b.guardianCommitment && a.proposalId === b.proposalId &&
+    a.nonce === b.nonce && a.scanFrom === b.scanFrom && a.approvalExpiresAt === b.approvalExpiresAt;
+}
+
+function matchesReservation(row: Row | undefined, reservation: Reservation): row is Row & { operation: OperationHandle } {
+  const { operation, fingerprint } = reservation;
+  return !!row?.operation && !row.denied && row.fingerprint === fingerprint && sameReviewedOperation(row.operation, operation) &&
+    (row.operation.txId === undefined) === (row.operation.txExpiresAt === undefined) &&
+    (!operation.txId || (operation.txId === row.operation.txId && operation.txExpiresAt === row.operation.txExpiresAt));
+}
+
+const lostReservation = () => new Error('The saved checkout reservation is missing or has changed.');
 
 function openJournal(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -33,7 +49,7 @@ async function transaction<T>(mode: IDBTransactionMode, initial: T,
   const db = await openJournal();
   try {
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(storeName, mode);
+      const tx = mode === 'readwrite' ? db.transaction(storeName, mode, { durability: 'strict' }) : db.transaction(storeName, mode);
       let value = initial, reason: unknown;
       tx.oncomplete = () => resolve(value);
       tx.onabort = () => reject(reason ?? tx.error ?? new Error('The payment journal transaction aborted.'));
@@ -44,46 +60,64 @@ async function transaction<T>(mode: IDBTransactionMode, initial: T,
   } finally { db.close(); }
 }
 
-/** Creates storage lazily at the host's origin. Pass its checkpoint hook to connectMiden. */
+/** Use one instance per wallet session for both the frame and connectMiden. Tabs share the durable rows. */
 export function createPaymentJournal(): PaymentJournal {
+  const byOrder = new Map<string, Reservation>();
+  const byProposal = new Map<string, Reservation>();
   return {
     get(key) {
-      return transaction<SavedPayment | undefined>('readonly', undefined, (store, result) => {
-        const request = store.get(keyParts(key));
+      const parts = keyParts(key);
+      return transaction<SavedPayment | undefined>('readonly', undefined, (store, result, fail) => {
+        const request = store.get(parts);
         request.onsuccess = () => {
           const row = request.result as Row | undefined;
+          const reservation = byOrder.get(JSON.stringify(parts));
+          if (reservation && !matchesReservation(row, reservation)) return fail(lostReservation());
           if (row) result({ fingerprint: row.fingerprint, operation: row.operation, denied: row.denied });
         };
       });
     },
     async decide(key, fingerprint, decision) {
-      if ('operation' in decision && (key.accountId !== decision.operation.accountId || key.network !== decision.operation.network)) {
+      const orderId = JSON.stringify(keyParts(key));
+      const reservation = 'operation' in decision ? { key: { ...key }, fingerprint, operation: { ...decision.operation } } : undefined;
+      if (reservation && (key.accountId !== reservation.operation.accountId || key.network !== reservation.operation.network)) {
         throw new Error('The payment belongs to a different account.');
       }
+      if (byOrder.has(orderId) || (reservation && byProposal.has(reservation.operation.proposalId))) return false;
+      const row: Row = reservation ? { ...reservation.key, fingerprint, operation: reservation.operation } : { ...key, fingerprint, denied: true };
       try {
-        return await transaction('readwrite', true, store => { store.add({ ...key, fingerprint, ...decision } satisfies Row); });
+        await transaction('readwrite', undefined, store => { store.add(row); });
       } catch (error) {
         if (error instanceof DOMException && error.name === 'ConstraintError') return false;
         throw error;
       }
+      if (reservation) {
+        byOrder.set(orderId, reservation);
+        byProposal.set(reservation.operation.proposalId, reservation);
+      }
+      return true;
     },
     async onOperationUpdate(handle, signal) {
       signal.throwIfAborted();
-      if (!handle.txId) return; // The initial handle is already durable before the wallet is invoked.
+      const reservation = byProposal.get(handle.proposalId);
+      if (!reservation) return; // Native wallet operations and orders won by another tab have their own checkpoints.
+      const next = { ...handle };
+      if (!sameReviewedOperation(next, reservation.operation) || (next.txId === undefined) !== (next.txExpiresAt === undefined)) {
+        throw lostReservation();
+      }
       await transaction('readwrite', undefined, (store, _result, fail) => {
-        const read = store.index('proposal').get([handle.network, handle.accountId, handle.guardianCommitment, handle.proposalId]);
+        const read = store.get(keyParts(reservation.key));
         read.onsuccess = () => {
           const row = read.result as Row | undefined;
-          if (!row?.operation) return; // The host can use the same session for its own payments.
-          const earlier = row.operation;
-          if (earlier.nonce !== handle.nonce || earlier.scanFrom !== handle.scanFrom || earlier.approvalExpiresAt !== handle.approvalExpiresAt ||
-              (earlier.txId && (earlier.txId !== handle.txId || earlier.txExpiresAt !== handle.txExpiresAt))) {
-            fail(new Error('The transaction checkpoint differs from the original payment.'));
-            return;
-          }
-          store.put({ ...row, operation: handle } satisfies Row);
+          if (signal.aborted) return fail(signal.reason);
+          if (!matchesReservation(row, reservation)) return fail(lostReservation());
+          if (!next.txId) return;
+          if (row.operation.txId) {
+            if (row.operation.txId !== next.txId || row.operation.txExpiresAt !== next.txExpiresAt) fail(lostReservation());
+          } else store.put({ ...row, operation: next } satisfies Row);
         };
       });
+      if (next.txId) reservation.operation = next;
       signal.throwIfAborted();
     },
   };

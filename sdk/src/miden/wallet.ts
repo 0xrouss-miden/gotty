@@ -84,6 +84,7 @@ export type Review = Readonly<{
 
 type Attempt = {
   operation: OperationHandle;
+  verifyCheckpoint?: OperationUpdate;
   scanFrom: number;
   initialCommitment: string;
   inputNoteId?: string;
@@ -206,6 +207,7 @@ async function releaseStore(client: MidenClient | undefined, name: string): Prom
 
 type PendingReview = {
   draft: ReviewedProposal;
+  verifyCheckpoint?: OperationUpdate;
   review: Review | SwapFillReview | SwapOfferReview;
   intent: Intent;
   lifetime: AbortController;
@@ -643,16 +645,20 @@ export class MidenPilotWallet {
     }
   }
 
-  authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+  /** A host may require its saved order to match the handle before signing, publishing or broadcasting. */
+  authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
+    verifyCheckpoint?: OperationUpdate): Promise<void> {
     return this.#exclusive(() => {
       const current = this.#review;
       if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
+      current.verifyCheckpoint ??= verifyCheckpoint;
       return this.#completeApproval(current, operation, progress, false);
     });
   }
 
   /** Reconcile an inconclusive publication using only the signature retained for this open review. */
-  resumeSignedApproval(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+  resumeSignedApproval(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
+    verifyCheckpoint?: OperationUpdate): Promise<void> {
     return this.#exclusive(async () => {
       const current = this.#review;
       const signed = current?.draft.signed;
@@ -661,6 +667,7 @@ export class MidenPilotWallet {
           !signed.signatures.some(entry => entry.signerId.toLowerCase() === this.authority.signer.commitment.toLowerCase())) {
         throw new PilotError('No retained signed approval is available for this review. Check its status.');
       }
+      current.verifyCheckpoint ??= verifyCheckpoint;
       try {
         // Guardian can fall back to wallet HTTP authentication even after it has recorded the spend approval.
         const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
@@ -675,7 +682,7 @@ export class MidenPilotWallet {
   }
 
   async #completeApproval(current: PendingReview, operation: AbortSignal, progress: Progress, resuming: boolean): Promise<void> {
-    const { draft, review, intent } = current;
+    const { draft, review, intent, verifyCheckpoint } = current;
     const { proposal } = draft;
     const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
     const check = () => { this.#active(); signal.throwIfAborted(); };
@@ -695,6 +702,10 @@ export class MidenPilotWallet {
       check();
     }
     const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
+    const verify = async () => {
+      if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
+      check();
+    };
     const validateState = async (beforeWrite = false) => {
       const { pending, nonce, localCommitment, syncHeight } = await this.#sync().catch(readFailed);
       if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
@@ -727,23 +738,24 @@ export class MidenPilotWallet {
       });
     } else {
       const publish = () => publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check,
-        () => validateState(true));
+        async () => { await validateState(true); await verify(); });
       if (resuming) {
         approved = await publish();
       } else {
         progress('signing');
-        approved = await this.authority.approve(proposal.id, signal, publish);
+        approved = await this.authority.approve(proposal.id, signal, publish, verifyCheckpoint && verify);
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
       throw new PilotError('The signed transaction differs from the one you reviewed.');
     }
+    if (verifyCheckpoint) await verify(); // Guardian may already hold this approval from an earlier delivery.
     check();
     progress('proving');
     check();
     this.#review = undefined;
     const attempt: Attempt = {
-      operation: review.operation, scanFrom: review.operation.scanFrom, canRetryProof: false,
+      operation: review.operation, verifyCheckpoint, scanFrom: review.operation.scanFrom, canRetryProof: false,
       initialCommitment: draft.baseCommitment,
       inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
     };
@@ -840,6 +852,8 @@ export class MidenPilotWallet {
       if (needsCatchUp || attempt.inputNoteId) await checkTip();
       check();
       progress('submitting');
+      const verify = attempt.verifyCheckpoint;
+      if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
       check();
       // Spend the single retry before crossing the network, including if its acknowledgement is lost.
       attempt.submission = undefined;
@@ -879,6 +893,8 @@ export class MidenPilotWallet {
     if (await this.#rpcTip() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
     progress('submitting');
+    const verify = attempt.verifyCheckpoint;
+    if (verify) await whileActive(signal, () => verify(operation, signal));
     check();
     attempt.operation = operation;
     attempt.execution = undefined;

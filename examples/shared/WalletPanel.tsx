@@ -29,6 +29,7 @@ type Binding = {
 };
 type View = {
   checkoutOpen?: boolean;
+  checkoutJournal?: ReturnType<typeof createPaymentJournal>;
   session?: MidenSession;
   snapshot?: Snapshot;
   review?: PanelReview;
@@ -100,7 +101,6 @@ const restoredOfferText = {
 
 const units = (amount: bigint) => `${formatAmount(amount)} USDCx`;
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request failed.';
-const checkoutJournal = createPaymentJournal();
 
 function Confirmation({ receipt, label = 'Confirmed' }: { receipt: Receipt; label?: string }) {
   return <p role="status">{label}{receipt.block === undefined ? ' by Guardian' : ` in block ${receipt.block}`}.
@@ -157,6 +157,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   async function connect() {
     if (binding.current) return;
     const current: Binding = { lifetime: new AbortController(), busy: true };
+    const checkoutJournal = createPaymentJournal();
     const { signal } = current.lifetime;
     binding.current = current;
     function hostLost() {
@@ -232,7 +233,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         current.swapProposalId = saved.proposalId;
         current.swapKind = saved.swapKind ?? 'swap-fill';
       }
-      update(current, { session, snapshot: undefined, swapReceipt: undefined, swapRejected: saved?.locallyRejected,
+      update(current, { session, checkoutJournal, snapshot: undefined, swapReceipt: undefined, swapRejected: saved?.locallyRejected,
         restoredSwap: saved ? 'saved' : undefined, swapKind: current.swapKind, stage: 'Reading your account…' });
       const snapshot = await session.refresh();
       update(current, { snapshot: saved ? { ...snapshot, receipt: undefined } : snapshot });
@@ -602,7 +603,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       {view.picker.ids.map(id => <p key={id}><button className="secondary" onClick={() => view.picker?.choose(id)}><code>{id}</code></button></p>)}
     </section>}
     {!session && snapshot && <p>Your last known balance was {units(snapshot.balance)}. Reconnect to update it.</p>}
-    {session && view.checkoutOpen && <PaymentCheckout session={session} ethereumAddress={address} journal={checkoutJournal}
+    {session && view.checkoutOpen && view.checkoutJournal && <PaymentCheckout session={session} ethereumAddress={address} journal={view.checkoutJournal}
       onApprove={operation => {
         const current = binding.current;
         if (current?.session === session) (current.checkoutProposals ??= new Map()).set(operation.proposalId, operation.nonce);

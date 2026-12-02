@@ -600,6 +600,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         } else if (boundary !== 'concurrent unsigned proposal') {
           const send = t.mock.method(guardianApi, 'pushDeltaProposal');
           send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });
+          let haveReservation = false;
+          if (boundary === 'absent and still valid') {
+            await assert.rejects(wallet.authorize(review.id, undefined, undefined, () => {
+              if (!haveReservation) throw new Error('Order reservation unavailable');
+            }), /Order reservation unavailable/);
+            assert.equal(approvals.mock.callCount(), signedBefore);
+            assert.equal(send.mock.callCount(), 0);
+            haveReservation = true;
+          }
           await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
           if (boundary === 'absent on recovery') {
             const get = guardianApi.getDeltaProposal;
@@ -629,6 +638,16 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             assert.equal(signed.mock.callCount(), 1);
             assert.equal(transport.mock.callCount(), 0);
           } else {
+            // Lose the reservation while the retained signature is being reconciled with Guardian.
+            const read = guardianApi.getDeltaProposal;
+            const lookup = t.mock.method(guardianApi, 'getDeltaProposal', async function (this: GuardianHttpClient, account: string, id: string) {
+              haveReservation = false;
+              return read.call(this, account, id);
+            });
+            await assert.rejects(wallet.resumeSignedApproval(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+            assert.equal(send.mock.callCount(), 1);
+            lookup.mock.restore();
+            haveReservation = true;
             const ack = new EcdsaSigner(guardian);
             execute.mock.mockImplementation(async (delta: ExecutionDelta) => ({
               accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id),
@@ -638,8 +657,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             await wallet.resumeSignedApproval(review.id);
             await advance(freshDevice);
             assert.equal(await freshDevice.accounts.getBalance(accountId, pay.faucetId), balance - amount);
-            assert.deepEqual(handles.map(handle => handle.proposalId), [review.id, review.id]);
-            assert.ok(handles[1].txId);
+            assert.deepEqual(handles.filter(handle => !handle.txId), [review.operation, review.operation]);
+            assert.equal(handles.at(-1)?.proposalId, review.id);
+            assert.ok(handles.at(-1)?.txId);
             assert.equal(send.mock.callCount(), 2);
             const [sent, retried] = send.mock.calls.map(call => JSON.stringify(call.arguments[0]));
             assert.equal(retried, sent);
@@ -839,7 +859,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const unrelatedDraft = drafts.get(otherDraft.id)!;
     for (const mode of [
       'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
-      'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'rejected',
+      'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'missing transaction reservation', 'rejected',
     ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
         drafts.clear();
@@ -946,9 +966,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true });
         assert.equal(drafts.has(review.id), false);
         assert.equal(post.mock.callCount(), priorCreates);
+        let reservationAvailable = true;
+        const verify = (handle: OperationHandle) => {
+          if (handle.txId && (!reservationAvailable || mode === 'missing transaction reservation')) throw new Error('Order lost its transaction');
+        };
         const reason = mode === 'apply failure' ? /local store failed/i : mode === 'checkpoint failure' ? /could not save/i :
+          mode === 'missing transaction reservation' ? /order lost its transaction/i :
           mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
-        await assert.rejects(session.authorize(review.id), reason);
+        await assert.rejects(session.authorize(review.id, undefined, undefined, verify), reason);
         assert.equal(post.mock.callCount(), priorCreates + 1);
         assert.equal(put.mock.callCount(), priorApprovals);
         const published = post.mock.calls.at(-1)!.arguments[0];
@@ -970,6 +995,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
         }
         if (mode === 'resend') {
+          reservationAvailable = false;
+          await assert.rejects(session.retrySubmission(txId), /order lost its transaction/i);
+          assert.equal(submissions, 1);
+          reservationAvailable = true;
           const scans = ranges.length;
           await assert.rejects(session.prepareSwapFill({ noteId, noteBytes: full, reusePendingProposal: false,
             confirmDisclosure: () => assert.fail('A new order must leave the pending transaction to its owner') }), { code: 'account_busy' });
@@ -1076,7 +1105,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         if (!session.signal.aborted) assert.equal((await session.refresh()).retrySubmission, undefined);
         assert.equal(walletAuth.mock.callCount(), 0);
         assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
-          [1, 1, mode === 'checkpoint failure' ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
+          [1, 1, mode === 'checkpoint failure' || mode === 'missing transaction reservation' ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
             mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
       });
     }

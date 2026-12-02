@@ -16,6 +16,7 @@ let outstanding;
 let respond;
 let loseFinalResponse = false;
 let interruptPublication = false, signedId;
+let lostReservationAt;
 let reviewChanges;
 let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup;
@@ -54,9 +55,22 @@ function nextOperation() {
     scanFrom: 11, approvalExpiresAt: 43, proposalId };
 }
 
-async function submitReviewedPayment(id, signal) {
+async function clearJournalAt(step) {
+  if (lostReservationAt !== step) return;
+  lostReservationAt = undefined;
+  await new Promise((resolve, reject) => {
+    const clear = indexedDB.deleteDatabase('gotty-dapp-payments-v1');
+    clear.onsuccess = resolve;
+    clear.onerror = () => reject(clear.error);
+  });
+}
+
+async function submitReviewedPayment(id, signal, verify) {
   const rows = chain(), txId = word(500 + rows.length);
-  await journal.onOperationUpdate({ ...outstanding.operation, txId, txExpiresAt: 60 }, signal);
+  const handle = { ...outstanding.operation, txId, txExpiresAt: 60 };
+  await clearJournalAt('after signature');
+  if (lostReservationAt !== 'unsaved transaction') await journal.onOperationUpdate(handle, signal);
+  if (verify) await verify(handle, signal);
   signal.throwIfAborted();
   const row = { proposalId: id, block: 29, txId };
   if (outstanding.kind === 'swap-fill') {
@@ -114,26 +128,29 @@ const session = {
   cancelReview(id) {
     if (outstanding?.id === id) { effects.cancellations.push(id); outstanding = undefined; }
   },
-  async authorize(id, signal) {
+  async authorize(id, signal, _progress, verify) {
     signal?.throwIfAborted();
     if (outstanding?.id !== id) throw Error('Authorizing an unreviewed payment.');
+    await clearJournalAt('before signature');
     await journal.onOperationUpdate(outstanding.operation, signal);
+    if (verify) await verify(outstanding.operation, signal);
     signal.throwIfAborted();
     effects.authorizations.push(id);
     if (interruptPublication) {
       signedId = id;
       throw new ApprovalPublicationError(id, Error('The publication response was lost.'));
     }
-    await submitReviewedPayment(id, signal);
+    await submitReviewedPayment(id, signal, verify);
   },
-  async resumeSignedApproval(id, signal) {
+  async resumeSignedApproval(id, signal, _progress, verify) {
     signal.throwIfAborted();
     if (id !== signedId || id !== outstanding?.id) throw Error('A different approval was requested.');
     effects.resumed.push(id);
-    await submitReviewedPayment(id, signal);
+    await submitReviewedPayment(id, signal, verify);
   },
   async getOperationStatus(handle) {
     effects.statusReads++;
+    await clearJournalAt('during recovery lookup');
     const receipt = chain().find(row => row.proposalId === handle.proposalId);
     if (!receipt) return { status: 'unknown' };
     return { status: 'confirmed', receipt: receipt.txId === handle.txId ? receipt : { proposalId: handle.proposalId } };
@@ -186,6 +203,7 @@ window.lab = {
   swapCharges() { return chain().flatMap(row => row.swap ? [row.swap] : []); },
   loseNextResponse() { loseFinalResponse = true; },
   interruptSignedPublication() { interruptPublication = true; },
+  loseReservationAt(step) { lostReservationAt = step; },
   pauseNextLookup() { holdLookup = true; },
   lookupHeld() { return Boolean(releaseLookup); },
   stopSharingAndReleaseLookup() { stopSharing(); holdLookup = false; releaseLookup(); releaseLookup = undefined; },

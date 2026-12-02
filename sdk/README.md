@@ -197,7 +197,7 @@ When another operation occupies the account, `AccountConflictError` carries the 
 
 The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and testnet network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
 
-Create one host-side journal. In each wallet session, track the checkout proposals the user approves. Save updates for those proposals to the journal even if the user later closes the frame. The host can keep using its existing checkpoint storage for its own operations. A failed checkout checkpoint stops the SDK before it broadcasts that payment.
+Create one host-side journal per connected wallet session. Pass the same instance to the frame and the wallet checkpoint callback. Its IndexedDB rows are shared across tabs. Track the checkout proposals the user approves and save their updates even if the user later closes the frame. The host can keep using its existing checkpoint storage for its own operations.
 
 ```ts
 import { connectMiden, fromEip1193 } from '@gotty/miden'
@@ -262,6 +262,8 @@ A status check that times out rejects with `PaymentHostError` and code `unavaila
 The optional `confirmApprovalRetry` callback runs in the wallet host when Guardian cannot confirm publication of the signed approval. Show the original order, recipient, amount and fee. An explicit **Resume signed approval** in that same frame grant lets the SDK reconcile and continue once with the signature held in memory. Choosing **Check status only**, closing the frame or reloading leaves the saved order available for lookup. A merchant status query or repeat request cannot trigger this recovery.
 
 The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+
+The host rereads the reservation before a spend signature, relay of the signed approval and submission of the proven transaction. Submission requires the saved transaction ID and expiry. If a running session loses the row or finds a different operation, checkout stops and the merchant can check its order history. A signature or delivery from an earlier step may still exist. After the browser clears all site data and the wallet reconnects, reconciliation requires a record retained elsewhere.
 
 ## Let a dapp request a private swap fill
 

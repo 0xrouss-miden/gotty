@@ -237,6 +237,28 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(effects.resumed, [approved.review.id]);
       assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
     }));
+    for (const boundary of ['before signature', 'after signature', 'during recovery lookup', 'unsaved transaction']) {
+      await t.test('a private order requires its durable checkpoint: ' + boundary, async () => fresh(async page => {
+        const { partner } = await shareSwapHost(page, origins);
+        await page.evaluate(step => {
+          window.lab.loseReservationAt(step);
+          if (step === 'during recovery lookup') window.lab.interruptSignedPublication();
+        }, boundary);
+        await beginFill(partner, orders.lost);
+        await decide(page, 'swap-disclosure', true);
+        await decide(page, 'swap-fill', true);
+        if (boundary === 'during recovery lookup') await decide(page, 'swap-resume', true);
+        const result = await partner.evaluate(() => window.fillResult);
+        assert.ok(result.code === 'unavailable' || result.value?.status === 'unknown');
+        assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), []);
+        await beginFill(partner, orders.lost);
+        await partner.evaluate(() => window.fillResult);
+        const effects = await page.evaluate(() => window.lab.effects);
+        assert.equal(effects.prepares.length, 1);
+        assert.equal(effects.authorizations.length, boundary === 'before signature' ? 0 : 1);
+        assert.deepEqual(effects.resumed, []);
+      }));
+    }
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
       assert.equal(new URL(partner.url()).origin, origins.third);

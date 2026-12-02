@@ -48,7 +48,7 @@ export function guardSwapPreparation<T>(client: MidenClient, guardian: GuardianH
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
-  let approval: { id: string; signal: AbortSignal } | undefined;
+  let approval: { id: string; signal: AbortSignal; beforeSign?: () => Promise<void> } | undefined;
   let executing: AbortSignal | undefined;
   let reading = 0;
 
@@ -86,6 +86,8 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
       if (!approval || approval.id !== id.toLowerCase()) throw new PilotError('Review the transaction before signing.');
       // Guardian uploads the approval as soon as the signer returns it.
       const operation = approval.signal;
+      if (approval.beforeSign) await approval.beforeSign();
+      operation.throwIfAborted();
       return whileActive(operation, () => signReviewed(id, operation));
     },
   };
@@ -109,10 +111,10 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));
     },
-    async approve<T>(id: string, operation: AbortSignal, sign: () => Promise<T>): Promise<T> {
+    async approve<T>(id: string, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: () => Promise<void>): Promise<T> {
       assertActive();
       operation.throwIfAborted();
-      approval = { id: id.toLowerCase(), signal: operation };
+      approval = { id: id.toLowerCase(), signal: operation, beforeSign };
       try { return await sign(); }
       finally { approval = undefined; }
     },
