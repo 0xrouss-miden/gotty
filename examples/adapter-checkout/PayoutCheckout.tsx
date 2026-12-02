@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type RefObject, type FormEvent } from 'react';
 import { ConsumeTransaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { useWallet } from '@miden-sdk/miden-wallet-adapter-react';
-import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError, type GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
+import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError, type GottyPrivateClaim, type GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
 import { deniedWithoutTransaction, invoiceSelection, payouts, readInvoices, recordStatus, reservePayout, type Payout } from './invoices';
 
-type Claim = { accountId: string; noteId: string; faucetId: string; amount: number };
-export type PayoutReservation = (claim: Claim, signal: AbortSignal) => Promise<string>;
+export type PayoutReservation = (claim: GottyPrivateClaim, signal: AbortSignal) => Promise<string>;
 type Props = { host: string; address: string; adapter: GottyWalletAdapter; reservation: RefObject<PayoutReservation | undefined> };
 const nativeFaucet = '0x4cbdcaffe75f0a317482224dae6436';
 

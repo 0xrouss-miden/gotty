@@ -82,6 +82,8 @@ In 0.17.8 the React adapter’s default entry imports the Miden client and start
 3. In the host, review which services receive note data before allowing the RPC check. Check the authenticated creator, receiving account, amount, fee and net credit, then choose **Approve payout claim** to sign with the connected EVM wallet.
 4. After a reload, share and reconnect the same account. Select the saved payout and choose **Check payout status** to recover its own hash and block. An unavailable note can also have been claimed from another device. For an unresolved order, check wallet history before choosing **Review original payout** with the same file. [SDK setup](../sdk/README.md#claim-a-private-payout-with-usewallet) · [Example component](adapter-checkout/PayoutCheckout.tsx)
 
+If you mistyped the amount or selected an invalid file, choose **Check payout status**. When the wallet reports **denied**, **Start a new claim for this note** lets you submit corrected terms. The earlier order stays in the list. An unresolved order keeps its original ID and file. If you want to close an unresolved, unsigned request, re-open the original file and decline the wallet’s disclosure when offered.
+
 ### Accept a funded private SWAP from the checkout
 
 The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.

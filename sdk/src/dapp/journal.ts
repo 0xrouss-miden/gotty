@@ -7,7 +7,8 @@ export type PaymentDecision = { denied: true } | { operation: OperationHandle };
 /** Storage belongs to the wallet host. Reservations must be atomic across its tabs. */
 export interface PaymentJournal {
   get(key: PaymentRequestKey): Promise<SavedPayment | undefined>;
-  /** Insert the first explicit decision. Return false when this order or proposal has already been reserved. */
+  /** Atomically record the first wallet decision. A denial can be a user refusal or a locally rejected payout.
+   * Return false when this order or proposal has already been reserved. */
   decide(key: PaymentRequestKey, fingerprint: string, decision: PaymentDecision): Promise<boolean>;
   onOperationUpdate: OperationUpdate;
 }
