@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject, type FormEvent } from 'rea
 import { ConsumeTransaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { useWallet } from '@miden-sdk/miden-wallet-adapter-react';
 import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError, type GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
-import { invoiceSelection, payouts, readInvoices, recordStatus, reservePayout, type Payout } from './invoices';
+import { deniedWithoutTransaction, invoiceSelection, payouts, readInvoices, recordStatus, reservePayout, type Payout } from './invoices';
 
 type Claim = { accountId: string; noteId: string; faucetId: string; amount: number };
 export type PayoutReservation = (claim: Claim, signal: AbortSignal) => Promise<string>;
@@ -105,6 +105,8 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
         await recordStatus(row, { status: failure.status }, undefined, payouts);
       } else if (row && failure instanceof GottyPrivateClaimUnavailableError && failure.requestId === row.id) {
         throw new Error('This payout is unavailable to claim. Check delivery with the sender, then check the saved payout.');
+      } else if (row && failure instanceof Error) {
+        throw new Error(`${failure.message} Check payout status before trying again.`);
       } else { throw failure; }
     } finally {
       if (reservation.current === bind) reservation.current = undefined;
@@ -114,6 +116,8 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
   }
 
   const reselect = selected && retry === selected.id && !selected.transactionId && selected.status.status === 'unknown';
+  const canCorrect = selected && rows.filter(row => row.noteId === selected.noteId).every(deniedWithoutTransaction);
+  const correcting = canCorrect && retry === selected.id;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -139,13 +143,14 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
         {selected.status.status === 'included' && <><dt>Included in block</dt><dd>{selected.status.block}</dd></>}
       </dl>
       <button disabled={busy} onClick={() => void run(() => check(selected))}>Check payout status</button>
+      {canCorrect && !correcting && <button disabled={busy} onClick={() => { setError(''); setRetry(selected.id); }}>Start a new claim for this note</button>}
     </>}
-    {ready && (!selected || reselect) && <form key={selectedId} onSubmit={submit}>
+    {ready && (!selected || reselect || correcting) && <form key={selectedId} onSubmit={submit}>
       <fieldset disabled={busy}>
-      {!selected && <>
-        <label>Payout note ID<input name="noteId" required /></label>
-        <label>Asset issuer (hex)<input name="faucetId" defaultValue={import.meta.env.VITE_CHECKOUT_FAUCET_ID || nativeFaucet} required /></label>
-        <label>Amount in base units<input name="amount" inputMode="numeric" required /></label>
+      {(!selected || correcting) && <>
+        <label>Payout note ID<input name="noteId" defaultValue={selected?.noteId} readOnly={!!correcting} required /></label>
+        <label>Asset issuer (hex)<input name="faucetId" defaultValue={selected?.faucetId ?? (import.meta.env.VITE_CHECKOUT_FAUCET_ID || nativeFaucet)} required /></label>
+        <label>Amount in base units<input name="amount" inputMode="numeric" defaultValue={selected?.amount} required /></label>
       </>}
       {reselect && <p>If the wallet host’s records changed, check wallet history before sharing the original file again.</p>}
       <label>{reselect ? 'Original payout file' : 'Private payout file'} (up to 64 KiB)<input name="file" type="file" required /></label>

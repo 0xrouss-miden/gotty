@@ -22,11 +22,16 @@ export type Payout = Invoice & { noteId: string; digest: string };
 
 async function withStore<T>(write: boolean, action: (store: IDBObjectStore, result: (value: T) => void) => void, database = payments): Promise<T> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open(database, 1);
-    open.onupgradeneeded = () => {
-      const invoices = open.result.createObjectStore('invoices', { keyPath: ['host', 'payer', 'id'] });
-      invoices.createIndex('byPayer', ['host', 'payer']);
-      if (database === payouts) invoices.createIndex('byNote', ['host', 'payer', 'noteId'], { unique: true });
+    const open = indexedDB.open(database, database === payouts ? 2 : 1);
+    open.onupgradeneeded = event => {
+      const invoices = event.oldVersion === 0
+        ? open.result.createObjectStore('invoices', { keyPath: ['host', 'payer', 'id'] })
+        : open.transaction!.objectStore('invoices');
+      if (event.oldVersion === 0) invoices.createIndex('byPayer', ['host', 'payer']);
+      if (database === payouts) {
+        if (invoices.indexNames.contains('byNote')) invoices.deleteIndex('byNote');
+        invoices.createIndex('byNote', ['host', 'payer', 'noteId']);
+      }
     };
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
@@ -102,16 +107,24 @@ export function recordOutput(key: Invoice, txHash: string, noteId: string) {
   });
 }
 
-// A second tab opening the same note must use the already saved payout.
+export function deniedWithoutTransaction(row: Payout) {
+  return row.status.status === 'denied' && !row.transactionId;
+}
+
+// Read every attempt and reserve in one transaction, including across tabs.
 export function reservePayout(payout: Payout, restoring: boolean) {
   return withStore<void>(true, store => {
-    const read = store.index('byNote').get([payout.host, payout.payer, payout.noteId]);
+    const read = store.index('byNote').getAll([payout.host, payout.payer, payout.noteId]);
     read.onsuccess = () => {
-      const row: Payout | undefined = read.result;
-      if (!restoring && !row) { store.add(payout); return; }
-      if (!restoring || !row || !sameTerms(row, payout) || row.transactionId || row.status.status !== 'unknown') {
-        store.transaction.abort();
+      const attempts: Payout[] = read.result;
+      if (!restoring) {
+        if (attempts.every(deniedWithoutTransaction)) store.add(payout);
+        else store.transaction.abort();
+        return;
       }
+      const original = attempts.find(row => row.id === payout.id);
+      if (!original || original.status.status !== 'unknown' || original.transactionId || !sameTerms(original, payout) ||
+          attempts.some(row => row.id !== payout.id && !deniedWithoutTransaction(row))) store.transaction.abort();
     };
   }, payouts);
 }
