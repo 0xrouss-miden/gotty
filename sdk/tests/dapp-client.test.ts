@@ -16,6 +16,7 @@ test('the public payment method keeps a private offer and undeclared fields out 
   const connecting = connectPaymentHost({ hostOrigin: wallet, signal: new AbortController().signal });
   receive(paymentReply(sent[0], account));
   const client = await connecting;
+  assert.equal('getPublicPaymentOutput' in client, false);
   try {
     for (const invalid of [offer, { ...transaction, payload: { ...transaction.payload, noteBytes: offer.payload.noteBytes } }]) {
       const result = assert.rejects(client.requestPayment('order-27', invalid), { code: 'invalid_request' });
@@ -99,13 +100,15 @@ test('only the granted v2 session can send the offer and receive its result', as
 test('a refused feature or a silent v1 host leaves only negotiation messages on the wire', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { sent, posted, receive } = merchantFrame(t);
-  const options = { hostOrigin: wallet, signal: new AbortController().signal, requiredFeatures: ['privateSwapFill'] as const };
-  const refused = assert.rejects(connectPaymentHost(options), { code: 'unsupported_feature' });
-  receive(paymentError(sent[0], 'unsupported_feature'));
-  await refused;
-  const silent = assert.rejects(connectPaymentHost(options), { code: 'unavailable' });
-  t.mock.timers.tick(8_000);
-  await silent;
+  for (const requiredFeatures of [['privateSwapFill'], ['publicPaymentOutput']] as const) {
+    const options = { hostOrigin: wallet, signal: new AbortController().signal, requiredFeatures };
+    const refused = assert.rejects(connectPaymentHost(options), { code: 'unsupported_feature' });
+    receive(paymentError(sent.at(-1)!, 'unsupported_feature'));
+    await refused;
+    const silent = assert.rejects(connectPaymentHost(options), { code: 'unavailable' });
+    t.mock.timers.tick(8_000);
+    await silent;
+  }
   assert.ok(posted.length > 2);
   assert.ok(sent.every(message => message.version === 2 && ['connect', 'disconnect'].includes(message.method)));
   assert.doesNotMatch(JSON.stringify(posted), /requestId|noteId|noteBytes|transaction/);
@@ -170,6 +173,7 @@ test('a checkout can request both private methods in either order and receives p
     const client = await connecting;
     assert.deepEqual(client.features, ['privateSwapFill', 'privateP2idClaim']);
     assert.ok(Object.isFrozen(client.features));
+    assert.equal('getPublicPaymentOutput' in client, false);
     const fill = client.requestSwapFill('offer-2', offer);
     const claim = client.requestPrivateClaim('refund-2', offer);
     const [order, refund] = sent.slice(-2);
@@ -416,4 +420,86 @@ test('private file and ACK envelopes enforce canonical encoding, limited size, a
   }
   assert.equal(readPaymentResponse({ ...reply, version: 1 }), undefined);
   assert.throws(() => paymentReply(get, { status: 'confirmed' }), { code: 'invalid_request' });
+});
+
+test('only an exact output grant returns one bounded public Note for the named invoice and transaction', async t => {
+  const life = new AbortController();
+  t.after(() => life.abort());
+  const { sent, receive } = merchantFrame(t);
+  const grant = connectPaymentHost({ hostOrigin: wallet, signal: life.signal, requiredFeatures: ['publicPaymentOutput', 'privateP2idClaim'] });
+  const hello = sent[0];
+  const features = ['privateP2idClaim', 'publicPaymentOutput'] as const;
+  const approved = paymentReply(hello, { ...account, features });
+  for (const bad of [[], ['publicPaymentOutput'], [...features, 'privateSwapFill'], ['publicPaymentOutput', 'publicPaymentOutput']]) {
+    receive({ ...approved, result: { ...account, features: bad } });
+  }
+  receive({ ...approved, version: 1, result: account });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [hello]);
+  receive(approved);
+  const client = await grant;
+  const returned: typeof features = client.features;
+  assert.deepEqual(returned, features);
+  const txId = '0x' + 'ab'.repeat(32), noteId = '0x' + 'cd'.repeat(32);
+  await assert.rejects(client.getPublicPaymentOutput('invoice:1', txId, offer), { code: 'invalid_request' });
+  assert.equal(sent.length, 1);
+  const read = client.getPublicPaymentOutput('invoice:1', txId.toUpperCase(), transaction);
+  const request = sent.at(-1)!;
+  assert.equal(request.method, 'getPublicPaymentOutput');
+  assert.equal(request.txId, txId);
+  assert.deepEqual(request.transaction, transaction);
+  const result = { txId, noteId, block: 36, noteBytes: 'AAEC' };
+  const reply = { ...request, type: 'result', result };
+  Reflect.deleteProperty(reply, 'txId');
+  Reflect.deleteProperty(reply, 'transaction');
+  let done = false;
+  void read.then(() => { done = true; });
+  receive({ ...reply, result: { ...result, txId: noteId } });
+  receive({ ...reply, messageId: crypto.randomUUID() });
+  receive({ ...reply, requestId: 'invoice:2' });
+  receive(reply, 'https://other.example');
+  for (const invalid of [{ ...result, block: -1 }, { ...result, noteBytes: 'AR==' },
+    { ...result, noteBytes: btoa('x'.repeat(65537)) }, { ...result, operation: {} }, { status: 'confirmed' }]) {
+    assert.equal(readPaymentResponse({ ...reply, result: invalid }), undefined);
+  }
+  assert.equal(readPaymentResponse({ ...reply, method: 'getPaymentStatus' }), undefined);
+  assert.equal(readPaymentResponse({ ...reply, version: 1 }), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false);
+  receive(reply);
+  assert.deepEqual(await read, { txId, noteId, block: 36, bytes: Uint8Array.of(0, 1, 2) });
+});
+
+test('abort and deadline cancel only their pending output lookup, preserving other reads and the connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const life = new AbortController();
+  t.after(() => life.abort());
+  const { sent, receive } = merchantFrame(t);
+  const grant = connectPaymentHost({ hostOrigin: wallet, signal: life.signal, requiredFeatures: ['publicPaymentOutput'] });
+  receive(paymentReply(sent[0], { ...account, features: ['publicPaymentOutput'] }));
+  const client = await grant;
+  const txId = '0x' + 'ab'.repeat(32), stop = new AbortController();
+  await assert.rejects(client.getPublicPaymentOutput('void', txId, transaction, AbortSignal.abort()), { name: 'AbortError' });
+  const aborted = assert.rejects(client.getPublicPaymentOutput('one', txId, transaction, stop.signal), { name: 'AbortError' });
+  const original = sent.at(-1)!;
+  const other = client.getPaymentStatus('one');
+  const statusRequest = sent.at(-1)!;
+  stop.abort();
+  const cancel = sent.at(-1)!;
+  assert.equal(cancel.method, 'cancelPublicPaymentOutput');
+  assert.equal(cancel.messageId, original.messageId);
+  assert.equal(cancel.requestId, 'one');
+  assert.equal(cancel.txId, txId);
+  assert.equal('transaction' in cancel, false);
+  // A stale error cannot close a different read or revoke the grant after cancellation.
+  receive(paymentError(original, 'disconnected'));
+  receive(paymentReply(statusRequest, { status: 'pending' }));
+  assert.deepEqual(await other, { status: 'pending' });
+  await aborted;
+  const expired = assert.rejects(client.getPublicPaymentOutput('two', txId, transaction), { code: 'unavailable' });
+  t.mock.timers.tick(60_000);
+  await expired;
+  assert.equal(client.signal.aborted, false);
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'getPublicPaymentOutput', 'getPaymentStatus',
+    'cancelPublicPaymentOutput', 'getPublicPaymentOutput', 'cancelPublicPaymentOutput']);
 });

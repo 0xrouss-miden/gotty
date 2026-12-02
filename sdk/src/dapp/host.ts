@@ -1,7 +1,8 @@
+import { whileActive } from '../lifetime.ts';
 import { AccountConflictError } from '../miden/errors.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
-import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, privateAckReply, privateFeatures, privateFileReply, readPaymentRequest,
-  type PaymentRequestFrame, type PaymentRequestStatus, type PrivateFeatures } from './protocol.ts';
+import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
+  privateAckReply, privateFileReply, publicOutputReply, readPaymentRequest, type GrantedFeatures, type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
 
 export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval,
   PrivateClaimApproval, RequestedClaimDisclosure, PrivateClaimPermission } from './orders.ts';
@@ -28,11 +29,14 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   // The previous grant's onClose can end the wallet session or remove the frame.
   signal.throwIfAborted();
   if (!frame.isConnected || frame.contentWindow !== peer) throw new PaymentHostError('disconnected');
-  let connection: { nonce: string; version: 1 | 2; features?: PrivateFeatures } | undefined;
+  const selectedId = session.id, selectedAddress = session.address;
+  const outputReads = new Map<string, { requestId: string; txId: string; controller: AbortController }>();
+  let connection: { nonce: string; version: 1 | 2; features?: GrantedFeatures } | undefined;
   let closed = false;
   const orders = checkoutOrders(options, origin, signal, check);
 
-  const supported = { privateSwapFill: orders.supportsSwap, privateP2idClaim: orders.supportsPrivateClaim, privateP2idSend: orders.supportsPrivateSend };
+  const supported = { privateSwapFill: orders.supportsSwap, privateP2idClaim: orders.supportsPrivateClaim, privateP2idSend: orders.supportsPrivateSend,
+    publicPaymentOutput: orders.supportsPublicPaymentOutput };
 
   function close() {
     if (closed) return;
@@ -48,11 +52,36 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     finally { onClose?.(); }
   }
   function check() {
-    if (!frame.isConnected || frame.contentWindow !== peer) close();
+    if (!frame.isConnected || frame.contentWindow !== peer || session.id !== selectedId || session.address !== selectedAddress) close();
     signal.throwIfAborted();
   }
 
-  type OrderMessage = Extract<PaymentRequestFrame, { requestId: string }>;
+  type OutputRead = Extract<PaymentRequestFrame, { method: 'getPublicPaymentOutput' }>;
+  type OrderMessage = Exclude<Extract<PaymentRequestFrame, { requestId: string }>, { method: 'getPublicPaymentOutput' | 'cancelPublicPaymentOutput' }>;
+
+  async function respondOutput(message: OutputRead) {
+    if (outputReads.has(message.messageId)) return;
+    if (outputReads.size >= 8) { peer?.postMessage(paymentError(message, 'unavailable'), origin); return; }
+    const controller = new AbortController();
+    const readSignal = AbortSignal.any([signal, controller.signal]);
+    outputReads.set(message.messageId, { requestId: message.requestId, txId: message.txId, controller });
+    const timer = window.setTimeout(() => controller.abort(new PaymentHostError('unavailable')), PAYMENT_REQUEST_TIMEOUT);
+    try {
+      const result = await whileActive(readSignal, () => orders.getPublicPaymentOutput(message.requestId, message.txId, message.transaction, readSignal));
+      check();
+      readSignal.throwIfAborted();
+      peer?.postMessage(publicOutputReply(message, result), origin);
+    } catch (error) {
+      // Navigation, grant revocation and explicit cancellation suppress even a late error response.
+      if (signal.aborted || (controller.signal.aborted && !(controller.signal.reason instanceof PaymentHostError))) return;
+      try { check(); } catch { return; }
+      const code = error instanceof PaymentHostError && error.code === 'invalid_request' ? error.code : 'unavailable';
+      peer?.postMessage(paymentError(message, code), origin);
+    } finally {
+      window.clearTimeout(timer);
+      outputReads.delete(message.messageId);
+    }
+  }
   async function handle(message: OrderMessage, features: readonly string[]) {
     function requireFeature(feature: keyof typeof supported) {
       if (!features.includes(feature)) throw new PaymentHostError('unsupported_feature');
@@ -105,22 +134,29 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   function onMessage(event: MessageEvent) {
     if (closed || signal.aborted || !event.isTrusted || event.source !== peer || event.origin !== origin ||
         !frame.isConnected || frame.contentWindow !== peer) return;
+    if (session.id !== selectedId || session.address !== selectedAddress) { close(); return; }
     const message = readPaymentRequest(event.data);
     if (!message) return;
     if (message.method === 'connect') {
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
-      const features = message.version === 2 ? privateFeatures(message.requiredFeatures) : undefined;
+      const features = message.version === 2 ? canonicalFeatures(message.requiredFeatures) : undefined;
       if (message.version === 2 && (!features || (connection && connection.features !== features) ||
           features.some(feature => !supported[feature]()))) {
         peer?.postMessage(paymentError(message, 'unsupported_feature'), origin);
         return;
       }
       connection = { nonce: message.nonce, version: message.version, features };
-      const account = { network: 'testnet', address: session.address } as const;
+      const account = { network: 'testnet', address: selectedAddress } as const;
       peer?.postMessage(paymentReply(message, features ? { ...account, features } : account), origin);
     } else if (connection?.nonce === message.nonce && connection.version === message.version) {
       if (message.method === 'disconnect') close();
-      else if ('requestId' in message) void respond(message, connection.features ?? []);
+      else if (message.method === 'cancelPublicPaymentOutput') {
+        const read = outputReads.get(message.messageId);
+        if (read?.requestId === message.requestId && read.txId === message.txId) read.controller.abort();
+      } else if (message.method === 'getPublicPaymentOutput') {
+        if (connection.features?.some(feature => feature === 'publicPaymentOutput')) void respondOutput(message);
+        else peer?.postMessage(paymentError(message, 'unsupported_feature'), origin);
+      } else if ('requestId' in message) void respond(message, connection.features ?? []);
     }
   }
 

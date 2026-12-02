@@ -1,22 +1,26 @@
 import { isNoteFile } from './swap.ts';
 
 export const PAYMENT_PROTOCOL = 'gotty:payment';
+export const PAYMENT_REQUEST_TIMEOUT = 60_000;
 
 export type PaymentAccount = Readonly<{ address: string; network: 'testnet' }>;
 export const privateSwapFeatures = Object.freeze(['privateSwapFill'] as const);
 export const privateClaimFeatures = Object.freeze(['privateP2idClaim'] as const);
 export const bothPrivateFeatures = Object.freeze(['privateSwapFill', 'privateP2idClaim'] as const);
 export const privateSendFeatures = Object.freeze(['privateP2idSend'] as const);
-const featureSets = [privateSwapFeatures, privateClaimFeatures, bothPrivateFeatures, privateSendFeatures,
+export const publicOutputFeatures = Object.freeze(['publicPaymentOutput'] as const);
+const privateFeatureSets = [privateSwapFeatures, privateClaimFeatures, bothPrivateFeatures, privateSendFeatures,
   Object.freeze(['privateSwapFill', 'privateP2idSend'] as const), Object.freeze(['privateP2idClaim', 'privateP2idSend'] as const),
   Object.freeze(['privateSwapFill', 'privateP2idClaim', 'privateP2idSend'] as const)] as const;
-export type PrivateFeatures = typeof featureSets[number];
-export type PrivateFeature = PrivateFeatures[number];
+const featureSets = [...privateFeatureSets, publicOutputFeatures,
+  ...privateFeatureSets.map(features => Object.freeze([...features, ...publicOutputFeatures] as const))] as const;
+export type GrantedFeatures = typeof featureSets[number];
+export type PaymentFeature = GrantedFeatures[number];
 export type BothRequestedFeatures = typeof bothPrivateFeatures | readonly ['privateP2idClaim', 'privateSwapFill'];
-type FeatureOrders<F extends PrivateFeature, All extends PrivateFeature = F> = F extends unknown
+type FeatureOrders<F extends PaymentFeature, All extends PaymentFeature = F> = F extends unknown
   ? readonly [F] | readonly [F, ...FeatureOrders<Exclude<All, F>>] : never;
-export type RequestedFeatures = FeatureOrders<PrivateFeature>;
-type PrivateAccount = PaymentAccount & Readonly<{ features: RequestedFeatures }>;
+export type RequestedFeatures = FeatureOrders<PaymentFeature>;
+type GrantedAccount = PaymentAccount & Readonly<{ features: RequestedFeatures }>;
 export type SwapPaymentAccount = PaymentAccount & Readonly<{ features: typeof privateSwapFeatures }>;
 export type PaymentRequestStatus =
   | { status: 'pending' | 'unknown' | 'denied' | 'expired' | 'replaced' | 'confirmed' }
@@ -36,11 +40,15 @@ type DeliveryMethod = 'getPrivatePaymentFile' | 'ackPrivatePaymentFile';
 type PrivateRequest = { [M in PrivateMethod]: { requestId: string; transaction: unknown; method: M } }[PrivateMethod];
 type FileRequest = { method: 'getPrivatePaymentFile'; requestId: string };
 type AckRequest = { method: 'ackPrivatePaymentFile'; requestId: string; noteId: string; digest: string };
+export type PublicPaymentOutput = Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
+export type PublicOutputResult = { txId: string; block: number; noteId: string; noteBytes: string } | null;
+type OutputRequest = { method: 'getPublicPaymentOutput'; requestId: string; txId: string; transaction: unknown };
+type CancelOutput = { method: 'cancelPublicPaymentOutput'; requestId: string; txId: string };
 export type PrivateFileResult = { state: 'awaiting-funding' | 'unavailable' } | { state: 'ready'; noteId: string; noteBytes: string };
 export type PrivateAckResult = { state: 'acknowledged' | 'unavailable' };
 export type PaymentRequestFrame = { type: 'request' } & (
   | Header<1> & (PublicRequest | { method: 'connect' })
-  | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | { method: 'connect'; requiredFeatures: RequestedFeatures })
+  | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | OutputRequest | CancelOutput | { method: 'connect'; requiredFeatures: RequestedFeatures })
 );
 type PublicMethod = 'requestPayment' | 'getPaymentStatus';
 type Response<A, M extends string, E extends PaymentErrorCode, ErrorMethod extends string = M> =
@@ -50,7 +58,8 @@ type Response<A, M extends string, E extends PaymentErrorCode, ErrorMethod exten
   | { type: 'event'; method: 'disconnect' };
 export type PaymentResponseFrame =
   | Header<1> & Response<PaymentAccount, PublicMethod, PublicErrorCode>
-  | Header<2> & (Response<PrivateAccount, PublicMethod | PrivateMethod, GrantErrorCode, PublicMethod | PrivateMethod | DeliveryMethod>
+  | Header<2> & (Response<GrantedAccount, PublicMethod | PrivateMethod, GrantErrorCode, PublicMethod | PrivateMethod | DeliveryMethod | 'getPublicPaymentOutput'>
+    | { type: 'result'; method: 'getPublicPaymentOutput'; requestId: string; result: PublicOutputResult }
     | { type: 'result'; method: 'getPrivatePaymentFile'; requestId: string; result: PrivateFileResult }
     | { type: 'result'; method: 'ackPrivatePaymentFile'; requestId: string; result: PrivateAckResult }
     | { type: 'error'; method: 'requestPrivateClaim'; requestId: string; code: 'note_unavailable' });
@@ -98,10 +107,10 @@ function hasHeader(value: unknown): value is Record<string, unknown> & Header {
     typeof value.messageId === 'string' && value.messageId.length === 36 && uuid.test(value.messageId);
 }
 /** Snapshot the granted set in canonical order, even when the caller supplied a different order. */
-export function privateFeatures(value: unknown): PrivateFeatures | undefined {
+export function canonicalFeatures(value: unknown): GrantedFeatures | undefined {
   if (!Array.isArray(value)) return;
   const length = value.length;
-  if (length < 1 || length > 3) return;
+  if (length < 1 || length > 4) return;
   const keys = Object.keys(value);
   if (keys.length !== length || keys.some((key, index) => key !== String(index))) return;
   const requested: unknown[] = keys.map(key => value[Number(key)]);
@@ -109,7 +118,7 @@ export function privateFeatures(value: unknown): PrivateFeatures | undefined {
 }
 function isAccount(value: unknown, version: Version): value is PaymentAccount {
   return isRecord(value) && (version === 1 ? exact(value, ['address', 'network'])
-    : exact(value, ['address', 'network', 'features']) && !!privateFeatures(value.features)) && value.network === 'testnet' &&
+    : exact(value, ['address', 'network', 'features']) && !!canonicalFeatures(value.features)) && value.network === 'testnet' &&
     typeof value.address === 'string' && value.address.length <= 160 && value.address === value.address.trim() &&
     /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]+|0x[0-9a-f]{30})$/.test(value.address);
 }
@@ -122,7 +131,7 @@ function isStatus(value: unknown): value is PaymentRequestStatus {
   return exact(value, ['status']) && typeof value.status === 'string' &&
     ['pending', 'unknown', 'denied', 'expired', 'replaced', 'confirmed'].includes(value.status);
 }
-function isNoteId(value: unknown): value is string {
+export function isWordId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 66 && /^0x[0-9a-f]{64}$/.test(value);
 }
 function isDigest(value: unknown): value is string {
@@ -134,7 +143,14 @@ function copyFileResult(value: unknown): PrivateFileResult | undefined {
   if ((state === 'awaiting-funding' || state === 'unavailable') && exact(value, ['state'])) return { state };
   if (state !== 'ready' || !exact(value, ['state', 'noteId', 'noteBytes'])) return;
   const { noteId, noteBytes } = value;
-  if (isNoteId(noteId) && isNoteFile(noteBytes)) return { state, noteId, noteBytes };
+  if (isWordId(noteId) && isNoteFile(noteBytes)) return { state, noteId, noteBytes };
+}
+function copyOutputResult(value: unknown): PublicOutputResult | undefined {
+  if (value === null) return null;
+  if (!isRecord(value) || !exact(value, ['txId', 'block', 'noteId', 'noteBytes'])) return;
+  const { txId, block, noteId, noteBytes } = value;
+  if (isWordId(txId) && isWordId(noteId) && typeof block === 'number' && Number.isInteger(block) &&
+      block >= 0 && block <= 0xffffffff && isNoteFile(noteBytes)) return { txId, block, noteId, noteBytes };
 }
 function copyAckResult(value: unknown): PrivateAckResult | undefined {
   if (!isRecord(value) || !exact(value, ['state'])) return;
@@ -152,7 +168,7 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
   switch (value.method) {
     case 'connect':
       if (value.version === 2) {
-        if (exact(value, [...common, 'requiredFeatures']) && privateFeatures(value.requiredFeatures)) return value as PaymentRequestFrame;
+        if (exact(value, [...common, 'requiredFeatures']) && canonicalFeatures(value.requiredFeatures)) return value as PaymentRequestFrame;
         break;
       }
       if (exact(value, common)) return value as PaymentRequestFrame;
@@ -163,11 +179,17 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
     case 'getPaymentStatus':
       if (isPaymentRequestId(value.requestId) && exact(value, [...common, 'requestId'])) return value as PaymentRequestFrame;
       break;
+    case 'getPublicPaymentOutput':
+    case 'cancelPublicPaymentOutput': {
+      const fields = value.method === 'getPublicPaymentOutput' ? [...common, 'requestId', 'txId', 'transaction'] : [...common, 'requestId', 'txId'];
+      if (value.version === 2 && isPaymentRequestId(value.requestId) && isWordId(value.txId) && exact(value, fields)) return value as PaymentRequestFrame;
+      break;
+    }
     case 'getPrivatePaymentFile':
       if (value.version === 2 && isPaymentRequestId(value.requestId) && exact(value, [...common, 'requestId'])) return value as PaymentRequestFrame;
       break;
     case 'ackPrivatePaymentFile':
-      if (value.version === 2 && isPaymentRequestId(value.requestId) && isNoteId(value.noteId) && isDigest(value.digest) &&
+      if (value.version === 2 && isPaymentRequestId(value.requestId) && isWordId(value.noteId) && isDigest(value.digest) &&
           exact(value, [...common, 'requestId', 'noteId', 'digest'])) return value as PaymentRequestFrame;
       break;
     case 'requestPrivatePayment':
@@ -188,11 +210,18 @@ export function readPaymentResponse(value: unknown): PaymentResponseFrame | unde
   const payment = value.method === 'requestPayment' || value.method === 'getPaymentStatus' ||
     (value.version === 2 && (value.method === 'requestSwapFill' || value.method === 'requestPrivateClaim' || value.method === 'requestPrivatePayment'));
   const delivery = value.version === 2 && (value.method === 'getPrivatePaymentFile' || value.method === 'ackPrivatePaymentFile');
-  const ordered = payment || delivery;
+  const output = value.version === 2 && value.method === 'getPublicPaymentOutput';
+  const ordered = payment || delivery || output;
   if (ordered ? !isPaymentRequestId(value.requestId) : value.method !== 'connect') return;
   const keys = ordered ? [...common, 'requestId'] : common;
   if (value.type === 'error' && exact(value, [...keys, 'code']) && isErrorCode(value.code, value.version, value.method)) return value as PaymentResponseFrame;
   if (value.type !== 'result' || !exact(value, [...keys, 'result'])) return;
+  if (output) {
+    const result = copyOutputResult(value.result);
+    if (result !== undefined) return { ...header(value.nonce, value.messageId, 2), type: 'result', method: 'getPublicPaymentOutput',
+      requestId: value.requestId as string, result };
+    return;
+  }
   if (delivery) {
     const base = { ...header(value.nonce, value.messageId, 2), type: 'result' as const, requestId: value.requestId as string };
     if (value.method === 'getPrivatePaymentFile') {
@@ -212,17 +241,18 @@ function header<V extends Version>(nonce: string, messageId: string, version: V)
 }
 
 /** Construct the public response explicitly so neither the payment payload nor host state can be echoed back. */
-export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount | PrivateAccount | PaymentRequestStatus): PaymentResponseFrame {
+export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount | GrantedAccount | PaymentRequestStatus): PaymentResponseFrame {
   const base = header(frame.nonce, frame.messageId, frame.version);
   if (frame.method === 'connect' && isAccount(result, frame.version)) {
     const account = { address: result.address, network: 'testnet' } as const;
     if (frame.version === 1) return { ...base, version: 1, type: 'result', method: 'connect', result: account };
-    const features = privateFeatures(frame.requiredFeatures);
-    if (features && 'features' in result && privateFeatures(result.features) === features) {
+    const features = canonicalFeatures(frame.requiredFeatures);
+    if (features && 'features' in result && canonicalFeatures(result.features) === features) {
       return { ...base, version: 2, type: 'result', method: 'connect', result: { ...account, features } };
     }
   }
-  if ('requestId' in frame && frame.method !== 'getPrivatePaymentFile' && frame.method !== 'ackPrivatePaymentFile' && isStatus(result)) {
+  if ('requestId' in frame && frame.method !== 'getPrivatePaymentFile' && frame.method !== 'ackPrivatePaymentFile' &&
+      frame.method !== 'getPublicPaymentOutput' && frame.method !== 'cancelPublicPaymentOutput' && isStatus(result)) {
     const status: PaymentRequestStatus = result.status === 'included'
       ? { status: result.status, txId: result.txId, block: result.block } : { status: result.status };
     const reply = { ...base, type: 'result', requestId: frame.requestId, result: status } as const;
@@ -230,6 +260,13 @@ export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount 
       ? { ...reply, version: 2, method: frame.method } : { ...reply, method: frame.method };
   }
   throw new PaymentHostError('invalid_request');
+}
+
+/** A verified public output is available only in response to its original invoice and transaction ID. */
+export function publicOutputReply(frame: Extract<PaymentRequestFrame, { method: 'getPublicPaymentOutput' }>, source: PublicOutputResult): PaymentResponseFrame {
+  const result = copyOutputResult(source);
+  if (result === undefined || (result !== null && result.txId !== frame.txId)) throw new PaymentHostError('unavailable');
+  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
 }
 
 /** The private note can leave the host only through the dedicated delivery result. */
@@ -246,7 +283,7 @@ export function privateAckReply(frame: PaymentRequestFrame, source: PrivateAckRe
 
 export function paymentError(frame: PaymentRequestFrame, code: PaymentErrorCode): PaymentResponseFrame {
   const base = header(frame.nonce, frame.messageId, frame.version);
-  if (!isErrorCode(code, frame.version, frame.method)) throw new PaymentHostError('invalid_request');
+  if (frame.method === 'cancelPublicPaymentOutput' || !isErrorCode(code, frame.version, frame.method)) throw new PaymentHostError('invalid_request');
   if (code === 'note_unavailable') {
     if (frame.method !== 'requestPrivateClaim') throw new PaymentHostError('invalid_request');
     return { ...base, version: 2, type: 'error', method: frame.method, requestId: frame.requestId, code };

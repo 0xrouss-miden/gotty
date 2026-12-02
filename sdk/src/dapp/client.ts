@@ -1,15 +1,16 @@
 import { whileActive } from '../lifetime.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import {
-  PAYMENT_PROTOCOL, PaymentHostError, bothPrivateFeatures, isPaymentRequestId, paymentOrigin, privateClaimFeatures,
-  privateFeatures, privateSendFeatures, privateSwapFeatures, readPaymentResponse, type PaymentAccount, type PaymentRequestFrame,
-  type PaymentRequestStatus, type PrivateAckResult, type PrivateFeature, type PrivateFeatures, type PrivateFileResult, type RequestedFeatures,
+  PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, isPaymentRequestId, isWordId,
+  paymentOrigin, privateClaimFeatures, privateSendFeatures, privateSwapFeatures, publicOutputFeatures, readPaymentResponse,
+  type GrantedFeatures, type PaymentAccount, type PaymentFeature, type PaymentRequestFrame, type PaymentRequestStatus,
+  type PrivateAckResult, type PrivateFileResult, type PublicPaymentOutput, type PublicOutputResult, type RequestedFeatures,
 } from './protocol.ts';
 import { copyPrivatePayment, copyPublicPayment } from './payment.ts';
 import { copyPrivateConsume } from './swap.ts';
 
 export { PaymentHostError } from './protocol.ts';
-export type { PaymentErrorCode, PaymentRequestStatus } from './protocol.ts';
+export type { PaymentErrorCode, PaymentRequestStatus, PublicPaymentOutput } from './protocol.ts';
 
 export type PaymentHostConnection = PaymentAccount & {
   requestPayment(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
@@ -31,26 +32,34 @@ type SendMethod = {
   requestPrivatePayment(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;
   receivePrivatePayment(requestId: string, persistOriginal: PersistPrivatePayment): Promise<PrivatePaymentDeliveryStatus>;
 };
+type PublicOutputMethod = {
+  /** Read the verified public P2ID for this exact saved invoice. The returned bytes serialize one Miden Note. */
+  getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, signal?: AbortSignal): Promise<PublicPaymentOutput | null>;
+};
 // A reverse-order request exposes the same frozen features tuple and methods as its canonical order.
-type CanonicalFeatures<F extends RequestedFeatures, C extends PrivateFeatures = PrivateFeatures> = C extends PrivateFeatures
+type CanonicalFeatures<F extends RequestedFeatures, C extends GrantedFeatures = GrantedFeatures> = C extends GrantedFeatures
   ? [C[number], C['length']] extends [F[number], F['length']] ? C : never : never;
 type GrantedConnection<F extends RequestedFeatures> = F extends RequestedFeatures ? PaymentHostConnection & Readonly<{ features: CanonicalFeatures<F> }> &
   ('privateSwapFill' extends F[number] ? SwapMethod : {}) & ('privateP2idClaim' extends F[number] ? ClaimMethod : {}) &
-  ('privateP2idSend' extends F[number] ? SendMethod : {}) : never;
+  ('privateP2idSend' extends F[number] ? SendMethod : {}) & ('publicPaymentOutput' extends F[number] ? PublicOutputMethod : {}) : never;
+export type PublicPaymentOutputHostConnection = GrantedConnection<typeof publicOutputFeatures>;
 export type SwapPaymentHostConnection = GrantedConnection<typeof privateSwapFeatures>;
 export type PrivateClaimHostConnection = GrantedConnection<typeof privateClaimFeatures>;
 export type PrivatePaymentHostConnection = GrantedConnection<typeof bothPrivateFeatures>;
 export type PrivateSendHostConnection = GrantedConnection<typeof privateSendFeatures>;
 
-type OrderFrame = Extract<PaymentRequestFrame, { requestId: string }>;
+type OrderFrame = Exclude<Extract<PaymentRequestFrame, { requestId: string }>, { method: 'cancelPublicPaymentOutput' }>;
+type OutputFrame = Extract<OrderFrame, { method: 'getPublicPaymentOutput' }>;
 type FileFrame = Extract<OrderFrame, { method: 'getPrivatePaymentFile' }>;
 type AckFrame = Extract<OrderFrame, { method: 'ackPrivatePaymentFile' }>;
-type PaymentFrame = Exclude<OrderFrame, FileFrame | AckFrame>;
-type OrderResult = PaymentRequestStatus | PrivateFileResult | PrivateAckResult;
+type PaymentFrame = Exclude<OrderFrame, FileFrame | AckFrame | OutputFrame>;
+type OrderResult = PaymentRequestStatus | PrivateFileResult | PrivateAckResult | PublicOutputResult;
 type PendingPayment = {
   method: OrderFrame['method'];
   requestId: string;
   timer: number;
+  expectedTxId?: string;
+  detach?: () => void;
   resolve(result: OrderResult): void;
   reject(error: unknown): void;
 };
@@ -58,13 +67,13 @@ type HostOptions = { hostOrigin: string; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
 export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined }): Promise<ConnectedPaymentHost>;
-/** The private methods become available only after the host grants the complete requested set. */
+/** Additional methods become available only after the host grants the complete requested set. */
 export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F }): Promise<ConnectedPaymentHost<GrantedConnection<F>>>;
 export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures }: HostOptions & {
   requiredFeatures?: RequestedFeatures;
 }): Promise<ConnectedPaymentHost> {
   signal.throwIfAborted();
-  const features = privateFeatures(requiredFeatures);
+  const features = canonicalFeatures(requiredFeatures);
   if (requiredFeatures !== undefined && !features) throw new PaymentHostError('invalid_request');
   const origin = paymentOrigin(hostOrigin);
   if (typeof window === 'undefined' || window.parent === window || window.origin === 'null' ||
@@ -74,7 +83,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   const connect: PaymentRequestFrame = features
     ? { ...helloFields, version: 2, requiredFeatures: features } : { ...helloFields, version: 1 };
   const base = { protocol: PAYMENT_PROTOCOL, version: connect.version, nonce: connect.nonce } as const;
-  const granted: readonly PrivateFeature[] = features ?? [];
+  const granted: readonly PaymentFeature[] = features ?? [];
   const lifetime = new AbortController();
   const pending = new Map<string, PendingPayment>();
   let closed = false, connected = false;
@@ -89,6 +98,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   function finish(messageId: string, item: PendingPayment) {
     pending.delete(messageId);
     window.clearTimeout(item.timer);
+    item.detach?.();
   }
   function stop(notifyHost: boolean, reason: unknown) {
     if (closed) return;
@@ -120,7 +130,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     if (reply.method === 'connect') {
       if (connected || reply.messageId !== connect.messageId) return;
       if (reply.type === 'error') { stop(false, new PaymentHostError(reply.code)); return; }
-      if (reply.version === 2 && privateFeatures(reply.result.features) !== features) return;
+      if (reply.version === 2 && canonicalFeatures(reply.result.features) !== features) return;
       clearHandshake();
       connected = true;
       accept(reply.result);
@@ -128,6 +138,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     }
     const item = pending.get(reply.messageId);
     if (!item || reply.method !== item.method || reply.requestId !== item.requestId) return;
+    if (reply.type === 'result' && reply.method === 'getPublicPaymentOutput' && reply.result && reply.result.txId !== item.expectedTxId) return;
     if (reply.type === 'error' && reply.code === 'disconnected') { stop(false, new PaymentHostError(reply.code)); return; }
     finish(reply.messageId, item);
     if (reply.type === 'error') item.reject(new PaymentHostError(reply.code));
@@ -140,18 +151,36 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   function exchange(message: PaymentFrame): Promise<PaymentRequestStatus>;
   function exchange(message: FileFrame): Promise<PrivateFileResult>;
   function exchange(message: AckFrame): Promise<PrivateAckResult>;
-  function exchange(message: OrderFrame): Promise<OrderResult> {
+  function exchange(message: OutputFrame, caller?: AbortSignal): Promise<PublicOutputResult>;
+  function exchange(message: OrderFrame, caller?: AbortSignal): Promise<OrderResult> {
+    caller?.throwIfAborted();
     if (closed) throw new PaymentHostError('disconnected');
     const { messageId, method, requestId } = message;
     return new Promise((resolve, reject) => {
+      function cancelRead(reason: unknown) {
+        finish(messageId, item);
+        if (!closed && message.method === 'getPublicPaymentOutput') {
+          const cancellation: PaymentRequestFrame = { ...base, version: 2, type: 'request', method: 'cancelPublicPaymentOutput',
+            messageId, requestId, txId: message.txId };
+          try { host.postMessage(cancellation, origin); } catch { /* The host may have already closed. */ }
+        }
+        reject(reason);
+      }
+      const abort = () => cancelRead(caller?.reason);
       const timer = window.setTimeout(() => {
-        pending.delete(messageId);
+        if (method === 'getPublicPaymentOutput') { cancelRead(new PaymentHostError('unavailable')); return; }
+        finish(messageId, item);
         if (method === 'getPaymentStatus') reject(new PaymentHostError('unavailable'));
         else if (method === 'getPrivatePaymentFile' || method === 'ackPrivatePaymentFile') resolve({ state: 'unavailable' });
         else resolve({ status: 'unknown' });
-      }, 60_000);
-      const item = { method, requestId, timer, resolve, reject };
+      }, PAYMENT_REQUEST_TIMEOUT);
+      const item: PendingPayment = { method, requestId, timer, resolve, reject };
+      if (message.method === 'getPublicPaymentOutput') item.expectedTxId = message.txId;
       pending.set(messageId, item);
+      if (caller) {
+        item.detach = () => caller.removeEventListener('abort', abort);
+        caller.addEventListener('abort', abort, { once: true });
+      }
       try { host.postMessage(message, origin); }
       catch {
         finish(messageId, item);
@@ -179,6 +208,21 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     if (!copy) throw new PaymentHostError('invalid_request');
     // A transaction getter can close the grant. exchange checks it again immediately before posting.
     return exchange(method === 'requestPayment' ? { ...fields, method, transaction: copy } : { ...fields, version: 2, method, transaction: copy });
+  }
+  async function getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, caller?: AbortSignal): Promise<PublicPaymentOutput | null> {
+    caller?.throwIfAborted();
+    const fields = order(requestId);
+    if (!granted.includes('publicPaymentOutput')) throw new PaymentHostError('unsupported_feature');
+    if (typeof txId !== 'string' || !isWordId(txId.toLowerCase())) throw new PaymentHostError('invalid_request');
+    let copy;
+    try { copy = copyPublicPayment(transaction); } catch { throw new PaymentHostError('invalid_request'); }
+    if (!copy) throw new PaymentHostError('invalid_request');
+    const result = await exchange({ ...fields, version: 2, method: 'getPublicPaymentOutput', txId: txId.toLowerCase(), transaction: copy }, caller);
+    lifetime.signal.throwIfAborted();
+    caller?.throwIfAborted();
+    if (!result) return null;
+    const { noteId, block, noteBytes } = result;
+    return { txId: result.txId, block, noteId, bytes: Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0)) };
   }
   async function receivePrivatePayment(requestId: string, persistOriginal: PersistPrivatePayment): Promise<PrivatePaymentDeliveryStatus> {
     const fields = order(requestId);
@@ -208,6 +252,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     getPaymentStatus: id => query('getPaymentStatus', id), close };
   if (!features) return Object.freeze(connection);
   return Object.freeze({ ...connection, features,
+    ...(granted.includes('publicPaymentOutput') && { getPublicPaymentOutput }),
     ...(granted.includes('privateSwapFill') && { requestSwapFill: (id: string, tx: unknown) => query('requestSwapFill', id, tx) }),
     ...(granted.includes('privateP2idClaim') && { requestPrivateClaim: (id: string, tx: unknown) => query('requestPrivateClaim', id, tx) }),
     ...(granted.includes('privateP2idSend') && { requestPrivatePayment: (id: string, tx: unknown) => query('requestPrivatePayment', id, tx), receivePrivatePayment }),

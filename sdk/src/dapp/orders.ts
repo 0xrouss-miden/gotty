@@ -6,11 +6,14 @@ import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, ty
 import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
 import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
-import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
+import { isWordId, PaymentHostError, type PaymentRequestStatus, type PublicOutputResult, type PublicPaymentOutput } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
 
 type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
-  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt'>>;
+  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt'>> & {
+    getPublicPaymentOutput?(query: Readonly<{ operation: OperationHandle; txId: string; recipientId: string; faucetId: string;
+      amount: bigint; signal?: AbortSignal }>): Promise<PublicPaymentOutput | null>;
+  };
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
 type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview | PrivateSendReview;
 type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;
@@ -38,6 +41,8 @@ export type CheckoutOptions = {
   confirmPayment: Confirm<PaymentApproval>;
   /** Ask the host user whether to reconcile an approval already signed in this session. */
   confirmApprovalRetry?: Confirm<PaymentApproval>;
+  /** Allow this frame to read the verified public output of its own saved checkout payments. */
+  publicPaymentOutput?: boolean;
   privateSwapFill?: PrivateSwapFillPermission;
   privateP2idClaim?: PrivateClaimPermission;
   privateP2idSend?: PrivateSendPermission;
@@ -69,6 +74,8 @@ function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate 
 /** Storage and authorization for the orders placed under one host grant. */
 export function checkoutOrders(options: CheckoutOptions, origin: string, signal: AbortSignal, check: () => void) {
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
+  const outputReader = options.publicPaymentOutput === true && typeof session.getPublicPaymentOutput === 'function'
+    ? session.getPublicPaymentOutput.bind(session) : undefined;
   const swap = options.privateSwapFill && Object.freeze({ ...options.privateSwapFill });
   const claim = options.privateP2idClaim && Object.freeze({ ...options.privateP2idClaim });
   const config = options.privateP2idSend;
@@ -224,14 +231,20 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     return savedStatus(order);
   }
 
-  async function requestPayment(requestId: string, transaction: unknown) {
+  async function publicOrder(requestId: string, transaction: unknown, checkActive = check) {
     const intent = readDappPayment(transaction, session);
     if (!intent) throw invalid();
     const { accountId } = await import('../miden/address.ts');
-    check();
+    checkActive();
     try { intent.to = accountId(intent.to); intent.faucetId = accountId(intent.faucetId); }
     catch { throw invalid(); }
-    const order = { key: keyFor(requestId), fingerprint: await paymentFingerprint(intent) };
+    const fingerprint = await paymentFingerprint(intent);
+    checkActive();
+    return { intent, accountId, order: { key: keyFor(requestId), fingerprint } };
+  }
+
+  async function requestPayment(requestId: string, transaction: unknown) {
+    const { intent, order, accountId } = await publicOrder(requestId, transaction);
     return place(order, async () => {
       const inspect = await whileActive(signal, () => reviewRequest(Object.freeze({ origin, requestId, sender: session.id,
         recipient: intent.to, faucetId: intent.faucetId, amount: intent.amount }), signal));
@@ -249,6 +262,43 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
         return await approve(order, review, confirmPayment, confirmApprovalRetry);
       } finally { session.cancelReview(review.id); }
     });
+  }
+
+  async function getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, readSignal: AbortSignal): Promise<PublicOutputResult> {
+    if (!outputReader) throw new PaymentHostError('unsupported_feature');
+    const checkRead = () => {
+      check();
+      readSignal.throwIfAborted();
+    };
+    checkRead();
+    const { intent, order } = await publicOrder(requestId, transaction, checkRead);
+    async function readReservation() {
+      const row = await journal.get(order.key).catch(error => {
+        if (error instanceof UnavailableReservation) return undefined;
+        throw error;
+      });
+      checkRead();
+      const op = row?.operation;
+      if (!op || row.denied || row.fingerprint !== order.fingerprint || op.version !== 1 || op.network !== order.key.network ||
+          op.accountId !== order.key.accountId || op.txId !== txId || op.txExpiresAt === undefined ||
+          !Number.isInteger(op.txExpiresAt) || op.txExpiresAt < op.scanFrom || op.txExpiresAt > 0xffffffff) return;
+      return Object.freeze({ ...op, txExpiresAt: op.txExpiresAt });
+    }
+
+    const operation = await readReservation();
+    checkRead();
+    if (!operation) return null;
+    const output = await outputReader({ operation, txId, recipientId: intent.to, faucetId: intent.faucetId, amount: intent.amount, signal: readSignal });
+    checkRead();
+    if (output === null) return null;
+    const { txId: verifiedId, block, noteId, bytes } = output;
+    if (verifiedId !== txId || !isWordId(noteId) || !Number.isInteger(block) || block < operation.scanFrom || block > operation.txExpiresAt ||
+        !(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 64 * 1024) throw new PaymentHostError('unavailable');
+    const noteBytes = btoa(Array.from(new Uint8Array(bytes), byte => String.fromCharCode(byte)).join(''));
+    // Another tab can replace or delete the original reservation while Guardian and the node are being read.
+    const current = await readReservation();
+    if (!current || !sameReviewedOperation(operation, current) || current.txExpiresAt !== operation.txExpiresAt) return null;
+    return { txId, block, noteId, noteBytes };
   }
 
   function supportsSwap(): boolean {
@@ -433,7 +483,8 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     });
   }
 
-  return { getStatus, requestPayment, requestSwapFill, requestPrivateClaim, requestPrivatePayment, supportsSwap, supportsPrivateClaim, supportsPrivateSend,
+  return { getStatus, requestPayment, requestSwapFill, requestPrivateClaim, requestPrivatePayment, getPublicPaymentOutput,
+    supportsSwap, supportsPrivateClaim, supportsPrivateSend, supportsPublicPaymentOutput: () => !!outputReader,
     getPrivatePaymentFile(requestId: string) {
       if (active) throw new PaymentHostError('busy');
       return delivery.file(keyFor(requestId));
