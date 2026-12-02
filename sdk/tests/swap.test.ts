@@ -4,8 +4,8 @@ import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
-  MidenClient, Note, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
-  NoteStorage, NoteType, OutputNote, Poseidon2, RpcClient, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
+  MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
+  NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
@@ -17,6 +17,7 @@ import {
 } from '@openzeppelin/guardian-client';
 import { ApprovalPublicationError, connectMiden, fromTypedDataSigner, type MidenSession, type SwapOfferFiles } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
 import type { OperationHandle, SwapFillOptions } from '../src/miden/types.ts';
 
@@ -139,6 +140,53 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
   const bare = NoteFile.fromNoteDetails(new NoteDetails(note.assets(), note.recipient())).serialize();
   const expectedReturn = new Note(makerReturn.noteDetails.assets(),
     new NoteMetadata(taker.id(), NoteType.Private, makerReturn.tag), makerReturn.noteDetails.recipient());
+
+  await t.test('offline checkout binds the offer, price and private return before the host can approve', () => {
+    const makerId = maker.id().toString(), returnId = expectedReturn.id().toString();
+    const changedPrice = new NoteAssets([new FungibleAsset(requestedToken.id(), pay.amount + 1n)]);
+    const wrongReturn = new Note(changedPrice, expectedReturn.metadata(), expectedReturn.recipient()).id().toString();
+    const anotherPayer = new Note(expectedReturn.assets(), new NoteMetadata(maker.id(), NoteType.Private, makerReturn.tag),
+      expectedReturn.recipient()).id().toString();
+    for (const source of [full, tagged, bare]) {
+      const bytes = Uint8Array.from(source);
+      const inspected = inspectCheckoutSwap(bytes, noteId, accountId);
+      bytes.fill(0);
+      assert.deepEqual(inspected.pay, pay);
+      assert.deepEqual(inspected.receive, receive);
+      assert.ok(inspected.verifyReturn(makerId, returnId));
+      assert.equal(inspected.verifyReturn(accountId, returnId), false);
+      assert.equal(inspected.verifyReturn(makerId, anotherPayer), false);
+      assert.equal(inspected.verifyReturn(makerId, wrongReturn), false);
+      assert.equal(inspected.verifyReturn('invalid', returnId), false);
+      const extra = Uint8Array.from([...source, 0xa2, 0x06, 0x03, 1, 2, 3]);
+      assert.throws(() => inspectCheckoutSwap(extra, noteId, accountId), /canonical encoding/i);
+    }
+    // Expected files omit the maker. Substituting either the registered offer or its price must fail when that maker becomes known.
+    const changedOffer = NoteFile.fromExpectedNote(new NoteDetails(new NoteAssets([new FungibleAsset(offeredToken.id(), receive.amount + 1n)]),
+      note.recipient()), note.metadata().tag(), 0);
+    const alteredPrice = inspectCheckoutSwap(changedOffer.serialize(), noteId, accountId);
+    assert.equal(alteredPrice.receive.amount, receive.amount + 1n);
+    assert.equal(alteredPrice.verifyReturn(makerId, returnId), false);
+    assert.equal(inspectCheckoutSwap(tagged, secondId, accountId).verifyReturn(makerId, returnId), false);
+    assert.throws(() => inspectCheckoutSwap(full, secondId, accountId), /offer ID/i);
+    assert.throws(() => inspectCheckoutSwap(NoteFile.fromNoteId(note.id()).serialize(), noteId, accountId), /no offer details/i);
+    assert.throws(() => inspectCheckoutSwap(NoteFile.fromOutputNote(OutputNote.full(expectedReturn)).serialize(), returnId, accountId), /standard SWAP/i);
+    const wrongTag = new NoteTag((note.metadata().tag().asU32() ^ 1) >>> 0);
+    const badHint = NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), wrongTag, 0).serialize();
+    assert.throws(() => inspectCheckoutSwap(badHint, noteId, accountId), /file tag/i);
+    const attached = Note.withAttachments(note.assets(), note.metadata(), note.recipient(), [new NoteAttachment()]);
+    const attachedId = attached.id().toString();
+    for (const [invalid, reason] of [
+      [attached, /metadata/i],
+      [new Note(note.assets(), new NoteMetadata(maker.id(), NoteType.Public, note.metadata().tag()), note.recipient()), /metadata/i],
+      [new Note(note.assets(), new NoteMetadata(maker.id(), NoteType.Private, wrongTag), note.recipient()), /metadata/i],
+      [new Note(note.assets(), new NoteMetadata(taker.id(), NoteType.Private, note.metadata().tag()), note.recipient()), /target the maker/i],
+    ] as const) {
+      const wrapped = NoteFile.fromInputNote(InputNote.authenticated(invalid, proof)).serialize();
+      assert.throws(() => inspectCheckoutSwap(wrapped, invalid.id().toString(), accountId), reason);
+    }
+    assert.equal(inspectCheckoutSwap(tagged, attachedId, accountId).verifyReturn(makerId, returnId), false);
+  });
 
   await t.test('disclosure can decline the quoted terms before any note lookup or local import', async () => {
     let prompted = 0;

@@ -5,17 +5,12 @@ import {
 import { whileActive } from '../lifetime.ts';
 import { PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
-import { readTerms, swapPaybackRecipient } from './swap.ts';
+import { matchesNoteFileEncoding, readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 import type { SwapOfferFiles } from './types.ts';
 export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 
 type ReturnRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight' | 'syncNotes'>;
-
-function matchesEncoding(file: NoteFile, bytes: Uint8Array): boolean {
-  const encoded = file.serialize();
-  return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
-}
 
 function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 'offerFile' | 'returnFile'>) {
   let offerFile: NoteFile, returnFile: NoteFile, id: NoteId;
@@ -27,7 +22,7 @@ function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 
     throw new PilotError('Supply the original swap offer ID and its saved offer and return files.');
   }
   // The maker can hand the saved offer bytes to the taker after inclusion. Reject fields the decoder silently discarded.
-  if (!matchesEncoding(offerFile, options.offerFile) || !matchesEncoding(returnFile, options.returnFile)) {
+  if (!matchesNoteFileEncoding(offerFile, options.offerFile) || !matchesNoteFileEncoding(returnFile, options.returnFile)) {
     throw new PilotError('The maker backup must contain the original encoding of both note files.');
   }
   const details = offerFile.noteDetails(), saved = returnFile.noteDetails();

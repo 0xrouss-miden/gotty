@@ -16,34 +16,50 @@ export type VerifiedSwapOffer = SwapTerms & {
   noteId: string; makerId: string; paybackNoteId: string; inclusion: { block: number; index: number };
 };
 
-function swapAsset(asset: FungibleAsset): SwapAsset {
-  return Object.freeze({ faucetId: asset.faucetId().toString(), amount: validateAmount(asset.amount()) });
+type Own = <T extends { free(): void }>(handle: T) => T;
+
+/** Release temporary WASM objects before returning parsed values or a verification result. */
+export function withSwapHandles<T>(action: (own: Own) => T): T {
+  const handles: { free(): void }[] = [];
+  try { return action(handle => { handles.push(handle); return handle; }); }
+  finally { for (const handle of handles.reverse()) handle.free?.(); }
+}
+
+export function matchesNoteFileEncoding(file: NoteFile, bytes: Uint8Array): boolean {
+  const encoded = file.serialize();
+  return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
+}
+
+function swapAsset(asset: FungibleAsset, own: Own): SwapAsset {
+  return Object.freeze({ faucetId: own(asset.faucetId()).toString(), amount: validateAmount(asset.amount()) });
 }
 
 export function readTerms(details: Note | NoteDetails) {
-  const recipient = details.recipient();
-  const slots = recipient.storage().items().map(item => item.asInt());
-  if (recipient.script().root().toHex() !== NoteScript.swap().root().toHex() || slots.length !== 16 ||
-      slots[12] !== BigInt(NoteType.Private) || slots[14] !== 0n || slots[15] !== 0n) {
-    throw new PilotError('Choose a standard SWAP offer with a private return note.');
-  }
-  const assets = details.assets();
-  const [offered, extra] = assets.fungibleAssets();
-  if (!offered || extra || assets.nonFungibleAssets().length) throw new PilotError('The swap must offer exactly one fungible asset.');
-  // The standard SWAP script encodes the requested asset as its vault key and value.
-  const word = (offset: number) => new Word(new BigUint64Array(slots.slice(offset, offset + 4)));
-  const key = word(0), value = word(4);
-  let requested: FungibleAsset;
-  try { requested = FungibleAsset.fromVaultEntry(key, value); }
-  catch { throw new PilotError('The swap must request one fungible asset.'); }
-  if (requested.vaultKey().toHex() !== key.toHex() || requested.intoWord().toHex() !== value.toHex()) {
-    throw new PilotError('The requested swap asset has an invalid encoding.');
-  }
-  const pay = swapAsset(requested), receive = swapAsset(offered);
-  if (pay.faucetId === receive.faucetId) throw new PilotError('Choose a swap between two different token issuers.');
-  const tag = buildSwapTag({ type: 'private', offer: { token: receive.faucetId, amount: receive.amount },
-    request: { token: pay.faucetId, amount: pay.amount } }).asU32();
-  return { pay, receive, tag, serial: recipient.serialNum().toU64s(), paybackDigest: word(8).toHex(), paybackTag: slots[13] };
+  return withSwapHandles(own => {
+    const recipient = own(details.recipient());
+    const slots = own(recipient.storage()).items().map(own).map(item => item.asInt());
+    if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.swap()).root()).toHex() || slots.length !== 16 ||
+        slots[12] !== BigInt(NoteType.Private) || slots[14] !== 0n || slots[15] !== 0n) {
+      throw new PilotError('Choose a standard SWAP offer with a private return note.');
+    }
+    const assets = own(details.assets());
+    const [offered, extra] = assets.fungibleAssets().map(own);
+    if (!offered || extra || assets.nonFungibleAssets().map(own).length) throw new PilotError('The swap must offer exactly one fungible asset.');
+    // The standard SWAP script encodes the requested asset as its vault key and value.
+    const word = (offset: number) => own(new Word(new BigUint64Array(slots.slice(offset, offset + 4))));
+    const key = word(0), value = word(4);
+    let requested: FungibleAsset;
+    try { requested = own(FungibleAsset.fromVaultEntry(key, value)); }
+    catch { throw new PilotError('The swap must request one fungible asset.'); }
+    if (own(requested.vaultKey()).toHex() !== key.toHex() || own(requested.intoWord()).toHex() !== value.toHex()) {
+      throw new PilotError('The requested swap asset has an invalid encoding.');
+    }
+    const pay = swapAsset(requested, own), receive = swapAsset(offered, own);
+    if (pay.faucetId === receive.faucetId) throw new PilotError('Choose a swap between two different token issuers.');
+    const tag = own(buildSwapTag({ type: 'private', offer: { token: own(offered.faucetId()), amount: receive.amount },
+      request: { token: own(requested.faucetId()), amount: pay.amount } })).asU32();
+    return { pay, receive, tag, slots, serial: own(recipient.serialNum()).toU64s(), paybackDigest: word(8).toHex(), paybackTag: slots[13] };
+  });
 }
 
 const GOLDILOCKS_MODULUS = 0xffffffff00000001n;
@@ -59,19 +75,22 @@ export function swapPaybackRecipient(offerSerial: BigUint64Array, maker: Account
   const serial = offerSerial.slice();
   // miden-standards 0.17.1 derives the return serial by incrementing the first Goldilocks element.
   serial[0] = (serial[0] + 1n) % GOLDILOCKS_MODULUS;
-  return new NoteRecipient(new Word(serial), NoteScript.p2id(),
-    new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])));
+  return withSwapHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
+    own(new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])))));
 }
 
-function expectedPayback(terms: ReturnType<typeof readTerms>, maker: AccountId, takerId: string): string {
-  const tag = NoteTag.withAccountTarget(maker);
-  const target = swapPaybackRecipient(terms.serial, maker);
-  if (terms.paybackDigest !== target.digest().toHex() || terms.paybackTag !== BigInt(tag.asU32())) {
-    throw new PilotError('The private swap return does not target the maker of this offer.');
-  }
-  const assets = new NoteAssets([new FungibleAsset(AccountId.fromHex(terms.pay.faucetId), terms.pay.amount)]);
-  const metadata = new NoteMetadata(AccountId.fromHex(takerId), NoteType.Private, tag);
-  return new Note(assets, metadata, target).id().toString();
+export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: AccountId, takerId: string): string {
+  return withSwapHandles(own => {
+    const tag = own(NoteTag.withAccountTarget(maker));
+    const target = own(swapPaybackRecipient(terms.serial, maker));
+    if (terms.paybackDigest !== own(target.digest()).toHex() || terms.paybackTag !== BigInt(tag.asU32())) {
+      throw new PilotError('The private swap return does not target the maker of this offer.');
+    }
+    const asset = own(new FungibleAsset(own(AccountId.fromHex(terms.pay.faucetId)), terms.pay.amount));
+    const metadata = own(new NoteMetadata(own(AccountId.fromHex(takerId)), NoteType.Private, tag));
+    const note = own(new Note(own(new NoteAssets([asset])), metadata, target));
+    return own(note.id()).toString();
+  });
 }
 
 /** Decode locally. Look up only the selected ID after consent and authenticate the offer before sharing it with Guardian. */
