@@ -149,7 +149,8 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   const [loadedFrame, setLoadedFrame] = useState<HTMLIFrameElement | null>(null);
   const [permission, setPermission] = useState<'payment' | 'adapter' | 'outputs' | 'adapterPayout' | 'adapterDelivery' | 'swap' | 'payout' | 'delivery'>('payment');
   const privateSend = permission === 'delivery' || permission === 'adapterDelivery';
-  const [shared, setShared] = useState(false);
+  const [grantState, setGrantState] = useState<'ready' | 'shared' | 'closed'>('ready');
+  const shared = grantState === 'shared';
   const [approval, setApproval] = useState<Approval>();
   const [error, setError] = useState<string>();
 
@@ -157,7 +158,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     const previous = grant.current;
     grant.current = undefined;
     previous?.dispose?.();
-    setShared(false);
+    setGrantState('ready');
     setApproval(undefined);
   }
   useLayoutEffect(() => () => {
@@ -205,7 +206,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         onClose() {
           if (grant.current !== active) return;
           grant.current = undefined;
-          setShared(false);
+          setGrantState('closed');
           setApproval(undefined);
         },
         reviewRequest: (terms, signal) => ask({ step: 'request', terms }, signal),
@@ -236,7 +237,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           confirmApprovalRetry: (claim, signal) => askClaim('claimRetry', claim, signal),
         } : undefined,
       });
-      if (grant.current === active) setShared(true);
+      if (grant.current === active) setGrantState('shared');
     } catch (failure) {
       revoke();
       setError(failure instanceof Error ? failure.message : 'Could not share the selected Miden address.');
@@ -271,6 +272,9 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
       {!shared && privateSend && (merchantRecipient
         ? <p>Approved merchant recipient <code>{merchantRecipient}</code></p>
         : <p role="alert">Set VITE_CHECKOUT_RECIPIENT in the wallet host to enable private merchant payments.</p>)}
+      {grantState === 'closed' && permission === 'adapterDelivery' && <p role="status">
+        The private checkout disconnected. To reconnect, use Gotty 0.15 or later on the wallet host and set the same merchant recipient in both apps.
+      </p>}
       <div className="actions">
         {!shared && <button disabled={!loadedFrame || loadedFrame !== frame.current || session.signal.aborted || (privateSend && !merchantRecipient)} onClick={share}>Share Miden address</button>}
         <button className="secondary" onClick={() => { revoke(); onClose(); }}>Close checkout</button>
