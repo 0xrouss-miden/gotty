@@ -69,7 +69,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
     {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
     {snapshot?.expired && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
     {resubmission ? <div className="notice info" role="status"><Clock3 size={18} />
-      <span>Delivery unconfirmed for <code title={resubmission.txId}>{shorten(resubmission.txId)}</code>. Expires at block {resubmission.txExpiresAt}.</span>
+      <span>Delivery unconfirmed for <code>{resubmission.txId}</code>. Expires at block {resubmission.txExpiresAt}.</span>
       <button className="button secondary small notice-link" onClick={() => retrySubmission(resubmission.txId)} disabled={busy}>Resend this transaction</button>
     </div> : snapshot?.retryProof ? <div className="notice info" role="status"><Clock3 size={18} /> Proof pending.
       <button className="button secondary small notice-link" onClick={retryProof} disabled={busy}>Retry proof</button>
