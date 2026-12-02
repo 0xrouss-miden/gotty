@@ -97,9 +97,13 @@ With `@gotty/miden@0.4.0`, Reown AppKit connected MetaMask 13.59.0 through EIP-6
 
 This extension run used a placeholder Reown project ID. Reown's RPC returned HTTP 401 and the extension disconnected during some initial attempts. The confirmed payments used the injected connection after it stayed connected.
 
+### Reown through the WalletConnect relay
+
+With the project's test ID and `@gotty/miden@0.4.1`, AppKit 2.0.0 displayed its pairing QR and connected to a separate Reown WalletKit 1.7.0 client through the live relay. The wallet approved the selected Ethereum account and signed Guardian's three opening requests. The example recovered the account and read 9.123992 USDCx. This run used a WalletKit test client and requested zero transaction signatures. [WalletConnect session methods](https://specs.walletconnect.com/2.0/specs/clients/sign/rpc-methods)
+
 ### Installation and browser checks
 
-A Next.js App Router application installed the same archive with Node 22.23.3, Next.js 16.4.6 and React 19.2.7. Both Turbopack and webpack prerendered the wallet action with their default configuration. In Chrome 158, a cold visit and a reload reached the button with zero Miden service requests, WASM requests or wallet signatures. Clicking it loaded the WASM and recovered the selected account and its 8.999748 USDCx on each run. Webpack emitted a top-level `await` compatibility warning for older targets. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Client-side library loading](https://nextjs.org/docs/app/guides/lazy-loading#loading-external-libraries)
+Two Next.js App Router applications installed the 0.4.1 archive with Node 22.23.3, Next.js 16.4.6 and React 19.2.7. Each installation reproduced all 40 files from the archive. Turbopack and webpack both prerendered the wallet action with their default configuration. In Chrome 158, a cold visit and a reload reached the button with zero Miden service requests, WASM requests or wallet signatures. Clicking it loaded the WASM and recovered the selected account and its 8.999748 USDCx on each run. Webpack emitted a top-level `await` compatibility warning for older targets. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Client-side library loading](https://nextjs.org/docs/app/guides/lazy-loading#loading-external-libraries)
 
 On December 2, 2026, Reown AppKit 2.0.0 and Privy React Auth 3.52.1 passed TypeScript checking and production builds with `@gotty/miden@0.3.0` and viem 2.58.8. Both public IDs were set so Vite included both hosts. Node 22.23.3 with npm 10.9.9 and Node 26.12.0 with npm 11.20.0 each installed the checked-in lockfile in a fresh directory. The npm 11 build installed the release archive directly. In both builds the installed SDK files matched the archive.
 
