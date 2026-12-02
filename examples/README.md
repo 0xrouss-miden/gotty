@@ -71,6 +71,31 @@ The panel imports the wallet SDK on **Connect to Miden**. It reads the account o
 
 The host controls login, wallet changes and logout. The panel aborts its binding when the selected address or provider changes or when the component unmounts. A Guardian grant ending leaves the host login available. The panel shows the last known balance and lets the user choose **Reconnect to Miden** to reopen the same account. If the Ethereum wallet changes accounts or disconnects, the panel clears the balance and saved Miden account choice. Two embedded wallets assigned to the same email can have different signing keys and Miden accounts. For a cross-connector recovery check, select the same external signing address and Miden testnet service in both apps.
 
+## Try a private swap
+
+The Reown and Privy panels accept a fixed-price private Miden SWAP offer. Use a funded maker and a second account that holds the requested token. Make the offer with the reference Miden JS client and keep the maker’s return note details. The amounts below use integer base units. [Miden SWAP example](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/test/swap_transactions.test.ts)
+
+```ts
+import { NoteFile } from '@miden-sdk/miden-sdk'
+
+const startBlock = await makerClient.getSyncHeight()
+const tx = await makerClient.transactions.swap({
+  account: makerId, type: 'private', paybackType: 'private',
+  offer: { token: offeredFaucetId, amount: 1_000n },
+  request: { token: requestedFaucetId, amount: 1n },
+})
+const [offer] = tx.result.executedTransaction().userOutputNotes()
+const offerId = offer.id().toString()
+const offerFile = NoteFile.fromOutputNote(offer).serialize()
+const [expectedReturn] = tx.result.futureNotes()
+const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, expectedReturn.tag, startBlock).serialize()
+```
+
+1. The maker saves `makerReturnFile` locally. Once the offer is confirmed, give the taker the binary `offerFile` and the original `offerId` through the intended private channel. Anyone holding the private offer details can fill it.
+2. The taker connects to Miden. In **Accept a private swap offer**, choose the file, enter the original ID and select **Review swap offer**. Compare both issuers and amounts with the order. The first prompt asks permission to share the private note with the services shown.
+3. In **Review swap fill**, check the maker, private return ID and network fee. **Authorize with wallet** signs the reviewed fill. Use **Check status** for its receipt. The panel saves the latest swap operation handle for the selected Ethereum and Miden account in this tab.
+4. The maker imports the saved return details with `makerClient.notes.import(NoteFile.deserialize(makerReturnFile))` and calls `makerClient.syncChain()`. Once the record at the confirmed fill’s `paybackNoteId` is authenticated and unspent, the maker calls `makerClient.transactions.consume({ account: makerId, notes: [paybackNoteId] })`. That claim has its own receipt and fee. [SDK integration and disclosure flow](../sdk/README.md#accept-a-private-swap-offer)
+
 ## Verification
 
 ### Privy embedded and external wallets
