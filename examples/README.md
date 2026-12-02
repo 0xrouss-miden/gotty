@@ -73,11 +73,31 @@ The host controls login, wallet changes and logout. The panel aborts its binding
 
 ## Verification
 
+### Privy embedded and external wallets
+
 With `@gotty/miden@0.4.0`, all three host apps built from the installable archive. A Chrome profile used the Privy example at `http://localhost:5173/privy/` to sign in with an external EIP-6963 test wallet. Privy verified the SIWE message for that origin. Selecting **Connect to Miden** requested the Guardian key discovery, lookup and session signatures. The example recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242` and **8.999748 USDCx**, the same address and balance previously recovered through Reown and Dynamic. Signing out returned the user to the Privy sign-in screen.
 
 Two other external wallets then signed in to Privy in separate Chrome profiles. One sent 0.01 USDCx to the other, which claimed the same public note. Each wallet signed one Miden transaction and paid 0.000126 USDCx. The sender's balance went from 9.124244 to 9.114118 USDCx. The recipient's went from 0.874496 to 0.884370 USDCx. The recipient first saw confirmation from Guardian. The RPC block and Guardian's canonical account change independently identified the same claim transaction. [Send, block 1629855](https://testnet.midenscan.com/tx/0x1ef9413e48eb10088be263ef611d46bcfe8b43105c4c1efc56609b881da1ff95) · [Claim, block 1629869](https://testnet.midenscan.com/tx/0x3c01bb5014287db35fcb4c4e1ec59c3bea64510fbca888563c22d100e65090a5)
 
 A separate SIWE test user created one Privy embedded Ethereum wallet using the official `useCreateWallet()` hook in a copy of the host. The example's wallet selector listed the user's external and embedded addresses. Each selection opened its own Miden account. A second browser profile authenticated the same user and recovered both original Miden account IDs. The embedded wallet signed through Privy's confirmation dialog. [Creating a Privy wallet](https://docs.privy.io/wallets/wallets/create/create-a-wallet)
+
+With `@gotty/miden@0.4.1`, both Miden accounts began at zero. The external Ethereum wallet authenticated the test user with SIWE. The wallet selected for each operation signed its own Guardian transaction. The two first claims deployed the accounts, preserving their registered code, threshold and signers.
+
+| Operation | Signing wallet | USDCx balance after | Confirmation |
+| --- | --- | ---: | --- |
+| Claim 1 USDCx from the faucet | Privy embedded | 0.999874 | [Block 1631362](https://testnet.midenscan.com/tx/0xa17da81f87939cc61451466fa22535e976299f6596f17f4022fc2235b2e7898a) |
+| Send 0.01 USDCx to the linked external wallet's Miden account | Privy embedded | 0.989748 | [Block 1631378](https://testnet.midenscan.com/tx/0xba513cdcbb9e9bf5e2735d83499e0ce1e2282849198b2410f37f8c8b8d8e6530) |
+| Claim the same note | External | 0.009874 | [Block 1631394](https://testnet.midenscan.com/tx/0xcc2cc8700e4f881900a1ff3df8620d5ca466827ad2e4ab1d14d290be0c607605) |
+
+Each operation cost 0.000126 USDCx. Each review matched the account, amount, note and fee before the selected wallet signed. The example showed the three confirmed receipts and both profiles signed out.
+
+### Reown with the MetaMask browser extension
+
+With `@gotty/miden@0.4.0`, Reown AppKit connected MetaMask 13.59.0 through EIP-6963 in two isolated Chrome for Testing profiles. Each extension recovered an existing Miden account and displayed the Guardian typed-data requests. One sent 0.01 USDCx and went from 0.884370 to 0.874244 USDCx. The other claimed the same note and went from 9.114118 to 9.123992 USDCx. Each account paid 0.000126 USDCx. The RPC confirmed both transaction IDs against their respective accounts and blocks. [Send, block 1631061](https://testnet.midenscan.com/tx/0x483ff0933e2a5aa0e872deac8e919bcd453e485f66e54f3c8e45d1294a835305) · [Claim, block 1631106](https://testnet.midenscan.com/tx/0xd8cd42571cf8e422eb12140e059ae71d00f4b330fe774ecbecbc3465ed93903f) · [MetaMask release](https://github.com/MetaMask/metamask-extension/releases/tag/v13.59.0)
+
+This extension run used a placeholder Reown project ID. Reown's RPC returned HTTP 401 and the extension disconnected during some initial attempts. The confirmed payments used the injected connection after it stayed connected.
+
+### Installation and browser checks
 
 A Next.js App Router application installed the same archive with Node 22.23.3, Next.js 16.4.6 and React 19.2.7. Both Turbopack and webpack prerendered the wallet action with their default configuration. In Chrome 158, a cold visit and a reload reached the button with zero Miden service requests, WASM requests or wallet signatures. Clicking it loaded the WASM and recovered the selected account and its 8.999748 USDCx on each run. Webpack emitted a top-level `await` compatibility warning for older targets. [Next.js integration](../sdk/README.md#nextjs-app-router) · [Client-side library loading](https://nextjs.org/docs/app/guides/lazy-loading#loading-external-libraries)
 
@@ -89,4 +109,4 @@ In a fresh Chrome profile, the Reown production build found an injected EIP-6963
 
 A separate Chromium check held Privy's selected wallet fixed in React and used a fixture provider and Miden session. Account changes and disconnects cleared an open payment review, balance and account choice. A Guardian revocation preserved the balance for the same wallet. A later account change also cleared that retained balance, including during reconnection.
 
-The live payment checks still to run include a transfer and claim through a Reown browser extension, a mobile WalletConnect session and a Privy embedded wallet. The Dynamic demo records its own testnet transactions and the settings used for those runs. [Dynamic testnet evidence](../demo/README.md#testnet-evidence)
+The Dynamic demo records its own testnet transactions and the settings used for those runs. [Dynamic testnet evidence](../demo/README.md#testnet-evidence)
