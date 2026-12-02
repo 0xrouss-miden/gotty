@@ -109,6 +109,8 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant's receiving Miden account in both 
 3. Use **Receive private note** for the funded purchase. Confirm the recipient and merchant in the host's delivery prompt. The demo commits the original to the merchant origin's IndexedDB in this browser before acknowledging it. **Download saved note** exports the merchant's copy for collection by its receiving account. After sign-out, reconnect the same payer and select the original invoice to download that copy.
 4. If the file was saved but delivery confirmation failed, reconnect the same account and grant, select the existing invoice and choose **Receive private note** again. The original funding hash and order ID stay with that invoice. Choose **Start another purchase** for another day pass. [Adapter API and recovery](../sdk/README.md#pay-a-merchant-privately-with-usewallet)
 
+The React and classic checkouts keep separate inbox records. The React checkout identifies an invoice by wallet host, testnet, paying account, receiving account and order ID. Hex and Bech32m spellings of the same receiving account reopen the same invoice. To bring a classic purchase into a new integration, restore its business order and the matching wallet grant, then request delivery of the original file. All scripts served by the merchant origin share its browser storage. A hosted merchant service can enforce its own account permissions when persisting or exporting the received file.
+
 ### Accept a funded private SWAP from the checkout
 
 The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.
