@@ -9,10 +9,11 @@ import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
   MultisigClient, requestBoundBlockNum,
 } from '@openzeppelin/miden-multisig-client';
-import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest } from '@openzeppelin/guardian-client';
+import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest, type Signer, type SignProposalRequest } from '@openzeppelin/guardian-client';
+import type { MidenSession } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
-import type { SwapFillOptions } from '../src/miden/types.ts';
+import type { OperationHandle, SwapFillOptions } from '../src/miden/types.ts';
 
 test('a fresh Guardian account reviews and fills a private standard SWAP', async t => {
   const chain = await MidenClient.createMock();
@@ -250,6 +251,171 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     assert.equal(approvals.mock.callCount(), 0);
     assert.ok((await device.notes.get(noteId))?.isAuthenticated());
     assert.equal(await device.notes.get(secondId), null);
+
+    // Independent devices start at the same funded MockChain state. Only the submission transport and
+    // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
+    const originalDraft = drafts.get(earlierOffer.id)!;
+    for (const mode of ['resend', 'lost response', 'other executor', 'replaced', 'second failure', 'apply failure', 'expired', 'session ended', 'checkpoint failure', 'rejected'] as const) {
+      await t.test(`explicit proof submission recovery: ${mode}`, async t => {
+        drafts.set(earlierOffer.id, originalDraft);
+        const local = await openDevice(chain, accountFile);
+        const signingWallet = new EcdsaSigner(owner), ack = new EcdsaSigner(guardian);
+        const signatures = t.mock.method(signingWallet, 'signCommitment');
+        const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
+        let guarded!: Signer, requestAuth = false;
+        t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => { guarded = signer; });
+        const checkpoints: OperationHandle[] = [];
+        const lifetime = new AbortController();
+        t.mock.method(MidenClient, 'create', async () => local);
+        let status: 'candidate' | 'retained' | 'canonical' = 'candidate', chainUnavailable = false;
+        let reported = originalDraft;
+        let base = commitment;
+        t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
+          if (requestAuth) await guarded.signAccountIdWithTimestamp(accountId, Date.now());
+          return { nonce: Number(account.nonce().asInt()), commitment: base };
+        });
+        t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+        t.mock.method(guardianApi, 'getDelta', async () => ({ ...reported, status: { status, timestamp: now } }));
+        t.mock.method(guardianApi, 'signDeltaProposal', async ({ signature }: SignProposalRequest) => {
+          const delta = { ...originalDraft, status: { status: 'pending' as const, timestamp: now, proposerId: signingWallet.commitment,
+            cosignerSigs: [{ signerId: signingWallet.commitment, signature, timestamp: now }] } };
+          drafts.set(earlierOffer.id, delta);
+          return delta;
+        });
+        t.mock.method(guardianApi, 'pushDelta', async () => ({ accountId, nonce: originalDraft.nonce,
+          ackSig: await ack.signCommitment(earlierOffer.id), ackPubkey: ack.publicKey, ackScheme: ack.scheme }));
+        let deliveredId: string | undefined, landed: { id: string; block: number } | undefined;
+        let indexed = true, head = header.blockNum(), advanceAfterRead = false;
+        t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (requested?: number) => {
+          if (requested !== undefined) return header;
+          const current = head;
+          if (advanceAfterRead) { head++; advanceAfterRead = false; }
+          return { blockNum: () => current };
+        });
+        t.mock.method(RpcClient.prototype, 'syncTransactions', async (from: number, to: number) => {
+          if (chainUnavailable) throw new Error('RPC unavailable');
+          const found = landed;
+          return indexed && found && found.block >= from && found.block <= to ? [{ id: () => ({ toHex: () => found.id }),
+            accountId: () => taker.id(), blockNum: () => found.block }] : [];
+        });
+        const execute = local.transactions.executeRequest.bind(local.transactions);
+        let proofs = 0, submissions = 0, applies = 0;
+        t.mock.method(local.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
+          const executed = await execute(...args);
+          const prove = executed.prove.bind(executed);
+          t.mock.method(executed, 'prove', async () => {
+            proofs++;
+            const proven = await prove(); // MockChain's prover, with no remote connection.
+            const submit = proven.submit.bind(proven);
+            const id = proven.proof.id().toHex();
+            assert.equal(proven.result.id().toHex(), id);
+            t.mock.method(proven, 'submit', async () => {
+              submissions++;
+              if (mode === 'rejected') throw new Error('Invalid transaction proof');
+              const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
+              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'apply failure')) throw unknown;
+              const accepted = await submit();
+              deliveredId = id;
+              if (mode === 'lost response') {
+                await advance(local);
+                head = await local.getSyncHeight();
+                landed = { id, block: head };
+                throw unknown;
+              }
+              const apply = accepted.apply.bind(accepted);
+              t.mock.method(accepted, 'apply', () => {
+                applies++;
+                if (mode === 'apply failure') throw new Error('Local store failed after admission');
+                return apply();
+              });
+              return accepted;
+            });
+            return proven;
+          });
+          return executed;
+        });
+        const sessionNetwork = { ...network, tokenId: (await local.feeFaucetId()).toString() };
+        const session: MidenSession = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {}, undefined,
+          { signal: lifetime.signal, onOperationUpdate: handle => {
+            checkpoints.push(structuredClone(handle));
+            if (mode === 'checkpoint failure' && handle.txId) throw new Error('Could not save transaction');
+          } });
+        t.after(() => session.close());
+        const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true });
+        const reason = mode === 'apply failure' ? /local store failed/i : mode === 'checkpoint failure' ? /could not save/i :
+          mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
+        await assert.rejects(session.authorize(review.id), reason);
+        assert.equal(checkpoints.length, 2);
+        const { txId, txExpiresAt } = checkpoints[1];
+        assert.ok(txId && txExpiresAt !== undefined);
+        assert.deepEqual(checkpoints, [review.operation, { ...review.operation, txId, txExpiresAt }]);
+        if (mode === 'resend' || mode === 'second failure' || mode === 'expired' || mode === 'session ended') {
+          assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
+        }
+        if (mode === 'resend') {
+          await assert.rejects(session.retrySubmission(secondId));
+          await assert.rejects(session.retrySubmission(txId, AbortSignal.abort()));
+          const cancellation = new AbortController();
+          await assert.rejects(session.retrySubmission(txId, cancellation.signal, () => cancellation.abort()), { name: 'AbortError' });
+          requestAuth = true;
+          await assert.rejects(session.retrySubmission(txId), /fresh Guardian authorization/);
+          requestAuth = false;
+          chainUnavailable = true;
+          await assert.rejects(session.retrySubmission(txId));
+          chainUnavailable = false;
+          status = 'retained';
+          await assert.rejects(session.retrySubmission(txId));
+          status = 'candidate';
+          base = Word.fromHex(secondId).toHex();
+          await assert.rejects(session.retrySubmission(txId));
+          base = commitment;
+          advanceAfterRead = true;
+          await assert.rejects(session.retrySubmission(txId), /chain moved/i);
+          await advance(local);
+          assert.equal(await local.getSyncHeight(), head);
+          const resend = session.retrySubmission(txId);
+          await assert.rejects(session.retrySubmission(txId));
+          await resend;
+          await advance(local);
+          assert.equal(deliveredId, txId);
+          head = await local.getSyncHeight();
+          landed = { id: deliveredId, block: head };
+          assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
+          assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), receive.amount);
+          assert.equal(await local.accounts.getBalance(taker.id(), requestedToken.id()), 100n - pay.amount);
+        } else if (mode === 'lost response') {
+          // The consumed note is visible locally before the transaction index returns its block.
+          indexed = false;
+          await assert.rejects(session.retrySubmission(txId));
+          indexed = true;
+          await assert.rejects(session.retrySubmission(txId));
+          assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
+        } else if (mode === 'second failure') {
+          await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
+        } else if (mode === 'other executor' || mode === 'replaced') {
+          if (mode === 'replaced') reported = drafts.get(otherDraft.id)!;
+          status = 'canonical';
+          await assert.rejects(session.retrySubmission(txId));
+          assert.deepEqual((await session.refresh()).receipt, mode === 'replaced' ? undefined : { proposalId: review.id });
+        } else if (mode === 'session ended') {
+          lifetime.abort();
+          const next = await openDevice(chain, accountFile);
+          t.mock.method(MidenClient, 'create', async () => next);
+          const reopened = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {});
+          t.after(() => reopened.close());
+          assert.equal((await reopened.getOperationStatus(checkpoints[1])).status, 'pending');
+          await assert.rejects(reopened.retrySubmission(txId));
+        } else if (mode === 'expired') {
+          head = txExpiresAt;
+        }
+        await assert.rejects(session.retrySubmission(txId));
+        if (!session.signal.aborted) assert.equal((await session.refresh()).retrySubmission, undefined);
+        assert.equal(walletAuth.mock.callCount(), 0);
+        assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
+          [1, 1, mode === 'checkpoint failure' ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
+            mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
+      });
+    }
   });
 
   await t.test('both file kinds bind an authenticated fill to the maker’s private return and the two vault changes', async () => {

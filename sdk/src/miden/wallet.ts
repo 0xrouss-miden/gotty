@@ -1,6 +1,6 @@
 import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
-  TransactionProver, TransactionSummary, type TransactionExecution,
+  TransactionProver, TransactionSummary, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage,
@@ -70,8 +70,11 @@ export type Review = Readonly<{
 type Attempt = {
   operation: OperationHandle;
   scanFrom: number;
+  initialCommitment: string;
+  inputNoteId?: string;
   execution?: TransactionExecution;
   canRetryProof: boolean;
+  submission?: { proof: TransactionProof; txId: string; txExpiresAt: number; eligible: boolean };
 };
 
 export type Snapshot = {
@@ -80,6 +83,8 @@ export type Snapshot = {
   history: HistoryEntry[];
   pending: boolean;
   retryProof: boolean;
+  /** One explicit resend is available on this session for the exact transaction shown. */
+  retrySubmission?: Readonly<{ txId: string; txExpiresAt: number }>;
   receipt?: Receipt;
   expired: boolean;
   recoveryIncomplete: boolean;
@@ -381,12 +386,14 @@ export class MidenPilotWallet {
     const notes = available.filter(note => note.faucetId === this.tokenId).map(({ id, sender, amount, visibility }) => ({ id, sender, amount, visibility }));
     const selected = this.noteFaucets;
     const history = await this.account.deltaHistory({ limit: 12 });
+    const submission = this.#attempt?.submission;
     return {
       account: { id: this.id, address: this.address, nonce: local.nonce().asInt(), commitment: localCommitment, assets },
       guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
       ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
       notes, history: history.entries, balance: vault.getBalance(AccountId.fromHex(this.tokenId)),
       pending, receipt: this.#receipt, expired: this.#expired, retryProof: this.#attempt?.canRetryProof ?? false,
+      ...(submission?.eligible && { retrySubmission: { txId: submission.txId, txExpiresAt: submission.txExpiresAt } }),
       recoveryIncomplete: this.#recoveryIncomplete,
     };
   }
@@ -509,7 +516,7 @@ export class MidenPilotWallet {
       }
       await this.#saveOperation(review.operation, signal);
       check();
-      const { pending, nonce } = await this.#sync();
+      const { pending, nonce, canonical } = await this.#sync();
       if (nonce + 1 !== proposal.nonce) throw new AccountConflictError('account_state_changed');
       if (pending) throw new AccountConflictError('account_busy');
       if (intent.kind === 'swap-fill') {
@@ -542,6 +549,8 @@ export class MidenPilotWallet {
       this.#review = undefined;
       const attempt: Attempt = {
         operation: review.operation, scanFrom: review.operation.scanFrom, canRetryProof: false,
+        initialCommitment: canonicalWord(canonical.commitment),
+        inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
       };
       this.#attempt = attempt;
       this.#receipt = undefined;
@@ -563,6 +572,50 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Resend this session's original proof once after an inconclusive submission. The snapshot supplies its ID and expiry. */
+  retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+    return this.#exclusive(async () => {
+      const check = () => { this.#active(); signal.throwIfAborted(); };
+      check();
+      const attempt = this.#attempt;
+      const submission = attempt?.submission;
+      if (!attempt || !submission || submission.txId !== expectedTxId) throw new PilotError('No matching transaction is available to resend in this session.');
+      // Re-read the complete inclusion window. A restored handle alone never carries a proof.
+      await this.authority.readOnly(() => this.#sync({ forResubmission: true }));
+      check();
+      if (this.#receipt?.proposalId === attempt.operation.proposalId) throw new PilotError('This proposal has already been confirmed. Check its receipt.');
+      if (this.#attempt !== attempt || attempt.submission !== submission || !submission.eligible) {
+        throw new PilotError('This transaction cannot be resent. Check its status.');
+      }
+      const tip = await this.#rpcTip();
+      if (tip >= submission.txExpiresAt) {
+        attempt.submission = undefined;
+        throw new PilotError('The original proof expired. Check the transaction status.');
+      }
+      if (tip !== attempt.scanFrom - 1) {
+        submission.eligible = false;
+        throw new PilotError('The chain moved during the submission check. Refresh the transaction status.');
+      }
+      check();
+      progress('submitting');
+      check();
+      // Spend the single retry before crossing the network, including if its acknowledgement is lost.
+      attempt.submission = undefined;
+      // Either delivery may be indexed later. Keep the original window for the next receipt read.
+      attempt.scanFrom = attempt.operation.scanFrom;
+      const accepted = await submission.proof.submit();
+      this.#active();
+      await accepted.apply();
+      this.#active();
+      progress('confirming');
+    });
+  }
+
+  async #rpcTip(): Promise<number> {
+    const tip = await this.#rpc.getBlockHeaderByNumber();
+    try { return tip.blockNum(); } finally { tip.free?.(); }
+  }
+
   async #saveOperation(operation: OperationHandle, signal: AbortSignal): Promise<void> {
     const save = this.onOperationUpdate;
     if (save) await whileActive(signal, () => save(operation, signal));
@@ -576,21 +629,27 @@ export class MidenPilotWallet {
     const proof = await execution.prove({ prover: TransactionProver.newRemoteProver(this.config.proverUrl, 35_000n) });
     check();
     const expiration = proof.proof.expirationBlockNumber();
-    const operation = Object.freeze({ ...attempt.operation, txId: execution.id.toHex(), txExpiresAt: expiration });
+    const txId = execution.id.toHex();
+    const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.#saveOperation(operation, signal);
     check();
     // Saving a checkpoint can take long enough for an otherwise valid proof to expire.
-    const tip = await this.#rpc.getBlockHeaderByNumber();
-    try {
-      if (tip.blockNum() >= expiration) throw new PilotError('The proof expired before submission.');
-    } finally { tip.free?.(); }
+    if (await this.#rpcTip() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
     progress('submitting');
     check();
     attempt.operation = operation;
     attempt.execution = undefined;
     attempt.canRetryProof = false;
-    const submission = await proof.submit();
+    const submission = await proof.submit().catch((error: unknown) => {
+      // Web SDK 0.17.8 conveys Rust's SubmissionOutcomeUnknown in the error chain, without a JS code.
+      // An unrecognized failure stays available for ordinary receipt tracking.
+      if (this.#attempt === attempt && !signal.aborted && error instanceof Error &&
+          error.message.startsWith(`failed to submit proven transaction: submission of transaction ${txId} came back without a definite outcome,`)) {
+        attempt.submission = { proof, txId, txExpiresAt: expiration, eligible: false };
+      }
+      throw error;
+    });
     await submission.apply();
     this.#active();
     progress('confirming');
@@ -746,7 +805,7 @@ export class MidenPilotWallet {
     return review;
   }
 
-  async #sync({ fetchPrivateNotes = false } = {}) {
+  async #sync({ fetchPrivateNotes = false, forResubmission = false } = {}) {
     const summary = await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
     await this.account.syncState();
     const guardian = this.multisigs.guardianClient;
@@ -762,20 +821,23 @@ export class MidenPilotWallet {
       ? { nonce: localNonce, commitment: tail.state.commitment }
       : await guardian.getCanonicalNonce(this.id));
     const nonce = localNonce ?? canonical.nonce;
-    await this.#reconcile(canonical.nonce);
+    await this.#reconcile(canonical, localCommitment, forResubmission);
     const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
       localCommitment !== canonicalWord(canonical.commitment) || Boolean(this.#attempt);
     return { nonce, pending, local, localCommitment, canonical, syncHeight: summary.blockNum() };
   }
 
-  async #reconcile(canonicalNonce: number): Promise<void> {
+  async #reconcile(canonical: { nonce: number; commitment: string }, localCommitment: string | undefined, forResubmission: boolean): Promise<void> {
     const attempt = this.#attempt;
     if (!attempt) return;
-    const tip = await this.client.getSyncHeight();
+    const canonicalNonce = canonical.nonce;
+    const localTip = await this.client.getSyncHeight();
+    const tip = forResubmission ? await this.#rpcTip() : localTip;
     const operation = attempt.operation;
+    const previouslyScanned = attempt.scanFrom - 1;
     // Only this in-memory attempt observed execution.id directly before submitting.
     const { delta, chain, result } = await inspectOperation(
-      operation, this.multisigs.guardianClient, this.#rpc, attempt.scanFrom, { tip, canonicalNonce },
+      operation, this.multisigs.guardianClient, this.#rpc, forResubmission ? operation.scanFrom : attempt.scanFrom, { tip, canonicalNonce },
     );
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
@@ -791,6 +853,22 @@ export class MidenPilotWallet {
     } else {
       attempt.canRetryProof = Boolean(attempt.execution && !operation.txId && delta?.proposalId === operation.proposalId &&
         delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce);
+      const submission = attempt.submission;
+      if (!submission) return;
+      submission.eligible = false;
+      if (tip >= submission.txExpiresAt || localTip >= submission.txExpiresAt) {
+        attempt.submission = undefined;
+        return;
+      }
+      const candidate = delta?.proposalId === operation.proposalId && delta.status === 'candidate';
+      const scannedToTip = chain?.scannedThrough === tip && chain.block === undefined &&
+        tip >= Math.max(localTip, operation.scanFrom, previouslyScanned);
+      const sameAccount = canonicalNonce + 1 === operation.nonce && canonicalWord(canonical.commitment) === attempt.initialCommitment &&
+        localCommitment === attempt.initialCommitment;
+      if (!candidate || !scannedToTip || !sameAccount) return;
+      // Another account can consume the offer without changing this account's nonce.
+      const note = attempt.inputNoteId ? await this.client.notes.get(attempt.inputNoteId) : undefined;
+      submission.eligible = !attempt.inputNoteId || Boolean(note?.isAuthenticated() && !note.isConsumed());
     }
   }
 }

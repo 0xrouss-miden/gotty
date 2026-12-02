@@ -21,7 +21,7 @@ export const midenTestnet = Object.freeze({
 
 export type MidenSession = Pick<MidenPilotWallet,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getHistory' | 'prepareSend' |
-  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'cancelReview' | 'authorize' | 'retryProof' | 'getOperationStatus' | 'close'
+  'importPrivateNote' | 'prepareClaim' | 'prepareSwapFill' | 'cancelReview' | 'authorize' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'close'
 >;
 
 export interface ConnectMidenOptions extends AccountSelection {
