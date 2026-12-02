@@ -37,6 +37,48 @@ export type PrivateNoteDisclosure = Readonly<{
 export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
 
 export type SwapAsset = Readonly<{ faucetId: string; amount: bigint }>;
+export type SwapOfferDisclosure = Readonly<{
+  action: 'swap-offer';
+  accountId: string;
+  offer: SwapAsset;
+  request: SwapAsset;
+  guardian: { url: string; receives: 'full-private-offer-and-signed-summary' };
+  rpc: { url: string; receives: 'sync-queries-and-proven-transaction' };
+}> & Pick<PrivateNoteDisclosure, 'prover' | 'validators'>;
+
+/** Save both files before signing. Share the offer with the taker once creation is confirmed. */
+export type SwapOfferFiles = Readonly<{
+  makerId: string;
+  proposalId: string;
+  noteId: string;
+  offer: SwapAsset;
+  request: SwapAsset;
+  offerFile: Uint8Array;
+  /** An expected P2ID whose final note ID depends on the taker who fills the offer. */
+  returnFile: Uint8Array;
+}>;
+
+export type SwapOfferOptions = {
+  offer: SwapAsset;
+  request: SwapAsset;
+  confirmDisclosure: (details: SwapOfferDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  saveOfferFiles: (files: SwapOfferFiles, signal: AbortSignal) => Promise<void>;
+};
+
+export type SwapOfferReview = Readonly<{
+  kind: 'swap-offer';
+  id: string;
+  operation: OperationHandle;
+  makerId: string;
+  noteId: string;
+  offer: SwapAsset;
+  request: SwapAsset;
+  fee: bigint;
+  feeFaucetId: string;
+  /** Expiration block for the creation approval. A funded standard SWAP has no expiry. */
+  expiresAt: number;
+}>;
+
 export type SwapFillDisclosure = Readonly<{
   action: 'swap-fill';
   accountId: string;
