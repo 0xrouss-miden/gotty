@@ -75,7 +75,19 @@ The host controls login, wallet changes and logout. The panel aborts its binding
 
 ## Try a private swap
 
-The Reown and Privy panels accept a fixed-price private Miden SWAP offer. Use a funded maker and a second account that holds the requested token. Make the offer with the reference Miden JS client and keep the maker’s return note details. The amounts below use integer base units. [Miden SWAP example](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/test/swap_transactions.test.ts)
+The Reown and Privy examples let two EVM wallets complete a private fixed-price SWAP on Miden testnet. Fund the maker with the offered asset and the taker with the requested asset. Both accounts need USDCx for fees.
+
+1. In the maker’s **Create a private swap offer** form, enter the two faucet IDs and amounts in integer base units. Choose **Review new offer** and read the service disclosure. Guardian receives the complete private offer when you sign. Check the price, both issuers and the network fee. A funded standard SWAP stays open until it is filled.
+2. Select **Authorize with wallet**. Download the maker backup and select that file under **Verify saved maker backup**. The app checks its bytes before opening the wallet prompt. Keep the JSON backup for yourself.
+3. Use **Check status** until the creation is confirmed. Select **Download offer for taker** and send that `.miden` file and its original note ID through your intended private channel. Anyone with these two items can take the offer at its fixed price.
+4. The taker opens **Accept a private swap offer**, selects the offer file and enters the note ID. After consenting, compare what the taker pays and receives, the issuers, maker address and fee. Authorize the fill and check its receipt.
+5. On the maker’s original or new device, connect the same EVM wallet and select the JSON backup under **Recover a private swap offer**. Choose **Check offer and return**, then **Allow return lookup**. When the verified payment appears, choose **Review return claim** and authorize the claim. It has a separate receipt and fee. [SDK creation and recovery API](../sdk/README.md#create-a-private-swap-offer)
+
+If the original tab closed after Guardian stored a signed creation and before execution began, choose **Restore signed creation** with the backup. The SDK checks the exact stored approval before offering to continue. [Restore a signed creation](../sdk/README.md#restore-a-signed-creation)
+
+### Use a reference Miden client as maker
+
+A taker using Gotty can also accept a standard private offer from the Miden JS client. The reference maker saves its expected P2ID details and delivers the offer file and ID to the taker. [Miden SWAP example](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/test/swap_transactions.test.ts)
 
 ```ts
 import { NoteFile } from '@miden-sdk/miden-sdk'
