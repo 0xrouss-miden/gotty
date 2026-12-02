@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
+  MidenClient, Note, NoteArray, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
+  NoteStorage, NoteTag, NoteType, Poseidon2, Word, type NoteId,
+} from '@miden-sdk/miden-sdk';
+import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount } from '@openzeppelin/miden-multisig-client';
+import { authenticatePrivateClaim, inspectPrivateClaim, inspectPrivateFungibleClaim } from '../src/miden/private-notes.ts';
+import { reviewFungibleEffects } from '../src/miden/payment.ts';
+import { PrivateClaimUnavailableError } from '../src/miden/errors.ts';
+
+test('a second device authenticates and consumes one private P2ID carrying two distinct fungibles', async t => {
+  const chain = await MidenClient.createMock();
+  t.after(() => chain[Symbol.asyncDispose]());
+  async function mine(client: MidenClient) { await client.proveBlock(); await client.syncChain(); }
+  await chain.syncChain();
+  const sender = (await chain.accounts.create()).id();
+  const owner = AuthSecretKey.ecdsaWithRNG(), guardian = AuthSecretKey.ecdsaWithRNG();
+  const { account } = await createMultisigAccount(chain, {
+    threshold: 1, signerCommitments: [owner.publicKey().toCommitment().toHex()],
+    guardianCommitment: guardian.publicKey().toCommitment().toHex(), signatureScheme: 'ecdsa', storageMode: 'private',
+  });
+  const receiver = account.id(), recipientId = receiver.toString();
+  const amounts = [9_007_199_254_740_993n, 37n];
+  const assets: FungibleAsset[] = [];
+  for (const amount of amounts) {
+    const faucet = (await chain.accounts.create({
+      type: FaucetType.FungibleFaucet, symbol: 'SAME', decimals: 0, maxSupply: amounts[0] + 1n,
+    })).id();
+    await chain.transactions.mint({ account: faucet, to: sender, amount, type: 'private' });
+    assets.push(new FungibleAsset(faucet, amount));
+  }
+  await mine(chain);
+  const deposits = await chain.notes.listAvailable({ account: sender });
+  await chain.transactions.consume({ account: sender, notes: deposits.map(row => row.id()!.toString()) });
+  await mine(chain);
+
+  const terms = assets.map((asset, index) => ({ faucetId: asset.faucetId().toString(), amount: amounts[index] }));
+  const storage = new NoteStorage(new FeltArray([receiver.suffix(), receiver.prefix(), new Felt(0n), new Felt(0n)]));
+  const recipient = NoteRecipient.fromScript(NoteScript.p2id(), storage);
+  const metadata = new NoteMetadata(sender, NoteType.Private, NoteTag.withAccountTarget(receiver));
+  const note = new Note(new NoteAssets(assets), metadata, recipient), id = note.id().toString();
+  const outputs = new NoteArray();
+  outputs.push(note);
+  const send = (await chain.feeAwareTransactionRequestBuilder(sender)).withOwnOutputNotes(outputs).build();
+  await chain.transactions.submit(sender, send);
+  await mine(chain);
+
+  const record = (await chain.notes.get(id))!, proof = record.inclusionProof()!;
+  const header = (await chain.transactions.captureAnchor(send)).blockHeader();
+  const inclusion = { block: header.blockNum(), index: proof.location().blockNoteTreeIndex() };
+  const expectedFile = (n: Note) => Uint8Array.from(
+    NoteFile.fromExpectedNote(new NoteDetails(n.assets(), n.recipient()), metadata.tag(), 0).serialize(),
+  );
+  const raw = Uint8Array.from(note.serialize()), expected = expectedFile(note);
+  const committed = Uint8Array.from(NoteFile.fromInputNote(record.toInputNote()).serialize());
+  const reversed = new Note(new NoteAssets([...assets].reverse()), metadata, recipient);
+  assert.notEqual(reversed.id().toString(), id);
+
+  const device = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await chain.serializeMockChain()) });
+  t.after(() => device[Symbol.asyncDispose]());
+  await device.syncChain();
+  await device.accounts.import({ file: await chain.accounts.export(receiver) });
+  assert.equal(await device.notes.get(id), null);
+  const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+    proverUrl: 'https://prover.invalid', tokenId: (await chain.feeFaucetId()).toString() };
+  // The native MockChain has no public RpcClient handle. Serve its mined proof/header and its committed transaction index.
+  const rpc = {
+    async getNotesById(ids: NoteId[]) {
+      assert.deepEqual(ids.map(value => value.toString()), [id]);
+      return [new FetchedNote(note.id(), metadata, proof)];
+    },
+    async getBlockHeaderByNumber(height?: number | null) { assert.equal(height, inclusion.block); return header; },
+    async getNullifierCommitHeight(nullifier: Word, from: number) {
+      assert.equal(nullifier.toHex(), note.nullifier().toHex());
+      assert.equal(from, inclusion.block);
+      const tx = (await device.transactions.list()).find(row =>
+        row.transactionStatus().isCommitted() && row.inputNoteNullifiers().some(input => input.toHex() === nullifier.toHex()));
+      return tx?.transactionStatus().getBlockNum();
+    },
+  };
+  const signal = new AbortController().signal;
+  const inspect = (bytes: Uint8Array) => inspectPrivateFungibleClaim(bytes, id, recipientId, [...terms].reverse());
+  const authenticate = (bytes: Uint8Array) => authenticatePrivateClaim(device, rpc, network, bytes, inspect(bytes),
+    disclosure => { assert.deepEqual(disclosure.assets, terms); return true; }, signal);
+
+  for (const bytes of [raw, expected, committed]) {
+    assert.deepEqual(inspect(bytes).assets, terms);
+    assert.throws(() => inspectPrivateClaim(bytes, id, recipientId, terms[0].faucetId, terms[0].amount));
+  }
+  for (const wrong of [[terms[0]], [terms[0], terms[0]], [...terms, { faucetId: network.tokenId, amount: 1n }],
+    [{ ...terms[0], amount: terms[0].amount - 1n }, terms[1]]]) {
+    assert.throws(() => inspectPrivateFungibleClaim(raw, id, recipientId, wrong));
+  }
+  assert.throws(() => inspect(Uint8Array.from(reversed.serialize())));
+  // Expected files carry no sender or NoteId; their original asset order is bound by the on-chain commitment.
+  const reordered = expectedFile(reversed);
+  await assert.rejects(authenticatePrivateClaim(device, rpc, network, reordered, inspect(reordered), () => true, signal), /commitment/);
+  const wrongProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(note, deposits[0].inclusionProof()!)).serialize());
+  await assert.rejects(authenticate(wrongProof), /inclusion proof/);
+  assert.equal(await device.notes.get(id), null);
+  for (const bytes of [expected, raw, committed]) {
+    const verified = await authenticate(bytes);
+    assert.deepEqual(verified, { noteId: id, senderId: sender.toString(), nullifier: note.nullifier().toHex(), inclusion });
+  }
+
+  const local = (await device.notes.get(id))!.toNote();
+  const options = { accountId: recipientId, approvalExpirationDelta: 32 };
+  const { request, salt } = await buildConsumeNotesTransactionRequestFromNotes(device, [local], options);
+  const summary = await device.transactions.preview({ operation: 'custom', account: receiver, request });
+  // Guardian v2 replays the original serialized Note at the bound block with the proposal's salt.
+  const replay = await buildConsumeNotesTransactionRequestFromNotes(chain, [Note.deserialize(raw)], {
+    ...options, salt, boundBlockNum: header.blockNum(),
+  });
+  const repeated = await chain.transactions.preview({ operation: 'custom', account: receiver, request: replay.request });
+  assert.equal(repeated.toCommitment().toHex(), summary.toCommitment().toHex());
+  const changes = terms.map(({ faucetId, amount }) => [faucetId, amount] as const);
+  const payment = { accountId: recipientId, feeFaucetId: network.tokenId, inputId: id, inclusion, changes };
+  assert.equal(reviewFungibleEffects(summary, payment), 0n); // This MockChain charges zero.
+  assert.throws(() => reviewFungibleEffects(summary, { ...payment, changes: changes.slice(0, 1) }));
+  const commitment = summary.toCommitment(), advice = new AdviceMap();
+  for (const signer of [owner, guardian]) {
+    const key = Poseidon2.hashElements(new FeltArray([...signer.publicKey().toCommitment().toFelts(), ...commitment.toFelts()]));
+    advice.insert(key, new FeltArray(signer.sign(commitment).toPreparedSignature(commitment)));
+  }
+  await device.transactions.submit(receiver, request.extendAdviceMap(advice));
+  await mine(device);
+  for (const { faucetId, amount } of terms) assert.equal(await device.accounts.getBalance(receiver, faucetId), amount);
+  assert.equal((await device.notes.get(id))!.isConsumed(), true);
+  await assert.rejects(authenticate(expected), (err: unknown) =>
+    err instanceof PrivateClaimUnavailableError && err.reason === 'consumed' && err.noteId === id);
+});
