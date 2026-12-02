@@ -587,7 +587,9 @@ const adapter = new GottyWalletAdapter({
 })
 ```
 
-The host and merchant need Gotty 0.15 or later for this connection. The merchant requests its configured recipient in the handshake. The host checks it against its own grant before sharing the payer address. An older host can time out during connection. The upgraded host can still read its existing private payment journal and outbox from 0.11. Keep invoices scoped to the host origin, network, payer and recipient.
+The host and merchant need Gotty 0.15 or later for this connection. The merchant requests its configured recipient in the handshake. The host checks it against its own grant before sharing the payer address. An older host can time out during connection. The upgraded host can still read its existing private payment journal and outbox from 0.11.
+
+Store invoices and private files under the host origin, network, payer, merchant recipient and invoice ID. Apply the same key when reading, acknowledging or downloading a note. `toTestnetAccountId(address)` from `@gotty/miden/dapp` normalizes a testnet AccountId address or its 15-byte hexadecimal ID to lowercase hex without loading WASM. Use it for both the payer and recipient in storage keys. The wallet verifies the native account ID when preparing the operation.
 
 ```ts
 import { SendTransaction } from '@miden-sdk/miden-wallet-adapter-base'
@@ -611,7 +613,7 @@ Resolve `getRequestId` after durably saving the immutable invoice and its unique
 
 The host asks again before releasing the file. The merchant's save callback must commit the exact bytes before returning. If that save fails or the acknowledgement is lost, keep the financial receipt and repeat **Receive private note** for the same invoice. An acknowledgement establishes delivery to the merchant's store. Claiming the funds is a separate operation by the receiving account. [Claim the received note](#claim-a-private-payout-with-usewallet) · [How private delivery works](#send-a-private-payment-to-a-merchant)
 
-The example stores the merchant's copy in IndexedDB in the payer's browser. Reconnect the same account and select the original invoice to download it. In a deployed checkout, `persistOriginal` can instead wait for an authenticated merchant inbox to commit the original against that order. The receiving service then retains its copy when the payer clears the browser.
+The React example uses its own inbox in the merchant origin's IndexedDB in the payer's browser. Reconnect the same account and select the original invoice to download its copy. To recover a 0.11 order into a new inbox, use the original invoice ID with the upgraded host and request delivery again. The host verifies the funding and asks permission to release the original bytes. In a deployed checkout, `persistOriginal` can wait for an authenticated merchant inbox to commit the original against that order. The receiving service then retains its copy when the payer clears the browser.
 
 ## Send a private payment to a merchant
 

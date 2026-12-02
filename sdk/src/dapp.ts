@@ -1,3 +1,4 @@
+export { accountIdHex as toTestnetAccountId } from './dapp/account-id.ts';
 export { connectPaymentHost, PaymentHostError, type PaymentHostConnection, type ConnectedPaymentHost, type SwapPaymentHostConnection,
   type PublicPaymentOutputHostConnection, type PublicPaymentOutput, type PrivateClaimHostConnection, type PrivatePaymentHostConnection, type PrivateSendHostConnection, type PrivatePaymentDeliveryStatus,
   type PersistPrivatePayment, type PaymentRequestStatus, type PaymentErrorCode } from './dapp/client.ts';
