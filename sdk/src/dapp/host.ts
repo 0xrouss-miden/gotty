@@ -1,4 +1,4 @@
-import { whileActive } from '../lifetime.ts';
+import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { AccountConflictError } from '../miden/errors.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
@@ -63,22 +63,29 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     if (outputReads.has(message.messageId)) return;
     if (outputReads.size >= 8) { peer?.postMessage(paymentError(message, 'unavailable'), origin); return; }
     const controller = new AbortController();
-    const readSignal = AbortSignal.any([signal, controller.signal]);
-    outputReads.set(message.messageId, { requestId: message.requestId, txId: message.txId, controller });
-    const timer = window.setTimeout(() => controller.abort(new PaymentHostError('unavailable')), PAYMENT_REQUEST_TIMEOUT);
-    try {
-      const result = await whileActive(readSignal, () => orders.getPublicPaymentOutput(message.requestId, message.txId, message.transaction, readSignal));
+    const deadline = createReadDeadline(PAYMENT_REQUEST_TIMEOUT, new PaymentHostError('unavailable'));
+    const readSignal = AbortSignal.any([signal, controller.signal, deadline.signal]);
+    function checkRead() {
       check();
       readSignal.throwIfAborted();
-      peer?.postMessage(publicOutputReply(message, result), origin);
+      deadline.check();
+    }
+    outputReads.set(message.messageId, { requestId: message.requestId, txId: message.txId, controller });
+    try {
+      const result = await whileActive(readSignal, () =>
+        orders.getPublicPaymentOutput(message.requestId, message.txId, message.transaction, readSignal, checkRead));
+      const reply = publicOutputReply(message, result);
+      checkRead();
+      peer?.postMessage(reply, origin);
     } catch (error) {
       // Navigation, grant revocation and explicit cancellation suppress even a late error response.
-      if (signal.aborted || (controller.signal.aborted && !(controller.signal.reason instanceof PaymentHostError))) return;
+      if (signal.aborted || controller.signal.aborted) return;
       try { check(); } catch { return; }
-      const code = error instanceof PaymentHostError && error.code === 'invalid_request' ? error.code : 'unavailable';
+      let code: 'invalid_request' | 'unavailable' = error instanceof PaymentHostError && error.code === 'invalid_request' ? error.code : 'unavailable';
+      try { deadline.check(); } catch { code = 'unavailable'; }
       peer?.postMessage(paymentError(message, code), origin);
     } finally {
-      window.clearTimeout(timer);
+      deadline.clear();
       outputReads.delete(message.messageId);
     }
   }

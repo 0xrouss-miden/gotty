@@ -503,3 +503,32 @@ test('abort and deadline cancel only their pending output lookup, preserving oth
   assert.deepEqual(sent.map(message => message.method), ['connect', 'getPublicPaymentOutput', 'getPaymentStatus',
     'cancelPublicPaymentOutput', 'getPublicPaymentOutput', 'cancelPublicPaymentOutput']);
 });
+
+test('a late timer cannot send an expired output request or settle a response after its monotonic deadline', async t => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const life = new AbortController();
+  t.after(() => life.abort());
+  const { sent, receive } = merchantFrame(t);
+  const connecting = connectPaymentHost({ hostOrigin: wallet, signal: life.signal, requiredFeatures: ['publicPaymentOutput'] });
+  receive(paymentReply(sent[0], { ...account, features: ['publicPaymentOutput'] }));
+  const client = await connecting;
+  const txId = '0x' + 'ab'.repeat(32);
+  const lateTerms = { type: 'send', get payload() { clock += 60_001; return transaction.payload; } };
+  const draft = client.getPublicPaymentOutput('slow-copy', txId, lateTerms);
+  // A buggy client sends this read. Let it finish so the negative control never waits for a real timer.
+  const posted = sent.at(-1)!;
+  if (posted.method === 'getPublicPaymentOutput') receive(paymentError(posted, 'unavailable'));
+  await assert.rejects(draft, { code: 'unavailable' });
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+
+  const read = client.getPublicPaymentOutput('late-reply', txId, transaction);
+  const request = sent.at(-1)!;
+  assert.equal(request.method, 'getPublicPaymentOutput');
+  clock += 60_000;
+  receive({ protocol: request.protocol, version: 2, nonce: request.nonce, messageId: request.messageId, type: 'result',
+    method: request.method, requestId: request.requestId, result: { txId, block: 33, noteId: txId, noteBytes: 'AAEC' } });
+  await assert.rejects(read, { code: 'unavailable' });
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'getPublicPaymentOutput', 'cancelPublicPaymentOutput']);
+  assert.equal(client.signal.aborted, false);
+});

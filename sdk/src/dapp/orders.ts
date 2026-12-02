@@ -261,15 +261,12 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     });
   }
 
-  async function getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, readSignal: AbortSignal): Promise<PublicOutputResult> {
+  async function getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, readSignal: AbortSignal, checkRead: () => void): Promise<PublicOutputResult> {
     if (!outputReader) throw new PaymentHostError('unsupported_feature');
-    const checkRead = () => {
-      check();
-      readSignal.throwIfAborted();
-    };
     checkRead();
     const { intent, order } = await publicOrder(requestId, transaction, checkRead);
     async function readReservation() {
+      checkRead();
       const row = await journal.get(order.key).catch(error => {
         if (error instanceof UnavailableReservation) return undefined;
         throw error;

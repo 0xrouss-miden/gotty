@@ -45,10 +45,12 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true) {
   const unexpected = () => assert.fail('A public output read must never initiate an approval, spend, general status lookup or storage write.');
   const session = { ...payer, signal: life.signal, tokenId: issuer, getPublicPaymentOutput: reader,
     authorize: unexpected, prepareSend: unexpected, cancelReview: unexpected, getOperationStatus: unexpected };
+  const journal: PaymentFrameOptions['journal'] = {
+    get: async key => key.origin === origin && key.accountId === payer.id && key.network === 'testnet' ? rows.get(key.requestId) : undefined,
+    decide: unexpected, onOperationUpdate: unexpected,
+  };
   const dispose = attachPaymentFrame({ frame: element as unknown as HTMLIFrameElement, expectedOrigin: origin,
-    publicPaymentOutput: enabled, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected,
-    journal: { get: async key => key.origin === origin && key.accountId === payer.id && key.network === 'testnet' ? rows.get(key.requestId) : undefined,
-      decide: unexpected, onOperationUpdate: unexpected } });
+    publicPaymentOutput: enabled, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected, journal });
   t.after(() => {
     dispose();
     if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else Reflect.deleteProperty(globalThis, 'window');
@@ -69,7 +71,7 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true) {
     const reply = await ask({ method: 'connect', requiredFeatures: ['publicPaymentOutput'] });
     assert.equal(reply.type, 'result');
   }
-  return { rows, session, replies, life, header, open, ask, send };
+  return { rows, session, replies, life, header, open, ask, send, journal };
 }
 
 test('two legacy journal rows with identical public terms release only their own output, under a new grant', { timeout: 5000 }, async t => {
@@ -190,4 +192,30 @@ test('a host requires explicit permission to share a public output, even when th
   assert.equal(publicGrant.type, 'result');
   assert.deepEqual(publicGrant.result, { address: payer.address, network: 'testnet' });
   assert.equal(read.mock.callCount(), 0);
+});
+
+test('a host checks elapsed time after storage and verification even when queued timers have not run', { timeout: 5000 }, async t => {
+  let clock = 0, stall: 'journal' | 'native' | 'none' = 'journal';
+  t.mock.method(performance, 'now', () => clock);
+  const read = t.mock.fn<ReadOutput>(async () => {
+    if (stall === 'native') clock += 60_000;
+    return nativeOutput;
+  });
+  const { open, ask, journal } = frameHost(t, read);
+  const original = journal.get.bind(journal);
+  t.mock.method(journal, 'get', async (...args: Parameters<typeof original>) => {
+    if (stall === 'journal') clock += 60_001;
+    return original(...args);
+  });
+  await open();
+  for (stall of ['journal', 'native'] as const) {
+    const reply = await ask(invoice());
+    assert.equal(reply.type, 'error');
+    assert.equal(reply.code, 'unavailable');
+    assert.equal(read.mock.callCount(), stall === 'journal' ? 0 : 1);
+  }
+  stall = 'none';
+  const reply = await ask(invoice());
+  assert.equal(reply.type, 'result');
+  assert.deepEqual(reply.result, { txId: first.txId, noteId: nativeOutput.noteId, block: 33, noteBytes: 'AwU=' });
 });

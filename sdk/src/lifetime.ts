@@ -18,3 +18,19 @@ export function whileActive<T>(signal: AbortSignal, action: () => T | Promise<T>
     void run();
   });
 }
+
+/** Enforce the budget at I/O boundaries even when the event loop could not dispatch the timer. */
+export function createReadDeadline(milliseconds: number, reason: unknown) {
+  const end = performance.now() + milliseconds;
+  const controller = new AbortController();
+  const expire = () => controller.abort(reason);
+  const timer = setTimeout(expire, milliseconds);
+  return {
+    signal: controller.signal,
+    check() {
+      if (performance.now() >= end) expire();
+      controller.signal.throwIfAborted();
+    },
+    clear() { clearTimeout(timer); },
+  };
+}

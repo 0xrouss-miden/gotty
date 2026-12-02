@@ -1,4 +1,4 @@
-import { whileActive } from '../lifetime.ts';
+import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import {
   PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, isPaymentRequestId, isWordId,
@@ -57,7 +57,8 @@ type OrderResult = PaymentRequestStatus | PrivateFileResult | PrivateAckResult |
 type PendingPayment = {
   method: OrderFrame['method'];
   requestId: string;
-  timer: number;
+  timer?: number;
+  checkDeadline?: () => void;
   expectedTxId?: string;
   detach?: () => void;
   resolve(result: OrderResult): void;
@@ -97,7 +98,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   }
   function finish(messageId: string, item: PendingPayment) {
     pending.delete(messageId);
-    window.clearTimeout(item.timer);
+    if (item.timer !== undefined) window.clearTimeout(item.timer);
     item.detach?.();
   }
   function stop(notifyHost: boolean, reason: unknown) {
@@ -138,6 +139,8 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     }
     const item = pending.get(reply.messageId);
     if (!item || reply.method !== item.method || reply.requestId !== item.requestId) return;
+    // A reply task may run before the queued timer after this document resumes.
+    try { item.checkDeadline?.(); } catch { return; }
     if (reply.type === 'result' && reply.method === 'getPublicPaymentOutput' && reply.result && reply.result.txId !== item.expectedTxId) return;
     if (reply.type === 'error' && reply.code === 'disconnected') { stop(false, new PaymentHostError(reply.code)); return; }
     finish(reply.messageId, item);
@@ -151,9 +154,10 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
   function exchange(message: PaymentFrame): Promise<PaymentRequestStatus>;
   function exchange(message: FileFrame): Promise<PrivateFileResult>;
   function exchange(message: AckFrame): Promise<PrivateAckResult>;
-  function exchange(message: OutputFrame, caller?: AbortSignal): Promise<PublicOutputResult>;
-  function exchange(message: OrderFrame, caller?: AbortSignal): Promise<OrderResult> {
+  function exchange(message: OutputFrame, caller: AbortSignal, checkDeadline: () => void): Promise<PublicOutputResult>;
+  function exchange(message: OrderFrame, caller?: AbortSignal, checkDeadline?: () => void): Promise<OrderResult> {
     caller?.throwIfAborted();
+    checkDeadline?.();
     if (closed) throw new PaymentHostError('disconnected');
     const { messageId, method, requestId } = message;
     return new Promise((resolve, reject) => {
@@ -167,15 +171,14 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
         reject(reason);
       }
       const abort = () => cancelRead(caller?.reason);
-      const timer = window.setTimeout(() => {
-        if (method === 'getPublicPaymentOutput') { cancelRead(new PaymentHostError('unavailable')); return; }
+      const item: PendingPayment = { method, requestId, resolve, reject, checkDeadline };
+      if (message.method === 'getPublicPaymentOutput') item.expectedTxId = message.txId;
+      else item.timer = window.setTimeout(() => {
         finish(messageId, item);
         if (method === 'getPaymentStatus') reject(new PaymentHostError('unavailable'));
         else if (method === 'getPrivatePaymentFile' || method === 'ackPrivatePaymentFile') resolve({ state: 'unavailable' });
         else resolve({ status: 'unknown' });
       }, PAYMENT_REQUEST_TIMEOUT);
-      const item: PendingPayment = { method, requestId, timer, resolve, reject };
-      if (message.method === 'getPublicPaymentOutput') item.expectedTxId = message.txId;
       pending.set(messageId, item);
       if (caller) {
         item.detach = () => caller.removeEventListener('abort', abort);
@@ -213,16 +216,32 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures 
     caller?.throwIfAborted();
     const fields = order(requestId);
     if (!granted.includes('publicPaymentOutput')) throw new PaymentHostError('unsupported_feature');
-    if (typeof txId !== 'string' || !isWordId(txId.toLowerCase())) throw new PaymentHostError('invalid_request');
-    let copy;
-    try { copy = copyPublicPayment(transaction); } catch { throw new PaymentHostError('invalid_request'); }
-    if (!copy) throw new PaymentHostError('invalid_request');
-    const result = await exchange({ ...fields, version: 2, method: 'getPublicPaymentOutput', txId: txId.toLowerCase(), transaction: copy }, caller);
-    lifetime.signal.throwIfAborted();
-    caller?.throwIfAborted();
-    if (!result) return null;
-    const { noteId, block, noteBytes } = result;
-    return { txId: result.txId, block, noteId, bytes: Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0)) };
+    if (typeof txId !== 'string' || txId.length !== 66) throw new PaymentHostError('invalid_request');
+    const hash = txId.toLowerCase();
+    if (!isWordId(hash)) throw new PaymentHostError('invalid_request');
+    const deadline = createReadDeadline(PAYMENT_REQUEST_TIMEOUT, new PaymentHostError('unavailable'));
+    const signal = caller ? AbortSignal.any([deadline.signal, caller]) : deadline.signal;
+    function checkRead() {
+      lifetime.signal.throwIfAborted();
+      signal.throwIfAborted();
+      deadline.check();
+    }
+    try {
+      let copy;
+      try { copy = copyPublicPayment(transaction); } catch { throw new PaymentHostError('invalid_request'); }
+      checkRead();
+      if (!copy) throw new PaymentHostError('invalid_request');
+      const result = await exchange({ ...fields, version: 2, method: 'getPublicPaymentOutput', txId: hash, transaction: copy }, signal, checkRead);
+      checkRead();
+      if (!result) return null;
+      const { noteId, block, noteBytes } = result;
+      const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
+      checkRead();
+      return { txId: result.txId, block, noteId, bytes };
+    } catch (error) {
+      checkRead();
+      throw error;
+    } finally { deadline.clear(); }
   }
   async function receivePrivatePayment(requestId: string, persistOriginal: PersistPrivatePayment): Promise<PrivatePaymentDeliveryStatus> {
     const fields = order(requestId);
