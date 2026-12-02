@@ -107,6 +107,7 @@ export function DisclosureDialog({ data, accept, cancel }: {
     <dl className="review-details">
       <div><dt>Amount</dt><dd>{amountText(data.amount, data.faucetId)}</dd></div>
       <div className="long-detail"><dt>Token issuer</dt><dd><code>{data.faucetId}</code></dd></div>
+      {data.action === 'claim' && data.noteId && <div className="long-detail"><dt>Note ID</dt><dd><code>{data.noteId}</code></dd></div>}
       <div className="long-detail"><dt>Recipient</dt><dd><code>{data.recipientId}</code></dd></div>
       <div className="long-detail"><dt>Guardian</dt><dd>{service(data.guardian.url)} receives {data.guardian.receives === 'full-input-note'
         ? 'the full private note you are claiming.' : 'the payment details and note salt.'}</dd></div>

@@ -1,6 +1,6 @@
 # Gotty demo
 
-A reference app for connecting an EVM wallet to a Miden account. Sign in with email to use a Dynamic embedded wallet, or sign in with a wallet you already use. The pilot sends test USDCx in public P2ID notes and claims public and private P2ID and P2IDE notes. Transactions require the user's ECDSA signature and authorization from Guardian.
+A reference app for connecting an EVM wallet to a Miden account. Sign in with email to use a Dynamic embedded wallet, or sign in with a wallet you already use. The demo sends USDCx and other fungible tokens in public or private P2ID notes. It claims single-token P2ID and P2IDE notes and shows the native fee for each payment. Transactions require the user's ECDSA signature and authorization from Guardian.
 
 Start Vite from the repository root. If upgrading an existing checkout, move the pilot's local environment file to `demo/.env.local`. [Run the demo](../README.md#run-the-demo)
 
@@ -32,6 +32,8 @@ The client checks Guardian’s environment, release line, and session protocol. 
 4. Open the demo with another account or browser and get a recipient address. From the first account, send `1` USDCx to that address. Check the transaction in Midenscan and verify that the recipient can claim the note.
 5. Open the same demo on another device or in a fresh browser profile and use the same email or EVM address as in step 1. Complete Dynamic verification if prompted and connect to Miden. Compare both addresses and the balance with the first device. Authorize another transfer and verify its confirmation.
 6. Cancel a review and verify that the balance and activity still reflect the previous transactions. Interrupt the network during another attempt, then select **Refresh** once connectivity returns. The app checks the transaction status before allowing another transfer. To verify session isolation, sign out and sign in with a different email or wallet in the same browser.
+
+To pay with another token, select its issuer under **Available balance**, then open **Send**. Enter the amount in whole base units. Check the issuer and the separate USDCx fee in the review. For a private transfer, save the note file before authorizing and deliver it to the recipient through your chosen private channel. The recipient opens **Receive**, selects the file, confirms the expected token issuer and selects **Verify and import**. They can then review and authorize the claim. Older USDCx note files can use the native issuer shown in the form.
 
 **Pilot diagnostics** tracks the time from the sign-in attempt to the first confirmation, account recovery time, wallet signatures, authorization clicks, and errors by stage. The metrics are stored in memory.
 

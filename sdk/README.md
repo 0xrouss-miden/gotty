@@ -180,7 +180,7 @@ if (await confirmWithUser(review)) {
 }
 ```
 
-On the recipient, call `session.refresh()` to list `notes`, then `session.prepareClaim(note.id)` and use the same review and authorization flow. Guardian receives the note data when the SDK prepares a claim. Call `retryProof()` when the snapshot reports `retryProof`. The open session tracks its in-memory proof for retries. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
+On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Ask the user for consent before sharing the private note with Guardian. Both claims then use the same review and authorization flow. Call `retryProof()` when the snapshot reports `retryProof`. The open session tracks its in-memory proof for retries. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
@@ -293,7 +293,7 @@ else sender.cancelReview(review.id)
 
 The private review includes its original `noteId`, recipient, amount and fee. Implement `saveNoteFile` with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. Retrying authorization on the same open review supplies a fresh copy of the original bytes. After a reload, redeliver the saved copy from the outbox. A rejected or canceled save prevents the wallet signature. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
 
-The recipient needs the original `bytes` and `noteId`. Deliver them together through the recipient's chosen confidential channel. For example, a downloadable JSON file can carry `{ version: 1, noteId, bytesBase64 }`. The SDK sends no note file to a relay. Keep a protected copy for redelivery after the sender's session closes or for import on the recipient's other devices.
+The recipient needs the original note bytes and `noteId`. Deliver them through the recipient's chosen confidential channel. The demo's JSON file carries `{ version: 1, noteId, faucetId, bytes }`, with `bytes` encoded as Base64. Earlier native files omit `faucetId`. The recipient confirms the expected issuer before importing. Keep a protected copy for redelivery or import on another device.
 
 ```ts
 const result = await recipient.importPrivateNote(noteFileBytes, expectedNoteId)
