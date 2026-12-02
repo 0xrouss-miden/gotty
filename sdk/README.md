@@ -502,6 +502,16 @@ if (waitForTransaction) {
 
 Import `GottyPaymentOutputError` from `@gotty/miden/wallet-adapter`. The error retains the hash and distinguishes `unavailable`, `timeout` and `disconnected`. Keep the purchase receipt and let the user retry reading its output. The timeout is in milliseconds and defaults to 60,000. Reading the output never requests a spend signature. Guardian receives the payer and operation nonce. The host uses the RPC to verify the transaction in its signed block window. The note ID and nullifier stay out of those RPC lookups.
 
+A wallet app that owns the Miden session can read its own outgoing public P2ID directly. Save the operation from `onOperationUpdate` with its transaction ID and expiration block, together with the original payment terms. The result contains the block, transaction ID, note ID and serialized `Note` bytes. A `null` result leaves the payment available for a later lookup.
+
+```ts
+const output = await session.getPublicPaymentOutput({
+  operation: savedOperation, txId: invoice.txHash, recipientId: invoice.recipient,
+  faucetId: invoice.faucetId, amount: BigInt(invoice.baseUnits), signal: view.signal,
+})
+if (output) showVerifiedPayment(output.txId, output.block, output.noteId)
+```
+
 ## Send a private payment to a merchant
 
 A checkout can request a private P2ID for one fungible asset. The paying wallet chooses the merchant origin **and its Miden recipient**. Configure the recipient from your merchant integration or an invoice your host has verified. The Miden adapter carries the selected payer, recipient, faucet and integer amount. [Official Miden transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L121-L138)
