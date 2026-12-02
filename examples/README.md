@@ -10,6 +10,12 @@ The Reown and Privy examples accept the Ethereum wallet selected by the host app
 
 In an existing app, keep its wallet provider and sign-in UI. Install the Gotty archive in that app, copy the binding for its connector, and call `connectMiden` from the user's **Connect to Miden** action. The standalone examples each initialize their own host so you can run them from a fresh checkout.
 
+When copying the Privy example into an existing app with `@privy-io/react-auth@3.52.1`, install the two Solana programs its production wallet UI imports, including for Ethereum login. The standalone example already includes them.
+
+```sh
+npm install --save-exact @solana-program/system@0.10.0 @solana-program/token@0.9.0
+```
+
 ### Use an existing ethers v6 signer
 
 The typechecked `fromEthersSigner` example adapts an ethers `Signer` to Gotty’s typed-data callback. It passes the selected wallet address, copies the field arrays and lets ethers derive `EIP712Domain` from the supplied domain. The host owns the lifetime of that wallet selection. [Ethers adapter source](shared/ethersWallet.ts)
