@@ -3,7 +3,7 @@ import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclo
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../miden/errors.ts';
 import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
-import { checkPrivatePayment, privateDelivery, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
+import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
 import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
@@ -90,26 +90,32 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     return txId && saved.operation.txId === txId && block !== undefined ? { status: 'included', txId, block } : { status: 'confirmed' };
   }
 
-  function visible(fingerprint: string, features: readonly string[]) {
+  async function visible(key: PaymentRequestKey, fingerprint: string, features: readonly string[]) {
     if (typeof fingerprint !== 'string') return false;
     if (digest.test(fingerprint)) return true;
+    if (fingerprint.startsWith('privateP2idSend:')) {
+      if (!send || !features.includes('privateP2idSend')) return false;
+      const scope = await privateRecipientScope(key, send.recipientId);
+      check();
+      return fingerprint.startsWith(scope) && digest.test(fingerprint.slice(scope.length));
+    }
     const split = fingerprint.indexOf(':');
     const feature = fingerprint.slice(0, split);
-    return split > 0 && (Object.hasOwn(privateIntents, feature) || feature === 'privateP2idSend') &&
-      features.includes(feature) && digest.test(fingerprint.slice(split + 1));
+    return split > 0 && Object.hasOwn(privateIntents, feature) && features.includes(feature) && digest.test(fingerprint.slice(split + 1));
   }
 
   async function getStatus(requestId: string, features: readonly string[]): Promise<PaymentRequestStatus> {
-    if (active?.order.key.requestId === requestId) return visible(active.order.fingerprint, features) ? { status: 'pending' } : unknown;
+    const key = keyFor(requestId);
+    if (active?.order.key.requestId === requestId) return await visible(key, active.order.fingerprint, features) ? { status: 'pending' } : unknown;
     let saved: SavedPayment | undefined;
-    try { saved = await journal.get(keyFor(requestId)); }
+    try { saved = await journal.get(key); }
     catch (error) {
       check();
-      if (error instanceof UnavailableReservation && !visible(error.fingerprint, features)) return unknown;
+      if (error instanceof UnavailableReservation && !await visible(key, error.fingerprint, features)) return unknown;
       throw error;
     }
     check();
-    return saved && visible(saved.fingerprint, features) ? statusOf(saved) : unknown;
+    return saved && await visible(key, saved.fingerprint, features) ? statusOf(saved) : unknown;
   }
 
   function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {
@@ -365,7 +371,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     } catch { throw invalid(); }
     const amount = intent.amount;
     const key = keyFor(requestId);
-    const order = { key, fingerprint: await privateSendFingerprint(recipient, issuer, amount) };
+    const order = { key, fingerprint: await privateSendFingerprint(key, recipient, issuer, amount) };
     return place(order, async () => {
       const previous = await delivery.existing(key, order.fingerprint);
       check();

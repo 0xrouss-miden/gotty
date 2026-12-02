@@ -24,8 +24,14 @@ export type PrivateSendPermission = {
   confirmApprovalRetry?: Confirm<PrivateSendApproval>;
 };
 
-export async function privateSendFingerprint(recipientId: string, faucetId: string, amount: bigint): Promise<string> {
-  return 'privateP2idSend:' + await requestFingerprint(['miden:testnet:p2id:private', recipientId, faucetId, amount.toString()]);
+export async function privateRecipientScope(key: PaymentRequestKey, recipient: string): Promise<string> {
+  const { accountId } = await import('../miden/address.ts');
+  return 'privateP2idSend:' + await requestFingerprint(['miden:checkout:private-recipient', key.origin, key.network,
+    key.accountId, key.requestId, accountId(recipient)]) + ':';
+}
+
+export async function privateSendFingerprint(key: PaymentRequestKey, recipientId: string, faucetId: string, amount: bigint): Promise<string> {
+  return await privateRecipientScope(key, recipientId) + await requestFingerprint(['miden:testnet:p2id:private', recipientId, faucetId, amount.toString()]);
 }
 
 /** Match both file formats locally before saving or releasing a note. */
@@ -34,7 +40,7 @@ export async function checkPrivatePayment(payment: SavedPrivatePayment, key: Pay
   const { accountId } = await import('../miden/address.ts');
   if (!sameDeliveryKey(key, payment.key) || operation.accountId !== key.accountId || operation.network !== key.network ||
       file.senderId !== key.accountId || file.proposalId !== operation.proposalId || file.recipientId !== accountId(recipient) ||
-      payment.fingerprint !== await privateSendFingerprint(file.recipientId, file.faucetId, file.amount)) {
+      payment.fingerprint !== await privateSendFingerprint(key, file.recipientId, file.faucetId, file.amount)) {
     throw new PaymentHostError('unavailable');
   }
   const { readPrivateSendFile } = await import('../miden/private-send.ts');
@@ -53,11 +59,15 @@ export function privateDelivery(permission: PrivateSendPermission | undefined, s
   const released = new Map<string, { noteId: string; digest: string; proposalId: string }>();
   let reading: { id: string; result: Promise<FileReply> } | undefined;
 
-  async function original(key: PaymentRequestKey): Promise<SavedPrivatePayment | undefined> {
+  async function original(key: PaymentRequestKey, purchase?: string): Promise<SavedPrivatePayment | undefined> {
     if (!permission || !session.getPrivateSendReceipt) throw new PaymentHostError('unsupported_feature');
     const saved = await permission.outbox.get(key);
     check();
     if (!saved) return;
+    if (purchase !== undefined && saved.fingerprint !== purchase) throw new PaymentHostError('conflict');
+    const scope = await privateRecipientScope(key, permission.recipientId);
+    check();
+    if (typeof saved.fingerprint !== 'string' || !saved.fingerprint.startsWith(scope)) return;
     if (!(saved.file?.bytes instanceof Uint8Array) || saved.file.bytes.length > 64 * 1024) throw new PaymentHostError('unavailable');
     const payment = copySavedPrivatePayment(saved);
     await checkPrivatePayment(payment, key, permission.recipientId);
@@ -101,9 +111,8 @@ export function privateDelivery(permission: PrivateSendPermission | undefined, s
   return {
     reviewing: () => !!reading,
     async existing(key: PaymentRequestKey, fingerprint: string): Promise<PaymentRequestStatus | undefined> {
-      const saved = await original(key);
+      const saved = await original(key, fingerprint);
       if (!saved) return;
-      if (saved.fingerprint !== fingerprint) throw new PaymentHostError('conflict');
       const funded = await receipt(saved);
       return funded ? { status: 'included', txId: funded.txId, block: funded.block } : { status: 'unknown' };
     },
