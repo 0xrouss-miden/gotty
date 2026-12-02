@@ -49,7 +49,13 @@ type Visibility = 'public' | 'private';
 export type NoteToClaim = { id: string; sender: string; amount: bigint; visibility: Visibility };
 export type FungibleNoteToClaim = NoteToClaim & { faucetId: string };
 export type NoteFaucets = 'all' | readonly string[];
-export type SendOptions = { to: string; amount: bigint; faucetId?: string } & (
+export type SendOptions = {
+  to: string;
+  amount: bigint;
+  faucetId?: string;
+  /** Set to false to create a fresh proposal for a separate purchase with identical terms. */
+  reusePendingProposal?: boolean;
+} & (
   { visibility?: 'public' } |
   { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
 );
@@ -439,6 +445,7 @@ export class MidenPilotWallet {
   prepareSend(input: SendOptions): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
   prepareSend(input: string | SendOptions, amount?: string): Promise<Review> {
+    const reusePendingProposal = typeof input === 'string' || input.reusePendingProposal !== false;
     return this.#exclusive(async () => {
       const recipientId = accountId((typeof input === 'string' ? input : input.to).trim());
       if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
@@ -448,12 +455,16 @@ export class MidenPilotWallet {
         const { saveNoteFile, confirmDisclosure } = input;
         if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
         await this.#confirmPrivate('send', recipientId, faucetId, units, confirmDisclosure);
-        return this.#prepare({ kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'private', saveNoteFile });
+        return this.#prepare({
+          kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'private', saveNoteFile,
+        }, reusePendingProposal);
       }
       if (typeof input !== 'string' && input.visibility !== undefined && input.visibility !== 'public') {
         throw new PilotError('Choose public or private note visibility.');
       }
-      return this.#prepare({ kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public' });
+      return this.#prepare({
+        kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public',
+      }, reusePendingProposal);
     });
   }
 
@@ -908,12 +919,13 @@ export class MidenPilotWallet {
     return this.account.importProposal(JSON.stringify(stored));
   }
 
-  async #proposalFor(intent: StandardIntent, nonce: number, baseCommitment: string) {
+  async #proposalFor(intent: StandardIntent, nonce: number, baseCommitment: string, reusePendingProposal = true) {
     const height = await this.client.getSyncHeight();
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
     let draft: ReviewedProposal | undefined;
-    for (const delta of await this.multisigs.guardianClient.getDeltaProposals(this.id)) {
+    const candidates = reusePendingProposal ? await this.multisigs.guardianClient.getDeltaProposals(this.id) : [];
+    for (const delta of candidates) {
       const metadata = delta.deltaPayload.metadata;
       if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
           canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent)) continue;
@@ -951,7 +963,7 @@ export class MidenPilotWallet {
     });
   }
 
-  async #prepare(intent: PaymentIntent): Promise<Review> {
+  async #prepare(intent: PaymentIntent, reusePendingProposal?: boolean): Promise<Review> {
     const { pending, nonce, local, localCommitment } = await this.#sync();
     if (pending) throw new AccountConflictError('account_busy');
     const amount = intent.kind === 'send' ? intent.amount : intent.note.amount;
@@ -959,7 +971,7 @@ export class MidenPilotWallet {
     if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
     const balance = local.vault().getBalance(AccountId.fromHex(faucetId));
     if (intent.kind === 'send' && amount > balance) throw new PilotError('Insufficient balance.');
-    const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+    const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment, reusePendingProposal);
     const { proposal } = draft;
     const noteId = intent.kind === 'send' ? await this.account.getP2idNoteId(proposal) : intent.note.id;
     this.#active();

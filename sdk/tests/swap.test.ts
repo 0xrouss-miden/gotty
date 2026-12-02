@@ -220,7 +220,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       if (losePreflight) { losePreflight = false; throw new Error('Account status unavailable'); }
       return { nonce: Number(account.nonce().asInt()), commitment };
     });
-    t.mock.method(guardianApi, 'getDeltaProposals', async () => [...drafts.values()]);
+    const listings = t.mock.method(guardianApi, 'getDeltaProposals', async () => [...drafts.values()]);
     t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, id: string) => {
       if (loseRead) { loseRead = false; throw new Error('Read response lost'); }
       const draft = drafts.get(id);
@@ -271,7 +271,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     }
     const previous = await new MultisigClient(chain, {
       guardianEndpoint: network.guardianUrl, midenRpcEndpoint: network.rpcUrl,
-    }).load(accountId, signer);
+    }).load(accountId, new EcdsaSigner(owner));
     const otherDraft = await previous.createConsumeNotesProposal([secondId], { approvalExpirationDelta: 32 });
     const earlierOffer = await previous.createConsumeNotesProposal([noteId], { approvalExpirationDelta: 32 });
     const otherNote = (await chain.notes.get(secondId))!.toNote();
@@ -288,6 +288,30 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const session = await MidenPilotWallet.open({ ...network, tokenId: (await device.feeFaucetId()).toString() },
       signer, () => {}, () => {}, { onOperationUpdate: () => { if (!allowJournal) throw new Error('Journal unavailable'); } });
     t.after(() => session.close());
+    await t.test('distinct purchases get fresh proposals while an ordinary send recovers the signed transfer', async t => {
+      const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n };
+      const existing = await previous.createP2idProposal(payment.to, payment.faucetId, payment.amount, {
+        approvalExpirationDelta: 32, signOnCreate: true,
+      });
+      t.after(() => { drafts.delete(existing.id); });
+      const before = listings.mock.callCount();
+      const firstOptions = { ...payment, reusePendingProposal: false };
+      const preparing = session.prepareSend(firstOptions);
+      firstOptions.reusePendingProposal = true;
+      const first = await preparing;
+      session.cancelReview(first.id);
+      const second = await session.prepareSend({ ...payment, reusePendingProposal: false });
+      session.cancelReview(second.id);
+      assert.equal(listings.mock.callCount(), before);
+      assert.equal(new Set([existing.id, first.id, second.id]).size, 3);
+      assert.equal(first.operation.nonce, second.operation.nonce);
+
+      const recovered = await session.prepareSend(payment);
+      assert.equal(recovered.id, existing.id);
+      assert.equal(recovered.operation.nonce, first.operation.nonce);
+      assert.equal(listings.mock.callCount(), before + 1);
+      session.cancelReview(recovered.id);
+    });
     const originalIds = [...drafts.keys()];
     // More previews than Guardian's default 20 pending proposals must be dismissible at one nonce.
     for (let amount = 1n; amount <= 21n; amount++) {
