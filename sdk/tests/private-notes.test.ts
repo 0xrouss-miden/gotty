@@ -1,19 +1,29 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FaucetType, FetchedNote, FungibleAsset, MidenClient, NoteAssets, NoteDetails, NoteFile } from '@miden-sdk/miden-sdk';
+import { FaucetType, FetchedNote, FungibleAsset, MidenClient, NoteAssets, NoteDetails, NoteFile, VaultAsset, Word } from '@miden-sdk/miden-sdk';
 import { importPrivateP2id } from '../src/miden/private-notes.ts';
 
-test('a fresh recipient authenticates a details-only private note, imports it twice and claims it once', async t => {
+test('a fresh recipient authenticates the selected faucet and claims its private note exactly once', async t => {
   const issuer = await MidenClient.createMock();
   t.after(() => issuer[Symbol.asyncDispose]());
   await issuer.syncChain();
   const recipient = await issuer.accounts.create();
-  const faucet = await issuer.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 4, maxSupply: 9_999_999n });
-  await issuer.transactions.mint({ account: faucet.id(), to: recipient.id(), amount: 100_000n, type: 'private' });
+  const token = { type: FaucetType.FungibleFaucet, symbol: 'TEST', maxSupply: 9_999_999n } as const;
+  const faucet = await issuer.accounts.create({ ...token, decimals: 4 });
+  const other = await issuer.accounts.create({ ...token, decimals: 6 });
+  const amount = 100_001n;
+  for (const account of [faucet, other]) {
+    await issuer.transactions.mint({ account: account.id(), to: recipient.id(), amount, type: 'private' });
+  }
   await issuer.proveBlock();
   await issuer.syncChain();
 
-  const [issued] = await issuer.notes.listAvailable({ account: recipient.id() });
+  const available = await issuer.notes.listAvailable({ account: recipient.id() });
+  const forFaucet = (id: string) => available.find(record =>
+    record.details().assets().fungibleAssets()[0]?.faucetId().toString() === id);
+  const issued = forFaucet(faucet.id().toString());
+  assert.ok(issued && forFaucet(other.id().toString()));
+  assert.notEqual(faucet.id().toString(), other.id().toString());
   const note = issued.toNote();
   const noteId = note.id().toString();
   const issuerProof = new FetchedNote(note.id(), note.metadata(), issued.inclusionProof()!);
@@ -33,18 +43,38 @@ test('a fresh recipient authenticates a details-only private note, imports it tw
   }
   const fresh = await openRecipient(issuer);
   let visible: FetchedNote[] = [];
-  const receive = (bytes: Uint8Array, recipientId = recipient.id().toString(), client = fresh) =>
-    importPrivateP2id(client, { getNotesById: async ids => {
-      assert.deepEqual(ids.map(id => id.toString()), [noteId]);
-      return visible;
-    } }, recipientId, faucet.id().toString(), bytes, noteId, new AbortController().signal);
+  let lookups = 0;
+  function receive(bytes: Uint8Array, options: { client?: MidenClient; recipientId?: string; faucetId?: string } = {}) {
+    return importPrivateP2id(
+      options.client ?? fresh,
+      { getNotesById: async ids => {
+        lookups++;
+        assert.deepEqual(ids.map(id => id.toString()), [noteId]);
+        return visible;
+      } },
+      options.recipientId ?? recipient.id().toString(),
+      options.faucetId ?? faucet.id().toString(),
+      bytes, noteId, new AbortController().signal,
+    );
+  }
 
+  const originalAsset = new FungibleAsset(faucet.id(), amount);
+  const otherAsset = new FungibleAsset(other.id(), amount);
+  const switched = bytesFor(new NoteAssets([otherAsset]));
+  const twoFungibles = bytesFor(new NoteAssets([originalAsset, otherAsset]));
+  const nftKey = new Word(new BigUint64Array([17n, 22n, other.id().suffix().asInt() | 1n, other.id().prefix().asInt()]));
+  const nft = VaultAsset.nonFungible({ key: nftKey, value: new Word(new BigUint64Array([17n, 22n, 9n, 4n])) });
+  const mixed = bytesFor(new NoteAssets([originalAsset, nft]));
+  await assert.rejects(receive(original, { recipientId: other.id().toString() }), /does not target/);
+  await assert.rejects(receive(original, { faucetId: other.id().toString() }));
+  for (const file of [switched, twoFungibles, mixed]) await assert.rejects(receive(file));
+  assert.equal(lookups, 0, 'a locally rejected file must not disclose the note ID to the RPC');
   assert.equal((await receive(original)).status, 'awaiting-inclusion');
-  await assert.rejects(receive(original, faucet.id().toString()), /does not target/);
   visible = [issuerProof];
+  await assert.rejects(receive(switched, { faucetId: other.id().toString() }), /on-chain commitment/);
   const changedAmount = bytesFor(new NoteAssets([new FungibleAsset(faucet.id(), 99n)]));
   await assert.rejects(receive(changedAmount), /on-chain commitment/);
-  assert.ok(await fresh.notes.get(noteId) == null);
+  assert.equal((await fresh.notes.list()).length, 0, 'failed imports must leave no input note, including details-only records');
 
   assert.deepEqual(await receive(original), { noteId, status: 'imported' });
   assert.equal((await receive(original)).status, 'imported');
@@ -56,7 +86,10 @@ test('a fresh recipient authenticates a details-only private note, imports it tw
   await fresh.syncChain();
   assert.equal((await receive(original)).status, 'consumed');
   assert.equal((await fresh.notes.listAvailable({ account: recipient.id() })).length, 0);
+  await assert.rejects(fresh.transactions.consume({ account: recipient.id(), notes: [noteId] }));
+  assert.equal(await fresh.accounts.getBalance(recipient.id(), faucet.id()), amount);
+  assert.equal(await fresh.accounts.getBalance(recipient.id(), other.id()), 0n);
   const laterDevice = await openRecipient(fresh);
-  assert.equal((await receive(original, recipient.id().toString(), laterDevice)).status, 'consumed');
+  assert.equal((await receive(original, { client: laterDevice })).status, 'consumed');
   assert.equal((await laterDevice.notes.listAvailable({ account: recipient.id() })).length, 0);
 });
