@@ -17,6 +17,7 @@ type Binding = {
   lifetime: AbortController;
   session?: MidenSession;
   busy: boolean;
+  recoveryFile?: File;
   payment?: TrackedOperation;
   swapProposalId?: string;
   swapKind?: SwapKind;
@@ -396,24 +397,45 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   }
   function lookupReturn(file: File) {
     void run('Checking the private offer and return…', async (session, current) => {
-      const { files } = await readBackup(file, session.id);
+      const previous = view.checkedReturn?.source === file ? view.checkedReturn : undefined;
+      const { files, operation } = previous ?? await readBackup(file, session.id);
+      if (current.recoveryFile !== file) return;
       session.signal.throwIfAborted();
-      let asset: SwapAsset | undefined;
+      let terms: ReturnDisclosure | undefined;
       const result = await withDisclosure(current, confirm => session.importSwapReturn({
         noteId: files.noteId, offerFile: files.offerFile, returnFile: files.returnFile,
-        confirmDisclosure(details, signal) { asset = details.expectedAsset; return confirm(details, signal); },
+        confirmDisclosure(details, signal) { terms = details; return confirm(details, signal); },
       }));
-      if (result && asset) update(current, { checkedReturn: { files, asset, result } });
+      if (result && terms && current.recoveryFile === file) {
+        update(current, { checkedReturn: { source: file, operation, files, terms, result, verifiedCreation: previous?.verifiedCreation } });
+      }
     });
+  }
+  function verifyCreation(checked: CheckedReturn) {
+    void run('Checking the creation with Guardian…', async (session, current) => {
+      if (current.recoveryFile !== checked.source || checked.result.status !== 'awaiting-fill' || checked.verifiedCreation) return;
+      const verified = await session.verifySwapOfferCreation(checked.operation, checked.terms.noteId);
+      if (current.recoveryFile !== checked.source) return;
+      if (!verified) throw new Error('Guardian could not confirm that the saved creation issued this offer. The file is unavailable to share.');
+      update(current, { checkedReturn: { ...checked, verifiedCreation: true } });
+    });
+  }
+  function selectRecovery(file?: File) {
+    const current = binding.current;
+    if (!current) return;
+    current.recoveryFile = file;
+    update(current, { checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined });
   }
   function restoreCreation(file: File) {
     void run('Looking for the signed offer creation…', async (session, current) => {
       const { operation, files } = await readBackup(file, session.id);
+      if (current.recoveryFile !== file) return;
       session.signal.throwIfAborted();
       const saved = readSwap(address, session.id);
       const handle = saved?.proposalId === operation.proposalId ? operationHandle(saved) : operation;
       const showStatus = async () => {
         const status = await session.getOperationStatus(handle);
+        if (current.recoveryFile !== file) return;
         if (status.status === 'confirmed' && status.receipt.proposalId !== handle.proposalId) throw new Error('The saved creation has a different receipt.');
         update(current, { restoredCreation: { id: handle.proposalId, status: status.status } });
       };
@@ -423,6 +445,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       try {
         const review = await withDisclosure(current, confirm => session.restoreSwapOffer({ operation: handle, files,
           confirmDisclosure: async (details, signal) => { consented = await confirm(details, signal); return consented; } }), true);
+        if (review && current.recoveryFile !== file) { session.cancelReview(review.id); return; }
         if (review) {
           current.savedMaker = files;
           update(current, { review, signedReviewId: review.id, restoredApprovalId: review.id, savedMaker: files, checkedReturn: undefined, restoredCreation: undefined });
@@ -527,7 +550,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   const resumeApproval = Boolean(review && review.id === view.signedReviewId);
   const resubmission = snapshot?.retrySubmission;
   const share = view.checkedReturn
-    ? view.checkedReturn.result.status === 'awaiting-fill' ? view.checkedReturn.files : undefined
+    ? view.checkedReturn.result.status === 'awaiting-fill' && view.checkedReturn.verifiedCreation
+      ? { noteId: view.checkedReturn.terms.noteId, offerFile: view.checkedReturn.files.offerFile } : undefined
     : view.savedMaker && view.swapReceipt?.proposalId === view.savedMaker.proposalId && view.swapReceipt.block !== undefined ? view.savedMaker : undefined;
   const busy = Boolean(stage);
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
@@ -628,9 +652,9 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
         <MakerForm disabled={!canPrepare} tokenId={session.tokenId} prepare={createOffer} />
         <MakerRecovery disabled={busy} canClaim={canPrepare} tokenId={session.tokenId} lookup={lookupReturn} restore={restoreCreation}
-          onSelect={() => setView(v => ({ ...v, checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined }))}
+          onSelect={selectRecovery}
           claimedNoteId={view.returnClaim && snapshot?.receipt?.proposalId === view.returnClaim.proposalId ? view.returnClaim.noteId : undefined}
-          claim={claim} checked={view.checkedReturn} share={share} creationStatus={view.restoredCreation} />
+          claim={claim} verifyCreation={verifyCreation} checked={view.checkedReturn} share={share} creationStatus={view.restoredCreation} />
         <section><h2>Notes to claim</h2>
           {Boolean(snapshot?.notes.length) && <p>Approving a new claim shares the note with Guardian.</p>}
           {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}

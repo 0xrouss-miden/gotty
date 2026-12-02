@@ -1,11 +1,16 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { MidenSession, OperationStatus, SwapAsset, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { AssetAmount, focusHeading } from './SwapFill';
-import { sameBytes } from './swapBackup';
+import { sameBytes, type MakerBackup } from './swapBackup';
 
 type ReturnOptions = Parameters<MidenSession['importSwapReturn']>[0];
 export type ReturnDisclosure = Parameters<ReturnOptions['confirmDisclosure']>[0];
-export type CheckedReturn = { files: SwapOfferFiles; asset: SwapAsset; result: Awaited<ReturnType<MidenSession['importSwapReturn']>> };
+export type CheckedReturn = MakerBackup & {
+  source: File;
+  terms: ReturnDisclosure;
+  result: Awaited<ReturnType<MidenSession['importSwapReturn']>>;
+  verifiedCreation?: boolean;
+};
 export type BackupPrompt = { blob: Blob; noteId: string; decide(verified: boolean): void };
 
 export function MakerForm({ tokenId, disabled, prepare }: {
@@ -43,6 +48,7 @@ export function MakerConsent({ disclosure: d, tokenId, decide, restoring }: {
     <dl><dt>Requesting site</dt><dd><code>{window.location.origin}</code></dd>
       <dt>Maker account</dt><dd><code>{d.accountId}</code></dd>
       <dt>Offer note ID</dt><dd><code>{d.noteId}</code></dd>
+      <dt>Offered asset</dt><dd><AssetAmount asset={d.offeredAsset} tokenId={tokenId} /></dd>
       <dt>Expected return</dt><dd><AssetAmount asset={d.expectedAsset} tokenId={tokenId} /></dd>
       <dt>Miden RPC</dt><dd><code>{d.rpc.url}</code> receives the offer ID, its nullifier prefix, the return note tag and account sync queries.</dd></dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel lookup</button>
@@ -104,31 +110,37 @@ export function VerifyMakerBackup({ prompt }: { prompt: BackupPrompt }) {
   </section>;
 }
 
-export function ShareOffer({ files }: { files: SwapOfferFiles }) {
+type ShareableOffer = Pick<SwapOfferFiles, 'noteId' | 'offerFile'>;
+
+export function ShareOffer({ files }: { files: ShareableOffer }) {
   return <div><p>Give the taker the offer file and this offer note ID<br /><code>{files.noteId}</code></p>
     <Download data={files.offerFile} name={`offer-${files.noteId}.miden`}>Download offer for taker</Download></div>;
 }
 
-export function MakerRecovery({ disabled, canClaim, tokenId, lookup, restore, claim, checked, share, creationStatus, onSelect, claimedNoteId }: {
+export function MakerRecovery({ disabled, canClaim, tokenId, lookup, restore, claim, checked, share, creationStatus, onSelect, claimedNoteId, verifyCreation }: {
   disabled: boolean; canClaim: boolean; tokenId: string; lookup(file: File): void; restore(file: File): void; claim(noteId: string, asset: SwapAsset): void;
-  onSelect(): void; claimedNoteId?: string; checked?: CheckedReturn; share?: SwapOfferFiles; creationStatus?: { id: string; status: OperationStatus['status'] };
+  onSelect(file?: File): void; verifyCreation(checked: CheckedReturn): void; claimedNoteId?: string; checked?: CheckedReturn; share?: ShareableOffer; creationStatus?: { id: string; status: OperationStatus['status'] };
 }) {
   const [file, setFile] = useState<File>();
   const result = checked?.result;
   return <section aria-labelledby="recover-maker-title"><h2 id="recover-maker-title">Recover a private swap offer</h2>
     <label>Maker recovery file<input type="file" accept=".json,application/json" disabled={disabled}
-      onChange={event => { setFile(event.currentTarget.files?.[0]); onSelect(); }} /></label>
+      onChange={event => { const selected = event.currentTarget.files?.[0]; setFile(selected); onSelect(selected); }} /></label>
     <div className="actions"><button disabled={disabled || !file} onClick={() => file && lookup(file)}>Check offer and return</button>
       <button className="secondary" disabled={disabled || !file} onClick={() => file && restore(file)}>Restore signed creation</button></div>
     {creationStatus && <p role="status">Creation proposal <code>{creationStatus.id}</code> is {creationStatus.status}.</p>}
-    {checked && result && <div><p>Checked offer <code>{checked.files.noteId}</code></p>
+    {checked && result && <div><p>Checked offer <code>{checked.terms.noteId}</code></p>
+      <dl><dt>Offered asset</dt><dd><AssetAmount asset={checked.terms.offeredAsset} tokenId={tokenId} /></dd>
+        <dt>Expected return</dt><dd><AssetAmount asset={checked.terms.expectedAsset} tokenId={tokenId} /></dd></dl>
       {result.status === 'awaiting-offer' && <p role="status">The offer is awaiting inclusion.</p>}
-      {result.status === 'awaiting-fill' && <p role="status">The offer is funded and awaiting a fill.</p>}
+      {result.status === 'awaiting-fill' && <><p role="status">The offer is funded and awaiting a fill.</p>
+        {!share && <div><p>To share this file, allow a read from Guardian for maker <code>{checked.terms.accountId}</code> at nonce {checked.operation.nonce}. This app checks that proposal <code>{checked.operation.proposalId}</code> created the offer note.</p>
+          <button disabled={disabled} onClick={() => verifyCreation(checked)}>Verify creation with Guardian</button></div>}</>}
       {result.status === 'unresolved' && <p role="status">The offer was spent in block {result.block}. Its exact return is still unresolved.</p>}
       {(result.status === 'imported' || result.status === 'consumed') && <div>
         <p role="status">{result.status === 'imported' ? result.noteId === claimedNoteId ? 'The return claim was confirmed' : 'Verified return ready to claim' : 'This return was already consumed'}.
-          {' '}Return note <code>{result.noteId}</code></p><p><AssetAmount asset={checked.asset} tokenId={tokenId} /></p>
-        {result.status === 'imported' && result.noteId !== claimedNoteId && <button disabled={!canClaim} onClick={() => claim(result.noteId, checked.asset)}>Review return claim</button>}
+          {' '}Return note <code>{result.noteId}</code></p>
+        {result.status === 'imported' && result.noteId !== claimedNoteId && <button disabled={!canClaim} onClick={() => claim(result.noteId, checked.terms.expectedAsset)}>Review return claim</button>}
       </div>}
     </div>}
     {share && <ShareOffer files={share} />}
