@@ -106,7 +106,11 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const context = await browser.newContext();
       const external = [];
       await context.route(/^https?:/, route => {
-        const { origin } = new URL(route.request().url());
+        const { origin, pathname } = new URL(route.request().url());
+        if (origin === origins.merchant && pathname.endsWith('.wasm')) {
+          external.push({ origin, asset: 'merchant loaded Miden WASM' });
+          return route.abort();
+        }
         if (Object.values(origins).includes(origin)) return route.continue();
         external.push({ origin, method: route.request().method() });
         return route.abort();
@@ -163,12 +167,33 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.match(result.value.txId, /^0x[\da-f]{64}$/);
       assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), result.value);
       assert.deepEqual(await partner.evaluate(id => window.merchant.pay(id), orders.approved), result.value);
+      const sameOrderInHex = await partner.evaluate(id => window.merchant.pay(id, 1000, 'id').then(v => v, e => ({ code: e.code })), orders.approved);
+      assert.deepEqual(sameOrderInHex, result.value);
       assert.equal(await partner.evaluate(id => window.merchant.pay(id, 1001).then(x => x.status, e => e.code), orders.approved), 'conflict');
       const e = await page.evaluate(() => window.lab.effects);
       assert.equal(e.authorizations.length, 1);
       assert.deepEqual(e.prepares.map(p => p.amount), ['1000', '1000']);
       assert.deepEqual(e.prompts, ['payment', 'payment']);
     }));
+    for (const [label, change] of [['recipient', { recipient: sender.address }], ['issuer', { faucetId: native }]]) {
+      await t.test('a session wrapper returning a different ' + label + ' cannot reserve or prompt for the order', async () => fresh(async page => {
+        const { partner } = await start(page, origins);
+        await page.evaluate(terms => window.lab.changeReview(terms), change);
+        await page.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(partner); await partner.evaluate(() => window.answer);
+        const decision = partner.evaluate(id => window.merchant.pay(id).then(v => v, e => ({ code: e.code })), orders.approved);
+        const outcome = await Promise.race([decision, page.locator('#choice').waitFor({ state: 'visible', timeout: 8000 }).then(() => 'prompted')]);
+        assert.deepEqual(outcome, { code: 'invalid_request' });
+        const effects = await page.evaluate(() => window.lab.effects);
+        assert.equal(effects.cancellations.length, 1);
+        assert.deepEqual(effects.prompts, []);
+        assert.deepEqual(effects.authorizations, []);
+        // The rejected review left this invoice available for its actual recipient and issuer.
+        await page.evaluate(() => window.lab.changeReview(undefined));
+        await beginPay(partner, orders.approved); await decide(page, 'payment', true);
+        assert.equal((await partner.evaluate(() => window.payment)).value.status, 'included');
+      }));
+    }
     await t.test('two wallet tabs sharing storage can fund the same merchant order only once', async () => fresh(async page => {
       const tabs = [page, await page.context().newPage()];
       const frames = await Promise.all(tabs.map(async tab => {

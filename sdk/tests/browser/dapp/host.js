@@ -13,6 +13,7 @@ const effects = { prepares: [], authorizations: [], cancellations: [], prompts: 
 let outstanding;
 let respond;
 let loseFinalResponse = false;
+let reviewChanges;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -52,6 +53,7 @@ const session = {
     outstanding = { kind: 'send', visibility: 'public', id, recipient: recipient.address, faucetId: issuer.id, amount: options.amount,
       fee: 126n, feeFaucetId: native, operation: { version: 1, network: 'testnet', accountId: sender.id,
         guardianCommitment: word(17), nonce, scanFrom: 11, approvalExpiresAt: 43, proposalId: id } };
+    if (reviewChanges) Object.assign(outstanding, reviewChanges);
     effects.prepares.push({ amount: String(options.amount), id });
     return outstanding;
   },
@@ -100,6 +102,7 @@ window.lab = {
         confirmPayment: (data, s) => prompt('payment', data, s), signal: lifetime.signal });
     };
   },
+  changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
   loseNextResponse() { loseFinalResponse = true; },
   navigate() { return load(frame, appUrl(thirdOrigin)); },

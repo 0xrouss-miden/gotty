@@ -10,8 +10,8 @@ window.merchant = {
     connection = await connectPaymentHost({ hostOrigin, signal: lifetime.signal });
     return connection.address;
   },
-  pay(id, amount = 1000) {
-    const transaction = Transaction.createSendTransaction(connection.address, recipient.address, issuer.address, 'public', amount);
+  pay(id, amount = 1000, encoding = 'address') {
+    const transaction = Transaction.createSendTransaction(connection.address, recipient[encoding], issuer[encoding], 'public', amount);
     return connection.requestPayment(id, transaction);
   },
   status(id) { return connection.getPaymentStatus(id); },
