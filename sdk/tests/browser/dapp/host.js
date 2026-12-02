@@ -1,6 +1,7 @@
 import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp';
 import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { sender, recipient, issuer, native } from './accounts.js';
+import { offerId } from './swap-offer.js';
 
 const params = new URL(location.href).searchParams;
 const merchantOrigin = params.get('merchant');
@@ -19,6 +20,7 @@ let reviewChanges;
 let stopSharing, endWalletOnClose = false;
 let holdLookup = false, releaseLookup;
 let askBeforePreparing = false;
+let privateSwaps = false;
 // A separate fake chain outlives documents. The SDK's journal must independently retain its handle.
 const chain = () => JSON.parse(localStorage.getItem('mock-chain') ?? '[]');
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -46,11 +48,21 @@ document.querySelector('#yes').onclick = () => respond(true);
 document.querySelector('#no').onclick = () => respond(false);
 window.addEventListener('message', e => { if (typeof e.data?.fixtureBarrier === 'string') barriers.add(e.data.fixtureBarrier); });
 
+function nextOperation() {
+  const proposalId = '0x' + Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  return { version: 1, network: 'testnet', accountId: sender.id, guardianCommitment: word(17), nonce: effects.prepares.length + 1,
+    scanFrom: 11, approvalExpiresAt: 43, proposalId };
+}
+
 async function submitReviewedPayment(id, signal) {
   const rows = chain(), txId = word(500 + rows.length);
   await journal.onOperationUpdate({ ...outstanding.operation, txId, txExpiresAt: 60 }, signal);
   signal.throwIfAborted();
-  rows.push({ proposalId: id, block: 29, txId });
+  const row = { proposalId: id, block: 29, txId };
+  if (outstanding.kind === 'swap-fill') {
+    row.swap = { pay: String(outstanding.pay.amount), receive: String(outstanding.receive.amount), fee: String(outstanding.fee) };
+  }
+  rows.push(row);
   localStorage.setItem('mock-chain', JSON.stringify(rows));
   outstanding = undefined;
   // The node accepted the synthetic transaction, but this document never sees the response.
@@ -64,14 +76,39 @@ const session = {
     if (options.visibility !== undefined && options.visibility !== 'public') throw Error('Unexpected note visibility.');
     if (![recipient.id, recipient.address].includes(options.to) || ![issuer.id, issuer.address].includes(options.faucetId)) throw Error('Unexpected recipient or issuer.');
     if (typeof options.amount !== 'bigint') throw Error('Expected base units.');
-    const nonce = effects.prepares.length + 1;
-    const id = '0x' + Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+    const operation = nextOperation(), id = operation.proposalId;
     effects.prepares.push({ amount: String(options.amount), id });
     if (options.amount > 1_000n) throw Error('Insufficient synthetic account balance.');
     outstanding = { kind: 'send', visibility: 'public', id, recipient: recipient.address, faucetId: issuer.id, amount: options.amount,
-      fee: 126n, feeFaucetId: native, operation: { version: 1, network: 'testnet', accountId: sender.id,
-        guardianCommitment: word(17), nonce, scanFrom: 11, approvalExpiresAt: 43, proposalId: id } };
+      fee: 126n, feeFaucetId: native, operation };
     if (reviewChanges) Object.assign(outstanding, reviewChanges);
+    return outstanding;
+  },
+  async prepareSwapFill({ noteId, noteBytes, confirmDisclosure, signal, reusePendingProposal }) {
+    if (outstanding || reusePendingProposal !== false) throw Error('A checkout must prepare its own swap.');
+    const { NoteFile, NoteScript, NoteType, FungibleAsset, Word } = await import('@miden-sdk/miden-sdk');
+    const note = NoteFile.deserialize(noteBytes).note();
+    if (!note || noteId !== offerId || note.id().toString() !== noteId || note.metadata().noteType() !== NoteType.Private ||
+        note.recipient().script().root().toHex() !== NoteScript.swap().root().toHex()) throw Error('Expected the original standard private SWAP.');
+    const fields = note.recipient().storage().items(), [offered] = note.assets().fungibleAssets();
+    const wanted = FungibleAsset.fromVaultEntry(Word.newFromFelts(fields.slice(0, 4)), Word.newFromFelts(fields.slice(4, 8)));
+    const asset = value => ({ faucetId: value.faucetId().toString(), amount: value.amount() });
+    const pay = asset(wanted), receive = asset(offered);
+    const rpcUrl = location.origin + '/mock-rpc';
+    const allowed = await confirmDisclosure({ action: 'swap-fill', accountId: sender.id, noteId, pay, receive,
+      guardian: { url: 'https://guardian.invalid', receives: 'full-input-note' },
+      rpc: { url: rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
+      prover: { url: 'https://prover.invalid', receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' } }, signal);
+    signal.throwIfAborted();
+    if (!allowed) throw Error('Permission required to look up this private note.');
+    // The test observes this RPC boundary from the browser. Note inclusion and the ledger are simulated.
+    const result = await fetch(rpcUrl + '/' + noteId, { signal });
+    if (!result.ok) throw Error('Offer not found in the local ledger.');
+    const { paybackNoteId } = await result.json();
+    const operation = nextOperation(), id = operation.proposalId;
+    effects.prepares.push({ id, noteId });
+    outstanding = { kind: 'swap-fill', id, operation, noteId, makerId: note.metadata().sender().toString(), pay, receive,
+      paybackNoteId, paybackVisibility: 'private', fee: 126n, feeFaucetId: native, expiresAt: operation.approvalExpiresAt };
     return outstanding;
   },
   cancelReview(id) {
@@ -123,6 +160,11 @@ function shareFrame() {
     },
     confirmPayment: (data, s) => prompt('payment', data, s),
     confirmApprovalRetry: (data, s) => prompt('resume', data, s), signal: lifetime.signal,
+    ...(privateSwaps && { privateSwapFill: {
+      confirmDisclosure: (data, s) => prompt('swap-disclosure', data, s),
+      confirmSwapFill: (data, s) => prompt('swap-fill', data, s),
+      confirmApprovalRetry: (data, s) => prompt('swap-resume', data, s),
+    } }),
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
@@ -138,8 +180,10 @@ window.lab = {
     };
   },
   askBeforePreparing() { askBeforePreparing = true; },
+  enablePrivateSwaps() { privateSwaps = true; },
   changeReview(terms) { reviewChanges = terms; },
   observedOnChain() { return chain().length; },
+  swapCharges() { return chain().flatMap(row => row.swap ? [row.swap] : []); },
   loseNextResponse() { loseFinalResponse = true; },
   interruptSignedPublication() { interruptPublication = true; },
   pauseNextLookup() { holdLookup = true; },

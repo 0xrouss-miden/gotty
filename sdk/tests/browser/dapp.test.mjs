@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { build } from 'vite';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
+import { offerId, paybackId } from './dapp/swap-offer.js';
 
 const exec = promisify(execFile);
 const orders = { declined: 'aba00000-0000-4000-8000-000000000001', approved: 'aba00000-0000-4000-8000-000000000002',
@@ -34,7 +35,7 @@ async function bundle(dir, signal) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
     archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8'], { cwd: dir, signal });
-  for (const name of ['accounts.js', 'host.js', 'merchant.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
@@ -46,6 +47,10 @@ async function serve(dir, redirectOrigin) {
   const types = { '.html': 'text/html', '.js': 'application/javascript', '.wasm': 'application/wasm' };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/mock-rpc/' + offerId) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ paybackNoteId: paybackId }));
+      return;
+    }
     if (url.pathname === '/redirect' && redirectOrigin) {
       res.writeHead(302, { location: redirectOrigin + '/merchant.html' + url.search }).end();
       return;
@@ -72,8 +77,8 @@ async function start(page, origins, redirect = false) {
   const third = await (await page.locator('#third').elementHandle()).contentFrame();
   return { partner, sibling, third };
 }
-async function beginConnect(frame) {
-  await frame.evaluate(() => { window.answer = window.merchant.connect().then(address => ({ address }), err => ({ code: err.code })); });
+async function beginConnect(frame, privateFill = false) {
+  await frame.evaluate(privateFill => { window.answer = window.merchant.connect(privateFill).then(address => ({ address }), err => ({ code: err.code })); }, privateFill);
 }
 async function barrier(page, frame, token) {
   await frame.evaluate(id => window.merchant.barrier(id), token);
@@ -88,6 +93,18 @@ async function decide(page, kind, allow) {
 }
 async function beginPay(frame, id, amount = 1000) {
   await frame.evaluate(([key, n]) => { window.payment = window.merchant.pay(key, n).then(v => ({ value: v }), e => ({ error: String(e) })); }, [id, amount]);
+}
+async function shareSwapHost(page, origins) {
+  const frames = await start(page, origins);
+  await page.evaluate(() => window.lab.enablePrivateSwaps());
+  await page.getByRole('button', { name: 'Share Miden address' }).click();
+  await beginConnect(frames.partner, true);
+  assert.deepEqual(await frames.partner.evaluate(() => window.answer), { address: sender.address });
+  return frames;
+}
+async function beginFill(frame, id) {
+  await frame.evaluate(id => { window.fillResult = Promise.resolve().then(() => window.merchant.fill(id))
+    .then(value => ({ value }), error => ({ code: error.code })); }, id);
 }
 
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
@@ -118,6 +135,108 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
+    await t.test('a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
+      const publicOnly = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(publicOnly.partner, true);
+      assert.deepEqual(await publicOnly.partner.evaluate(() => window.answer), { code: 'unsupported_feature' });
+      const { sibling, third } = await shareSwapHost(page, origins);
+      const replies = await Promise.all([sibling, third].map(async frame => {
+        await beginConnect(frame, true);
+        return frame.evaluate(() => window.answer);
+      }));
+      assert.deepEqual(replies, [{ code: 'unavailable' }, { code: 'unavailable' }]);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+    }));
+    for (const action of ['decline', 'navigate']) {
+      await t.test(action + ' during private disclosure keeps the note out of the RPC', async () => fresh(async page => {
+        const reads = [];
+        page.on('request', request => { if (request.url().includes('/mock-rpc/')) reads.push(request.url()); });
+        const { partner } = await shareSwapHost(page, origins);
+        await beginFill(partner, orders.declined);
+        const disclosure = page.locator('#choice[data-kind="swap-disclosure"]');
+        await disclosure.waitFor({ state: 'visible', timeout: 8000 });
+        if (action === 'decline') {
+          await decide(page, 'swap-disclosure', false);
+          assert.deepEqual(await partner.evaluate(() => window.fillResult), { value: { status: 'denied' } });
+        } else {
+          await page.evaluate(() => window.lab.navigate());
+          await disclosure.waitFor({ state: 'hidden' });
+        }
+        assert.deepEqual(reads, []);
+        const effects = await page.evaluate(() => window.lab.effects);
+        assert.deepEqual(effects.prompts, ['swap-disclosure']);
+        assert.deepEqual(effects.authorizations, []);
+        assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), []);
+      }));
+    }
+    await t.test('a private fill charges once and its receipt survives a changed feature grant', async () => fresh(async page => {
+      const reads = [];
+      page.on('request', request => { if (request.url().includes('/mock-rpc/')) reads.push(request.url()); });
+      const { partner } = await shareSwapHost(page, origins);
+      assert.equal(await partner.evaluate(id => window.merchant.fill(id, 212).then(() => 'accepted', error => error.code), orders.approved), 'invalid_request');
+      assert.deepEqual(reads, []);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      await partner.evaluate(id => {
+        window.swapReplies = [];
+        window.addEventListener('message', event => {
+          if (event.source === window.parent && event.data?.requestId === id) window.swapReplies.push(event.data);
+        });
+      }, orders.approved);
+      await beginFill(partner, orders.approved);
+      const consent = await decide(page, 'swap-disclosure', true);
+      const pay = { faucetId: native, amount: '37' }, receive = { faucetId: issuer.id, amount: '211' };
+      assert.equal(consent.origin, origins.merchant);
+      assert.equal(consent.requestId, orders.approved);
+      assert.deepEqual(consent.disclosure, { action: 'swap-fill', accountId: sender.id, noteId: offerId, pay, receive,
+        guardian: { url: 'https://guardian.invalid', receives: 'full-input-note' },
+        rpc: { url: origins.host + '/mock-rpc', receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
+        prover: { url: 'https://prover.invalid', receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' } });
+      const { origin, requestId, review } = await decide(page, 'swap-fill', true);
+      assert.deepEqual([origin, requestId, review.kind, review.operation.accountId], [origins.merchant, orders.approved, 'swap-fill', sender.id]);
+      assert.deepEqual([review.noteId, review.makerId, review.pay, review.receive], [offerId, recipient.id, pay, receive]);
+      assert.deepEqual([review.paybackNoteId, review.paybackVisibility, review.fee, review.feeFaucetId], [paybackId, 'private', '126', native]);
+      const receipt = { status: 'included', txId: '0x' + (500).toString(16).padStart(64, '0'), block: 29 };
+      assert.deepEqual(await partner.evaluate(() => window.fillResult), { value: receipt });
+      assert.deepEqual(await partner.evaluate(id => window.merchant.fill(id), orders.approved), receipt);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.status(id), orders.approved), receipt);
+      const replies = await partner.evaluate(() => window.swapReplies);
+      assert.deepEqual(replies.map(message => message.method), ['requestSwapFill', 'requestSwapFill', 'getPaymentStatus']);
+      for (const message of replies) {
+        assert.deepEqual(Object.keys(message).sort(), ['protocol', 'version', 'nonce', 'messageId', 'type', 'method', 'requestId', 'result'].sort());
+        assert.deepEqual(message.result, receipt);
+      }
+      assert.deepEqual(reads, [origins.host + '/mock-rpc/' + offerId]);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), [review.id]);
+
+      const downgraded = await start(page, origins);
+      await page.getByRole('button', { name: 'Share Miden address' }).click();
+      await beginConnect(downgraded.partner); await downgraded.partner.evaluate(() => window.answer);
+      assert.deepEqual(await downgraded.partner.evaluate(id => window.merchant.status(id), orders.approved), { status: 'unknown' });
+      assert.equal(await page.evaluate(() => window.lab.effects.statusReads), 0);
+      assert.equal(await downgraded.partner.evaluate(id => window.merchant.pay(id).then(() => 'funded', error => error.code), orders.approved), 'conflict');
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
+
+      const restored = await shareSwapHost(page, origins);
+      assert.deepEqual(await restored.partner.evaluate(id => window.merchant.status(id), orders.approved), receipt);
+      assert.equal(await page.evaluate(() => window.lab.effects.statusReads), 1);
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
+      assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
+    }));
+    await t.test('a private order recovers its signed approval through the private host prompt', async () => fresh(async page => {
+      const { partner } = await shareSwapHost(page, origins);
+      await page.evaluate(() => window.lab.interruptSignedPublication());
+      await beginFill(partner, orders.lost);
+      await decide(page, 'swap-disclosure', true);
+      const approved = await decide(page, 'swap-fill', true);
+      const resumed = await decide(page, 'swap-resume', true);
+      assert.deepEqual(resumed, approved);
+      assert.equal((await partner.evaluate(() => window.fillResult)).value.status, 'included');
+      const effects = await page.evaluate(() => window.lab.effects);
+      assert.deepEqual(effects.authorizations, [approved.review.id]);
+      assert.deepEqual(effects.resumed, [approved.review.id]);
+      assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
+    }));
     await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
       assert.equal(new URL(partner.url()).origin, origins.third);

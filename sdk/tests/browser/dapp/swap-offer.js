@@ -1,0 +1,6 @@
+// Public fixture generated offline by Miden 0.17.8's MockWebClient.newSwapTransactionRequest.
+// recipient offers 211 issuer units for 37 native units from sender. The P2ID ID comes from
+// expectedFutureNotes(), with sender as its private note sender. The inclusion proof is synthetic.
+export const offerId = '0x560c5d3278b02178d502533be3c40723f2a758499b91fc7fcbaa3172c9dc1d76';
+export const paybackId = '0xef17fbb92752532c2b72b89b5c6450263fd280aaea865bb362a0376726453426';
+export const encodedOffer = 'CvcCGvQCCsACCiMIARIYChYKCQkAGnPW6SXPIBIJCcFvBrHB3lQfGAElTAWxERKWAgpECh4IARIYChYKCQkAmLawDoYeHhIJCdF7CKeuSzcFGgASIgog0wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASzQEKIgogwJ3rh2WoaGQs9qBb/Kcwe3r0HKTKv67K6DIryNDVcxYSPRI7CjlNQVNUAgAABAEDAwAAAAABAAAAAAAAAIAjY1ibRj3oeIWhG+vJDcg4eF7YDyvqVZ1nDxA0QqPyIwEaaAoACgAKCQkRNmSuTSKCdAoJCTEKX+f/yr1MCgkJJQAAAAAAAAAKAAoACgAKCQnovSWn7+wK1goJCSqW600o0fRkCgkJtiom6/9EjsoKCQmdI1d37YYQRAoACgkJAABUHwAAAAAKAAoAGgASLwokCiIKIFYMXTJ4sCF41QJTO+PEByPyp1hJm5H8f8uqMXLJ3B12EgUNDAAAACIA';

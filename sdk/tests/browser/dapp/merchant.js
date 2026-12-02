@@ -1,14 +1,21 @@
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { connectPaymentHost } from '@gotty/miden/dapp';
 import { recipient, issuer } from './accounts.js';
+import { encodedOffer, offerId } from './swap-offer.js';
 
 const hostOrigin = new URL(location.href).searchParams.get('host');
 const lifetime = new AbortController();
 let connection;
 window.merchant = {
-  async connect() {
-    connection = await connectPaymentHost({ hostOrigin, signal: lifetime.signal });
+  async connect(privateFill = false) {
+    connection = await connectPaymentHost({ hostOrigin, signal: lifetime.signal,
+      ...(privateFill && { requiredFeatures: ['privateSwapFill'] }) });
     return connection.address;
+  },
+  fill(id, amount = 211) {
+    const bytes = Uint8Array.from(atob(encodedOffer), c => c.charCodeAt(0));
+    const transaction = Transaction.createConsumeTransaction(issuer.id, offerId, 'private', amount, bytes);
+    return connection.requestSwapFill(id, transaction);
   },
   pay(id, amount = 1000, encoding = 'address') {
     const transaction = Transaction.createSendTransaction(connection.address, recipient[encoding], issuer[encoding], 'public', amount);
