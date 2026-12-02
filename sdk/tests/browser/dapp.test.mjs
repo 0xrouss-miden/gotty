@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
@@ -91,7 +91,7 @@ async function beginPay(frame, id, amount = 1000) {
 }
 
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-')));
   const services = [];
   let browser;
   try {
