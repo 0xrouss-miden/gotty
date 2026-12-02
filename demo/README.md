@@ -39,6 +39,22 @@ To pay with another token, select its issuer under **Available balance**, then o
 
 ## Testnet evidence
 
+### SDK 0.4.0 with a second fungible token
+
+On December 2, 2026, a dedicated testnet faucet issued 1,500 base units to the first of two existing Guardian accounts. The faucet ID was `0xe6fd88960759c91135fccf4cd13e3f`. A standalone app used the EIP-1193 and typed-data entries of the packaged SDK in separate Chrome profiles. [Faucet mint, block 1629065](https://testnet.midenscan.com/tx/0x52556239ce3ad85d570bbd70b5f817836259a0ed5f00a817a598579925c966c8)
+
+| Action | Account | Token balance after, base units | USDCx balance after | Confirmation |
+| --- | --- | ---: | ---: | --- |
+| Claim the 1,500 issued units | Sender | 1,500 | 9.124496 | [Block 1629130](https://testnet.midenscan.com/tx/0x9236a0437886d7e6a9a2568b09e50e8e006b4ff48ad381a0beb427f342426eec) |
+| Send 375 in a private note | Sender | 1,125 | 9.124370 | [Block 1629148](https://testnet.midenscan.com/tx/0x727ce805db5b6c6ff6609f0c37d40eb5a6d5a77b87bb93f879329458f7877ad7) |
+| Import and claim the private note | Recipient | 375 | 0.874622 | [Block 1629167](https://testnet.midenscan.com/tx/0x244e5a83ce2bc017bd96cbc4e7bdb266452c72b23418f553e5736ef4afce60ea) |
+| Return 125 in a public note | Recipient | 250 | 0.874496 | [Block 1629181](https://testnet.midenscan.com/tx/0xdb9890a6e391c82eb679a40311e2778cdac240b93579ba1d64976edce84cadae) |
+| Discover and claim the public note | Sender | 1,250 | 9.124244 | [Block 1629198](https://testnet.midenscan.com/tx/0x6745a74a7a2a12b8a269d53203056cff3285e6c61f0cd1a9b5104bb4454ca953) |
+
+Each review showed the payment in the issued token and a fee of 0.000126 USDCx. Each account's subsequent balances matched those amounts. The default USDCx inbox omitted the new token. Enabling discovery for the faucet surfaced its note and canonical issuer ID. The recipient rejected the private file when expecting USDCx, imported it twice with the correct issuer and saw one claimable note. After the claim, importing the same file returned `consumed`. [SDK integration guide](../sdk/README.md#transfer-another-fungible-token)
+
+After installing the final archive in the host app, two fresh browser profiles recovered the same accounts. Across both profiles, the SDK read all five saved operation receipts and the final balances of 1,250 and 250 base units. Neither wallet received a transaction signature request during recovery.
+
 ### SDK 0.3.0 with private notes and interrupted submission
 
 Two test accounts using Guardian 0.20.0 exchanged private P2ID notes on December 2, 2026. A separate Vite app installed the SDK archive with its Miden and Guardian peers. It connected the test keys through `signTypedData` and EIP-1193 in separate Chrome profiles.
