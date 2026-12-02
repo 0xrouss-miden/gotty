@@ -221,6 +221,8 @@ New purchases and interrupted deliveries ran against a local ledger in Chromium 
 
 The package passed 127 SDK tests, 50 packaged Chromium checks and three browser checks on testnet. A clean Vite app built all four example routes. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical account on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
+An empty ESM app downloaded the 114,028-byte archive from private GitHub. Both `npm install` and `npm ci` reproduced all 88 files, first with the base SDK and then with the optional Miden wallet adapter peer at 0.17.8. The merchant adapter loaded during server rendering and exposed private delivery when configured with a receiving account. [Verified release archive](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.15.0)
+
 ### A private payout with Miden WalletProvider in 0.14.0
 
 A Reown AppKit user funded a private P2ID for 0.001 USDCx through the live WalletConnect relay. The sender saved the original note file before signing. Using its own signed output, the sender also reconstructed the serialized `Note` for the receiving app. In a separate browser profile, Privy authenticated the recipient's external Ethereum wallet with SIWE. The example used Miden React 0.17.8's `useWallet().requestConsume` to claim the serialized note. [Run the two-origin example](#claim-a-private-payout-with-the-miden-react-walletprovider)
