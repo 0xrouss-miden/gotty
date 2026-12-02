@@ -71,6 +71,8 @@ Run the wallet and merchant on the two origins above. Set `VITE_CHECKOUT_RECIPIE
 
 The example installs the official React adapter and its peers at 0.17.8. The merchant supplies the saved invoice ID through the adapter’s `getRequestId` callback. [Official Miden WalletProvider](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx) · [Merchant implementation](adapter-checkout/main.tsx)
 
+In 0.17.8 the React adapter’s default entry imports the Miden client and starts its WebAssembly on page load. This merchant only submits requests to its wallet host. Its Vite configuration resolves the exact `@miden-sdk/miden-sdk` import to the public `@miden-sdk/miden-sdk/lazy` entry, so opening the checkout and requesting a payment require no WebAssembly in the frame. Use this alias in your merchant’s build if it has the same role. The Reown and Privy builds use the default client when the wallet opens Miden. `npm run build` produces both hosts and both checkout pages in `dist/`. [Merchant Vite configuration](vite.checkout.config.ts) · [Miden client exports](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/package.json)
+
 ### Accept a funded private SWAP from the checkout
 
 The maker confirms offer creation, then shares the **Download offer for taker** file and its original note ID. Keep the maker backup and return file with the maker.

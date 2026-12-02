@@ -8,10 +8,10 @@
   "scripts": {
     "dev:reown": "vite --open /reown/",
     "dev:privy": "vite --open /privy/",
-    "dev:checkout": "vite --port 5174 --strictPort",
+    "dev:checkout": "vite --config vite.checkout.config.ts --port 5174 --strictPort",
     "check": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.mjs",
-    "build": "npm run check && vite build",
+    "build": "npm run check && vite build && vite build --config vite.checkout.config.ts",
     "preview": "vite preview"
   },
   "dependencies": {
