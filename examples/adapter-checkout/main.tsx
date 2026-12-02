@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AllowedPrivateData, PrivateDataPermission, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
+import { AllowedPrivateData, PrivateDataPermission, Transaction, TransactionType, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
-import { GottyPaymentStatusError, GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
-import { readInvoice, readInvoices, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
+import { GottyPaymentStatusError, GottyWalletAdapter, type GottyPaymentTransaction } from '@gotty/miden/wallet-adapter';
+import { readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import '../shared/styles.css';
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const recipient = import.meta.env.VITE_CHECKOUT_RECIPIENT?.trim();
 const faucetId = import.meta.env.VITE_CHECKOUT_FAUCET_ID?.trim() || '0x4cbdcaffe75f0a317482224dae6436';
+const readOutputs = new URLSearchParams(location.search).get('mode') === 'outputs';
 const title = 'Day pass';
 const amount = 1_000;
 const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
@@ -26,7 +27,7 @@ function invoiceSelection(payer: string, id?: string): string | null {
 }
 
 function Store({ adapter, current, payer }: Props & { payer: string }) {
-  const { requestTransaction } = useWallet();
+  const { requestTransaction, waitForTransaction } = useWallet();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [selectedId, select] = useState<string>();
   const [ready, setReady] = useState(false);
@@ -107,6 +108,20 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     await submit(invoice);
   }
 
+  async function viewNote(invoice: Invoice) {
+    const txHash = invoice.transactionId;
+    if (!waitForTransaction || !txHash) return;
+    const result = await waitForTransaction(txHash, 30_000);
+    try {
+      if (!live()) return;
+      if (result.txHash !== txHash || result.outputNotes.length !== 1) throw new Error('The output did not match this invoice.');
+      const id = result.outputNotes[0].id();
+      try { await recordOutput(invoice, txHash, id.toString()); }
+      finally { id.free(); }
+      await refreshList(invoice);
+    } finally { for (const note of result.outputNotes) note.free(); }
+  }
+
   async function check(invoice: Invoice) {
     const status = await adapter.getPaymentStatus(invoice.id);
     await recordStatus(invoice, status);
@@ -143,9 +158,12 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
         <dt>Payment status</dt><dd role="status">{selected.transactionId && selected.status.status !== 'included' ? 'included (block unavailable)' : selected.status.status}</dd>
         {selected.transactionId && <><dt>Transaction ID</dt><dd><code>{selected.transactionId}</code></dd></>}
         {selected.status.status === 'included' && <><dt>Included in block</dt><dd>{selected.status.block}</dd></>}
+        {readOutputs && selected.noteId && <><dt>Public payment note ID</dt><dd><code>{selected.noteId}</code></dd></>}
       </dl>
       <div className="actions">
         <button disabled={busy} onClick={() => void run(() => check(selected))}>Check invoice status</button>
+        {readOutputs && waitForTransaction && selected.transactionId && !selected.noteId &&
+          <button className="secondary" disabled={busy} onClick={() => void run(() => viewNote(selected))}>View public payment note</button>}
         {resumable && <button className="secondary" disabled={busy} onClick={() => void run(() => submit(selected))}>Resume this invoice</button>}
         {terminal && <button className="secondary" disabled={busy} onClick={() => { setCreating(true); setCheckedUnknown(undefined); }}>Start another purchase</button>}
       </div>
@@ -172,10 +190,25 @@ function Checkout({ adapter, current }: Props) {
   </>;
 }
 
+async function findInvoice(txHash: string, payer: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const invoices = await readInvoices(hostOrigin, payer);
+  signal.throwIfAborted();
+  const matches = invoices.filter(invoice => invoice.transactionId === txHash);
+  if (matches.length !== 1) return;
+  const invoice = matches[0];
+  const transaction: GottyPaymentTransaction = { type: TransactionType.Send, payload: {
+    senderAddress: invoice.payer, recipientAddress: invoice.recipient, faucetId: invoice.faucetId,
+    noteType: 'public', amount: invoice.amount,
+  } };
+  return { requestId: invoice.id, transaction };
+}
+
 function App() {
   const current = useRef<Invoice>(undefined);
   const [adapters] = useState(() => [new GottyWalletAdapter({
     hostOrigin,
+    publicPaymentOutput: readOutputs ? { findInvoice } : undefined,
     async getRequestId(transaction, signal) {
       signal.throwIfAborted();
       const invoice = current.current;

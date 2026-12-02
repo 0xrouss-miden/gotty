@@ -147,7 +147,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   const frame = useRef<HTMLIFrameElement>(null);
   const grant = useRef<FrameGrant>(undefined);
   const [loadedFrame, setLoadedFrame] = useState<HTMLIFrameElement | null>(null);
-  const [permission, setPermission] = useState<'payment' | 'adapter' | 'swap' | 'payout' | 'delivery'>('payment');
+  const [permission, setPermission] = useState<'payment' | 'adapter' | 'outputs' | 'swap' | 'payout' | 'delivery'>('payment');
   const [shared, setShared] = useState(false);
   const [approval, setApproval] = useState<Approval>();
   const [error, setError] = useState<string>();
@@ -200,6 +200,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     try {
       active.dispose = attachPaymentFrame({
         frame: frame.current, expectedOrigin: origin, session, journal, signal: session.signal,
+        publicPaymentOutput: permission === 'outputs' ? true : undefined,
         onClose() {
           if (grant.current !== active) return;
           grant.current = undefined;
@@ -241,6 +242,8 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     }
   }
 
+  const checkoutPath = permission === 'outputs' ? '/adapter-checkout/?mode=outputs' : permission === 'adapter' ? '/adapter-checkout/'
+    : permission === 'payment' ? '/checkout/' : `/checkout/?mode=${permission}`;
   return <section aria-labelledby="merchant-checkout-title">
     <h2 id="merchant-checkout-title">Merchant checkout</h2>
     {!origin ? <p role="alert">Set VITE_CHECKOUT_ORIGIN to a separate HTTPS origin or a local development origin.</p> : <>
@@ -250,15 +253,17 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           revoke();
           setLoadedFrame(null);
           const value = event.target.value;
-          setPermission(value === 'adapter' || value === 'swap' || value === 'payout' || value === 'delivery' ? value : 'payment');
+          setPermission(value === 'adapter' || value === 'outputs' || value === 'swap' || value === 'payout' || value === 'delivery' ? value : 'payment');
         }}>
           <option value="payment">Public payments</option>
           <option value="adapter">Public payments with Miden WalletProvider</option>
+          <option value="outputs">Public payments and output notes with Miden WalletProvider</option>
           <option value="delivery">Pay a merchant privately</option>
           <option value="swap">Allow private SWAP offers</option>
           <option value="payout">Claim a private payout</option>
         </select>
       </label>}
+      {!shared && permission === 'outputs' && <p>This merchant can read the public payment note from each of its included invoices.</p>}
       {!shared && permission === 'delivery' && (merchantRecipient
         ? <p>Approved merchant recipient <code>{merchantRecipient}</code></p>
         : <p role="alert">Set VITE_CHECKOUT_RECIPIENT in the wallet host to enable private merchant payments.</p>)}
@@ -292,7 +297,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         </div>
       </div>}
       <div hidden={!shared || Boolean(approval)}>
-        <iframe key={permission} ref={frame} title="Merchant checkout" src={origin + (permission === 'adapter' ? '/adapter-checkout/' : permission === 'payment' ? '/checkout/' : '/checkout/?mode=' + permission)} width="100%" height="640"
+        <iframe key={permission} ref={frame} title="Merchant checkout" src={origin + checkoutPath} width="100%" height="640"
           sandbox={permission === 'delivery' ? 'allow-scripts allow-same-origin allow-forms allow-downloads' : 'allow-scripts allow-same-origin allow-forms'} referrerPolicy="no-referrer" onLoad={event => {
             if (event.currentTarget !== frame.current) return;
             revoke();

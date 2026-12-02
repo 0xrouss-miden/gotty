@@ -11,6 +11,7 @@ export type Invoice = {
   createdAt: number;
   status: PaymentRequestStatus;
   transactionId?: string;
+  noteId?: string;
 };
 
 type Key = Pick<Invoice, 'host' | 'payer' | 'id'>;
@@ -74,6 +75,21 @@ export function recordStatus(key: Invoice, status: PaymentRequestStatus, txId?: 
       } else {
         store.put({ ...invoice, transactionId, status });
       }
+    };
+  });
+}
+
+/** Attach the verified output without overwriting a concurrent receipt update. */
+export function recordOutput(key: Invoice, txHash: string, noteId: string) {
+  return withStore<void>(true, store => {
+    const query = store.get([key.host, key.payer, key.id]);
+    query.onsuccess = () => {
+      const invoice: Invoice | undefined = query.result;
+      if (!invoice || !sameTerms(invoice, key) || invoice.transactionId !== txHash || (invoice.noteId && invoice.noteId !== noteId)) {
+        store.transaction.abort();
+        return;
+      }
+      if (!invoice.noteId) store.put({ ...invoice, noteId });
     };
   });
 }
