@@ -5,7 +5,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import {
   AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
   MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript,
-  NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
+  NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionId, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
@@ -991,10 +991,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(sign.mock.callCount(), 1);
       assert.equal(await next.notes.get(file.noteId), null);
 
-      await t.test('a historical receipt includes its last eligible block and pages an open-ended approval through cancellation', async () => {
+      await t.test('a historical receipt includes its last eligible block and pages an open-ended approval through cancellation', async t => {
         const from = minimal.scanFrom, farTip = from + 100_000;
-        headers.mock.mockImplementation(async (block?: number) => block === undefined ? { blockNum: () => farTip } : reference);
-        const row = (id: string, block: number) => ({ id: () => Word.fromHex(id), accountId: () => taker.id(), blockNum: () => block });
+        t.mock.method(blockHeader, 'blockNum', () => farTip);
+        const row = (id: string, block: number) => ({ id: () => TransactionId.fromHex(id), accountId: () => taker.id(), blockNum: () => block });
         const end = minimal.approvalExpiresAt!;
         scans.mock.mockImplementationOnce(async (start, stop) => {
           assert.deepEqual([start, stop], [from, end]);
