@@ -4,11 +4,16 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 
 ## Install in another app
 
-Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
+From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/README.md#install-the-testnet-sdk)
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.12.0.tgz
+mkdir -p vendor &&
+  gh release download sdk-v0.12.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.12.0.tgz --dir vendor &&
+  npm install ./vendor/gotty-miden-0.12.0.tgz
 ```
+
+To build from source, run `npm run pack:sdk` in the repository root and install the archive from `sdk/`.
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
 
@@ -377,7 +382,7 @@ if (await ui.confirmPayout(review, screenLifetime.signal)) {
 
 ## Use Miden's React WalletProvider in a checkout
 
-A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](../examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 In the merchant app, install the adapter's peer alongside your Miden React dependencies.
 
@@ -385,7 +390,7 @@ In the merchant app, install the adapter's peer alongside your Miden React depen
 npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
 ```
 
-The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](../examples/vite.config.ts)
+The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/vite.config.ts)
 
 ```ts
 // vite.config.ts for the merchant origin
@@ -505,7 +510,7 @@ showFileDelivery(delivery.state)
 | Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
 | Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
 
-The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](../examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
 
 ### Recover a private payment on another device
 
@@ -793,4 +798,4 @@ For external accounts, the adapter subscribes to Dynamic's account and disconnec
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.7.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+When migrating from the private `@gotty/miden-dynamic@0.1.2` archive, install this release of `@gotty/miden` and use the imports above. The existing signer commitment and Miden account derivation carry over from the pilot. [Install the SDK](#install-in-another-app)
