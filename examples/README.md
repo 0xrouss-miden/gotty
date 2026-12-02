@@ -58,6 +58,8 @@ Start Reown or Privy on `http://localhost:5173` and run `npm run dev:checkout` i
 3. Check the prepared payment and its network fee. **Approve checkout payment** continues to the selected Ethereum wallet. **Deny payment** returns the decision to the checkout.
 4. Use **Check payment status** for the same purchase. If the frame reloads, share the address and connect it again. The checkout retains the ID in the tab's session storage. The host tracks it in IndexedDB by merchant origin, Miden network, account and request ID. A transaction ID and block establish inclusion of the public payment. The merchant claims the payment note separately and decides how to fulfill the order.
 
+If a status check returns **unknown**, **Resume this request** reopens the original ID and terms. The host checks any recorded decision before offering a fresh review. Check your payment history first if the host’s saved data changed or was cleared, because a new authorization could pay twice.
+
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh

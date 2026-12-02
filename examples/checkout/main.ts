@@ -20,6 +20,7 @@ const connect = document.querySelector<HTMLButtonElement>('#connect')!;
 const disconnect = document.querySelector<HTMLButtonElement>('#disconnect')!;
 const request = document.querySelector<HTMLButtonElement>('#request')!;
 const check = document.querySelector<HTMLButtonElement>('#check')!;
+const resume = document.querySelector<HTMLButtonElement>('#resume')!;
 const startAnother = document.querySelector<HTMLButtonElement>('#new')!;
 const error = document.getElementById('error')!;
 
@@ -27,6 +28,7 @@ let host: PaymentHost | undefined;
 let lifetime: AbortController | undefined;
 let purchase: Purchase | undefined;
 let status: PaymentStatus | undefined;
+let checkedUnknown: Purchase | undefined;
 let storageReady = false;
 let busy = false;
 
@@ -79,6 +81,7 @@ function render() {
   document.getElementById('tx-id')!.textContent = receipt?.txId ?? '';
   document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
   check.disabled = !mine || busy;
+  document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy;
   startAnother.hidden = !mine || !terminalStatus();
   startAnother.disabled = busy;
 }
@@ -96,6 +99,7 @@ function closeHost() {
   host = undefined;
   purchase = undefined;
   status = undefined;
+  checkedUnknown = undefined;
   storageReady = false;
   busy = false;
   error.textContent = '';
@@ -130,11 +134,19 @@ connect.addEventListener('click', async () => {
   render();
 });
 
-async function track(readResult: () => Promise<PaymentStatus>, submitted?: Purchase) {
+async function track(action: 'new' | 'check' | 'resume', readResult: () => Promise<PaymentStatus>) {
   const active = lifetime;
+  const submitted = action === 'new' ? purchase : undefined;
+  checkedUnknown = undefined;
+  error.textContent = '';
+  busy = true;
+  render();
   try {
     const next = await readResult();
-    if (active === lifetime && status?.status !== 'included') status = next;
+    if (active === lifetime && status?.status !== 'included') {
+      status = next;
+      if (action === 'check' && next.status === 'unknown') checkedUnknown = purchase;
+    }
   } catch (failure) {
     if (active !== lifetime) return;
     if (submitted && failure instanceof Error && 'code' in failure && failure.code === 'invalid_request') {
@@ -159,6 +171,11 @@ async function track(readResult: () => Promise<PaymentStatus>, submitted?: Purch
   }
 }
 
+function sendOrder(selected: PaymentHost, order: Purchase) {
+  const transaction = Transaction.createSendTransaction(order.account, order.recipient, order.faucetId, 'public', order.amount);
+  return selected.requestPayment(order.id, transaction);
+}
+
 form.addEventListener('submit', event => {
   event.preventDefault();
   const selected = host;
@@ -172,7 +189,6 @@ form.addEventListener('submit', event => {
   }
 
   const order = { id: crypto.randomUUID(), account: selected.address, recipient: recipient.value, faucetId: faucet.value, amount: price };
-  const transaction = Transaction.createSendTransaction(selected.address, order.recipient, order.faucetId, 'public', order.amount);
   error.textContent = '';
   try {
     // Two checkouts in the same tab share session storage.
@@ -185,19 +201,33 @@ form.addEventListener('submit', event => {
     return;
   }
   purchase = order;
-  busy = true;
-  render();
-  void track(() => selected.requestPayment(order.id, transaction), order);
+  void track('new', () => sendOrder(selected, order));
 });
 
 check.addEventListener('click', () => {
   const selected = host;
   const order = purchase;
   if (!selected || !order || selected.address !== order.account || busy) return;
-  error.textContent = '';
-  busy = true;
-  render();
-  void track(() => selected.getPaymentStatus(order.id));
+  void track('check', () => selected.getPaymentStatus(order.id));
+});
+
+resume.addEventListener('click', () => {
+  const selected = host;
+  const order = purchase;
+  if (!selected || !order || checkedUnknown !== order || selected.address !== order.account || busy) return;
+  try {
+    const saved = readPurchase();
+    if (saved?.id !== order.id || saved.account !== order.account || saved.recipient !== order.recipient ||
+        saved.faucetId !== order.faucetId || saved.amount !== order.amount) {
+      throw new Error('Saved purchase changed');
+    }
+  } catch {
+    checkedUnknown = undefined;
+    error.textContent = 'Could not verify the saved purchase. Check your payment history before continuing.';
+    render();
+    return;
+  }
+  void track('resume', () => sendOrder(selected, order));
 });
 
 startAnother.addEventListener('click', () => {
