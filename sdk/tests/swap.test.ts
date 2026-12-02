@@ -9,7 +9,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
-  MultisigClient, requestBoundBlockNum,
+  GuardianSession, MultisigClient, requestBoundBlockNum, WebCryptoSessionKey,
 } from '@openzeppelin/miden-multisig-client';
 import {
   GuardianHttpClient, GuardianHttpError, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
@@ -210,6 +210,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const signedBy = signer.signCommitment.bind(signer);
     let losePreflight = false;
     const guardianApi = GuardianHttpClient.prototype;
+    const publishOverHttp = guardianApi.pushDeltaProposal;
     // The local Guardian holds pending wire responses. Its clients generate and verify the actual proposals.
     t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
       sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
@@ -376,9 +377,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       });
       const afterWrite = post.mock.callCount();
       losePreflight = true;
-      await assert.rejects(untilApproved(privateSend.id), unknownPublication);
+      await assert.rejects(session.resumeSignedApproval(privateSend.id), unknownPublication);
       loseRead = true;
-      await assert.rejects(untilApproved(privateSend.id), unknownPublication);
+      await assert.rejects(session.resumeSignedApproval(privateSend.id), unknownPublication);
       changedMetadata = { ...storedPayment.deltaPayload.metadata, requiredSignatures: 7 };
       await assert.rejects(untilApproved(privateSend.id), /stored proposal differs/i);
       changedMetadata = undefined;
@@ -431,14 +432,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
 
     for (const [boundary, amount] of [
       ['absent on recovery', 8n], ['absent and still valid', 9n],
-      ['concurrent unsigned proposal', 8n], ['expired during account preflight', 10n],
+      ['concurrent unsigned proposal', 8n], ['expired during account preflight', 10n], ['revoked during recovery POST', 11n],
     ] as const) {
       await t.test(`authorization rechecks the account after a delayed Guardian response: ${boundary}`, async t => {
         const freshDevice = await openDevice(chain, accountFile);
         t.mock.method(MidenClient, 'create', async () => freshDevice);
-        t.mock.method(guardianApi, 'pushDelta', async () => { throw new Error('Unexpected request to execute the proposal'); });
+        const execute = t.mock.method(guardianApi, 'pushDelta', async () => { throw new Error('Unexpected request to execute the proposal'); });
+        const handles: OperationHandle[] = [];
         const wallet = await MidenPilotWallet.open({ ...network, tokenId: (await freshDevice.feeFaucetId()).toString() },
-          signer, () => {}, () => {});
+          signer, () => {}, () => {}, { onOperationUpdate: handle => { handles.push(handle); } });
         t.after(() => wallet.close());
         const review = await wallet.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount });
         const signedBefore = approvals.mock.callCount();
@@ -474,13 +476,38 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
               await expireReview();
               return get.call(this, account, id);
             });
-            await assert.rejects(wallet.authorize(review.id), /review expired/i);
+            await assert.rejects(wallet.resumeSignedApproval(review.id), /review expired/i);
             assert.equal(send.mock.callCount(), 1);
+          } else if (boundary === 'revoked during recovery POST') {
+            const operation = new AbortController();
+            const grant = new GuardianSession(await WebCryptoSessionKey.generate(), signer.commitment,
+              Math.floor(Date.now() / 1000) + 3600, 'checkout');
+            const sign = grant.signRequest.bind(grant);
+            const signed = t.mock.method(grant, 'signRequest', async (...args: Parameters<typeof sign>) => {
+              const signature = await sign(...args);
+              operation.abort();
+              return signature;
+            });
+            send.mock.mockImplementationOnce(async function (this: GuardianHttpClient, request: DeltaProposalRequest) {
+              this.setSession(grant);
+              return publishOverHttp.call(this, request);
+            });
+            const transport = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected HTTP POST'); });
+            await assert.rejects(wallet.resumeSignedApproval(review.id, operation.signal), { name: 'AbortError' });
+            assert.equal(signed.mock.callCount(), 1);
+            assert.equal(transport.mock.callCount(), 0);
           } else {
-            const approved = new Error('Reached proving with the retained wallet approval');
-            await assert.rejects(wallet.authorize(review.id, undefined, stage => {
-              if (stage === 'proving') throw approved;
-            }), error => error === approved);
+            const ack = new EcdsaSigner(guardian);
+            execute.mock.mockImplementation(async (delta: ExecutionDelta) => ({
+              accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id),
+            }));
+            useLocalProver(t, freshDevice);
+            const balance = await freshDevice.accounts.getBalance(accountId, pay.faucetId);
+            await wallet.resumeSignedApproval(review.id);
+            await advance(freshDevice);
+            assert.equal(await freshDevice.accounts.getBalance(accountId, pay.faucetId), balance - amount);
+            assert.deepEqual(handles.map(handle => handle.proposalId), [review.id, review.id]);
+            assert.ok(handles[1].txId);
             assert.equal(send.mock.callCount(), 2);
             const [sent, retried] = send.mock.calls.map(call => JSON.stringify(call.arguments[0]));
             assert.equal(retried, sent);
@@ -509,6 +536,48 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         assert.equal(approvals.mock.callCount() - signedBefore, 1);
       });
     }
+
+    await t.test('signed-only recovery refuses unsigned and replaced reviews and never opens wallet HTTP authentication', async t => {
+      const local = await openDevice(chain, accountFile);
+      t.mock.method(MidenClient, 'create', async () => local);
+      const transport = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected request'); });
+      const ownerSigner = new EcdsaSigner(owner);
+      const spend = t.mock.method(ownerSigner, 'signCommitment');
+      const http = t.mock.method(ownerSigner, 'signRequest');
+      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, ownerSigner, () => {}, () => {});
+      t.after(() => wallet.close());
+      const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 12n };
+      const review = await wallet.prepareSend(payment);
+      const absent = /no retained signed approval/i;
+      const writesBefore = post.mock.callCount();
+      await assert.rejects(wallet.resumeSignedApproval(review.id), absent);
+      assert.equal(spend.mock.callCount(), 0);
+      assert.equal(post.mock.callCount(), writesBefore);
+
+      loseWriteAndRead = true;
+      await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+      // Reopening the exact published ID creates a different in-memory review.
+      assert.equal((await wallet.prepareSend(payment)).id, review.id);
+      await assert.rejects(wallet.resumeSignedApproval(review.id), absent);
+      assert.equal(spend.mock.callCount(), 1);
+      assert.equal(post.mock.callCount(), writesBefore + 1);
+
+      const retry = await wallet.prepareSend({ ...payment, reusePendingProposal: false });
+      const write = t.mock.method(guardianApi, 'pushDeltaProposal');
+      write.mock.mockImplementationOnce(async () => { throw new Error('Connection interrupted before delivery'); });
+      await assert.rejects(wallet.authorize(retry.id), { code: 'approval_publication_unknown', proposalId: retry.id });
+      const httpBefore = http.mock.callCount();
+      const ack = t.mock.method(guardianApi, 'pushDelta');
+      // The fixture has no delegated grant. The real Guardian client would request wallet HTTP authentication for this ACK.
+      await assert.rejects(wallet.resumeSignedApproval(retry.id), /fresh Guardian authorization/i);
+      assert.equal(ack.mock.callCount(), 1);
+      assert.equal(http.mock.callCount(), httpBefore);
+      assert.equal(transport.mock.callCount(), 0);
+      assert.equal(spend.mock.callCount(), 2);
+      assert.equal(write.mock.callCount(), 2);
+      assert.deepEqual(write.mock.calls[0].arguments[0], write.mock.calls[1].arguments[0]);
+      await assert.rejects(wallet.resumeSignedApproval(retry.id), absent);
+    });
 
     await t.test('a second EVM session can execute exactly the saved maker approval after the first loses the signed POST response', async t => {
       const ownerWallet = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
