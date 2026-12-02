@@ -96,6 +96,12 @@ const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, ex
 3. In **Review swap fill**, check the maker, private return ID and network fee. **Authorize with wallet** signs the reviewed fill. Use **Check status** for its receipt, including after reloading the tab. The panel saves one swap operation handle per selected Ethereum and Miden account. It saves the proposal before asking the wallet to sign and the transaction ID before broadcasting. If a save fails, the panel stops at that step. To follow a different offer while a previous fill is unresolved, choose which one to track.
 4. The maker imports the saved return details with `makerClient.notes.import(NoteFile.deserialize(makerReturnFile))` and calls `makerClient.syncChain()`. Once the record at the confirmed fill’s `paybackNoteId` is authenticated and unspent, the maker calls `makerClient.transactions.consume({ account: makerId, notes: [paybackNoteId] })`. That claim has its own receipt and fee. [SDK integration and disclosure flow](../sdk/README.md#accept-a-private-swap-offer)
 
+### If a submitted fill stays pending
+
+Keep the operation handle and select **Check status**. A failed RPC response can follow an approval that Guardian has already recorded. A second profile with the same EVM wallet can check that handle after opening its own session. The offer's return ID becomes claimable only when the fill lands. [Operation status and receipts](../sdk/README.md#recover-an-operation-after-a-reload)
+
+If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
+
 ## Verification
 
 ### Privy embedded and external wallets

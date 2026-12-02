@@ -25,7 +25,7 @@ npm run dev -- --host localhost --port 5173
 
 | Command | Result |
 | --- | --- |
-| `npm test` | Runs the SDK tests for typed signatures, session changes, account selection and token amounts. |
+| `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP fills and recovery of selected proposals. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
@@ -35,3 +35,5 @@ npm run dev -- --host localhost --port 5173
 `npm run test:browser` packs the SDK, installs it into a temporary Vite app and opens it in Chrome. It checks that failed journal storage stops a payment before the wallet prompt and that canceling an open prompt discards a late signature. It also checks that declining a private disclosure or failing to save the private note file prevents spending. The browser counts and blocks any approval upload, proof or submission attempted by these checks. [Confirmed testnet transfers](./demo/README.md#sdk-030-with-private-notes-and-interrupted-submission)
 
 Use a dedicated, funded and idle testnet sender. Supply `GOTTY_TESTNET_SIGNER_KEY` through your local test environment, `GOTTY_TESTNET_ACCOUNT_ID` as its existing Miden account ID and `GOTTY_TESTNET_RECIPIENT` as a different Miden testnet address. The signer runs in the Node test process. Set `GOTTY_CHROME_PATH` to use a specific Chromium executable, or install Google Chrome in its standard location.
+
+In 0.5.0 each fresh review can leave an unsigned proposal on Guardian. Guardian 0.20.0 counts drafts against the same account state and nonce even after the approval expires. Our historical fixture reached its 20-proposal limit after repeated cancellation tests. Use another funded test account if this happens during the regression. For an affected app account with only expired drafts, its Guardian operator can increase the limit so the next authorized transaction can advance the nonce. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
