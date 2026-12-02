@@ -1,6 +1,6 @@
 import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
-  TransactionProver, TransactionSummary, type TransactionExecution, type TransactionProof,
+  TransactionProver, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage,
@@ -604,7 +604,8 @@ export class MidenPilotWallet {
       await this.authority.readOnly(() => this.#sync({ forResubmission: true }));
       requireEligible();
       const tip = await checkTip();
-      if (tip >= attempt.scanFrom) {
+      const needsCatchUp = tip >= attempt.scanFrom;
+      if (needsCatchUp) {
         // The next sync rechecks the input and account and scans from the existing cursor.
         await this.authority.readOnly(() => this.#sync());
         requireEligible();
@@ -612,9 +613,24 @@ export class MidenPilotWallet {
           submission.eligible = false;
           throw new PilotError('The account has not synchronized through the observed block. Check the transaction status.');
         }
-        // The chain can advance during every scan. The identical proof can be admitted only once.
-        await checkTip();
       }
+      if (attempt.inputNoteId) {
+        // A different account may have consumed this note above the local note store's sync height.
+        const note = await this.client.notes.get(attempt.inputNoteId);
+        const hex = note?.nullifier();
+        note?.free?.();
+        if (!hex) throw new PilotError('Cannot check the input note. Refresh the transaction status.');
+        const nullifier = Word.fromHex(hex);
+        try {
+          const height = await this.#rpc.getNullifierCommitHeight(nullifier, attempt.operation.scanFrom);
+          if (height !== undefined) {
+            attempt.submission = undefined;
+            throw new PilotError('The input note was already consumed. Check the transaction status.');
+          }
+        } finally { nullifier.free?.(); }
+      }
+      // The chain can advance during either check. Reuse the identical proof only within its lifetime.
+      if (needsCatchUp || attempt.inputNoteId) await checkTip();
       check();
       progress('submitting');
       check();

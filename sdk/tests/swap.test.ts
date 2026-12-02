@@ -393,7 +393,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
     const unrelatedDraft = drafts.get(otherDraft.id)!;
     for (const mode of [
-      'resend', 'lost response', 'included during scan', 'other executor', 'replaced', 'second failure',
+      'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
       'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'rejected',
     ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
@@ -432,7 +432,12 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             ackSig: await ack.signCommitment(proposalId) };
         });
         let deliveredId: string | undefined, landed: { id: string; block: number } | undefined;
-        let indexed = true, head = header.blockNum();
+        let indexed = true, head = header.blockNum(), spentAt: number | undefined;
+        t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async (id: Word, from: number) => {
+          assert.equal(id.toHex(), note.nullifier().toHex());
+          assert.ok(from <= head);
+          return spentAt;
+        });
         const ranges: [number, number][] = [];
         let afterRange: (() => Promise<void>) | undefined;
         async function mineBlock() { await local.proveBlock(); head++; }
@@ -592,6 +597,11 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
         } else if (mode === 'second failure') {
           await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
+        } else if (mode === 'filled by another account') {
+          // The node indexed another account's fill while this device still has an authenticated unspent note.
+          spentAt = ++head;
+          assert.equal((await local.notes.get(noteId))?.isConsumed(), false);
+          await assert.rejects(session.retrySubmission(txId), /already consumed/);
         } else if (mode === 'other executor' || mode === 'replaced') {
           if (mode === 'replaced') {
             reported = drafts.get(otherDraft.id)!;
