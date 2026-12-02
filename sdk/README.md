@@ -4,13 +4,13 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 
 ## Install in another app
 
-From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/README.md#install-the-testnet-sdk)
+From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/README.md#install-the-testnet-sdk)
 
 ```bash
 mkdir -p vendor &&
-  gh release download sdk-v0.12.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.12.0.tgz --dir vendor &&
-  npm install ./vendor/gotty-miden-0.12.0.tgz
+  gh release download sdk-v0.13.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.13.0.tgz --dir vendor &&
+  npm install ./vendor/gotty-miden-0.13.0.tgz
 ```
 
 To build from source, run `npm run pack:sdk` in the repository root and install the archive from `sdk/`.
@@ -382,7 +382,7 @@ if (await ui.confirmPayout(review, screenLifetime.signal)) {
 
 ## Use Miden's React WalletProvider in a checkout
 
-A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 In the merchant app, install the adapter's peer alongside your Miden React dependencies.
 
@@ -390,7 +390,7 @@ In the merchant app, install the adapter's peer alongside your Miden React depen
 npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
 ```
 
-The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/vite.config.ts)
+The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/vite.config.ts)
 
 ```ts
 // vite.config.ts for the merchant origin
@@ -453,7 +453,54 @@ if (status.status === 'included') showReceipt(status.txId, status.block)
 
 A pending payment, a proposal confirmation without a transaction hash, or an unknown outcome can be checked using the same invoice ID. The status error also distinguishes a denial, an expiry and a replaced proposal. Reading the invoice never starts a payment. Keep a previously verified hash if a later read is unavailable. After the host revokes the grant, the provider clears the connected address. A direct `connectPaymentHost` caller can observe the returned connection’s `signal` to do the same.
 
-The adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The official provider conditionally exposes other methods, including `waitForTransaction`, `signBytes` and private account reads. Check the method your dapp needs before rendering its action. The existing private payment and swap examples use separately granted checkout capabilities. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451) · [Miden transaction outputs](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/types.ts#L60-L66)
+The adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The official provider checks each optional method before exposing it. An app that needs the payment’s output note can opt into `waitForTransaction` below. The private payment and swap examples use their own checkout permissions. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
+
+### Read the public note for a purchase
+
+Enable `publicPaymentOutput` in the wallet host when granting a merchant access to the output of its own public payments. In the merchant, supply a lookup for an existing invoice. Scope that lookup to the configured wallet host, selected payer and transaction hash. The same browser can then retrieve a purchased note after reloading and reconnecting, including after the recipient has claimed it. The host needs its own original invoice reservation. A fresh device needs authenticated host-side records to establish that the purchase belongs to the merchant. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+
+```ts
+// In the wallet host, when the user shares their account with this merchant.
+attachPaymentFrame({ ...checkoutHostOptions, publicPaymentOutput: true })
+
+// In the merchant's React app, register this adapter with WalletProvider.
+const adapter = new GottyWalletAdapter({
+  hostOrigin,
+  getRequestId: (payment, signal) => invoices.idForSavedPurchase(payment, signal),
+  publicPaymentOutput: {
+    async findInvoice(txHash, payer, signal) {
+      const invoice = await invoices.findByHash({ hostOrigin, payer, txHash }, signal)
+      if (!invoice) return
+      return {
+        requestId: invoice.id,
+        transaction: Transaction.createSendTransaction(payer, invoice.recipient, invoice.faucetId, 'public', invoice.baseUnits),
+      }
+    },
+  },
+})
+```
+
+Use the `waitForTransaction` from `useWallet()` after `requestSend` or `requestTransaction` returns an included hash, or after a status read recovers that hash. It returns the official `{ txHash, outputNotes }` result with one Miden `Note` for the purchase. The host checks any transaction fee as part of the signed payment. The merchant downloads Miden WASM when it first decodes an authorized note. Connecting, paying and checking status keep using the lightweight checkout. [Miden adapter return type](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/types.ts#L60-L66) · [Bread’s handling of payment and fee outputs](https://github.com/0xMiden/wallet/blob/52d937c5bf65e6a8ccbe4d2abf5809321f89be4f/src/lib/miden/transaction/helper.ts#L1394-L1431)
+
+```ts
+// In an action handler with the original invoice and its saved hash.
+if (waitForTransaction) {
+  try {
+    const result = await waitForTransaction(invoice.txHash, 30_000)
+    const [note] = result.outputNotes
+    try {
+      const id = note.id()
+      try { await invoices.saveOutputId(invoice.id, result.txHash, id.toString()) }
+      finally { id.free() }
+    } finally { note.free() }
+  } catch (error) {
+    if (!(error instanceof GottyPaymentOutputError)) throw error
+    showInvoiceWithOutputUnavailable(error.txHash, error.reason)
+  }
+}
+```
+
+Import `GottyPaymentOutputError` from `@gotty/miden/wallet-adapter`. The error retains the hash and distinguishes `unavailable`, `timeout` and `disconnected`. Keep the purchase receipt and let the user retry reading its output. The timeout is in milliseconds and defaults to 60,000. Reading the output never requests a spend signature. Guardian receives the payer and operation nonce. The host uses the RPC to verify the transaction in its signed block window. The note ID and nullifier stay out of those RPC lookups.
 
 ## Send a private payment to a merchant
 
@@ -510,7 +557,7 @@ showFileDelivery(delivery.state)
 | Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
 | Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
 
-The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.12.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.13.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
 
 ### Recover a private payment on another device
 
