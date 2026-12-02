@@ -2,7 +2,10 @@ import {
   AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionSummary, type TransactionExecution,
 } from '@miden-sdk/miden-sdk';
-import { GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
+import {
+  GuardianHttpError, SESSION_REQUEST_VERSION, type HistoryEntry, type HistoryOptions, type HistoryPage,
+  type ProposalMetadata as GuardianProposalMetadata, type Signer,
+} from '@openzeppelin/guardian-client';
 import {
   AccountInspector, buildConsumeNotesTransactionRequestFromNotes, executeForSummaryAtTip, MultisigClient,
   summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt, type Multisig, type Proposal,
@@ -151,14 +154,16 @@ function canonicalWord(hex: string): string {
   return `0x${hex.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
 }
 
-function matches(proposal: Proposal, intent: Intent): boolean {
-  const meta = proposal.metadata;
-  if (intent.kind === 'swap-fill') {
-    return meta.proposalType === 'consume_notes' && meta.metadataVersion === 2 &&
-      meta.noteIds.length === 1 && meta.noteIds[0] === intent.offer.noteId;
-  }
-  if (intent.kind === 'claim') {
-    return meta.proposalType === 'consume_notes' && meta.noteIds.length === 1 && meta.noteIds[0] === intent.note.id;
+type IntentMetadata = Pick<GuardianProposalMetadata, 'proposalType' | 'noteIds' | 'consumeNotesMetadataVersion' |
+  'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> & { metadataVersion?: number };
+
+function matches(meta: IntentMetadata | undefined, intent: Intent): boolean {
+  if (!meta) return false;
+  if (intent.kind !== 'send') {
+    const swap = intent.kind === 'swap-fill';
+    const id = swap ? intent.offer.noteId : intent.note.id;
+    return meta.proposalType === 'consume_notes' && meta.noteIds?.length === 1 && meta.noteIds[0] === id &&
+      (!swap || (meta.metadataVersion ?? meta.consumeNotesMetadataVersion) === 2);
   }
   return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
     meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
@@ -523,11 +528,12 @@ export class MidenPilotWallet {
         approved = await this.authority.approve(proposal.id, signal, () => this.account.signProposal(proposal.id));
       } catch (error) {
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_already_signed') throw error;
-        // On a lost response, reload the stored approval for this exact proposal.
+        // On a lost response, reload only the approval the user just reviewed.
         check();
-        approved = (await this.account.syncProposals()).find(item => item.id === proposal.id && item.signatures.length > 0);
+        const stored = await this.#loadMatchingProposal(proposal.id, proposal.nonce, proposal.txSummary, intent);
+        if (stored.signatures.length) approved = stored;
       }
-      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved, intent)) {
+      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }
       check();
@@ -652,16 +658,37 @@ export class MidenPilotWallet {
     this.#active();
   }
 
+  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: Intent): Promise<Proposal> {
+    const stored = await this.account.exportProposal(id);
+    this.#active();
+    if (stored.commitment !== id || stored.accountId !== this.id || stored.nonce !== nonce ||
+        stored.txSummaryBase64 !== txSummary || !matches(stored.metadata, intent)) {
+      throw new PilotError('The stored proposal differs from the selected transaction.');
+    }
+    // importProposal verifies and caches just this request before signProposal is allowed to see it.
+    return this.account.importProposal(JSON.stringify(stored));
+  }
+
   async #proposalFor(intent: Intent, nonce: number) {
     const height = await this.client.getSyncHeight();
-    // Reuse an identical proposal if the previous response was lost. Expired reviews require a fresh summary.
-    const existing = (await this.account.syncProposals()).find(proposal => {
-      if (proposal.nonce !== nonce + 1 || proposal.verification.status !== 'verified' || !matches(proposal, intent)) return false;
-      const candidate = summaryFrom(proposal.txSummary);
+    // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
+    // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
+    let existing: Proposal | undefined;
+    for (const delta of await this.multisigs.guardianClient.getDeltaProposals(this.id)) {
+      if (delta.accountId !== this.id || delta.nonce !== nonce + 1 || !matches(delta.deltaPayload.metadata, intent)) continue;
+      const data = delta.deltaPayload.txSummary.data;
+      const candidate = summaryFrom(data);
       const expiry = summaryApprovalExpirationBlockNum(candidate);
-      if (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32)) return false;
-      return (expiry ?? Infinity) > height + 2;
-    });
+      if ((expiry ?? Infinity) <= height + 2 ||
+          (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) continue;
+      this.#active();
+      try {
+        existing = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        break;
+      } catch (error) {
+        if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
+      }
+    }
     this.#active();
     const proposal = existing ?? (intent.kind === 'send'
       ? await this.account.createP2idProposal(intent.recipient, intent.faucetId, intent.amount, {
@@ -670,7 +697,7 @@ export class MidenPilotWallet {
       : await this.account.createConsumeNotesProposal([intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id], { approvalExpirationDelta: 32 }));
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
-      summary.toCommitment().toHex() !== proposal.id || !matches(proposal, intent)) {
+      summary.toCommitment().toHex() !== proposal.id || !matches(proposal.metadata, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
     this.#active();
