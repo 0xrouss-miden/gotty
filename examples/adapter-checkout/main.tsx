@@ -16,6 +16,15 @@ const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Tes
 type Props = { adapter: GottyWalletAdapter; current: RefObject<Invoice | undefined> };
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request could not be completed.';
 
+// The invoice is durable in IndexedDB. This tab remembers only which one was open.
+function invoiceSelection(payer: string, id?: string): string | null {
+  const key = JSON.stringify(['gotty:adapter:selected', hostOrigin, payer]);
+  try {
+    if (id !== undefined) sessionStorage.setItem(key, id);
+    return sessionStorage.getItem(key);
+  } catch { return null; }
+}
+
 function Store({ adapter, current, payer }: Props & { payer: string }) {
   const { requestTransaction } = useWallet();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -36,7 +45,8 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     void readInvoices(hostOrigin, payer).then(rows => {
       if (!open) return;
       setInvoices(rows);
-      select(rows[0]?.id);
+      const remembered = invoiceSelection(payer);
+      select(rows.find(row => row.id === remembered)?.id ?? (rows.length === 1 ? rows[0].id : undefined));
       setReady(true);
     }).catch(() => { if (open) setError('Enable IndexedDB to save invoices before payment.'); });
     return () => { open = false; active.current = false; };
@@ -56,9 +66,14 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     }
   }
 
+  function selectInvoice(id: string) {
+    invoiceSelection(payer, id);
+    select(id);
+  }
+
   async function refreshList(invoice: Invoice) {
     const rows = await readInvoices(hostOrigin, payer);
-    if (live()) { setInvoices(rows); select(invoice.id); }
+    if (live()) { setInvoices(rows); selectInvoice(invoice.id); }
   }
 
   async function submit(invoice: Invoice) {
@@ -99,14 +114,15 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     if (live() && status.status === 'unknown') setCheckedUnknown(invoice);
   }
 
-  const showNew = ready && (creating || !selected);
+  const showNew = ready && (creating || invoices.length === 0);
   const terminal = selected && (selected.transactionId || ['included', 'expired', 'replaced', 'denied'].includes(selected.status.status));
   const resumable = selected && checkedUnknown && sameTerms(selected, checkedUnknown) && !selected.transactionId &&
     selected.status.status === 'unknown';
   const terms = showNew ? { title, recipient, faucetId, amount } : selected;
   return <section aria-label="Merchant invoice">
     {invoices.length > 0 && <label>Saved invoices
-      <select value={selectedId ?? ''} disabled={busy} onChange={event => { select(event.target.value); setCreating(false); setCheckedUnknown(undefined); setError(''); }}>
+      <select value={selectedId ?? ''} disabled={busy} onChange={event => { selectInvoice(event.target.value); setCreating(false); setCheckedUnknown(undefined); setError(''); }}>
+        {!selectedId && <option value="" disabled>Choose an invoice</option>}
         {invoices.map(row => <option key={row.id} value={row.id}>{row.title} · {row.id}</option>)}
       </select>
     </label>}
