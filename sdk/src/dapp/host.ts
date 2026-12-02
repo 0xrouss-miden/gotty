@@ -1,6 +1,6 @@
 import { AccountConflictError } from '../miden/errors.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
-import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, privateFeatures, readPaymentRequest,
+import { PaymentHostError, paymentDisconnect, paymentError, paymentOrigin, paymentReply, privateAckReply, privateFeatures, privateFileReply, readPaymentRequest,
   type PaymentRequestFrame, type PaymentRequestStatus, type PrivateFeatures } from './protocol.ts';
 
 export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval,
@@ -32,6 +32,8 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   let closed = false;
   const orders = checkoutOrders(options, origin, signal, check);
 
+  const supported = { privateSwapFill: orders.supportsSwap, privateP2idClaim: orders.supportsPrivateClaim, privateP2idSend: orders.supportsPrivateSend };
+
   function close() {
     if (closed) return;
     closed = true;
@@ -50,22 +52,48 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     signal.throwIfAborted();
   }
 
-  async function respond(message: Extract<PaymentRequestFrame, { requestId: string }>, features: readonly string[]) {
+  type OrderMessage = Extract<PaymentRequestFrame, { requestId: string }>;
+  async function handle(message: OrderMessage, features: readonly string[]) {
+    function requireFeature(feature: keyof typeof supported) {
+      if (!features.includes(feature)) throw new PaymentHostError('unsupported_feature');
+    }
+    let status: PaymentRequestStatus;
+    switch (message.method) {
+      case 'getPrivatePaymentFile':
+        requireFeature('privateP2idSend');
+        return privateFileReply(message, await orders.getPrivatePaymentFile(message.requestId));
+      case 'ackPrivatePaymentFile':
+        requireFeature('privateP2idSend');
+        return privateAckReply(message, await orders.acknowledgePrivatePayment(message.requestId, message.noteId, message.digest));
+      case 'requestPrivatePayment':
+        requireFeature('privateP2idSend');
+        status = await orders.requestPrivatePayment(message.requestId, message.transaction);
+        break;
+      case 'requestPrivateClaim':
+        requireFeature('privateP2idClaim');
+        status = await orders.requestPrivateClaim(message.requestId, message.transaction);
+        break;
+      case 'requestSwapFill':
+        requireFeature('privateSwapFill');
+        status = await orders.requestSwapFill(message.requestId, message.transaction);
+        break;
+      case 'requestPayment':
+        status = await orders.requestPayment(message.requestId, message.transaction);
+        break;
+      case 'getPaymentStatus':
+        status = await orders.getStatus(message.requestId, features);
+        break;
+    }
+    // A wallet wrapper may report a malformed receipt after authorizing a real payment.
+    try { return paymentReply(message, status); }
+    catch { return paymentError(message, 'unavailable'); }
+  }
+
+  async function respond(message: OrderMessage, features: readonly string[]) {
     let response;
     try {
       check();
-      let status: PaymentRequestStatus;
-      if (message.method === 'requestPayment') status = await orders.requestPayment(message.requestId, message.transaction);
-      else if (message.method === 'requestSwapFill') {
-        if (!features.includes('privateSwapFill')) throw new PaymentHostError('unsupported_feature');
-        status = await orders.requestSwapFill(message.requestId, message.transaction);
-      } else if (message.method === 'requestPrivateClaim') {
-        if (!features.includes('privateP2idClaim')) throw new PaymentHostError('unsupported_feature');
-        status = await orders.requestPrivateClaim(message.requestId, message.transaction);
-      } else status = await orders.getStatus(message.requestId, features);
-      // An unreadable receipt after signing is inconclusive, even if a custom host returned invalid fields.
-      try { response = paymentReply(message, status); }
-      catch { response = paymentError(message, 'unavailable'); }
+      response = await handle(message, features);
     } catch (error) {
       const code = error instanceof PaymentHostError ? error.code : error instanceof AccountConflictError ? 'busy' : 'unavailable';
       try { response = paymentError(message, code); }
@@ -83,7 +111,7 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
       const features = message.version === 2 ? privateFeatures(message.requiredFeatures) : undefined;
       if (message.version === 2 && (!features || (connection && connection.features !== features) ||
-          features.some(feature => feature === 'privateSwapFill' ? !orders.supportsSwap() : !orders.supportsPrivateClaim()))) {
+          features.some(feature => !supported[feature]()))) {
         peer?.postMessage(paymentError(message, 'unsupported_feature'), origin);
         return;
       }

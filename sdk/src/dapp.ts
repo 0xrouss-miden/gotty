@@ -4,3 +4,5 @@ export { attachPaymentFrame, type PaymentApproval, type PaymentFrameOptions, typ
   type SwapFillApproval, type RequestedSwapDisclosure, type PrivateSwapFillPermission,
   type PrivateClaimApproval, type RequestedClaimDisclosure, type PrivateClaimPermission } from './dapp/host.ts';
 export { createPaymentJournal, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './dapp/journal.ts';
+export { createPrivatePaymentOutbox, type PrivatePaymentOutbox, type SavedPrivatePayment } from './dapp/outbox.ts';
+export type { PrivateSendApproval, PrivateSendPermission, RequestedPrivateDelivery, RequestedSendDisclosure } from './dapp/delivery.ts';

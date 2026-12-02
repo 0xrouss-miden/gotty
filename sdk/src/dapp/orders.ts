@@ -1,16 +1,18 @@
 import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclosure, PrivateClaimReview,
-  Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
+  PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../miden/errors.ts';
 import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
-import { paymentFingerprint, readDappPayment, requestFingerprint } from './payment.ts';
+import { checkPrivatePayment, privateDelivery, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
+import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
+import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
 
 type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
-  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim'>>;
+  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt'>>;
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
-type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview;
+type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview | PrivateSendReview;
 type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;
 type Confirm<T> = (request: T, signal: AbortSignal) => boolean | Promise<boolean>;
 export type PaymentApproval = Approval<PublicReview>;
@@ -38,6 +40,7 @@ export type CheckoutOptions = {
   confirmApprovalRetry?: Confirm<PaymentApproval>;
   privateSwapFill?: PrivateSwapFillPermission;
   privateP2idClaim?: PrivateClaimPermission;
+  privateP2idSend?: PrivateSendPermission;
 };
 
 const privateIntents = { privateSwapFill: 'miden:testnet:swap:private', privateP2idClaim: 'miden:testnet:claim:p2id:private' } as const;
@@ -68,6 +71,12 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
   const swap = options.privateSwapFill && Object.freeze({ ...options.privateSwapFill });
   const claim = options.privateP2idClaim && Object.freeze({ ...options.privateP2idClaim });
+  const config = options.privateP2idSend;
+  const outbox = config?.outbox;
+  const send = config && typeof outbox?.save === 'function' && typeof outbox.get === 'function' && typeof outbox.acknowledge === 'function'
+    ? Object.freeze({ ...config, outbox: { save: outbox.save.bind(outbox), get: outbox.get.bind(outbox), acknowledge: outbox.acknowledge.bind(outbox) } })
+    : undefined;
+  const delivery = privateDelivery(send, session, journal, signal, check);
   let active: { order: Order; result: Promise<PaymentRequestStatus> } | undefined;
   const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
 
@@ -86,7 +95,8 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     if (digest.test(fingerprint)) return true;
     const split = fingerprint.indexOf(':');
     const feature = fingerprint.slice(0, split);
-    return split > 0 && Object.hasOwn(privateIntents, feature) && features.includes(feature) && digest.test(fingerprint.slice(split + 1));
+    return split > 0 && (Object.hasOwn(privateIntents, feature) || feature === 'privateP2idSend') &&
+      features.includes(feature) && digest.test(fingerprint.slice(split + 1));
   }
 
   async function getStatus(requestId: string, features: readonly string[]): Promise<PaymentRequestStatus> {
@@ -104,6 +114,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
 
   function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {
     check();
+    if (delivery.reviewing()) throw new PaymentHostError('busy');
     if (active) {
       if (active.order.key.requestId !== order.key.requestId) throw new PaymentHostError('busy');
       if (active.order.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
@@ -151,7 +162,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     throw new PaymentHostError('note_unavailable');
   }
 
-  async function resume(order: Order, review: CheckoutReview): Promise<PaymentRequestStatus> {
+  async function resume(order: Order, review: CheckoutReview, verify: OperationUpdate): Promise<PaymentRequestStatus> {
     const held = await reservation(journal, order, review.operation, signal);
     const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
     check();
@@ -160,13 +171,13 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     const latest = await reservation(journal, order, review.operation, signal);
     check();
     if (latest.txId) return statusOf({ fingerprint: order.fingerprint, operation: latest });
-    try { await session.resumeSignedApproval!(review.id, signal, undefined, verifyCheckout(journal, order)); }
+    try { await session.resumeSignedApproval!(review.id, signal, undefined, verify); }
     catch (error) { check(); return afterInterruption(order, review, error); }
     return savedStatus(order);
   }
 
   async function approve<R extends CheckoutReview>(order: Order, review: R, confirm: Confirm<Approval<R>>,
-    retry?: Confirm<Approval<R>>): Promise<PaymentRequestStatus> {
+    retry?: Confirm<Approval<R>>, verifyFile?: OperationUpdate): Promise<PaymentRequestStatus> {
     if (review.operation.accountId !== session.id || review.operation.network !== 'testnet' ||
         review.operation.proposalId !== review.id || typeof review.fee !== 'bigint' || review.fee < 0n) throw invalid();
     const approval = Object.freeze({ origin, requestId: order.key.requestId, review });
@@ -176,13 +187,18 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     const prior = await record(order, { operation: review.operation });
     if (prior) return prior;
     check();
-    try { await session.authorize(review.id, signal, undefined, verifyCheckout(journal, order)); }
+    const verifyOrder = verifyCheckout(journal, order);
+    const verify: OperationUpdate = verifyFile ? async (handle, lifetime) => {
+      await verifyFile(handle, lifetime);
+      await verifyOrder(handle, lifetime);
+    } : verifyOrder;
+    try { await session.authorize(review.id, signal, undefined, verify); }
     catch (error) {
       check();
       if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
         const chosen = await whileActive(signal, () => retry(approval, signal));
         check();
-        if (chosen === true) return resume(order, review);
+        if (chosen === true) return resume(order, review, verify);
       }
       return afterInterruption(order, review, error);
     }
@@ -225,6 +241,11 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   function supportsPrivateClaim(): boolean {
     return typeof session.preparePrivateClaim === 'function' && typeof claim?.confirmDisclosure === 'function' &&
       typeof claim.confirmClaim === 'function';
+  }
+
+  function supportsPrivateSend(): boolean {
+    return typeof session.getPrivateSendReceipt === 'function' && typeof send?.recipientId === 'string' &&
+      typeof send.confirmDisclosure === 'function' && typeof send.confirmPayment === 'function' && typeof send.confirmDelivery === 'function';
   }
 
   async function privateOrder(requestId: string, feature: keyof typeof privateIntents, transaction: unknown) {
@@ -331,5 +352,74 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     });
   }
 
-  return { getStatus, requestPayment, requestSwapFill, requestPrivateClaim, supportsSwap, supportsPrivateClaim };
+  async function requestPrivatePayment(requestId: string, transaction: unknown) {
+    if (!send || !supportsPrivateSend()) throw new PaymentHostError('unsupported_feature');
+    const intent = readDappPrivatePayment(transaction, session);
+    if (!intent) throw invalid();
+    const { accountId } = await import('../miden/address.ts');
+    let recipient: string, issuer: string;
+    try {
+      recipient = accountId(intent.to);
+      issuer = accountId(intent.faucetId);
+      if (recipient !== accountId(send.recipientId) || recipient === session.id) throw invalid();
+    } catch { throw invalid(); }
+    const amount = intent.amount;
+    const key = keyFor(requestId);
+    const order = { key, fingerprint: await privateSendFingerprint(recipient, issuer, amount) };
+    return place(order, async () => {
+      const previous = await delivery.existing(key, order.fingerprint);
+      check();
+      if (previous) return previous;
+      const consent = disclosure<PrivateNoteDisclosure>(requestId, send.confirmDisclosure, info =>
+        info.action === 'send' && info.accountId === session.id && info.recipientId === recipient && info.faucetId === issuer &&
+        info.amount === amount && info.guardian.receives === 'payment-details-and-salt' && info.rpc.noteLookup === 'output-note-id');
+      let review: PrivateSendReview | undefined, saved: SavedPrivatePayment | undefined;
+      const verifyFile: OperationUpdate = async (_handle, lifetime) => {
+        const current = await send.outbox.get(key);
+        lifetime.throwIfAborted();
+        if (!saved || !current || !samePrivatePayment(saved, current)) throw new PaymentHostError('unavailable');
+      };
+      let prepared: Review;
+      try {
+        prepared = await session.prepareSend({ to: recipient, faucetId: issuer, amount, visibility: 'private', signal,
+          reusePendingProposal: false, confirmDisclosure: consent.confirm, async saveNoteFile(file, lifetime) {
+            const granted = AbortSignal.any([signal, lifetime]);
+            granted.throwIfAborted();
+            if (!review || file.noteId !== review.noteId || file.proposalId !== review.id || file.senderId !== session.id ||
+                file.recipientId !== recipient || file.faucetId !== issuer || file.amount !== amount ||
+                !(file.bytes instanceof Uint8Array) || file.bytes.length > 64 * 1024) throw invalid();
+            const entry = copySavedPrivatePayment({ key, fingerprint: order.fingerprint, operation: review.operation, file });
+            await checkPrivatePayment(entry, key, recipient);
+            await reservation(journal, order, review.operation, granted);
+            await send.outbox.save(copySavedPrivatePayment(entry), granted);
+            saved = entry;
+            await verifyFile(review.operation, granted);
+          } });
+      } catch (error) {
+        check();
+        if (consent.allowed === false) return deny(order);
+        throw error;
+      }
+      try {
+        check();
+        if (consent.allowed === false) return await deny(order);
+        if (consent.allowed !== true || prepared.kind !== 'send' || prepared.visibility !== 'private' ||
+            prepared.amount !== amount || !/^0x[0-9a-f]{64}$/.test(prepared.noteId)) throw invalid();
+        review = Object.freeze({ ...prepared, operation: Object.freeze({ ...prepared.operation }) });
+        try {
+          if (accountId(review.recipient) !== recipient || accountId(review.faucetId) !== issuer ||
+              accountId(review.feeFaucetId) !== accountId(session.tokenId)) throw invalid();
+        } catch { throw invalid(); }
+        return await approve(order, review, send.confirmPayment, send.confirmApprovalRetry, verifyFile);
+      } finally { session.cancelReview(prepared.id); }
+    });
+  }
+
+  return { getStatus, requestPayment, requestSwapFill, requestPrivateClaim, requestPrivatePayment, supportsSwap, supportsPrivateClaim, supportsPrivateSend,
+    getPrivatePaymentFile(requestId: string) {
+      if (active) throw new PaymentHostError('busy');
+      return delivery.file(keyFor(requestId));
+    },
+    acknowledgePrivatePayment: (requestId: string, noteId: string, digest: string) => delivery.acknowledge(keyFor(requestId), noteId, digest),
+  };
 }
