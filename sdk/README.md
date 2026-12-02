@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.10.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.11.0.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -374,6 +374,80 @@ if (await ui.confirmPayout(review, screenLifetime.signal)) {
   session.cancelReview(review.id)
 }
 ```
+
+## Send a private payment to a merchant
+
+A checkout can request a private P2ID for one fungible asset. The paying wallet chooses the merchant origin **and its Miden recipient**. Configure the recipient from your merchant integration or an invoice your host has verified. The Miden adapter carries the selected payer, recipient, faucet and integer amount. [Official Miden transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L121-L138)
+
+In the wallet host, use the same session and approval journal as the public checkout. Configure an outbox to keep the original note. It saves the file before the EVM spend prompt. The financial approval and the later decision to share that file both identify the requesting merchant.
+
+```ts
+import { attachPaymentFrame, createPrivatePaymentOutbox } from '@gotty/miden/dapp'
+
+const outbox = createPrivatePaymentOutbox()
+attachPaymentFrame({
+  ...checkoutHostOptions,
+  privateP2idSend: {
+    recipientId: merchant.midenAddress,
+    outbox,
+    confirmDisclosure: (request, signal) => ui.reviewPrivateServices(request, signal),
+    async confirmPayment({ origin, requestId, review }, signal) {
+      const approved = await ui.confirmPrivateSend({ origin, requestId, review }, signal)
+      if (approved) checkoutProposals.set(review.id, review.operation.nonce)
+      return approved
+    },
+    confirmDelivery: (request, signal) => ui.shareFundedFile(request, signal),
+  },
+})
+```
+
+In the merchant's frame, negotiate `privateP2idSend` and keep the original invoice ID. Request funding when the customer chooses to pay. Request the file when they choose to deliver it. Before returning from `persistOriginal`, commit the note ID and bytes to storage from which the merchant can retrieve them. A repeated delivery of the identical file for that order should succeed.
+
+```ts
+import { connectPaymentHost } from '@gotty/miden/dapp'
+import { Transaction } from '@miden-sdk/miden-wallet-adapter-base'
+
+const payer = await connectPaymentHost({
+  hostOrigin: expectedWalletOrigin, signal, requiredFeatures: ['privateP2idSend'],
+})
+const payment = Transaction.createSendTransaction(
+  payer.address, invoice.recipient, invoice.faucetId, 'private', invoice.baseUnits,
+)
+const status = await payer.requestPrivatePayment(invoice.id, payment)
+showPaymentStatus(status)
+
+// From the separate receive action, including after reconnecting to the same order.
+const delivery = await payer.receivePrivatePayment(invoice.id, async ({ noteId, bytes }, signal) => {
+  await merchantInbox.saveOriginal({ invoiceId: invoice.id, payer: payer.address, noteId, bytes }, signal)
+})
+showFileDelivery(delivery.state)
+```
+
+| What the app wants to know | Evidence |
+| --- | --- |
+| Did this checkout payment land? | `getPaymentStatus(id)` can return `included` with its transaction ID and block. A status read sends zero file bytes. |
+| Does the merchant have the file? | `receivePrivatePayment` returns `acknowledged` after the receiving callback completes and the wallet host records the acknowledgement. If storage fails, the callback's error reaches the caller. A lost reply can return `unavailable`. Repeat the receive action with the same invoice ID. |
+| Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
+| Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
+
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](../examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
+
+### Recover a private payment on another device
+
+A second device can open the same payer account with its EVM wallet. To deliver a previous payment, it also needs the original private file and its operation handle. Keep those together in the host’s protected backup. For merchant orders, retain the authenticated origin, network, payer, request ID and fingerprint associated with the file. The signed transfer commits to its on-chain terms. The link to the merchant's off-chain invoice comes from your saved order.
+
+```ts
+const receipt = await session.getPrivateSendReceipt({
+  operation: backup.operation,
+  file: backup.file,
+  signal: walletLifetime.signal,
+})
+if (receipt) showFunding(receipt.txId, receipt.block, receipt.noteId)
+```
+
+This read accepts the handle saved before the EVM signature. It validates the file locally, reconstructs the transaction from the canonical Guardian account change and finds that account's transaction on the RPC. The RPC receives account and block queries. The file, note ID and nullifier stay on the device. A valid but unconfirmed payment returns `null`. Invalid or mixed backups can reject. A service failure can be retried from the same backup. A note that has already been claimed still has a funding receipt.
+
+The default journal and outbox share rows across tabs in the same browser. To support simultaneous checkout on multiple devices, a host can supply an authenticated shared journal and outbox for its user. Their first reservation for an order or proposal must be atomic, and `save` must resolve after the original is durable. Restore from a trusted backup when the original browser data is gone. Opening an account on a fresh device recovers its on-chain state. Recovering a private file requires one of the retained copies. [Account sessions on two devices](#use-the-same-account-on-two-devices) · [Darwin's private file delivery](https://docs.darwin.market/developers/client-notes#the-durable-handoff)
 
 ## Transfer another fungible token
 
