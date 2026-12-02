@@ -141,6 +141,20 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Private marketplace through Reown in 0.9.0
+
+A maker offered one base unit of the GOTTY test token for 0.001 USDCx. A checkout on a second origin passed the offer file and its note ID to the taker after negotiating the private SWAP permission. The maker kept the return file. Three isolated Chromium profiles used Reown AppKit 2.0.0 and WalletKit 1.7.0 over the WalletConnect relay. Each operation used one wallet spend signature and paid 0.000126 USDCx. [Run the marketplace](#accept-a-funded-private-swap-from-the-checkout)
+
+| Operation | Account nonce | USDCx balance | GOTTY base units | Confirmed transaction |
+| --- | --- | ---: | ---: | --- |
+| Maker funds the offer | 5 → 6 | 0.017370 → 0.017244 | 1 → 0 | [Block 1645565](https://testnet.midenscan.com/tx/0x366ca6b67b4e2af0eef681afcdc1c22f516b76f85972a77de5a55c208fb17205) |
+| Taker fills through checkout | 12 → 13 | 9.125488 → 9.124362 | 1248 → 1249 | [Block 1645591](https://testnet.midenscan.com/tx/0x60cd67f166d64b1aac4d3ce16de696b393aa24ba88b107529da7bfcdcad3f6e6) |
+| Maker claims the return | 6 → 7 | 0.017244 → 0.018118 | 0 → 0 | [Block 1645634](https://testnet.midenscan.com/tx/0xb5df0448fb2db1538e99694371f09db9d55848ddfd80011d80e2233064963a48) |
+
+Reloading the merchant and host recovered the same order, transaction ID and block with zero new spend signatures and zero retransmissions of the note file. On a fresh profile the maker located the return from the original backup and offer ID. Both accounts kept their Guardian signer policies. The RPC confirmed both note inclusions, their consumption heights and all three transactions. Vault amounts came from authenticated wallet state and were checked against the signed changes. The final claim's gRPC response trailer was unavailable in Chromium. Its transaction and nullifier were verified independently through RPC.
+
+The installed testnet archive had SHA-256 `1a64f516aa3ee15dac93b6883d2503d9db8cf5a3a6fc31667d4d2a5ea9584a3a`. The SDK passed 87 native tests, 25 browser checks for the checkout protocol and 3 browser checks for canceled authorization or failed private-file storage. In Chromium and WebKit, an interrupted purchase could be reopened only with the original terms and file. A missing order reservation stopped publication or submission at the next checkpoint. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the same historical 8.999748 USDCx balance on a cold visit and after reload. [SDK integration](../sdk/README.md#let-a-dapp-request-a-private-swap-fill)
+
 ### Public checkout through Reown in 0.8.0
 
 A merchant on `http://127.0.0.1:18674` requested **0.01 testnet USDCx** from a Reown host on `http://127.0.0.1:18673`. The two existing accounts paired software wallets with AppKit 2.0.0 over the WalletConnect relay using WalletKit 1.7.0 and Chromium 158. The host showed the origin and amount before checking funds, then the recipient, issuer and fee before the EVM spend signature. The installed archive had SHA-256 `7a1e12069b69116e23e304e3c26cdd105b8f0327aa027f8c0f653a9767c71bd7`. [Run the checkout](#request-a-payment-from-a-separate-checkout)
