@@ -17,6 +17,7 @@ import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
+import { buildLocalProposal, publishApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
@@ -194,7 +195,7 @@ export class MidenPilotWallet {
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
-  #review?: { proposal: Proposal; review: Review | SwapFillReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
+  #review?: { draft: ReviewedProposal; review: Review | SwapFillReview; intent: Intent; lifetime: AbortController; file?: PrivateNoteFile };
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -454,14 +455,15 @@ export class MidenPilotWallet {
     return this.#exclusive(async () => {
       const offer = await prepareSwapOffer(this.client, this.#rpc, this.config, this.id, options, this.signal);
       const intent = { kind: 'swap-fill', offer } as const;
-      const { pending, nonce, local } = await this.#sync();
+      const { pending, nonce, local, localCommitment } = await this.#sync();
       if (pending) throw new AccountConflictError('account_busy');
-      if (!local) throw new PilotError('Account unavailable. Try again in a moment.');
+      if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
       const vault = local.vault();
       if (vault.getBalance(AccountId.fromHex(offer.pay.faucetId)) < offer.pay.amount) {
         throw new PilotError('Insufficient balance for the requested swap asset.');
       }
-      const { proposal, summary } = await this.#proposalFor(intent, nonce);
+      const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+      const { proposal } = draft;
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const boundBlockNum = summaryBoundBlockNum(summary);
       if (expiresAt === undefined || expiresAt <= boundBlockNum || expiresAt > boundBlockNum + 32) {
@@ -488,7 +490,7 @@ export class MidenPilotWallet {
         pay: offer.pay, receive: offer.receive, paybackNoteId: offer.paybackNoteId, paybackVisibility: 'private',
         fee, feeFaucetId: this.tokenId, expiresAt,
       });
-      this.#review = { proposal, review, intent, lifetime: new AbortController() };
+      this.#review = { draft, review, intent, lifetime: new AbortController() };
       return review;
     });
   }
@@ -504,7 +506,8 @@ export class MidenPilotWallet {
     return this.#exclusive(async () => {
       const current = this.#review;
       if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
-      const { proposal, review, intent } = current;
+      const { draft, review, intent } = current;
+      const { proposal } = draft;
       const signal = AbortSignal.any([this.signal, operation, current.lifetime.signal]);
       const check = () => { this.#active(); signal.throwIfAborted(); };
       check();
@@ -516,31 +519,28 @@ export class MidenPilotWallet {
       }
       await this.#saveOperation(review.operation, signal);
       check();
-      const { pending, nonce, canonical } = await this.#sync();
-      if (nonce + 1 !== proposal.nonce) throw new AccountConflictError('account_state_changed');
-      if (pending) throw new AccountConflictError('account_busy');
-      if (intent.kind === 'swap-fill') {
-        const record = await this.client.notes.get(intent.offer.noteId);
-        if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('This swap offer is no longer available.');
-      }
-      const height = await this.client.getSyncHeight();
-      if (review.expiresAt !== undefined && height >= review.expiresAt) {
-        this.#review = undefined;
-        throw new PilotError('The review expired. Prepare the transaction again.');
-      }
-      check();
-      progress('signing');
-      let approved: Proposal | undefined;
-      try {
-        approved = await this.authority.approve(proposal.id, signal, () => this.account.signProposal(proposal.id));
-      } catch (error) {
-        if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_already_signed') throw error;
-        // On a lost response, reload only the approval the user just reviewed.
+      const validateState = async () => {
+        const { pending, nonce, localCommitment, syncHeight } = await this.#sync();
+        if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
+          throw new AccountConflictError('account_state_changed');
+        }
+        if (pending) throw new AccountConflictError('account_busy');
+        if (intent.kind !== 'send') {
+          const inputId = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
+          const record = await this.client.notes.get(inputId);
+          if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('The reviewed input note is no longer available.');
+        }
+        if (review.expiresAt !== undefined && syncHeight >= review.expiresAt) {
+          this.#review = undefined;
+          throw new PilotError('The review expired. Prepare the transaction again.');
+        }
         check();
-        const stored = await this.#loadMatchingProposal(proposal.id, proposal.nonce, proposal.txSummary, intent);
-        if (stored.signatures.length) approved = stored;
-      }
-      if (!approved || approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
+      };
+      await validateState();
+      progress('signing');
+      const approved = await this.authority.approve(proposal.id, signal, () =>
+        publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, validateState));
+      if (approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }
       check();
@@ -549,7 +549,7 @@ export class MidenPilotWallet {
       this.#review = undefined;
       const attempt: Attempt = {
         operation: review.operation, scanFrom: review.operation.scanFrom, canRetryProof: false,
-        initialCommitment: canonicalWord(canonical.commitment),
+        initialCommitment: draft.baseCommitment,
         inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
       };
       this.#attempt = attempt;
@@ -728,13 +728,15 @@ export class MidenPilotWallet {
     return this.account.importProposal(JSON.stringify(stored));
   }
 
-  async #proposalFor(intent: Intent, nonce: number) {
+  async #proposalFor(intent: Intent, nonce: number, baseCommitment: string) {
     const height = await this.client.getSyncHeight();
     // Guardian's account-wide sync verifies every draft, which can import unrelated private notes via RPC.
     // Filter the listing locally before running the targeted import needed to recover an earlier proposal.
-    let existing: Proposal | undefined;
+    let draft: ReviewedProposal | undefined;
     for (const delta of await this.multisigs.guardianClient.getDeltaProposals(this.id)) {
-      if (delta.accountId !== this.id || delta.nonce !== nonce + 1 || !matches(delta.deltaPayload.metadata, intent)) continue;
+      const metadata = delta.deltaPayload.metadata;
+      if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
+          canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent)) continue;
       const data = delta.deltaPayload.txSummary.data;
       const candidate = summaryFrom(data);
       const expiry = summaryApprovalExpirationBlockNum(candidate);
@@ -742,25 +744,24 @@ export class MidenPilotWallet {
           (intent.kind === 'swap-fill' && (expiry === undefined || expiry > summaryBoundBlockNum(candidate) + 32))) continue;
       this.#active();
       try {
-        existing = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        const proposal = await this.#loadMatchingProposal(candidate.toCommitment().toHex(), delta.nonce, data, intent);
+        draft = { proposal, metadata, baseCommitment, published: true };
         break;
       } catch (error) {
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
       }
     }
     this.#active();
-    const proposal = existing ?? (intent.kind === 'send'
-      ? await this.account.createP2idProposal(intent.recipient, intent.faucetId, intent.amount, {
-        noteType: intent.visibility === 'private' ? NoteType.Private : NoteType.Public, approvalExpirationDelta: 32,
-      })
-      : await this.account.createConsumeNotesProposal([intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id], { approvalExpirationDelta: 32 }));
+    draft ??= await buildLocalProposal(this.client, this.#rpc, this.account, this.authority.signer, nonce + 1, baseCommitment,
+      intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, this.signal);
+    const { proposal } = draft;
     const summary = summaryFrom(proposal.txSummary);
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== this.id ||
       summary.toCommitment().toHex() !== proposal.id || !matches(proposal.metadata, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
     this.#active();
-    return { proposal, summary };
+    return { draft, summary };
   }
 
   #operationFor(proposal: Proposal, scanFrom: number, approvalExpiresAt?: number): OperationHandle {
@@ -771,14 +772,15 @@ export class MidenPilotWallet {
   }
 
   async #prepare(intent: PaymentIntent): Promise<Review> {
-    const { pending, nonce, local } = await this.#sync();
+    const { pending, nonce, local, localCommitment } = await this.#sync();
     if (pending) throw new AccountConflictError('account_busy');
     const amount = intent.kind === 'send' ? intent.amount : intent.note.amount;
     const faucetId = intent.kind === 'send' ? intent.faucetId : intent.note.faucetId;
-    if (!local) throw new PilotError('Account unavailable. Try again in a moment.');
+    if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
     const balance = local.vault().getBalance(AccountId.fromHex(faucetId));
     if (intent.kind === 'send' && amount > balance) throw new PilotError('Insufficient balance.');
-    const { proposal, summary } = await this.#proposalFor(intent, nonce);
+    const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment);
+    const { proposal } = draft;
     const noteId = intent.kind === 'send' ? await this.account.getP2idNoteId(proposal) : intent.note.id;
     this.#active();
     verifyPaymentAccount(summary, local, intent.kind);
@@ -791,7 +793,8 @@ export class MidenPilotWallet {
     if (intent.kind === 'claim') {
       details = { kind: 'claim', noteId: intent.note.id, visibility: intent.note.visibility };
     } else if (intent.visibility === 'private') {
-      const bytes = Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
+      if (draft.noteFile && draft.noteFile.id !== noteId) throw new PilotError('The private note file has a different ID.');
+      const bytes = draft.noteFile?.bytes ?? Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal));
       this.#active();
       file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId, amount, bytes };
       details = { kind: 'send', recipient: testnetAddress(intent.recipient), visibility: 'private', noteId };
@@ -801,7 +804,7 @@ export class MidenPilotWallet {
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
     const operation = this.#operationFor(proposal, summaryBoundBlockNum(summary), expiresAt);
     const review = Object.freeze({ ...details, id: proposal.id, amount, faucetId, fee, feeFaucetId: this.tokenId, expiresAt, operation });
-    this.#review = { proposal, review, intent, file, lifetime: new AbortController() };
+    this.#review = { draft, review, intent, file, lifetime: new AbortController() };
     return review;
   }
 
