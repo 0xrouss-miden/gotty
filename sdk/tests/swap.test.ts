@@ -547,11 +547,16 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         const disclose = t.mock.fn(() => true);
         const sync = t.mock.method(secondDevice, 'syncChain');
         const lookup = t.mock.method(guardianApi, 'getDeltaProposal');
+        const changeHint = (bytes: Uint8Array) => {
+          const file = NoteFile.deserialize(bytes);
+          return Uint8Array.from(NoteFile.fromExpectedNote(file.noteDetails()!, file.noteTag()!, handles[0].scanFrom + 1).serialize());
+        };
         for (const change of [
           { offer: { ...files.offer, amount: files.offer.amount + 1n } },
           { request: { ...files.request, faucetId: second.tokenId } },
           { noteId: canceled.noteId },
           { returnFile: files.offerFile },
+          { offerFile: changeHint(files.offerFile), returnFile: changeHint(files.returnFile) },
         ]) {
           await assert.rejects(second.restoreSwapOffer({ operation: handles[0], files: { ...files, ...change }, confirmDisclosure: disclose }));
         }

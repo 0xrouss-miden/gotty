@@ -25,9 +25,10 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
     offer: { token: give.id(), amount: 19n }, request: { token: want.id(), amount: 23n } });
   const offer = created.result.executedTransaction().userOutputNotes()[0].intoFull()!;
   const [expected] = created.result.futureNotes();
-  const file = (details: NoteDetails, tag = expected.tag) =>
-    Uint8Array.from(NoteFile.fromExpectedNote(details, tag, 0).serialize());
-  const offerFile = file(new NoteDetails(offer.assets(), offer.recipient()), offer.metadata().tag());
+  const file = (details: NoteDetails, tag = expected.tag, afterBlock = 0) =>
+    Uint8Array.from(NoteFile.fromExpectedNote(details, tag, afterBlock).serialize());
+  const offeredDetails = new NoteDetails(offer.assets(), offer.recipient());
+  const offerFile = file(offeredDetails, offer.metadata().tag());
   const returnFile = file(expected.noteDetails);
   const noteId = offer.id().toString();
   await mine();
@@ -102,6 +103,19 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
   await assert.rejects(recover({ noteId: otherNote.id().toString() }), /original offer ID/i);
   await assert.rejects(recover({}, fresh, taker.id().toString()), /original offer ID/i);
   await assert.rejects(recover({ returnFile: offerFile }), /saved return/i);
+  const committed = (note: Note, proof: NoteInclusionProof) =>
+    Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(note, proof)).serialize());
+  await assert.rejects(recover({ offerFile: committed(offer, offerProof) }), /expected note files/i);
+  await assert.rejects(recover({ returnFile: committed(canonical, canonicalProof) }), /expected note files/i);
+  await assert.rejects(recover({ offerFile: Uint8Array.from(NoteFile.fromNoteDetails(offeredDetails).serialize()) }), /offer tag/i);
+  await assert.rejects(recover({ returnFile: file(expected.noteDetails, offer.metadata().tag()) }), /saved return/i);
+  await assert.rejects(recover({ returnFile: file(expected.noteDetails, expected.tag, 1) }), /block hint/i);
+  for (const key of ['offerFile', 'returnFile'] as const) {
+    // Protobuf preserves compatibility by ignoring unknown fields. Neither maker file may carry unreviewed bytes.
+    const extended = Uint8Array.from([...options[key], 0xa2, 0x06, 0x03, 1, 2, 3]);
+    assert.deepEqual(Uint8Array.from(NoteFile.deserialize(extended).serialize()), options[key]);
+    await assert.rejects(recover({ [key]: extended }), /original encoding/i);
+  }
   assert.equal(consents, 0);
   await assert.rejects(recover({ confirmDisclosure: () => false }), /permission/i);
   assert.equal(lookup.mock.callCount(), 0);
@@ -111,6 +125,9 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
   await assert.rejects(recover(), /offer has no matching inclusion proof/i);
   assert.equal(nullifierLookup.mock.callCount(), 0);
   visible = [new FetchedNote(offer.id(), offer.metadata(), offerProof)];
+  await assert.rejects(recover({ offerFile: file(offeredDetails, offer.metadata().tag(), offerBlock + 1),
+    returnFile: file(expected.noteDetails, expected.tag, offerBlock + 1) }), /block hint.*inclusion/i);
+  assert.equal(nullifierLookup.mock.callCount(), 0);
   assert.deepEqual(await recover(), { status: 'awaiting-fill' });
   assert.equal(scan.mock.callCount(), 0);
   spentAt = h;

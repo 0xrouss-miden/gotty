@@ -12,6 +12,11 @@ export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from '
 
 type ReturnRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight' | 'syncNotes'>;
 
+function matchesEncoding(file: NoteFile, bytes: Uint8Array): boolean {
+  const encoded = file.serialize();
+  return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
+}
+
 function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 'offerFile' | 'returnFile'>) {
   let offerFile: NoteFile, returnFile: NoteFile, id: NoteId;
   try {
@@ -21,23 +26,28 @@ function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 
   } catch {
     throw new PilotError('Supply the original swap offer ID and its saved offer and return files.');
   }
+  // The maker can hand the saved offer bytes to the taker after inclusion. Reject fields the decoder silently discarded.
+  if (!matchesEncoding(offerFile, options.offerFile) || !matchesEncoding(returnFile, options.returnFile)) {
+    throw new PilotError('The maker backup must contain the original encoding of both note files.');
+  }
+  const details = offerFile.noteDetails(), saved = returnFile.noteDetails();
+  const boundBlock = offerFile.afterBlockNum(), returnBlock = returnFile.afterBlockNum();
+  if (!details || !saved || boundBlock === undefined || returnBlock === undefined) {
+    throw new PilotError('The maker backup requires the two expected note files saved before funding.');
+  }
+  if (returnBlock !== boundBlock) throw new PilotError('The two saved notes have a different creation block hint.');
   const maker = AccountId.fromHex(makerId);
-  const full = offerFile.note();
-  const details = full ?? offerFile.noteDetails();
-  if (!details) throw new PilotError('The offer file has no SWAP details.');
   const terms = readTerms(details);
+  if (offerFile.noteTag()?.asU32() !== terms.tag) throw new PilotError('The saved offer tag differs from the swap asset pair.');
   const offer = new Note(details.assets(), new NoteMetadata(maker, NoteType.Private, new NoteTag(terms.tag)), details.recipient());
   const noteId = id.toString();
-  const offerTag = offerFile.noteTag()?.asU32();
-  if (offer.id().toString() !== noteId || (offerTag && offerTag !== terms.tag) ||
-      (full && (full.id().toString() !== noteId || full.attachments().length))) {
+  if (offer.id().toString() !== noteId) {
     throw new PilotError('The original offer ID does not match this maker and private SWAP.');
   }
   const tag = NoteTag.withAccountTarget(maker).asU32();
   const recipient = swapPaybackRecipient(terms.serial, maker);
   const digest = recipient.digest().toHex();
-  const saved = returnFile.noteDetails();
-  if (!saved || terms.paybackDigest !== digest || terms.paybackTag !== BigInt(tag) ||
+  if (terms.paybackDigest !== digest || terms.paybackTag !== BigInt(tag) ||
       returnFile.noteTag()?.asU32() !== tag || saved.recipient().digest().toHex() !== digest) {
     throw new PilotError('The saved return does not match the private P2ID for this offer and maker.');
   }
@@ -45,14 +55,15 @@ function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 
   const [asset, extra] = assets.fungibleAssets();
   if (!asset || extra || assets.nonFungibleAssets().length || asset.faucetId().toString() !== terms.pay.faucetId ||
       asset.amount() !== terms.pay.amount) throw new PilotError('The return file does not match the requested swap asset.');
-  return { offer, noteId, accountId: maker.toString(), offeredAsset: terms.receive, expectedAsset: terms.pay, recipient, assets, tag };
+  return { offer, noteId, accountId: maker.toString(), offeredAsset: terms.receive, expectedAsset: terms.pay, recipient, assets, tag, boundBlock };
 }
 
 /** Reconstruct both legs from the maker's note files before asking permission to look up the approval. */
-export function readSwapBackupTerms(makerId: string, files: SwapOfferFiles): Pick<SwapOfferFiles, 'offer' | 'request'> {
+export function readSwapBackupTerms(makerId: string, files: SwapOfferFiles, scanFrom: number): Pick<SwapOfferFiles, 'offer' | 'request'> {
   const parsed = readFiles(makerId, files);
   try {
     const { offeredAsset: offer, expectedAsset: request } = parsed;
+    if (parsed.boundBlock !== scanFrom) throw new PilotError('The maker backup’s block hint differs from the saved operation.');
     if (files.makerId !== parsed.accountId || files.offer.faucetId !== offer.faucetId || files.offer.amount !== offer.amount ||
         files.request.faucetId !== request.faucetId || files.request.amount !== request.amount) {
       throw new PilotError('The saved swap terms differ from the maker’s note files.');
@@ -81,7 +92,7 @@ export async function importSwapReturn(
   options: SwapReturnOptions, signal: AbortSignal,
 ): Promise<SwapReturnImport> {
   signal.throwIfAborted();
-  const { offer, noteId, accountId, offeredAsset, expectedAsset, recipient, assets, tag } = readFiles(makerId, options);
+  const { offer, noteId, accountId, offeredAsset, expectedAsset, recipient, assets, tag, boundBlock } = readFiles(makerId, options);
   const disclosure: SwapReturnDisclosure = {
     action: 'swap-return', accountId, noteId, offeredAsset, expectedAsset,
     rpc: { url: network.rpcUrl, receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' },
@@ -104,6 +115,7 @@ export async function importSwapReturn(
   const offerHeader = await rpc.getBlockHeaderByNumber(offerBlock);
   signal.throwIfAborted();
   if (!included(offer, offerProof, offerHeader)) throw new PilotError('The offer has no matching inclusion proof.');
+  if (boundBlock > offerBlock) throw new PilotError('The maker backup’s block hint is later than the offer’s inclusion.');
   const nullifier = offer.nullifier();
   let block: number | undefined;
   try { block = await rpc.getNullifierCommitHeight(nullifier, offerBlock); }
