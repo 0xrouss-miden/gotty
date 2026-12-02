@@ -311,6 +311,70 @@ A lookup or note import that has already started can finish when the user closes
 
 Use the same order ID and original offer file across retries. The host stores a fingerprint and the operation handle. Under a public-only grant, a 0.9 host returns `unknown` for a private order. An `included` receipt belongs to the selected taker's transaction. Seeing that somebody consumed the offer is insufficient to identify that taker. The maker separately verifies and claims the return, even from a new device. [Recover the maker's return](#recover-the-return-on-another-device)
 
+## Claim a private payout supplied by an app
+
+A marketplace, game or exchange can deliver a private Miden P2ID note to its customer, then let the customer claim it with their connected EVM wallet. The app supplies the original Miden `NoteFile`, its canonical note ID, the fungible token's faucet ID and its amount in base units. This also works for a payout sent to an existing account while the user was on another device. The recipient needs access to the file. [How Darwin settles with Bread](https://docs.darwin.market/miden/wallets) · [Miden P2ID contract](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/p2id.masm)
+
+In the wallet host, let the user grant the merchant origin permission to request private payouts. Use the same journal and approved-proposal map as for public checkouts. Show the receiving account, gross credit, token issuer and native fee. For a USDCx payout, also show the amount remaining after the fee.
+
+```ts
+const privateP2idClaim = {
+  confirmDisclosure: (request, signal) => ui.showPayoutDisclosure(request, signal),
+  async confirmClaim({ origin, requestId, review }, signal) {
+    const approved = await ui.confirmPayout({ origin, requestId, review }, signal)
+    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
+    return approved
+  },
+  confirmApprovalRetry: (request, signal) => ui.resumeSignedCheckout(request, signal),
+} satisfies import('@gotty/miden/dapp').PrivateClaimPermission
+
+attachPaymentFrame({ ...publicCheckout, privateP2idClaim })
+```
+
+In the merchant's claim button handler, negotiate the capability before reading or sending the file. Persist the original order ID in the app's normal order system.
+
+```ts
+import { Transaction } from '@miden-sdk/miden-wallet-adapter-base'
+import { connectPaymentHost, PaymentHostError } from '@gotty/miden/dapp'
+
+const host = await connectPaymentHost({
+  hostOrigin, signal: lifetime.signal, requiredFeatures: ['privateP2idClaim'],
+})
+if (file.size === 0 || file.size > 64 * 1024) throw new Error('Choose a Miden note file of at most 64 KiB.')
+const units = Number(payout.amount)
+if (!Number.isSafeInteger(units) || units < 1) throw new Error('This amount exceeds the adapter range.')
+const transaction = Transaction.createConsumeTransaction(
+  payout.faucetId, payout.noteId, 'private', units, new Uint8Array(await file.arrayBuffer()),
+)
+try {
+  showOrder(await host.requestPrivateClaim(payout.requestId, transaction))
+} catch (error) {
+  if (!(error instanceof PaymentHostError) || error.code !== 'note_unavailable') throw error
+  showPayoutUnavailable()
+}
+// After reload, reconnect with the same account and permission. A status check needs only the order ID.
+const receipt = await host.getPaymentStatus(payout.requestId)
+```
+
+The wallet reads the note locally and checks that it targets the selected account and carries the stated token and amount. A full note also binds its sender and ID locally. An Expected file acquires its authenticated sender and ID from the inclusion record. If the user consents, the wallet queries the RPC for the note and verifies its inclusion and consumption history. Guardian receives the complete input note with the spend approval. The remote prover receives the witness, and the validators receive the transaction inputs. Importing the note can make it available in the wallet even if the user later declines the spend.
+
+A `note_unavailable` response means the host could not offer that note for a new claim after the user allowed the lookup. It can be awaiting inclusion or already consumed. A matching `included` receipt identifies the claim made for this order. A merchant can check its delivery record and let the user try the same ID and original file once funding is confirmed. A different file encoding, issuer or amount changes the order fingerprint. Keep note files in the parties' chosen private channel. The standard Miden 0.17.5 note transport sends their contents to its operator. [Miden note transport](https://github.com/0xMiden/rust-sdk/blob/v0.17.5/crates/rust-client/src/note_transport/mod.rs#L83-L115)
+
+An app that owns the wallet UI can call `session.preparePrivateClaim` directly. Its `amount` is a `bigint` in base units. `PrivateClaimUnavailableError.reason` distinguishes `awaiting-inclusion` from `consumed` for the host. A review names the authenticated creator in `senderId`, the target in `recipientId` and the asset issuer in `faucetId`.
+
+```ts
+const review = await session.preparePrivateClaim({
+  noteId: payout.noteId, noteBytes, faucetId: payout.faucetId, amount: payout.amount,
+  signal: screenLifetime.signal,
+  confirmDisclosure: (details, signal) => ui.showPayoutDisclosure(details, signal),
+})
+if (await ui.confirmPayout(review, screenLifetime.signal)) {
+  await session.authorize(review.id, screenLifetime.signal)
+} else {
+  session.cancelReview(review.id)
+}
+```
+
 ## Transfer another fungible token
 
 Identify the token by its issuing faucet account. Pass an amount as a positive `bigint` in that token's base units. The SDK accepts a testnet Bech32 address or a hex account ID as `faucetId` and returns the canonical hex ID in reviews. The chain charges the fee in the native asset identified by `session.tokenId`.
