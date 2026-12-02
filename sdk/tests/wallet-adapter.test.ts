@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import type { MidenSendTransaction, MidenTransaction } from '@miden-sdk/miden-wallet-adapter-base';
+import type { MidenConsumeTransaction, MidenSendTransaction, MidenTransaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-adapter-base/dist/adapter.js';
 import { WalletNotConnectedError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { bech32m } from '@scure/base';
-import { GottyPaymentOutputError, GottyPaymentStatusError, GottyWalletAdapter, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
+import { GottyPaymentOutputError, GottyPaymentStatusError, GottyPrivateClaimUnavailableError, GottyWalletAdapter, type GottyPrivateClaim, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
 import { paymentDisconnect, paymentReply } from '../src/dapp/protocol.ts';
 import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
 
@@ -250,5 +250,47 @@ test('the hash in a merchant lookup error cannot replace the hash passed to wait
   adapter.once('error', error => { emitted = error; });
   await assert.rejects(adapter.waitForTransaction!(included.txId), (error: unknown) =>
     error instanceof GottyPaymentOutputError && error === emitted && error.txHash === included.txId && error.reason === 'unavailable');
+  assert.deepEqual(sent.map(message => message.method), ['connect']);
+});
+
+test('a payout reservation sees only its account and terms, and a revoked grant cannot forward its note', async t => {
+  const saved = deferred<string>();
+  const frame = merchantFrame(t);
+  const reservations: { terms: GottyPrivateClaim; signal: AbortSignal }[] = [];
+  const adapter = new GottyWalletAdapter({
+    hostOrigin: wallet,
+    getRequestId: () => assert.fail('A payout cannot reserve an outgoing payment.'),
+    privateP2idClaim: { getRequestId(terms, signal) { reservations.push({ terms, signal }); return saved.promise; } },
+  });
+  t.after(() => adapter.disconnect());
+  assert.equal(typeof adapter.requestConsume, 'function');
+  const connecting = adapter.connect(...scope);
+  const [hello] = frame.sent;
+  frame.receive(paymentReply(hello, { address: payer.address, network: 'testnet', features: ['privateP2idClaim'] }));
+  await connecting;
+  const payout: MidenConsumeTransaction = {
+    faucetId: faucet, noteId: '0x' + 'ab'.repeat(32), noteType: 'private', amount: 10, noteBytes: 'AQI=',
+  };
+  const claiming = adapter.requestConsume!(payout);
+  assert.equal(reservations.length, 1);
+  const [{ terms, signal }] = reservations;
+  assert.deepEqual(terms, { accountId: payer.id, noteId: payout.noteId, faucetId: '0x05374baea7087bd11e1e860eb0b698', amount: 10 });
+  frame.receive(paymentDisconnect(hello.nonce, 2));
+  assert.equal(signal.aborted, true);
+  saved.resolve('payout-order');
+  await assert.rejects(claiming, WalletTransactionError);
+  await nextTurn();
+  assert.deepEqual(frame.sent.map(message => message.method), ['connect']);
+});
+
+test('a failed app reservation cannot report a wallet outcome for another order', async t => {
+  const causes = [new GottyPrivateClaimUnavailableError('other-payout'), new GottyPaymentStatusError('other-purchase', 'denied')];
+  const { adapter, sent } = await selectAdapter(t, () => { throw causes.shift(); });
+  for (const cause of [...causes]) {
+    let reported: unknown;
+    adapter.once('error', error => { reported = error; });
+    await assert.rejects(adapter.requestSend(send), e => e instanceof WalletTransactionError && e === reported &&
+      !('requestId' in e) && e.error === cause);
+  }
   assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
