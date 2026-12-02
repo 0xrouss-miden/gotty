@@ -949,7 +949,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(activeRead.mock.callCount(), priorReads);
       activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, newCommitment: undefined }));
       assert.equal(await lookup(), null);
-      activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate', timestamp: now } }));
+      activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
       assert.equal(await lookup(), null);
       activeRead.mock.mockImplementationOnce(async () => { throw new Error('Delta temporarily unavailable'); });
       await assert.rejects(lookup(), /temporarily unavailable/);
@@ -959,7 +959,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(await lookup({ ...file, noteId: other.id().toString(), bytes: Uint8Array.from(otherFile.serialize()) }), null);
       assert.equal(await lookup(file, { ...enriched, txId: noteId }), null);
       assert.notEqual(reference.commitment().toHex(), blockHeader.commitment().toHex());
-      headers.mock.mockImplementationOnce(async () => ({ blockNum: () => minimal.scanFrom, commitment: () => blockHeader.commitment() }));
+      t.mock.method(blockHeader, 'blockNum', () => minimal.scanFrom, { times: 1 });
+      headers.mock.mockImplementationOnce(async () => blockHeader);
       assert.equal(await lookup(), null);
       assert.equal(scans.mock.callCount(), priorScans);
       scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock + 1 }]);
