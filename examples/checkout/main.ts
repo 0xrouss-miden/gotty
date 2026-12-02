@@ -1,9 +1,10 @@
-import type { PaymentHostConnection, PaymentRequestStatus, PrivateClaimHostConnection, SwapPaymentHostConnection } from '@gotty/miden/dapp';
+import type { PaymentHostConnection, PaymentRequestStatus, PrivateSendHostConnection, PrivateClaimHostConnection, SwapPaymentHostConnection } from '@gotty/miden/dapp';
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { privateOrderNonce, readPrivateOrder, type PrivateCheckout } from './swap';
+import { acknowledgeDelivery, downloadDelivery, listDeliveries, saveDelivery, type DeliveryRecord } from './delivery';
 import '../shared/styles.css';
 
-type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection | PrivateClaimHostConnection;
+type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection | PrivateClaimHostConnection | PrivateSendHostConnection;
 type PaymentStatus = PaymentRequestStatus;
 type OrderHandle = { id: string; account: string };
 type Purchase = OrderHandle & { recipient: string; faucetId: string; amount: number };
@@ -14,11 +15,12 @@ const price = 10_000;
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
 const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
-const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0';
 const requestedMode = new URLSearchParams(location.search).get('mode');
 const privateMode: PrivateCheckout | undefined = requestedMode === 'swap' || requestedMode === 'payout' ? requestedMode : undefined;
 const payout = privateMode === 'payout';
-const purchaseKey = (privateMode ? `gotty:checkout:${privateMode}:v1:testnet:` : 'gotty:checkout:v1:testnet:') + hostOrigin;
+const delivery = requestedMode === 'delivery';
+const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || (delivery ? '0x4cbdcaffe75f0a317482224dae6436' : 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0');
+const purchaseKey = (delivery ? 'gotty:checkout:delivery:v1:testnet:' : privateMode ? `gotty:checkout:${privateMode}:v1:testnet:` : 'gotty:checkout:v1:testnet:') + hostOrigin;
 const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;
 
 const form = document.querySelector<HTMLFormElement>('#purchase')!;
@@ -42,6 +44,38 @@ let checkedUnknown: Order | undefined;
 let reselecting: Order | undefined;
 let storageReady = false;
 let busy = false;
+let filesReady = false;
+let savedFiles: DeliveryRecord[] = [];
+let deliveryMessage = '';
+const receive = document.querySelector<HTMLButtonElement>('#receive-note')!;
+const savedList = document.getElementById('saved-notes')!;
+
+async function updateFiles(selected: PaymentHost, scope: AbortController) {
+  const files = await listDeliveries(hostOrigin, selected.address, scope.signal);
+  if (host !== selected || lifetime !== scope) return;
+  savedFiles = files;
+  filesReady = true;
+  savedList.replaceChildren();
+  for (const { requestId, noteId } of files) {
+    const item = document.createElement('li');
+    const id = document.createElement('code');
+    id.textContent = noteId;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = 'Download .miden file';
+    button.setAttribute('aria-label', 'Download note ' + noteId);
+    button.onclick = () => {
+      if (host !== selected || lifetime !== scope) return;
+      void downloadDelivery(hostOrigin, { id: requestId, account: selected.address }, scope.signal).catch(() => {
+        if (lifetime === scope) error.textContent = 'Could not open the saved private note in this browser.';
+      });
+    };
+    item.append(id, ' ', button);
+    savedList.append(item);
+  }
+  render();
+}
 
 const statusText = {
   unknown: 'The host has no verified result for this request. Check again with the same account.',
@@ -51,7 +85,7 @@ const statusText = {
   replaced: payout ? 'Another operation replaced this payout claim.' : 'Another operation replaced this payment.',
   confirmed: payout ? 'The host confirmed this claim. Check again for its transaction ID and block.'
     : 'Payment confirmed by the host. Check again for the transaction ID and block.',
-  included: payout ? 'This payout claim was included.' : privateMode === 'swap' ? 'The swap fill was included. The maker can claim the return separately.'
+  included: delivery ? 'The private payment was included.' : payout ? 'This payout claim was included.' : privateMode === 'swap' ? 'The swap fill was included. The maker can claim the return separately.'
     : 'The public payment transaction was included. Claiming its note is a separate transaction.',
 };
 
@@ -74,7 +108,7 @@ function terminalStatus() {
 
 function render() {
   const mine = purchase && host?.address === purchase.account ? purchase : undefined;
-  const canRequest = Boolean(host && storageReady && !purchase && !busy);
+  const canRequest = Boolean(host && storageReady && (!delivery || (filesReady && initialRecipient)) && !purchase && !busy);
   document.getElementById('account')!.textContent = host?.address ?? 'Disconnected';
   document.getElementById('price')!.textContent = (mine && isPurchase(mine) ? mine.amount : price).toLocaleString('en-US') + ' base units';
   const message = document.getElementById('connection')!;
@@ -103,7 +137,15 @@ function render() {
   document.getElementById('block')!.textContent = receipt ? String(receipt.block) : '';
   check.disabled = !mine || busy;
   document.getElementById('resume-action')!.hidden = !mine || checkedUnknown !== mine || busy || reselect || Boolean(privateMode && !privateOrderNonce(privateMode, mine.id));
-  startAnother.hidden = !mine || !terminalStatus();
+  const saved = mine && savedFiles.find(f => f.requestId === mine.id);
+  document.getElementById('delivery')!.hidden = !delivery || !mine;
+  document.getElementById('saved-deliveries')!.hidden = !delivery || !host || savedFiles.length === 0;
+  document.getElementById('delivery-status')!.textContent = deliveryMessage || (saved?.acknowledged
+    ? 'Note saved in this browser. The wallet host acknowledged delivery.' : saved
+      ? 'Note saved in this browser. Check delivery with the wallet host.' : 'The wallet host can release the note after funding is included.');
+  receive.hidden = Boolean(saved?.acknowledged);
+  receive.disabled = !mine || !filesReady || busy || status?.status === 'denied' || status?.status === 'expired' || status?.status === 'replaced';
+  startAnother.hidden = !mine || !terminalStatus() || (delivery && status?.status === 'included' && !saved?.acknowledged);
   startAnother.disabled = busy;
 }
 
@@ -124,6 +166,10 @@ function closeHost() {
   status = undefined;
   checkedUnknown = undefined;
   storageReady = false;
+  filesReady = false;
+  savedFiles = [];
+  savedList.replaceChildren();
+  deliveryMessage = '';
   busy = false;
   error.textContent = '';
   showTerms();
@@ -140,7 +186,8 @@ connect.addEventListener('click', async () => {
     const { connectPaymentHost } = await import('@gotty/miden/dapp');
     attempt.signal.throwIfAborted();
     const options = { hostOrigin, signal: attempt.signal };
-    const selected = privateMode === 'swap' ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
+    const selected = delivery ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idSend'] })
+      : privateMode === 'swap' ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
       : payout ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idClaim'] }) : await connectPaymentHost(options);
     if (attempt.signal.aborted) { selected.close(); return; }
     host = selected;
@@ -150,11 +197,17 @@ connect.addEventListener('click', async () => {
     } catch {
       error.textContent = 'The saved purchase could not be read. Enable session storage or recover the earlier request before paying.';
     }
+    if (delivery) {
+      try { await updateFiles(selected, attempt); }
+      catch { if (!attempt.signal.aborted) error.textContent = 'Private notes cannot be saved in this browser. Enable IndexedDB to receive them.'; }
+    }
+    if (attempt.signal.aborted) return;
     showTerms();
   } catch {
     if (attempt.signal.aborted) return;
     closeHost();
-    error.textContent = payout ? 'The wallet host did not grant private payout access. Select Claim a private payout in the host and reconnect.'
+    error.textContent = delivery ? 'The wallet host did not grant private payment and delivery access. Select Pay a merchant privately in the host and reconnect.'
+      : payout ? 'The wallet host did not grant private payout access. Select Claim a private payout in the host and reconnect.'
       : privateMode === 'swap' ? 'The wallet host did not grant private SWAP access. Select the private checkout in the host and reconnect.'
       : 'The payment host did not share an account. You can connect again.';
   }
@@ -209,7 +262,11 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
 }
 
 function sendOrder(selected: PaymentHost, order: Purchase) {
-  const transaction = Transaction.createSendTransaction(order.account, order.recipient, order.faucetId, 'public', order.amount);
+  const transaction = Transaction.createSendTransaction(order.account, order.recipient, order.faucetId, delivery ? 'private' : 'public', order.amount);
+  if (delivery) {
+    if (!('requestPrivatePayment' in selected)) throw new Error('Private merchant payments were not enabled by this host.');
+    return selected.requestPrivatePayment(order.id, transaction);
+  }
   return selected.requestPayment(order.id, transaction);
 }
 
@@ -226,6 +283,7 @@ function submitOrder(order: Order, submit: () => Promise<PaymentStatus>) {
     return;
   }
   purchase = order;
+  deliveryMessage = '';
   void track('new', submit);
 }
 
@@ -236,6 +294,10 @@ form.addEventListener('submit', event => {
   recipient.value = recipient.value.trim();
   faucet.value = faucet.value.trim();
   if (!form.reportValidity()) return;
+  if (delivery && (!filesReady || !initialRecipient || recipient.value !== initialRecipient || !/^0x[0-9a-f]{30}$/i.test(faucet.value))) {
+    error.textContent = 'Set the merchant recipient and enter a 15-byte hexadecimal token issuer.';
+    return;
+  }
   if (!testnetId.test(recipient.value) || !testnetId.test(faucet.value)) {
     error.textContent = 'Enter a Miden testnet address (mtst1…) or 15-byte hexadecimal account ID for the recipient and asset issuer.';
     return;
@@ -330,14 +392,67 @@ startAnother.addEventListener('click', () => {
     return;
   }
   status = undefined;
+  deliveryMessage = '';
   error.textContent = '';
   showTerms();
   render();
 });
 
+receive.addEventListener('click', async () => {
+  const selected = host, order = purchase, scope = lifetime;
+  if (!delivery || !selected || !('receivePrivatePayment' in selected) || !order || !scope || order.account !== selected.address || receive.disabled) return;
+  busy = true;
+  error.textContent = '';
+  deliveryMessage = '';
+  render();
+  try {
+    const verifyOrder = () => {
+      const current = readPurchase();
+      if (!current || !isPurchase(current) || !isPurchase(order) || current.id !== order.id || current.account !== order.account ||
+          current.amount !== order.amount || current.faucetId !== order.faucetId || current.recipient !== order.recipient) {
+        throw new Error('The saved private payment order changed.');
+      }
+    };
+    verifyOrder();
+    const result = await selected.receivePrivatePayment(order.id, async (file, signal) => {
+      if (host !== selected || lifetime !== scope || purchase !== order) throw new Error('This private delivery was closed.');
+      verifyOrder();
+      await saveDelivery(hostOrigin, order, file, signal);
+      verifyOrder();
+    });
+    scope.signal.throwIfAborted();
+    if (host !== selected || purchase !== order) return;
+    if (result.state === 'acknowledged') {
+      if (!await acknowledgeDelivery(hostOrigin, order, scope.signal)) {
+        deliveryMessage = 'The host acknowledged delivery. Recover the private file from the browser that received it.';
+      }
+    } else {
+      deliveryMessage = result.state === 'awaiting-funding' ? 'Funding has not been verified yet. Check the payment status.'
+        : 'Delivery was not acknowledged. You can try receiving this same note again.';
+    }
+  } catch (failure) {
+    if (lifetime === scope) {
+      deliveryMessage = failure instanceof Error && 'code' in failure && failure.code === 'denied'
+        ? 'The wallet holder declined delivery. You can request the same note again.'
+        : 'Delivery was interrupted. You can try receiving this same note again.';
+    }
+  } finally {
+    if (lifetime === scope) {
+      try { await updateFiles(selected, scope); }
+      catch { if (lifetime === scope) error.textContent = 'Could not read the private notes saved in this browser.'; }
+      if (lifetime === scope) { busy = false; render(); }
+    }
+  }
+});
+
 disconnect.addEventListener('click', closeHost);
 window.addEventListener('pagehide', closeHost);
 document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';
+if (delivery) {
+  document.getElementById('purchase-title')!.textContent = 'Private merchant payment';
+  request.textContent = 'Request private payment';
+  if (!initialRecipient) error.textContent = 'Set VITE_CHECKOUT_RECIPIENT to the merchant’s Miden testnet account.';
+}
 if (privateMode) {
   document.getElementById('purchase-title')!.textContent = payout ? 'Claim a private payout' : 'Accept a private SWAP offer';
   startAnother.textContent = payout ? 'Start another payout' : 'Start another swap';
@@ -350,7 +465,7 @@ if (privateMode) {
     document.getElementById('private-id-label')!.textContent = 'Original payout note ID';
   }
 }
-recipient.readOnly = Boolean(initialRecipient);
+recipient.readOnly = delivery || Boolean(initialRecipient);
 faucet.readOnly = Boolean(import.meta.env.VITE_CHECKOUT_FAUCET_ID);
 showTerms();
 render();

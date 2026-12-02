@@ -62,11 +62,20 @@
             <button type="button" id="check" disabled>Check payment status</button>
             <button type="button" id="new" class="secondary" hidden>Start another purchase</button>
           </div>
+          <div id="delivery" hidden>
+            <h3>Private note delivery</h3>
+            <p id="delivery-status" role="status"></p>
+            <button type="button" id="receive-note">Receive private note</button>
+          </div>
           <div id="resume-action" hidden>
             <p id="resume-hint">If the wallet host’s saved data changed or was cleared, check your payment history first. The host could ask you to authorize the same payment again.</p>
             <button type="button" id="resume" class="secondary" aria-describedby="resume-hint">Resume this request</button>
           </div>
         </div>
+        <section id="saved-deliveries" hidden aria-labelledby="saved-title">
+          <h3 id="saved-title">Saved private notes</h3>
+          <ul id="saved-notes"></ul>
+        </section>
         <p id="error" role="alert"></p>
       </section>
     </main>

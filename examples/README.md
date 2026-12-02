@@ -80,6 +80,15 @@ The sender confirms a private Miden P2ID payment and delivers the original binar
 4. After a reload, reconnect the same account with the payout permission and choose **Check payment status**. The merchant saves the account and a salted order ID in this tab. The host's journal is local to this browser. An included receipt identifies this specific claim.
 5. If the note is unavailable, check delivery with the sender and consult the original request. The note may be missing or consumed. If the status check returns **unknown**, **Reselect the original payout** verifies the file, ID, issuer and amount against the saved order before you can share it again. If you switched browsers or cleared the host's data, check your wallet history first.
 
+### Pay a merchant privately and deliver its note
+
+Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both builds. The wallet host reads its own configured recipient before granting access to the checkout origin. Set `VITE_CHECKOUT_FAUCET_ID` to a 15-byte hexadecimal issuer in the merchant build. The private checkout defaults to the native USDCx issuer and requests 10,000 base units.
+
+1. In Reown or Privy, open **Merchant checkout**, choose **Pay a merchant privately**, verify the recipient, then select **Share Miden address**. In the checkout select **Connect payment host**, then **Request private payment**.
+2. In the wallet, check the services that receive the payment data, the recipient, the asset and the fee. Select **Approve private payment** to fund the note. The host saves its private file before asking for the EVM signature. **Check payment status** retrieves the transaction ID and block for the saved order.
+3. After inclusion, select **Receive private note** in the checkout. The wallet shows the merchant origin, recipient, private note ID and funding transaction. **Share note with merchant** sends the file to that origin. The checkout writes it to IndexedDB before acknowledging delivery. If delivery is interrupted, receive the same note again.
+4. Reconnect the same account and grant after reloading. **Saved private notes** shows the note ID and a download for its standard `.miden` file. The merchant’s recipient can use that file and ID to claim the payment. This example keeps the merchant copy in the receiving browser profile. Download the file before clearing its site data.
+
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
