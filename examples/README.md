@@ -144,6 +144,8 @@ For order `91a77174-8b54-4a29-a8c3-cfdf09dc8b53`, the test interrupted the first
 
 An earlier test filter stopped a separate order before its proposal reached Guardian. It required an explicit public visibility field that Guardian 0.20.0 can omit. After expiry, the exact proposal and nonce both returned `404`. The payer's nonce and balance stayed unchanged throughout that order's validity window. Its single local spend signature produced zero transfers. [Guardian P2ID visibility](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/types/proposal.ts)
 
+An authenticated download from GitHub returned the same 69,757 bytes installed for the testnet payment. In an empty ESM app, both `npm install` and `npm ci` installed all 64 package files byte for byte and imported the wallet and checkout entry points. Fresh Reown, Privy and merchant builds consumed the same archive. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload, with zero submissions. [Download the private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.8.0)
+
 ### Private payment with local reviews in 0.6.0
 
 Two Chrome sessions recovered existing accounts on Miden testnet using the installed `@gotty/miden@0.6.0` archive. The sender connected its selected EVM wallet through EIP-1193 and saved the private P2ID note file before signing. The recipient imported that file and authorized the claim through its `signTypedData` callback. The payment was **0.001 USDCx** from faucet `0x4cbdcaffe75f0a317482224dae6436`. The archive’s SHA-256 was `e6640427723ec1dbbb79130a832e893c1fdba555471de214c689c1308d31133a`.
