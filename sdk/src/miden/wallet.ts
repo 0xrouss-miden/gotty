@@ -11,6 +11,7 @@ import {
   summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt, type Multisig, type Proposal,
 } from '@openzeppelin/miden-multisig-client';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
+import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
 import { createAccountAuthority, guardGuardianExecution } from './authority.ts';
@@ -153,16 +154,6 @@ async function recoverAccount(
 
 function summaryFrom(data: string): TransactionSummary {
   return TransactionSummary.deserialize(Uint8Array.from(atob(data), char => char.charCodeAt(0)));
-}
-
-function accountId(input: string): string {
-  try {
-    if (/^0x[0-9a-f]{30}$/i.test(input)) return AccountId.fromHex(input.toLowerCase()).toString();
-    if (!input.toLowerCase().startsWith('mtst1')) throw new Error('Expected testnet address');
-    return Address.fromBech32(input).accountId().toString();
-  } catch {
-    throw new PilotError('Enter a valid Miden Testnet address.');
-  }
 }
 
 function testnetAddress(id: string): string {

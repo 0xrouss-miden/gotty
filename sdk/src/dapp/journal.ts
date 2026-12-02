@@ -2,12 +2,13 @@ import type { OperationHandle, OperationUpdate } from '../miden/types.ts';
 
 export type PaymentRequestKey = Readonly<{ origin: string; network: 'testnet'; accountId: string; requestId: string }>;
 export type SavedPayment = Readonly<{ fingerprint: string; operation?: OperationHandle; denied?: true }>;
+export type PaymentDecision = { denied: true } | { operation: OperationHandle };
 
 /** Storage belongs to the wallet host. Reservations must be atomic across its tabs. */
 export interface PaymentJournal {
   get(key: PaymentRequestKey): Promise<SavedPayment | undefined>;
-  reserve(key: PaymentRequestKey, fingerprint: string, operation: OperationHandle): Promise<boolean>;
-  markDenied(key: PaymentRequestKey, proposalId: string): Promise<void>;
+  /** Insert the first explicit decision. Return false when this order or proposal has already been reserved. */
+  decide(key: PaymentRequestKey, fingerprint: string, decision: PaymentDecision): Promise<boolean>;
   onOperationUpdate: OperationUpdate;
 }
 
@@ -55,25 +56,16 @@ export function createPaymentJournal(): PaymentJournal {
         };
       });
     },
-    async reserve(key, fingerprint, operation) {
-      if (key.accountId !== operation.accountId || key.network !== operation.network) throw new Error('The payment belongs to a different account.');
+    async decide(key, fingerprint, decision) {
+      if ('operation' in decision && (key.accountId !== decision.operation.accountId || key.network !== decision.operation.network)) {
+        throw new Error('The payment belongs to a different account.');
+      }
       try {
-        return await transaction('readwrite', true, store => { store.add({ ...key, fingerprint, operation } satisfies Row); });
+        return await transaction('readwrite', true, store => { store.add({ ...key, fingerprint, ...decision } satisfies Row); });
       } catch (error) {
         if (error instanceof DOMException && error.name === 'ConstraintError') return false;
         throw error;
       }
-    },
-    markDenied(key, proposalId) {
-      return transaction('readwrite', undefined, store => {
-        const read = store.get(keyParts(key));
-        read.onsuccess = () => {
-          const row = read.result as Row | undefined;
-          if (row?.operation?.proposalId === proposalId && !row.operation.txId) {
-            store.put({ ...key, fingerprint: row.fingerprint, denied: true } satisfies Row);
-          }
-        };
-      });
     },
     async onOperationUpdate(handle, signal) {
       signal.throwIfAborted();

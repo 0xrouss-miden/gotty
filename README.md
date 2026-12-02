@@ -41,6 +41,7 @@ npm run dev -- --host localhost --port 5173
 | Command | Result |
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
+| `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |

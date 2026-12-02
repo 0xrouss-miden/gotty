@@ -215,13 +215,14 @@ const stopSharing = attachPaymentFrame({
   frame: checkoutIframe,
   expectedOrigin: 'https://checkout.example',
   session, journal, signal: walletLifetime.signal,
+  reviewRequest: (request, signal) => ui.allowPaymentReview(request, signal),
   confirmPayment: ({ origin, requestId, review }, signal) =>
     ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal),
 })
 // Call stopSharing() when the user disconnects the checkout.
 ```
 
-The host displays the requesting origin, selected account, recipient, amount, asset issuer, and fee with its issuer. The browser supplies the origin and source window. A sibling frame cannot use that connection. A navigation, wallet switch, or disconnection ends the active grant. A merchant gets its own request status and, when independently verified, the transaction ID and block. The account snapshot, journal, EVM address, and EVM provider stay in the host.
+For each new order, `reviewRequest` displays the requesting origin, selected account, recipient, amount and asset issuer. Wait for the user's permission to check whether the account can fund that order. The SDK then prepares a fresh proposal and `confirmPayment` shows the exact payment, fee and fee issuer for approval. A user who closes the checkout before deciding can reconnect and review the same order again. The browser supplies the origin and source window. A navigation, wallet switch, or disconnection ends the active grant. A merchant gets its own request status and, when independently verified, the transaction ID and block. The account snapshot, journal, EVM address, and EVM provider stay in the host.
 
 In the embedded dapp, use the official Miden 0.17.8 send transaction. The amount is a positive, safe JavaScript integer in the asset's base units. This entry supports public fungible P2ID payments on testnet. Private transfers, recalls and custom transactions have different review and delivery requirements. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
@@ -246,7 +247,7 @@ const latest = await host.getPaymentStatus(order.requestId)
 | `included` | The host verified the saved transaction ID and its Miden block. The recipient can claim the P2ID note separately. |
 | `expired` or `replaced` | The original transaction expired or another operation took its nonce. |
 
-The IndexedDB journal is private to the wallet host's browser storage. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of its terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
 
 ## Transfer another fungible token
 
