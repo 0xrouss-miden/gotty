@@ -7,7 +7,7 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 Build the private package from the repository root with `npm run pack:sdk`. Install the resulting archive in your app.
 
 ```bash
-npm install /path/to/gotty/sdk/gotty-miden-0.4.0.tgz
+npm install /path/to/gotty/sdk/gotty-miden-0.4.1.tgz
 ```
 
 npm installs the common peers for Miden JS 0.17.8 and Guardian 0.20.0. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
@@ -182,6 +182,8 @@ if (await confirmWithUser(review)) {
 
 On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Ask the user for consent before sharing the private note with Guardian. Both claims then use the same review and authorization flow. Call `retryProof()` when the snapshot reports `retryProof`. The open session tracks its in-memory proof for retries. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
+A new account can claim its first testnet USDCx note and pay the fee from that note. Version 0.4.1 checks that the deployment uses the registered account's code and all its initial storage, including its signer policy. The review shows the incoming amount and fee before asking the wallet to authorize.
+
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
 When another operation occupies the account, `AccountConflictError` carries the code `account_busy`. Refresh the account and wait for its pending operation to settle. If another device has advanced the account since review, the code is `account_state_changed`. Refresh and ask the user to review the updated operation.
@@ -330,4 +332,4 @@ For external accounts, the adapter subscribes to Dynamic's account and disconnec
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#testnet-evidence)
 
-Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.4.0` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.
+Apps migrating from the private `@gotty/miden-dynamic@0.1.2` archive should replace it with `@gotty/miden@0.4.1` and use the imports above. The signer commitment and Miden account derivation are compatible with the pilot.

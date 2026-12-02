@@ -24,9 +24,6 @@ export function reviewPayment(summary: TransactionSummary, payment: Payment): bi
   function ownAll<T extends { free(): void }>(values: T[]): T[] { handles.push(...values); return values; }
   try {
     const delta = own(summary.accountDelta());
-    if (own(delta.id()).toString() !== payment.accountId || own(delta.nonceDelta()).asInt() !== 1n ||
-        !own(delta.storage()).isEmpty()) mismatch();
-
     const send = payment.kind === 'send';
     const inputs = own(summary.inputNotes());
     if (Number(inputs.numNotes()) !== (send ? 0 : 1)) mismatch();

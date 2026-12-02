@@ -13,6 +13,7 @@ import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
+import { verifyPaymentAccount } from './payment-account.ts';
 import { importPrivateP2id } from './private-notes.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateNoteDisclosure,
@@ -620,6 +621,7 @@ export class MidenPilotWallet {
     }
     const noteId = intent.kind === 'send' ? await this.account.getP2idNoteId(proposal) : intent.note.id;
     this.#active();
+    verifyPaymentAccount(summary, local, intent.kind);
     const fee = reviewPayment(summary, { kind: intent.kind, noteId, accountId: this.id, faucetId, amount, feeFaucetId: this.tokenId });
     const nativeBalance = faucetId === this.tokenId ? balance : local.vault().getBalance(AccountId.fromHex(this.tokenId));
     const nativeChange = faucetId === this.tokenId ? (intent.kind === 'send' ? -amount : amount) : 0n;

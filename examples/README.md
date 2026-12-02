@@ -39,7 +39,7 @@ npm ci
 npm run pack:sdk
 cd examples
 npm ci
-cp .env.example .env.local
+cp -n .env.example .env.local
 ```
 
 Set the public ID for the example you want to run in `examples/.env.local`. Vite includes these values in the browser bundle.
@@ -52,7 +52,7 @@ The development origin is normally `http://localhost:5173`. To test WalletConnec
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=false ../sdk/gotty-miden-0.4.0.tgz
+npm install --no-save --package-lock=false ../sdk/gotty-miden-0.4.1.tgz
 npm test
 npm run build
 npm run preview
