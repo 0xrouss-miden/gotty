@@ -175,6 +175,14 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Reading a claimed public payment in 0.13.0
+
+A fresh installation read the original 0.001 USDCx Reown purchase after the recipient had claimed it with Privy. Guardian authenticated one read for account nonce 16. The testnet RPC returned the headers and account transactions for the signed block window, 1647891 through 1647915. The SDK matched the payment to block 1647899, checked the separate 0.000126 USDCx fee and returned the merchant's 199-byte P2ID note. Its SHA-256 was `d743c41e892a9fc9e465a4fa50607d344c63b36f535fd2cbd7b484cde6b45b7c`. This read required one EIP-712 authentication signature, zero spend signatures and zero chain submissions. [Payment on testnet](https://testnet.midenscan.com/tx/0x26543e829b82f332fc98df8e8be4d19cbcdf2a31c59faed17bda95399f1a9a47) · [Recipient’s claim](https://testnet.midenscan.com/tx/0x51c865690e1513b067f77e411aa43d3704b1d643f6e8830618fdb4da4b085842)
+
+Chromium independently recovered identical bytes using the recorded Guardian delta and fresh testnet RPC reads. It also reconstructed the same note with the recorded full output reduced to its signed commitments. The merchant’s reload and origin checks used separate purchases on a local Miden MockChain, with 0.12 invoice records stored in IndexedDB. [Read the public output](../sdk/README.md#read-the-public-note-for-a-purchase) · [Run the two-origin checkout](#use-the-miden-react-walletprovider-for-a-public-purchase)
+
+The release passed 116 SDK tests, 45 packaged Chromium checks and three browser checks on testnet. In Chromium and WebKit, changing the requesting origin, payer or invoice prevented note delivery. The merchant downloaded Miden WASM once, on its first successful note decode. Fresh Vite builds covered Reown, Privy and both checkout pages. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx balance on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
+
 ### A public purchase with Miden WalletProvider in 0.12.0
 
 A merchant on a second origin used the official Miden React `WalletProvider` and `useWallet` 0.17.8 to request a day pass for 0.001 USDCx. The payer opened an existing account through Reown AppKit and a separate WalletKit test wallet paired over the live WalletConnect relay. The merchant saved the invoice before wallet review. The browser test withheld the host's first `pending` response. After a full reload, the payer shared the account again and selected **Check invoice status**. That single read recovered the original invoice, transaction and block with zero additional spend signatures. [Run the React merchant](#use-the-miden-react-walletprovider-for-a-public-purchase)
