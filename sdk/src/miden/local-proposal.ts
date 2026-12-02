@@ -8,7 +8,7 @@ import {
   executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum,
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
-import { PilotError } from './errors.ts';
+import { ApprovalPublicationError, PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 
 type Transfer = { recipient: string; faucetId: string; amount: bigint; visibility: 'public' | 'private' };
@@ -21,6 +21,7 @@ export interface ReviewedProposal {
   metadata: WireMetadata;
   published: boolean;
   signed?: Proposal;
+  publicationUnknown?: boolean;
   noteFile?: { id: string; bytes: Uint8Array };
 }
 
@@ -129,6 +130,22 @@ function hasApproval(draft: ReviewedProposal, delta: DeltaObject, signerId: stri
   return true;
 }
 
+function inconclusiveResponse(error: unknown): boolean {
+  if (error instanceof PilotError || (error instanceof Error && error.name === 'AbortError')) return false;
+  if (!(error instanceof GuardianHttpError)) return true;
+  if (error.code) {
+    return error.code === 'network_error' || error.code === 'rpc_unavailable' || error.code === 'storage_error' ||
+      error.code === 'account_data_unavailable' || error.code === 'data_unavailable';
+  }
+  return error.status >= 500 || error.status === 408;
+}
+
+/** A read can leave an earlier signed write unresolved. Policy, account and session refusals keep their own errors. */
+export function approvalReadError(draft: ReviewedProposal, error: unknown): unknown {
+  return draft.publicationUnknown && inconclusiveResponse(error)
+    ? new ApprovalPublicationError(draft.proposal.id, error) : error;
+}
+
 export async function publishApproval(draft: ReviewedProposal, account: Multisig, guardian: GuardianHttpClient,
   signerId: string, check: () => void, validateState: () => Promise<void>): Promise<Proposal> {
   const { proposal } = draft;
@@ -163,47 +180,64 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
   const signed = draft.signed;
   const approval = signed?.signatures.find(mine);
   if (!signed || !approval) throw new PilotError('The wallet approval for this review is unavailable.');
-  // The wallet prompt or an earlier upload may have outlived this exact account state or expiry.
-  await validateState();
   const { signerId: approvedBy, signature } = approval;
+  function recorded(delta: DeltaObject) {
+    if (!hasApproval(draft, delta, signerId, signature)) return false;
+    draft.publicationUnknown = false;
+    return true;
+  }
   if (retrying) {
     let stored: DeltaObject | undefined;
     try { stored = await get(); }
     catch (error) {
-      if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
+      check();
+      if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw approvalReadError(draft, error);
     }
     check();
-    if (stored && hasApproval(draft, stored, signerId, signature)) return signed;
+    if (stored && recorded(stored)) return signed;
     draft.published = Boolean(stored);
   }
 
-  let response: DeltaObject;
-  try {
+  // Only an attempted write can create this uncertainty. Resolve it by reading the original proposal.
+  const recoverWrite = async (error: unknown): Promise<Proposal> => {
     check();
-    if (!draft.published) {
-      const pushed = await guardian.pushDeltaProposal({ accountId: proposal.accountId, nonce: proposal.nonce, deltaPayload: {
+    if (!inconclusiveResponse(error) && !(error instanceof GuardianHttpError && error.code === 'proposal_already_signed')) throw error;
+    draft.publicationUnknown = true;
+    let response: DeltaObject;
+    try { response = await get(); }
+    catch (readError) {
+      check();
+      if (!(readError instanceof GuardianHttpError && readError.code === 'proposal_not_found') && !inconclusiveResponse(readError)) throw readError;
+      throw new ApprovalPublicationError(proposal.id, error);
+    }
+    check();
+    if (!recorded(response)) throw new ApprovalPublicationError(proposal.id, error);
+    return signed;
+  };
+
+  // A wallet prompt or the recovery read above may have outlived the approved account state.
+  await validateState();
+  check();
+  if (!draft.published) {
+    let pushed;
+    try {
+      pushed = await guardian.pushDeltaProposal({ accountId: proposal.accountId, nonce: proposal.nonce, deltaPayload: {
         baseCommitment: draft.baseCommitment, metadata: draft.metadata, txSummary: { data: proposal.txSummary },
         signatures: [{ signerId: approvedBy, signature }],
       } });
-      check();
-      if (pushed.commitment !== proposal.id) throw new PilotError('Guardian returned another proposal ID.');
-      if (hasApproval(draft, pushed.delta, signerId, signature)) return signed;
-      // A duplicate POST returns the stored draft without attaching its submitted signature.
-      draft.published = true;
-    }
+    } catch (error) { return recoverWrite(error); }
     check();
-    response = await guardian.signDeltaProposal({ accountId: proposal.accountId, commitment: proposal.id, signature });
-  } catch (error) {
-    check();
-    if (error instanceof PilotError) throw error;
-    // Includes proposal_already_signed. If the recovery read also fails, retain the approval for an explicit retry.
-    try { response = await get(); }
-    catch { check(); throw error; }
-    check();
-    if (!hasApproval(draft, response, signerId, signature)) throw error;
-    return signed;
+    if (pushed.commitment !== proposal.id) throw new PilotError('Guardian returned another proposal ID.');
+    if (recorded(pushed.delta)) return signed;
+    // A duplicate POST can return an unsigned draft. Recheck before relaying the retained signature.
+    draft.published = true;
+    await validateState();
   }
   check();
-  if (!hasApproval(draft, response, signerId, signature)) throw new PilotError('Guardian did not record the wallet approval.');
+  let response: DeltaObject;
+  try { response = await guardian.signDeltaProposal({ accountId: proposal.accountId, commitment: proposal.id, signature }); }
+  catch (error) { return recoverWrite(error); }
+  check();
+  if (!recorded(response)) throw new PilotError('Guardian did not record the wallet approval.');
   return signed;
 }

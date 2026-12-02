@@ -17,7 +17,7 @@ import { createAccountAuthority } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
-import { buildLocalProposal, publishApproval, type ReviewedProposal } from './local-proposal.ts';
+import { approvalReadError, buildLocalProposal, publishApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
@@ -520,7 +520,10 @@ export class MidenPilotWallet {
       await this.#saveOperation(review.operation, signal);
       check();
       const validateState = async () => {
-        const { pending, nonce, localCommitment, syncHeight } = await this.#sync();
+        const { pending, nonce, localCommitment, syncHeight } = await this.#sync().catch(error => {
+          check();
+          throw approvalReadError(draft, error);
+        });
         if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
           throw new AccountConflictError('account_state_changed');
         }
