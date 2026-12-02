@@ -164,6 +164,13 @@ If Guardian’s reply is lost after the wallet signs, the review shows the origi
 
 The host controls login, wallet changes and logout. The panel aborts its binding when the selected address or provider changes or when the component unmounts. A Guardian grant ending leaves the host login available. The panel shows the last known balance and lets the user choose **Reconnect to Miden** to reopen the same account. If the Ethereum wallet changes accounts or disconnects, the panel clears the balance and saved Miden account choice. Two embedded wallets assigned to the same email can have different signing keys and Miden accounts. For a cross-connector recovery check, select the same external signing address and Miden testnet service in both apps.
 
+## Claim one private note with several currencies
+
+1. Open a Miden session in the Reown or Privy example. Under **Claim a private note with multiple assets**, choose the original `.miden` file or serialized note. Enter the note ID, each issuer and its gross integer amount from your order. For example, a refund might specify 1,000 USDCx base units and 1 unit from a second faucet in the same note.
+2. Select **Review private asset claim**. The first prompt identifies the private information and the services that receive it. **Verify note and review claim** lets the wallet check inclusion. The next screen names the authenticated sender and beneficiary and shows gross credits, net balance changes and the native fee.
+3. **Save the operation handle before approval** downloads the proposal reference. **Authorize with wallet** approves the reviewed transaction. The tab records an updated handle with the transaction ID before broadcast. Open **Track a private claim operation** and choose **Download operation handle** to keep that version when closing the tab.
+4. Open the same Miden account on another device. Choose the saved JSON under **Operation handle from another device** and select **Check claim operation status**. An included result links the exact transaction and block. A proposal-only confirmation can identify the approved operation while the transaction ID is still unavailable. Keep the original note and order terms separately if you need to prepare the claim again. [SDK contract and disclosures](../sdk/README.md#claim-one-private-note-with-several-fungible-assets)
+
 ## Try a private swap
 
 The Reown and Privy examples let two EVM wallets complete a private fixed-price SWAP on Miden testnet. Fund the maker with the offered asset and the taker with the requested asset. Both accounts need USDCx for fees.
