@@ -81,6 +81,7 @@ export function recordStatus(key: Invoice, status: PaymentRequestStatus, txId?: 
       const transactionId = status.status === 'included' ? status.txId : txId ?? invoice.transactionId;
       if (invoice.transactionId && transactionId !== invoice.transactionId) { store.transaction.abort(); return; }
       if (invoice.status.status === 'included') return;
+      if (database === payouts && status.status === 'denied' && ['confirmed', 'expired', 'replaced'].includes(invoice.status.status)) return;
       if (database === payouts && ['confirmed', 'denied', 'expired', 'replaced'].includes(invoice.status.status) &&
           (status.status === 'pending' || status.status === 'unknown') && !txId) return;
       if (transactionId && status.status !== 'included') {
