@@ -211,6 +211,16 @@ If the proof and approval have both expired and Guardian still reports the same 
 
 ## Verification
 
+### Recovering a private merchant payment with Miden WalletProvider in 0.15.0
+
+The React checkout recovered the private Privy payment to a Reown merchant originally made in 0.11. The merchant restored its invoice ID and terms from its billing record. The payer opened the same testnet account from a copy of the historical browser profile using its EVM typed-data signer. The three opening signatures authorized account access. Repeating `requestSend` with the original invoice returned the same funding transaction in block 1647243. The testnet RPC also verified the recipient's claim in block 1647272. The recovery produced zero spending signatures, new approvals or submissions. [Original payment](https://testnet.midenscan.com/tx/0x625cf51fcc9c079f493f1f3deabb5c5f4f5cae1ce4849a71e5134263ec8840da) · [Recipient’s claim](https://testnet.midenscan.com/tx/0x4a0f99460945bcff6535f76e0e38ee6539ec916670a0917c9847c41c3dee4784)
+
+The old checkout still held its acknowledged copy. The React checkout started with an empty inbox for the receiving account. Reading status, waiting for inclusion and declining a delivery left that inbox empty. Choosing **Receive private note** and approving delivery saved one file under the intended invoice. The downloaded bytes matched the original. The payer's account commitment stayed the same throughout. [Run the merchant checkout](#pay-a-merchant-privately-with-the-miden-react-walletprovider)
+
+New purchases and interrupted deliveries ran against a local ledger in Chromium and WebKit. Two receiving accounts on the same origin used the same payer and invoice UUID. Each could download its own file. Switching between hex and Bech32 for the same account recovered the same invoice. An upgraded wallet host also served the original 0.11 and 0.14 checkouts. A 0.15 checkout that requested a pinned recipient stopped before sharing the payer address when connected to either older host. [Merchant integration](../sdk/README.md#pay-a-merchant-privately-with-usewallet)
+
+The package passed 127 SDK tests, 50 packaged Chromium checks and three browser checks on testnet. A clean Vite app built all four example routes. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical account on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
+
 ### A private payout with Miden WalletProvider in 0.14.0
 
 A Reown AppKit user funded a private P2ID for 0.001 USDCx through the live WalletConnect relay. The sender saved the original note file before signing. Using its own signed output, the sender also reconstructed the serialized `Note` for the receiving app. In a separate browser profile, Privy authenticated the recipient's external Ethereum wallet with SIWE. The example used Miden React 0.17.8's `useWallet().requestConsume` to claim the serialized note. [Run the two-origin example](#claim-a-private-payout-with-the-miden-react-walletprovider)
