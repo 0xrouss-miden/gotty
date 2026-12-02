@@ -519,21 +519,21 @@ export class MidenPilotWallet {
       }
       await this.#saveOperation(review.operation, signal);
       check();
-      const validateState = async () => {
-        const { pending, nonce, localCommitment, syncHeight } = await this.#sync().catch(error => {
-          check();
-          throw approvalReadError(draft, error);
-        });
+      const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
+      const validateState = async (beforeWrite = false) => {
+        const { pending, nonce, localCommitment, syncHeight } = await this.#sync().catch(readFailed);
         if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
           throw new AccountConflictError('account_state_changed');
         }
         if (pending) throw new AccountConflictError('account_busy');
         if (intent.kind !== 'send') {
           const inputId = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
-          const record = await this.client.notes.get(inputId);
+          const record = await this.client.notes.get(inputId).catch(readFailed);
           if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('The reviewed input note is no longer available.');
         }
-        if (review.expiresAt !== undefined && syncHeight >= review.expiresAt) {
+        // The Guardian queue and note reads can outlast the height captured at the start of sync.
+        if (review.expiresAt !== undefined && (syncHeight >= review.expiresAt ||
+            (beforeWrite && await this.#rpcTip().catch(readFailed) >= review.expiresAt))) {
           this.#review = undefined;
           throw new PilotError('The review expired. Prepare the transaction again.');
         }
@@ -542,7 +542,7 @@ export class MidenPilotWallet {
       await validateState();
       progress('signing');
       const approved = await this.authority.approve(proposal.id, signal, () =>
-        publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, validateState));
+        publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check, () => validateState(true)));
       if (approved.id !== reviewId || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
         throw new PilotError('The signed transaction differs from the one you reviewed.');
       }

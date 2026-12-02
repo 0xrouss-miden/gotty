@@ -399,7 +399,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(approvals.mock.callCount(), 3);
     });
 
-    for (const boundary of ['absent on recovery', 'absent and still valid', 'concurrent unsigned proposal'] as const) {
+    for (const [boundary, amount] of [
+      ['absent on recovery', 8n], ['absent and still valid', 9n],
+      ['concurrent unsigned proposal', 8n], ['expired during account preflight', 10n],
+    ] as const) {
       await t.test(`authorization rechecks the account after a delayed Guardian response: ${boundary}`, async t => {
         const freshDevice = await openDevice(chain, accountFile);
         t.mock.method(MidenClient, 'create', async () => freshDevice);
@@ -407,11 +410,30 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         const wallet = await MidenPilotWallet.open({ ...network, tokenId: (await freshDevice.feeFaucetId()).toString() },
           signer, () => {}, () => {});
         t.after(() => wallet.close());
-        const amount = boundary === 'absent and still valid' ? 9n : 8n;
         const review = await wallet.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount });
         const signedBefore = approvals.mock.callCount();
         const putBefore = put.mock.callCount();
-        if (boundary !== 'concurrent unsigned proposal') {
+        async function expireReview() {
+          assert.ok(review.expiresAt !== undefined);
+          while (await freshDevice.getSyncHeight() < review.expiresAt) await advance(freshDevice);
+        }
+        if (boundary === 'expired during account preflight') {
+          const createsBefore = post.mock.callCount();
+          const stateTail = guardianApi.getStateTail;
+          t.mock.method(guardianApi, 'getStateTail', async function (this: GuardianHttpClient, id: string) {
+            const tail = await stateTail.call(this, id);
+            if (approvals.mock.callCount() > signedBefore) await expireReview();
+            return tail;
+          });
+          t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+            if (block !== undefined) return header;
+            const height = await freshDevice.getSyncHeight();
+            return { blockNum: () => height };
+          });
+          const result = await wallet.authorize(review.id).catch(error => error);
+          assert.equal(post.mock.callCount(), createsBefore);
+          assert.match(result.message, /review expired/i);
+        } else if (boundary !== 'concurrent unsigned proposal') {
           const send = t.mock.method(guardianApi, 'pushDeltaProposal');
           send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });
           await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
@@ -419,7 +441,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             const get = guardianApi.getDeltaProposal;
             t.mock.method(guardianApi, 'getDeltaProposal', async function (this: GuardianHttpClient, account: string, id: string) {
               assert.equal(id, review.id);
-              while (await freshDevice.getSyncHeight() < review.expiresAt!) await advance(freshDevice);
+              await expireReview();
               return get.call(this, account, id);
             });
             await assert.rejects(wallet.authorize(review.id), /review expired/i);
