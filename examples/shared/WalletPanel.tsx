@@ -1,9 +1,14 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { EvmWallet, MidenSession, PrivateNoteDisclosure, Review, Snapshot } from '@gotty/miden';
+import type { EvmWallet, MidenSession, OperationHandle, PrivateNoteDisclosure, Receipt, Review, Snapshot } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { GuardianSessionEndedError } from '@gotty/miden/miden/errors';
 
-type Binding = { lifetime: AbortController; session?: MidenSession; busy: boolean };
+type Binding = {
+  lifetime: AbortController;
+  session?: MidenSession;
+  busy: boolean;
+  payment?: { handle: OperationHandle; receipt?: Receipt };
+};
 type View = {
   session?: MidenSession;
   snapshot?: Snapshot;
@@ -89,6 +94,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       signal.throwIfAborted();
       const session = await connectMiden({
         wallet, signal, accountId: chosenId.current,
+        onOperationUpdate(handle, operationSignal) {
+          operationSignal.throwIfAborted();
+          current.payment = { handle };
+        },
         selectAccount: (ids, selectionSignal) => new Promise<string>((resolve, reject) => {
           selectionSignal.throwIfAborted();
           const cancel = () => reject(selectionSignal.reason);
@@ -146,7 +155,24 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   }
   function refresh() {
     void run('Checking Miden…', async (session, current) => {
-      update(current, { snapshot: await session.refresh(), checkStatus: false });
+      const snapshot = await session.refresh();
+      const showSnapshot = (receipt = snapshot.receipt) => update(current, {
+        snapshot: { ...snapshot, receipt }, checkStatus: false,
+      });
+      const payment = current.payment;
+      if (!payment?.handle.txId || snapshot.receipt?.proposalId !== payment.handle.proposalId || snapshot.receipt.block !== undefined) {
+        showSnapshot();
+        return;
+      }
+      showSnapshot(payment.receipt);
+      if (payment.receipt) return;
+
+      const status = await session.getOperationStatus(payment.handle);
+      if (current.payment === payment && status.status === 'confirmed' && status.receipt.block !== undefined &&
+          status.receipt.proposalId === payment.handle.proposalId && status.receipt.txId === payment.handle.txId) {
+        payment.receipt = status.receipt;
+        showSnapshot(status.receipt);
+      }
     });
   }
   function send(event: FormEvent<HTMLFormElement>) {
