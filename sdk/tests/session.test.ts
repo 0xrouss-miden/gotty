@@ -4,7 +4,7 @@ import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
-import { createAccountAuthority } from '../src/miden/authority.ts';
+import { createAccountAuthority, guardGuardianExecution } from '../src/miden/authority.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
@@ -56,6 +56,30 @@ async function connectedSigner() {
   guardian.setSigner(authority.signer);
   return { authority, binding, guardian, host, signatures: () => signatures };
 }
+
+test('canceling while the delegated key signs an acknowledgment prevents its HTTP POST', async t => {
+  const { authority, binding, guardian, signatures } = await connectedSigner();
+  t.after(() => binding.close());
+  const grant = new GuardianSession(await WebCryptoSessionKey.generate(), binding.signer.commitment,
+    Math.floor(Date.now() / 1000) + 3600, 'maker');
+  guardian.setSession(grant);
+  const operation = new AbortController();
+  const sign = grant.signRequest.bind(grant);
+  const signed = t.mock.method(grant, 'signRequest', async (...args: Parameters<typeof sign>) => {
+    const signature = await sign(...args);
+    operation.abort();
+    return signature;
+  });
+  const transport = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected HTTP request'); });
+  const before = signatures();
+  await assert.rejects(authority.readOnly(() => guardGuardianExecution(guardian, () => operation.signal.throwIfAborted(),
+    () => guardian.pushDelta({ accountId, nonce: 1, prevCommitment: '0x' + '00'.repeat(32), deltaPayload: { data: 'AA==' },
+      status: { status: 'candidate', timestamp: new Date().toISOString() } }))), { name: 'AbortError' });
+  assert.equal(signed.mock.callCount(), 1);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.equal(signatures(), before);
+  assert.equal(guardian.getSession(), grant);
+});
 
 for (const reason of ['expired', 'revoked', 'rejected'] as const) {
   test(`an account watch ends once when its grant is ${reason}, without prompting the host wallet`, { timeout: 5000 }, async t => {

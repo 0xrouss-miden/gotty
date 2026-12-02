@@ -250,21 +250,27 @@ The disclosure covers the configured services. Guardian receives a signed summar
 
 `saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/main/examples#try-a-private-swap)
 
+When sharing from a reopened backup, first use `importSwapReturn` to validate the files and establish that the funded offer is still awaiting a fill. Then call `await session.verifySwapOfferCreation(savedHandle, backup.noteId)` with the user's permission. This makes one authenticated Guardian lookup by account and nonce. It checks locally that the canonical creation with that proposal ID funded that exact offer. Enable the taker download only when the check returns `true`. Two offers from the same maker can request the same payment.
+
 ### Recover the return on another device
 
 Open the same EVM-backed Miden account on the new device and load the maker's backup. A return's final ID includes the taker who filled the offer. The two saved files let the maker find that ID without contacting the taker.
 
 ```ts
+let returnFaucetId: string | undefined
 const result = await session.importSwapReturn({
   noteId: backup.noteId,
   offerFile: backup.offerFile,
   returnFile: backup.returnFile,
-  confirmDisclosure: (details, signal) => ui.confirmReturnLookup(details, signal),
+  confirmDisclosure: (details, signal) => {
+    returnFaucetId = details.expectedAsset.faucetId
+    return ui.confirmReturnLookup(details, signal)
+  },
 })
 
-if (result.status === 'imported') {
+if (result.status === 'imported' && returnFaucetId) {
   const claim = await session.prepareClaim(result.noteId, {
-    faucetId: backup.request.faucetId,
+    faucetId: returnFaucetId,
     confirmDisclosure: (details, signal) => ui.confirmClaimDisclosure(details, signal),
   })
   if (await ui.confirmClaim(claim)) await session.authorize(claim.id)
@@ -272,7 +278,7 @@ if (result.status === 'imported') {
 }
 ```
 
-The lookup checks both files against the connected maker and the original offer. With the maker's consent it asks the RPC for the offer, a 16-bit nullifier prefix and the maker's note tag at the reported fill block. It reconstructs the return from the actual sender, verifies its inclusion and imports a unique matching P2ID. This lookup uses the RPC's index coverage. The claim has its own approval, fee and receipt.
+The lookup checks the original pair of files against the connected maker and offer ID. Its disclosure gives the app both legs decoded from those files in `offeredAsset` and `expectedAsset`. With consent, the SDK asks the RPC for the offer, a 16-bit nullifier prefix and the maker's note tag at the reported fill block. It reconstructs the return from the actual sender, verifies its inclusion and imports a unique matching P2ID. This lookup uses the RPC's index coverage. The claim has its own approval, fee and receipt.
 
 | Result | What the app can show |
 | --- | --- |
@@ -284,7 +290,7 @@ The lookup checks both files against the connected maker and the original offer.
 
 ### Restore a signed creation
 
-If Guardian stored the maker's signature but the original browser closed before Guardian acknowledged a candidate, a new device can present the same creation review. Supply the saved operation handle and complete maker backup. Gotty fetches only that proposal, rebuilds the signed summary and verifies the recorded wallet signature. Continuing uses that signature. If the operation already has a transaction ID or Guardian recorded a delta at its nonce, check the existing operation with `getOperationStatus`. [Status and receipts](#recover-an-operation-after-a-reload)
+If Guardian stored the maker's signature but the original browser closed before Guardian acknowledged a candidate, a new device can present the same creation review. Supply the saved operation handle and complete maker backup. Gotty verifies the two note files and their human-readable terms before asking for permission to contact Guardian. It then fetches the selected proposal, rebuilds the signed summary and verifies the recorded wallet signature. Continuing uses that signature. Aborting before the acknowledgment request leaves the device stops that request. If an acknowledgment may already have reached Guardian or the operation has a transaction ID, check the original handle with `getOperationStatus`. [Status and receipts](#recover-an-operation-after-a-reload)
 
 ```ts
 const restored = await session.restoreSwapOffer({

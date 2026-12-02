@@ -13,18 +13,19 @@ import {
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
-import { createAccountAuthority } from './authority.ts';
+import { createAccountAuthority, guardGuardianExecution } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { AccountObserver } from './observer.ts';
 import { approvalReadError, buildLocalProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
-import { inspectOperation, readOperationHandle } from './operations.ts';
+import { inspectOperation, readOperationDelta, readOperationHandle } from './operations.ts';
 import { reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { importPrivateP2id } from './private-notes.ts';
 import { prepareSwapOffer, reviewSwapEffects, type VerifiedSwapOffer } from './swap.ts';
-import { buildSwapOfferProposal, restoreSwapOfferProposal } from './swap-maker.ts';
-import { importSwapReturn, type SwapReturnImport, type SwapReturnOptions } from './swap-return.ts';
+import { buildSwapOfferProposal, isSwapCreation, restoreSwapOfferProposal } from './swap-maker.ts';
+import { importSwapReturn, readSwapBackupTerms } from './swap-return.ts';
+import type { SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
 import type {
   AccountAsset, ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateNoteDisclosure,
   PrivateNoteFile, PrivateNoteImport, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
@@ -425,6 +426,16 @@ export class MidenPilotWallet {
     });
   }
 
+  /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */
+  async verifySwapOfferCreation(saved: OperationHandle, noteId: string): Promise<boolean> {
+    this.#active();
+    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+    if (typeof noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(noteId)) throw new PilotError('Supply the original swap note ID.');
+    return this.#observer.read(async () => (await readOperationDelta(this.multisigs.guardianClient, operation, (delta, summary, proposalId) =>
+      delta.status.status === 'canonical' && proposalId === operation.proposalId &&
+      isSwapCreation(summary, this.id, noteId.toLowerCase(), this.tokenId))) === true);
+  }
+
   prepareSend(input: SendOptions): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
   prepareSend(input: string | SendOptions, amount?: string): Promise<Review> {
@@ -494,7 +505,8 @@ export class MidenPilotWallet {
       if (files.makerId !== this.id || files.proposalId !== operation.proposalId || operation.txId) {
         throw new PilotError('Use the backup for this account and an approval that has no transaction ID.');
       }
-      await this.#confirmOffer(files.offer, files.request, confirmDisclosure);
+      const { offer, request } = readSwapBackupTerms(this.id, files, operation.scanFrom);
+      await this.#confirmOffer(offer, request, confirmDisclosure);
       const { nonce, local } = await this.#availableMaker();
       if (operation.nonce !== nonce + 1) throw new AccountConflictError('account_state_changed');
       await this.#requireUnexecutedOffer(operation);
@@ -684,8 +696,9 @@ export class MidenPilotWallet {
   }
 
   async #signedOfferRequest(id: string, bytes: Uint8Array, check: () => void) {
-    // Guardian re-executes the original recipe, verifies approvals and supplies its acknowledgement.
-    const advice = await this.account.prepareCustomExecution(id, bytes);
+    // The multisig client re-executes this recipe and verifies the approvals before requesting Guardian's acknowledgement.
+    const advice = await this.authority.readOnly(() => guardGuardianExecution(this.multisigs.guardianClient, check,
+      () => this.account.prepareCustomExecution(id, bytes)));
     try {
       check();
       const request = TransactionRequest.deserialize(bytes);

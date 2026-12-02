@@ -1,5 +1,5 @@
 import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-sdk';
-import { GuardianHttpError, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from './errors.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
 
@@ -27,7 +27,8 @@ export function readOperationHandle(input: OperationHandle, accountId: string, g
   return Object.freeze({ ...input, proposalId: input.proposalId.toLowerCase(), txId: input.txId?.toLowerCase() });
 }
 
-async function readOperationDelta(guardian: GuardianHttpClient, operation: OperationHandle): Promise<DeltaEvidence | null> {
+export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: OperationHandle,
+  inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T): Promise<T | null> {
   const delta = await guardian.getDelta(operation.accountId, operation.nonce).catch(error => {
     if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return null;
     throw error;
@@ -40,16 +41,7 @@ async function readOperationDelta(guardian: GuardianHttpClient, operation: Opera
   const summary = TransactionSummary.deserialize(bytes);
   try {
     const commitment = summary.toCommitment();
-    try {
-      const proposalId = commitment.toHex();
-      const status = delta.status.status;
-      const evidence: DeltaEvidence = { proposalId, status };
-      if (proposalId === operation.proposalId && status === 'canonical' && operation.txId && delta.newCommitment) {
-        try { evidence.txId = transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary); }
-        catch { /* A missing or unreadable account commitment still permits a proposal-only receipt. */ }
-      }
-      return evidence;
-    }
+    try { return inspect(delta, summary, commitment.toHex()); }
     finally { commitment.free?.(); }
   } finally { summary.free?.(); }
 }
@@ -120,7 +112,14 @@ export async function inspectOperation(
     try { return await scanOperation(rpc, handle, from, header.blockNum()); }
     finally { header.free?.(); }
   }
-  const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle), readChain()]);
+  const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle, (stored, summary, proposalId) => {
+    const evidence: DeltaEvidence = { proposalId, status: stored.status.status };
+    if (proposalId === handle.proposalId && evidence.status === 'canonical' && handle.txId && stored.newCommitment) {
+      try { evidence.txId = transactionIdFromDelta(stored.nonce, stored.prevCommitment, stored.newCommitment, summary); }
+      catch { /* An incomplete account transition still permits a proposal-only receipt. */ }
+    }
+    return evidence;
+  }), readChain()]);
   if (deltaRead.status === 'rejected') {
     const error = deltaRead.reason;
     if (error instanceof PilotError ||

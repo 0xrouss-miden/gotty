@@ -489,7 +489,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     await t.test('a second EVM session can execute exactly the saved maker approval after the first loses the signed POST response', async t => {
       const ownerWallet = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
       const ack = new EcdsaSigner(guardian);
-      let spendPrompts = 0, acknowledged = false;
+      let spendPrompts = 0, acknowledged = false, canonical = false;
       const wallet = fromTypedDataSigner({ address: ownerWallet.address, signTypedData: async data => {
         if (data.primaryType === 'MidenTransaction') spendPrompts++;
         return ownerWallet.signTypedData(data);
@@ -533,6 +533,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const previous = creation.status;
       assert.equal(previous.status, 'pending');
       t.mock.method(guardianApi, 'getDelta', async () => {
+        if (canonical) return { ...creation, status: { status: 'canonical', timestamp: now } };
         if (acknowledged) return { ...creation, status: { status: 'candidate', timestamp: now } };
         throw new GuardianHttpError(404, 'Not found', JSON.stringify({ code: 'delta_not_found', message: 'No delta', meta: { retryable: false } }));
       });
@@ -577,7 +578,22 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.deepEqual(restored, review);
       acknowledged = true;
       await assert.rejects(second.authorize(restored.id), /already recorded a delta/i);
+      assert.equal(await second.verifySwapOfferCreation(restored.operation, restored.noteId), false);
       acknowledged = false;
+      await t.test('canceling after the signed creation is read prevents a new Guardian candidate', async t => {
+        const operation = new AbortController();
+        let proving = false;
+        const read = guardianApi.getDeltaProposal;
+        t.mock.method(guardianApi, 'getDeltaProposal', async function (this: GuardianHttpClient, ...args: Parameters<typeof read>) {
+          const result = await read.apply(this, args);
+          if (proving) operation.abort();
+          return result;
+        });
+        await assert.rejects(second.authorize(restored.id, operation.signal, stage => { proving = stage === 'proving'; }), { name: 'AbortError' });
+        assert.deepEqual([push.mock.callCount(), spendPrompts], [0, 1]);
+        assert.equal(handles.at(-1)?.txId, undefined);
+      });
+      await resume();
       await second.authorize(restored.id);
       assert.deepEqual([spendPrompts, post.mock.callCount(), put.mock.callCount(), push.mock.callCount()], [1, initialPosts + 1, initialPuts, 1]);
       const submitted = handles.at(-1)!;
@@ -585,6 +601,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.ok(submitted.txId);
       await advance(secondDevice);
       assert.equal(await secondDevice.accounts.getBalance(accountId, pay.faucetId), 100n - pay.amount);
+      canonical = true;
+      assert.equal(await second.verifySwapOfferCreation(restored.operation, canceled.noteId), false);
+      assert.equal(await second.verifySwapOfferCreation(canceled.operation, restored.noteId), false);
+      assert.equal(await second.verifySwapOfferCreation(restored.operation, restored.noteId), true);
     });
 
     // Independent devices start at the same funded MockChain state. Only the submission transport and

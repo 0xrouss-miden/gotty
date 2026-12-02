@@ -1,5 +1,5 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
-import type { SessionEndReason, Signer } from '@openzeppelin/guardian-client';
+import type { GuardianHttpClient, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
 import { whileActive } from '../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from './errors.ts';
 
@@ -7,6 +7,30 @@ type AccountSigner = Signer & {
   bindAccountKey?(client: MidenClient, accountId: string): Promise<void>;
   signCommitmentWithSignal?(id: string, signal: AbortSignal): Promise<string>;
 };
+
+/** Run inside this account's exclusive operation. Guardian 0.20 checks getSession again after
+ * signing the HTTP request, immediately before fetch, including when a queued write retries. */
+export async function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>): Promise<T> {
+  const methods = ['getSession', 'signDeltaProposal', 'pushDelta'] as const;
+  const originals = methods.map(name => ({ name, own: Object.getOwnPropertyDescriptor(guardian, name) }));
+  try {
+    for (const name of methods) {
+      const method = guardian[name];
+      Object.defineProperty(guardian, name, { configurable: true, writable: true, value: (...args: unknown[]) => {
+        check();
+        const result = Reflect.apply(method, guardian, args);
+        check();
+        return result;
+      } });
+    }
+    return await execute();
+  } finally {
+    for (const { name, own } of originals) {
+      if (own) Object.defineProperty(guardian, name, own);
+      else Reflect.deleteProperty(guardian, name);
+    }
+  }
+}
 
 /** Guardian can request a wallet signature in the same call that detects a lost grant. */
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {

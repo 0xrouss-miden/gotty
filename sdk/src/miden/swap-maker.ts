@@ -12,7 +12,7 @@ import { PilotError } from './errors.ts';
 import type { ReviewedProposal } from './local-proposal.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { reviewFungibleEffects } from './payment.ts';
-import { randomSwapWord, swapPaybackRecipient } from './swap.ts';
+import { randomSwapWord, readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapAsset, SwapOfferFiles } from './types.ts';
 
 function checkMakerPolicy(account: Multisig, local: Account) {
@@ -30,6 +30,32 @@ function checkMakerPolicy(account: Multisig, local: Account) {
 }
 
 type OfferRecipe = { serial: BigUint64Array; boundBlock: number; salt: BigUint64Array };
+
+/** Bind a reopened offer to the canonical transfer which funded it, including its protocol fee. */
+export function isSwapCreation(summary: TransactionSummary, accountId: string, noteId: string, feeFaucetId: string): boolean {
+  const outputs = summary.outputNotes();
+  const notes = outputs.notes();
+  try {
+    for (const output of notes) {
+      const id = output.id();
+      try { if (id.toString() !== noteId) continue; } finally { id.free?.(); }
+      const note = output.intoFull();
+      if (!note) return false;
+      const metadata = note.metadata();
+      const sender = metadata.sender();
+      try {
+        if (metadata.noteType() !== NoteType.Private || sender.toString() !== accountId) return false;
+        const { receive: offered } = readTerms(note);
+        reviewFungibleEffects(summary, { accountId, feeFaucetId, outputId: noteId, changes: [[offered.faucetId, -offered.amount]] });
+        return true;
+      } catch (error) {
+        if (error instanceof PilotError) return false;
+        throw error;
+      } finally { sender.free?.(); metadata.free?.(); note.free?.(); }
+    }
+    return false;
+  } finally { for (const note of notes) note.free?.(); outputs.free?.(); }
+}
 
 /** Constructs the standard Miden SWAP and its future private P2ID, entirely on the maker's device. */
 export function buildSwapOfferProposal(client: MidenClient, account: Multisig, local: Account, nonce: number,
