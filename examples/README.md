@@ -174,20 +174,22 @@ The host controls login, wallet changes and logout. The panel aborts its binding
 
 ## Read non-fungible assets in the wallet
 
-Open Miden in the Reown or Privy host, then expand **Non-fungible assets** under **Your Miden account**. **Check status** refreshes the selected account. Each row shows the issuer, full vault key and full value at the last sync. While an account update is pending, the host waits for a consistent snapshot. An empty result applies only to that account's vault at that sync. A piece still in a delivery note enters the vault when the recipient claims it.
+Open Miden in the Reown or Privy host, then expand **Non-fungible assets** under **Your Miden account**. **Check status** refreshes the selected account. Each row shows the issuer, full vault key and full value in the account snapshot. The nonce identifies the account version. The block number shows how far the chain and note sync reached during that refresh. While an account update is pending, the host waits for a consistent snapshot. An empty result applies only to that account version. A piece still in a delivery note enters the vault when the recipient claims it.
 
 An application that already owns the wallet session can select its collection by issuer using the native SDK. The inventory panel reads the snapshot already used for the balance. Opening the panel makes no additional RPC request or wallet signature. The merchant frame receives none of these rows. [Account snapshots](../sdk/README.md#watch-an-account) · [Host component](shared/NonFungibleInventory.tsx)
 
 ```ts
 import type { MidenSession } from '@gotty/miden'
+import { toTestnetAccountId } from '@gotty/miden/dapp'
 
-export async function readCollection(session: MidenSession, issuerId: string) {
+export async function readCollection(session: MidenSession, issuer: string) {
+  const issuerId = toTestnetAccountId(issuer)
   const snapshot = await session.refresh()
   session.signal.throwIfAborted()
   if (snapshot.pending) return { status: 'updating' } as const
   const assets = snapshot.account.assets.filter(asset =>
     asset.kind === 'nonFungible' && asset.issuerId === issuerId)
-  return { status: 'synced', accountId: snapshot.account.id, syncHeight: snapshot.syncHeight, assets } as const
+  return { status: 'synced', accountId: snapshot.account.id, nonce: snapshot.account.nonce, syncHeight: snapshot.syncHeight, assets } as const
 }
 ```
 
@@ -256,6 +258,12 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
 ## Verification
+
+### Non-fungible inventory in Reown and Privy
+
+Two independent browser profiles used the 0.18.0 package on testnet. Reown paired with WalletKit over the live relay and displayed an empty non-fungible vault at account nonce 19. Privy signed in with an external Ethereum wallet and displayed an empty vault at nonce 12. After Reown disconnected, Privy refreshed the same account with the same Guardian grant. Both hosts cleared their inventories at logout. Each made three EVM signatures to open its own grant and zero spending signatures. Independent reads deserialized both Guardian account states, matched their commitments against Miden RPC and enumerated the vaults.
+
+In a separate local browser run, two synthetic collections carried the same `alice` value. The host displayed `alice.miden` only for the pinned issuer, decoded a 21-character label and kept the full keys and values of the other pieces on screen. Updating the account, removing the piece and switching wallets each retired the previous display. These positive name cases use assets constructed with Miden 0.17.8. [Run the inventory](#read-non-fungible-assets-in-the-wallet) · [Published name vector](https://docs.miden.name/docs/miden-name/registry-and-ownership/)
 
 ### A private two-currency payment from Reown to Privy in 0.18.0
 

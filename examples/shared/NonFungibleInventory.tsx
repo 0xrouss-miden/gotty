@@ -11,7 +11,7 @@ export default function NonFungibleInventory({ accountId, snapshot }: { accountI
   } else {
     const assets = snapshot.account.assets.filter(asset => asset.kind === 'nonFungible');
     content = <>
-      <p>Vault last synced at block {snapshot.syncHeight}.</p>
+      <p>Account nonce {snapshot.account.nonce.toString()}. Last chain sync reached block {snapshot.syncHeight}.</p>
       {assets.length ? <ul aria-label="Assets in this vault">{assets.map(asset => {
         const name = testnetMidenName(asset);
         return <li key={asset.vaultKey}>
@@ -20,7 +20,7 @@ export default function NonFungibleInventory({ accountId, snapshot }: { accountI
             <dt>Vault key</dt><dd><code>{asset.vaultKey}</code></dd>
             <dt>Value</dt><dd><code>{asset.value}</code></dd></dl>
         </li>;
-      })}</ul> : <p>No non-fungible assets in this vault at the last sync.</p>}
+      })}</ul> : <p>No non-fungible assets in this account snapshot.</p>}
     </>;
   }
   return <details aria-label="Non-fungible assets"><summary>Non-fungible assets</summary>{content}</details>;
