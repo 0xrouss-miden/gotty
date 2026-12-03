@@ -296,7 +296,7 @@ Keep the operation handle and select **Check status**. A failed RPC response can
 
 If the original tab still holds the proof, **Check status** can offer **Resend this transaction** with the original ID and expiry. The SDK allows one more delivery of that proof from the open session after checking the chain again. [Resend from the same session](../sdk/README.md#resend-a-transaction-from-the-same-session)
 
-If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
+If the signed approval has expired and the original proposal still holds the nonce, import its handle in **Recover an expired Guardian candidate**. The wallet checks Guardian and Miden and can ask the holder to authorize quarantine. Once the original fill is confirmed as abandoned, reread the account and the offer before preparing another fill. [Owner review and recovery states](../sdk/README.md#resolve-an-expired-guardian-candidate)
 
 ## Verification
 
