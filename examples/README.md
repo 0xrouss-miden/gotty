@@ -91,6 +91,12 @@ The example installs the official React adapter and its peers at 0.17.8. The mer
 
 In 0.17.8 the React adapter’s default entry imports the Miden client and starts its WebAssembly on page load. This merchant only submits requests to its wallet host. Its Vite configuration resolves the exact `@miden-sdk/miden-sdk` import to the public `@miden-sdk/miden-sdk/lazy` entry, so opening the checkout and requesting a payment require no WebAssembly in the frame. Use this alias in your merchant’s build if it has the same role. The Reown and Privy builds use the default client when the wallet opens Miden. `npm run build` produces both hosts and both checkout pages in `dist/`. [Merchant Vite configuration](vite.checkout.config.ts) · [Miden client exports](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/package.json)
 
+### Read fungible balances with the Miden React WalletProvider
+
+1. Open a funded Miden account in the Reown or Privy host. Choose **Open merchant checkout**, select **Read fungible balances with Miden WalletProvider**, then **Share Miden address**. In the embedded app, choose **Connect payment host**.
+2. Choose **Request balances**. The wallet host shows the requesting site and the selected account. **Decline balance request** leaves the app without a result. Choose **Request balances** again and **Share balances once** to disclose all fungible holdings.
+3. Each row identifies the faucet by its testnet address and shows its integer balance in base units. An empty vault produces a separate empty state. A subsequent read needs a fresh approval. [Configure both apps](../sdk/README.md#share-fungible-balances-with-usewallet) · [Example component](adapter-checkout/FungibleBalances.tsx)
+
 ### Claim a private payout with the Miden React WalletProvider
 
 1. Open Reown or Privy with the recipient’s Ethereum wallet and activate its Miden account. Open the merchant checkout, choose **Claim a private payout with Miden WalletProvider**, then **Share Miden address**. In the merchant frame, choose **Connect payment host**.

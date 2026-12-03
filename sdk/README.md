@@ -4,13 +4,13 @@ Connect an EVM wallet already selected by your app to a Guardian-backed Miden ac
 
 ## Install in another app
 
-From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/README.md#install-the-testnet-sdk)
+From your app directory, use GitHub CLI with read access to `0xrouss-miden/gotty` to download the testnet release. Keep the archive at the same path for `npm ci`. The repository includes the SHA-256 checksum and a command to verify it. [Verify the release archive](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/README.md#install-the-testnet-sdk)
 
 ```bash
 mkdir -p vendor &&
-  gh release download sdk-v0.16.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.16.0.tgz --dir vendor &&
-  npm install ./vendor/gotty-miden-0.16.0.tgz
+  gh release download sdk-v0.17.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.17.0.tgz --dir vendor &&
+  npm install ./vendor/gotty-miden-0.17.0.tgz
 ```
 
 To build from source, run `npm run pack:sdk` in the repository root and install the archive from `sdk/`.
@@ -33,13 +33,13 @@ export default defineConfig({
 
 ## Connect an existing wallet
 
-Use the address and wallet that the user already selected in your app. In the **Connect to Miden** action, pass that selection to the SDK. Keep one abort signal for its lifetime and abort it on logout, a wallet switch or component teardown. [Wallets and environments tested](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#tested-wallets-and-environments)
+Use the address and wallet that the user already selected in your app. In the **Connect to Miden** action, pass that selection to the SDK. Keep one abort signal for its lifetime and abort it on logout, a wallet switch or component teardown. [Wallets and environments tested](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#tested-wallets-and-environments)
 
 | What the app already has | SDK input | Working integration |
 | --- | --- | --- |
-| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
-| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
-| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/demo/src/ui/session.tsx) |
+| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
+| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
+| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/demo/src/ui/session.tsx) |
 
 ```ts
 import type { MidenSession } from '@gotty/miden'
@@ -82,7 +82,7 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
-The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
+The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
 
 Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
 
@@ -104,7 +104,7 @@ export async function openMiden(
 }
 ```
 
-A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/demo/README.md#guardian-0200-on-1-december-2026)
+A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/demo/README.md#guardian-0200-on-1-december-2026)
 
 ## Recover or choose an account
 
@@ -141,6 +141,19 @@ const onEnded = () => {
 if (session.signal.aborted) onEnded()
 else session.signal.addEventListener('abort', onEnded, { once: true })
 ```
+
+## Read the account's fungible balances
+
+Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A note sent to this account first appears in its vault when claimed. [Account and note state](#watch-an-account)
+
+```ts
+const balances = await session.getFungibleBalances({ signal: panelLifetime.signal })
+for (const { faucetId, amount } of balances) {
+  showBalance(faucetId, BigInt(amount))
+}
+```
+
+The read checks the selected account with Guardian and the testnet RPC. If the account is changing, or its state cannot be verified, the promise rejects. A successful empty array means the account holds no fungibles. If a separate app needs access to these balances, the wallet host can ask the user before sharing them. [Share balances with a Miden dapp](#share-fungible-balances-with-usewallet)
 
 ## Watch an account
 
@@ -196,7 +209,7 @@ if (await confirmWithUser(review)) {
 }
 ```
 
-On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/demo/README.md#testnet-evidence)
+On the recipient, call `session.refresh()` to list `notes`. Use `prepareClaim(note.id)` for a public note and `prepareClaim(note.id, { confirmDisclosure })` for a private one. Collect consent for the services described in the callback. Both claims use the same review and authorization flow. [Demo flow and confirmed testnet payments](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/demo/README.md#testnet-evidence)
 
 In 0.6, preparing a new send, claim or swap creates a local review. `authorize(review.id)` saves the operation handle, asks the selected EVM wallet to sign and publishes that same proposal and approval to Guardian. Closing a review, declining the signature, or failing to save the handle leaves a new proposal's slot free. Another device can recover proposals previously published to Guardian. A handle for an unpublished review can return `unknown` there. [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422)
 
@@ -276,7 +289,7 @@ A status check that times out rejects with `PaymentHostError` and code `unavaila
 
 The optional `confirmApprovalRetry` callback runs in the wallet host when Guardian cannot confirm publication of the signed approval. Show the original order, recipient, amount and fee. An explicit **Resume signed approval** in that same frame grant lets the SDK reconcile and continue once with the signature held in memory. Choosing **Check status only**, closing the frame or reloading leaves the saved order available for lookup. A merchant status query or repeat request cannot trigger this recovery.
 
-The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.16.0/examples)
+The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.17.0/examples)
 
 The host rereads the reservation before a spend signature, relay of the signed approval and submission of the proven transaction. Submission requires the saved transaction ID and expiry. If a running session loses the row or finds a different operation, checkout stops and the merchant can check its order history. A signature or delivery from an earlier step may still exist. After the browser clears all site data and the wallet reconnects, reconciliation requires a record retained elsewhere.
 
@@ -416,13 +429,13 @@ The first prompt shows the complete credits, destination and services. The SDK c
 
 Show the network fee once, with its `feeFaucetId`. For a payment of 1,000 USDCx base units and 1 unit of another token with a fee of 126 USDCx base units, the balance changes are +874 and +1. A credit equal to the fee has zero net change. A smaller native credit uses part of the account’s existing native balance. When the note carries only other currencies, show the full native fee as a separate debit. Resolve display decimals by issuer. [Displaying other fungible tokens](#transfer-another-fungible-token)
 
-Save the latest operation handle through `onOperationUpdate`, including the transaction ID before broadcast. A second device can open the same account and pass that handle to `getOperationStatus` to verify its receipt. Preparing a fresh review also requires the original note and its order terms. A spent nullifier establishes that the note was consumed. The original operation handle ties a confirmed receipt to the specific claim. [Recover a saved operation](#recover-an-operation-after-a-reload) · [Concurrent sessions](#use-the-same-account-on-two-devices) · [Try it with Reown or Privy](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#claim-one-private-note-with-several-currencies)
+Save the latest operation handle through `onOperationUpdate`, including the transaction ID before broadcast. A second device can open the same account and pass that handle to `getOperationStatus` to verify its receipt. Preparing a fresh review also requires the original note and its order terms. A spent nullifier establishes that the note was consumed. The original operation handle ties a confirmed receipt to the specific claim. [Recover a saved operation](#recover-an-operation-after-a-reload) · [Concurrent sessions](#use-the-same-account-on-two-devices) · [Try it with Reown or Privy](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#claim-one-private-note-with-several-currencies)
 
 If publishing a signed approval returns `ApprovalPublicationError`, the same open session can call `resumeSignedApproval(review.id, signal)` to deliver the retained approval. For a previously published claim, set `reusePendingProposal: true` only when intentionally recovering that note. This method checks the Guardian v2 proposal against the authenticated serialized note before importing it, including when the supplied original is an Expected file. The single-issuer `preparePrivateClaim` API can still open older proposals. [Interrupted approvals and receipts](#recover-an-operation-after-a-reload)
 
 ## Use Miden's React WalletProvider in a checkout
 
-A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 In the merchant app, install the adapter's peer alongside your Miden React dependencies.
 
@@ -430,7 +443,7 @@ In the merchant app, install the adapter's peer alongside your Miden React depen
 npm install --save-exact @miden-sdk/miden-wallet-adapter-base@0.17.8 @miden-sdk/miden-wallet-adapter-react@0.17.8 @miden-sdk/react@0.17.8
 ```
 
-The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/vite.config.ts)
+The official React entry in 0.17.8 also loads Miden WASM when imported with its default browser configuration. In a checkout that delegates execution to its wallet host, point the **merchant's Vite build** at Miden's public lazy entry. This avoids downloading the approximately 21 MB WASM file in the merchant frame. The wallet host has its own build and handles Miden execution. The reference app uses TypeScript strict mode with `skipLibCheck: true`, as the 0.17.8 upstream packages have declaration errors when TypeScript checks their library files. [Miden's eager and lazy entries](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#timing-model--eager-vs-lazy) · [Example configuration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/vite.config.ts)
 
 ```ts
 // vite.config.ts for the merchant origin
@@ -495,9 +508,46 @@ A pending payment, a proposal confirmation without a transaction hash, or an unk
 
 The default adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The merchant can also enable public output lookup, private payout claims and private purchases to its receiving account. The host grants the requested capabilities together. The React hook exposes the official wallet methods. For private purchases, the merchant uses its concrete adapter instance to receive the funded file. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
 
+### Share fungible balances with useWallet
+
+A Miden app can call the official `useWallet().requestAssets()` to ask for the connected account's entire fungible vault. Each call needs the user's approval in the EVM wallet host. The site receives each faucet ID and its exact balance, including unknown currencies, and can keep a copy. Notes, NFT holdings, symbols and transaction history are outside this permission. [Miden adapter permissions](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/skills/wallet-adapter-integration/SKILL.md#L175-L191)
+
+In the wallet host, grant the loaded frame access from a user action. A balance-only frame needs the selected account session, its expected origin and a disclosure prompt.
+
+```ts
+import { attachPaymentFrame } from '@gotty/miden/dapp'
+
+const revoke = attachPaymentFrame({
+  frame, expectedOrigin: appOrigin, signal: frameLifetime.signal, session,
+  fungibleAssets: {
+    confirmDisclosure: ({ origin, address, network }, signal) =>
+      askToShareAllBalances({ origin, address, network }, signal),
+  },
+})
+```
+
+Show the requesting origin, selected account and network in the wallet host's prompt. Resolve it with the user's decision and close it when the signal aborts. The host checks the account with Guardian and the testnet RPC after approval. Calling `revoke()`, navigating the frame or closing the session ends the grant. Data already received by the site stays under its control.
+
+In the Miden app, create one adapter for the wallet host and mount it with the testnet permission settings below. This configuration enables balance requests without requiring invoice storage.
+
+```tsx
+import { GottyWalletAdapter } from '@gotty/miden/wallet-adapter'
+import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base'
+import { WalletProvider } from '@miden-sdk/miden-wallet-adapter-react'
+
+const wallets = [new GottyWalletAdapter({ hostOrigin, fungibleAssets: true })]
+
+<WalletProvider wallets={wallets} autoConnect={false} network={WalletAdapterNetwork.Testnet}
+  privateDataPermission={PrivateDataPermission.UponRequest} allowedPrivateData={AllowedPrivateData.Assets}>
+  <Balances />
+</WalletProvider>
+```
+
+After connection, invoke `requestAssets` from the user's **Request balances** action. Handle a rejection separately from an empty list. Clear the displayed results on disconnect or an account change. Every call prompts again. The address and balance reads use the existing session and require zero spending signatures. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#read-fungible-balances-with-the-miden-react-walletprovider) · [React component](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/adapter-checkout/FungibleBalances.tsx)
+
 ### Read the public note for a purchase
 
-Enable `publicPaymentOutput` in the wallet host when granting a merchant access to the output of its own public payments. In the merchant, supply a lookup for an existing invoice. Scope that lookup to the configured wallet host, selected payer and transaction hash. The same browser can then retrieve a purchased note after reloading and reconnecting, including after the recipient has claimed it. The host needs its own original invoice reservation. A fresh device needs authenticated host-side records to establish that the purchase belongs to the merchant. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
+Enable `publicPaymentOutput` in the wallet host when granting a merchant access to the output of its own public payments. In the merchant, supply a lookup for an existing invoice. Scope that lookup to the configured wallet host, selected payer and transaction hash. The same browser can then retrieve a purchased note after reloading and reconnecting, including after the recipient has claimed it. The host needs its own original invoice reservation. A fresh device needs authenticated host-side records to establish that the purchase belongs to the merchant. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
 ```ts
 // In the wallet host, when the user shares their account with this merchant.
@@ -554,7 +604,7 @@ if (output) showVerifiedPayment(output.txId, output.block, output.noteId)
 
 ### Claim a private payout with useWallet
 
-Use this when an app already holds a private P2ID payout for the connected user. The payout must contain one fungible asset. The wallet verifies its creator, recipient, issuer, amount and network fee before requesting the user’s EVM spend signature. Give the merchant the `privateP2idClaim` permission when attaching its frame and keep the disclosure and approval prompts in the wallet host. [Host setup and service disclosures](#claim-a-private-payout-supplied-by-an-app) · [Runnable React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#claim-a-private-payout-with-the-miden-react-walletprovider)
+Use this when an app already holds a private P2ID payout for the connected user. The payout must contain one fungible asset. The wallet verifies its creator, recipient, issuer, amount and network fee before requesting the user’s EVM spend signature. Give the merchant the `privateP2idClaim` permission when attaching its frame and keep the disclosure and approval prompts in the wallet host. [Host setup and service disclosures](#claim-a-private-payout-supplied-by-an-app) · [Runnable React example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#claim-a-private-payout-with-the-miden-react-walletprovider)
 
 In the merchant, add a payout reservation callback to the same adapter you pass to `WalletProvider`. It receives the connected account and faucet as hex IDs, the note ID, the positive amount in base units, and a signal that aborts when the wallet connection ends. Commit an opaque request ID in your order system before returning it. Scope the payout to the host, network, recipient account and note ID. Keep the original file available for an explicit retry. The callback receives only the terms.
 
@@ -604,7 +654,7 @@ An Expected file can omit its creator. If the file’s details and the metadata 
 
 ### Pay a merchant privately with useWallet
 
-Use this when the checkout controls a known Miden receiving account and can keep the original private note. Register a `GottyWalletAdapter` with Miden's `WalletProvider`. In the wallet host, configure the same receiving account for this merchant origin, a durable outbox and the payment and file-delivery reviews. [Configure the wallet host](#send-a-private-payment-to-a-merchant) · [Run the React checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md#pay-a-merchant-privately-with-the-miden-react-walletprovider)
+Use this when the checkout controls a known Miden receiving account and can keep the original private note. Register a `GottyWalletAdapter` with Miden's `WalletProvider`. In the wallet host, configure the same receiving account for this merchant origin, a durable outbox and the payment and file-delivery reviews. [Configure the wallet host](#send-a-private-payment-to-a-merchant) · [Run the React checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#pay-a-merchant-privately-with-the-miden-react-walletprovider)
 
 ```ts
 const adapter = new GottyWalletAdapter({
@@ -700,7 +750,7 @@ showFileDelivery(delivery.state)
 | Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
 | Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
 
-The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md) · [Private payment service disclosures](#deliver-a-private-payment)
 
 ### Recover a private payment on another device
 
@@ -776,7 +826,7 @@ if (await ui.confirmOffer(review)) {
 
 The disclosure covers the configured services. Guardian receives a signed summary containing the **full private offer**, including its serial, price and return conditions. The remote prover receives the witness, and Miden's validators can decrypt the transaction inputs. Until the maker authorizes a new offer, its review stays on the device.
 
-`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.16.0/examples#try-a-private-swap)
+`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.17.0/examples#try-a-private-swap)
 
 When sharing from a reopened backup, first use `importSwapReturn` to validate the files and establish that the funded offer is still awaiting a fill. Then call `await session.verifySwapOfferCreation(savedHandle, backup.noteId)` with the user's permission. This makes one authenticated Guardian lookup by account and nonce. It checks locally that the canonical creation with that proposal ID funded that exact offer. Enable the taker download only when the check returns `true`. Two offers from the same maker can request the same payment.
 
@@ -860,7 +910,7 @@ The disclosure callback runs before the SDK looks up or imports this offer. Show
 
 For a new order, pass `reusePendingProposal: false` to create a fresh proposal at the current account nonce. Pass the order's `signal` to bind preparation and its resulting review to that permission. Aborting rejects preparation promptly and prevents authorization of that review. A Miden or Guardian call already in progress can finish, including an import into the wallet's local store. The SDK keeps the store reserved until that call returns and checks the signal before starting its next lookup, import or preview. If the account is busy with an earlier attempt, reconcile that attempt using its own operation handle.
 
-The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.16.0/examples)
+The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.17.0/examples)
 
 ## Read account history
 
@@ -982,10 +1032,10 @@ const wallet = fromDynamicWallet({
 const session = await connectMiden({ wallet, signal: lifetime.signal })
 ```
 
-Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/demo/src/ui/session.tsx)
+Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/demo/src/ui/session.tsx)
 
 For external accounts, the adapter subscribes to Dynamic's account and disconnection events and checks the selected address before and after each signature. An observed loss closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
 
-For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.16.0/demo/README.md#testnet-evidence)
+For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/demo/README.md#testnet-evidence)
 
 When migrating from the private `@gotty/miden-dynamic@0.1.2` archive, install this release of `@gotty/miden` and use the imports above. The existing signer commitment and Miden account derivation carry over from the pilot. [Install the SDK](#install-in-another-app)
