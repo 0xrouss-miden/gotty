@@ -1,5 +1,26 @@
 export class PilotError extends Error {}
 
+export class RecallUnavailableError extends PilotError {
+  readonly code = 'recall_unavailable';
+  readonly reason: 'unverified' | 'too-early' | 'spent';
+  readonly noteId: string;
+  readonly reclaimAtBlock?: number;
+  readonly observedTip?: number;
+
+  constructor(noteId: string, state: { reason: 'unverified' | 'spent' } |
+    { reason: 'too-early'; reclaimAtBlock: number; observedTip: number }) {
+    super(state.reason === 'too-early' ? `This payment can be recovered from block ${state.reclaimAtBlock}. The observed block is ${state.observedTip}.`
+      : state.reason === 'spent' ? 'This public note has already been consumed.' : 'The funding transaction and this recallable payment could not be verified.');
+    this.name = 'RecallUnavailableError';
+    this.reason = state.reason;
+    this.noteId = noteId;
+    if (state.reason === 'too-early') {
+      this.reclaimAtBlock = state.reclaimAtBlock;
+      this.observedTip = state.observedTip;
+    }
+  }
+}
+
 export class PrivateClaimUnavailableError extends PilotError {
   readonly code = 'private_claim_unavailable';
   readonly reason: 'awaiting-inclusion' | 'consumed';
