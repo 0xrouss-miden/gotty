@@ -31,7 +31,7 @@ import {
   buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset, restorePrivateNonFungibleSendProposal,
 } from './non-fungible-send.ts';
 import { noteAssetCount, noteHandleScope, withNoteHandles } from './note-file.ts';
-import { AccountObserver } from './observer.ts';
+import { AccountObserver, type ForegroundOptions } from './observer.ts';
 import { approvalReadError, buildLocalProposal, pendingPrivateP2idFile, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationDelta, readOperationHandle } from './operations.ts';
 import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './payment.ts';
@@ -616,9 +616,9 @@ export class MidenPilotWallet {
       const result = await requestCandidateAbandonment({
         guardianUrl: this.config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check,
       });
-      if (result.status === 'acknowledged') this.#acknowledgedCandidate = result.checkpoint;
+      if (result.status === 'acknowledged' && !this.signal.aborted) this.#acknowledgedCandidate = result.checkpoint;
       return result;
-    });
+    }, { preserveOutcomeOnClose: true });
   }
 
   /** Check a portable request without obtaining another owner signature. */
@@ -1355,9 +1355,9 @@ export class MidenPilotWallet {
     });
   }
 
-  #exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    return this.#observer.exclusive(operation).catch(error => {
-      this.signal.throwIfAborted();
+  #exclusive<T>(operation: () => Promise<T>, options?: ForegroundOptions): Promise<T> {
+    return this.#observer.exclusive(operation, options).catch(error => {
+      if (!options?.preserveOutcomeOnClose) this.signal.throwIfAborted();
       if (error instanceof GuardianHttpError) {
         if (error.code === 'conflict_pending_delta') throw new AccountConflictError('account_busy', error);
         if (error.code === 'commitment_mismatch') throw new AccountConflictError('account_state_changed', error);

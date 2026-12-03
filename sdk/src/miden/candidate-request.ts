@@ -49,12 +49,14 @@ export async function requestCandidateAbandonment({
         throw new PilotError('The candidate signing request does not match the reviewed operation.');
       }
       prompted = true;
-      await whileActive(signal, revalidate);
+      // These reads temporarily guard the shared Guardian client. Retain its reservation
+      // until the underlying read restores the client, including after cancellation.
+      await revalidate();
       active();
       const signature = await whileActive(signal, () => signWithSignal
         ? signWithSignal(id, timestamp, payload, signal) : sign(id, timestamp, payload));
       active();
-      await whileActive(signal, revalidate);
+      await revalidate();
       active();
       signed = true;
       return signature;

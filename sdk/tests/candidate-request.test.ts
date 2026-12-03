@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { GuardianHttpError, RequestAuthPayload } from '@openzeppelin/guardian-client';
+import { GuardianHttpClient, GuardianHttpError, RequestAuthPayload } from '@openzeppelin/guardian-client';
 import { Eip712Signer } from '@openzeppelin/miden-multisig-client';
 import type { TypedDataDefinition } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, fromEip1193, fromTypedDataSigner } from '../src/evm.ts';
-import { createAccountAuthority } from '../src/miden/authority.ts';
+import { AccountObserver } from '../src/miden/observer.ts';
+import { createAccountAuthority, guardGuardianRead } from '../src/miden/authority.ts';
 import { requestCandidateAbandonment } from '../src/miden/candidate-request.ts';
 import type { CandidateAbandonmentCheckpoint, ExpiredCandidateReview } from '../src/miden/candidate-types.ts';
 
@@ -60,7 +61,7 @@ async function fixture(t: TestContext, receive: (init: RequestInit) => Promise<R
     guardianUrl: 'https://guardian.invalid', signer: authority.signer, signal: operation.signal,
     review, check: authority.assertActive, revalidate: async () => { events.push('revalidate'); }, saveCheckpoint, ...overrides,
   });
-  return { owner, run, operation, prompts, posts, events, saved, saveCheckpoint, signer: authority.signer };
+  return { owner, run, operation, prompts, posts, events, saved, saveCheckpoint, signer: authority.signer, authority };
 }
 
 test('one reviewed candidate produces one owner-authenticated maintenance POST and two portable checkpoints', async t => {
@@ -112,6 +113,42 @@ test('a failed checkpoint, stale review, or rejected wallet prompt leaves the ca
       assert.equal(f.prompts.length, Number(when === 'wallet rejection' || when === 'after prompt'));
       assert.equal(f.posts.length, 0);
       assert.deepEqual(f.saved.map(record => record.phase), when === 'storage' ? [] : ['prepared']);
+    });
+  }
+});
+
+test('canceling either candidate check drains its Guardian read before the next action on the session', async t => {
+  for (const stage of ['before the signature', 'after the signature'] as const) {
+    await t.test(stage, async t => {
+      const f = await fixture(t);
+      const observer = new AccountObserver(f.authority, async () => {});
+      const guardian = new GuardianHttpClient('https://guardian.invalid');
+      let enter!: () => void, release!: () => void;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const check = () => f.operation.signal.throwIfAborted();
+      const expectedPrompts = Number(stage === 'after the signature');
+      const request = observer.exclusive(() => f.run({
+        check,
+        revalidate: () => f.authority.readOnly(() => guardGuardianRead(guardian, check, async () => {
+          if (f.prompts.length === expectedPrompts) {
+            enter();
+            await released;
+          }
+          check();
+        })),
+      }));
+      const canceled = assert.rejects(request, { name: 'AbortError' });
+      await entered;
+      f.operation.abort();
+      const next = observer.read(async () => guardian.getSession());
+      const read = next.then(value => ({ value }), error => ({ error }));
+      try { await new Promise<void>(resolve => setImmediate(resolve)); }
+      finally { release(); }
+      await canceled;
+      assert.deepEqual(await read, { value: null });
+      assert.equal(f.posts.length, 0);
+      assert.equal(f.prompts.length, expectedPrompts);
     });
   }
 });

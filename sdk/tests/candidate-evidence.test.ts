@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   Account, AccountId, AdviceMap, AuthSecretKey, FaucetType, FeltArray, MidenClient, Poseidon2, TransactionId, TransactionSummary, Word,
-  type RpcClient,
+  RpcClient,
 } from '@miden-sdk/miden-sdk';
-import type { DeltaObject, StateObject, StateTail } from '@openzeppelin/guardian-client';
-import { AccountInspector, buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type StateObject, type StateTail } from '@openzeppelin/guardian-client';
+import { AccountInspector, buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner,
+  executeForSummaryAtTip, Multisig, MultisigClient } from '@openzeppelin/miden-multisig-client';
+import { MidenPilotWallet } from '@gotty/miden/miden';
 import { inspectCandidateEvidence, sameCandidate } from '../src/miden/candidate-evidence.ts';
 import type { CandidateIdentity } from '../src/miden/candidate-types.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
@@ -55,10 +57,10 @@ async function transitions(t: TestContext) {
       included: Number(await chain.getSyncHeight()) });
   }
   assert.equal(all.length, 2);
-  return all;
+  return { all, owner };
 }
 
-type Transition = Awaited<ReturnType<typeof transitions>>[number];
+type Transition = Awaited<ReturnType<typeof transitions>>['all'][number];
 function service(tx: Transition) {
   const { handle, before, after, delta, boundBlock, approvalExpiresAt } = tx;
   const entry = { nonce: handle.nonce, prevCommitment: before.commitment, newCommitment: after.commitment };
@@ -104,7 +106,67 @@ function service(tx: Transition) {
 }
 
 test('expired candidate inspection reconciles the signed window against the guarded account and its queue', async t => {
-  const [creation, next] = await transitions(t);
+  const { all: [creation, next], owner } = await transitions(t);
+  await t.test('the original caller receives the dispatched maintenance outcome when its session closes', async t => {
+    const { sources } = service(creation);
+    const { handle } = creation;
+    const guardian = GuardianHttpClient.prototype;
+    t.mock.method(guardian, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
+      sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
+    t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: handle.accountId }] }));
+    for (const name of ['getDelta', 'getCanonicalNonce', 'getState', 'getStateTail'] as const) {
+      t.mock.method(guardian, name, sources.guardian[name]);
+    }
+    for (const name of ['getBlockHeaderByNumber', 'syncTransactions', 'getAccountProof'] as const) {
+      t.mock.method(RpcClient.prototype, name, sources.rpc[name]);
+    }
+    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
+    t.mock.method(Multisig.prototype, 'recoverNotes', async () => ({ problems: [] }));
+    for (const phase of ['dispatched', 'acknowledged'] as const) {
+      await t.test(phase, async t => {
+        const device = await MidenClient.createMock();
+        t.mock.method(MidenClient, 'create', async () => device);
+        const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+          proverUrl: 'https://prover.invalid', tokenId: (await device.feeFaucetId()).toString() };
+        const signer = new EcdsaSigner(owner);
+        const approval = t.mock.method(signer, 'signRequest');
+        const session = await MidenPilotWallet.open(network, signer, () => {});
+        t.after(() => session.close());
+        const read = await session.inspectExpiredCandidate(handle);
+        assert.equal(read.status, 'eligible');
+        if (read.status !== 'eligible') return;
+        const dispatch = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+          if (phase === 'dispatched') {
+            void session.close();
+            init.signal!.throwIfAborted();
+          }
+          return Response.json({ account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
+            state: 'pending', abandon_requested_at: terminal }, { status: 202 });
+        });
+        const saved: string[] = [];
+        const result = await session.requestCandidateAbandonment(read.review, { acceptDependentOperationRisk: true,
+          saveCheckpoint: async checkpoint => {
+            if (checkpoint.phase === 'acknowledged') {
+              void session.close();
+              throw new Error('Host storage closed');
+            }
+            saved.push(checkpoint.phase);
+          } });
+        assert.deepEqual(saved, ['prepared']);
+        assert.equal(result.status, phase === 'dispatched' ? 'requestUnknown' : 'acknowledged');
+        assert.equal(result.checkpoint.txId, handle.txId);
+        if (result.status === 'acknowledged') {
+          assert.equal(result.persisted, false);
+          assert.equal(result.checkpoint.abandonRequestedAt, terminal);
+        }
+        assert.equal(session.signal.aborted, true);
+        await assert.rejects(async () => session.getCandidateAbandonment(result.checkpoint), { name: 'AbortError' });
+        assert.equal(approval.mock.callCount(), 1);
+        assert.equal(dispatch.mock.callCount(), 1);
+      });
+    }
+  });
   await t.test('new and existing accounts verify every signed block even when the saved transaction hint is much shorter', async () => {
     for (const tx of [creation, next]) {
       const { answers, inspect } = service(tx), { boundBlock: first, approvalExpiresAt: end } = tx;

@@ -12,6 +12,10 @@ type Listener<T> = Pick<WatchAccountOptions<T>, 'onSnapshot' | 'onError'> & {
 
 const maxQueuedReads = 32;
 type ReadAuthority = Pick<ReturnType<typeof createAccountAuthority>, 'signal' | 'assertActive' | 'readOnly'>;
+export type ForegroundOptions = {
+  /** The action enforces its own lifetime and may return a previously dispatched request's outcome after close. */
+  preserveOutcomeOnClose?: true;
+};
 
 /** Shares full account reads and reserves the WASM store for foreground operations. */
 export class AccountObserver<T> {
@@ -95,18 +99,18 @@ export class AccountObserver<T> {
     return read;
   }
 
-  async exclusive<R>(action: () => Promise<R>): Promise<R> {
+  async exclusive<R>(action: () => Promise<R>, { preserveOutcomeOnClose }: ForegroundOptions = {}): Promise<R> {
     this.#authority.assertActive();
     this.#assertAvailable();
     this.#clearTimer();
     // Reserve immediately, even if a read is draining or failed transiently.
     const previous = this.#activeRead?.catch(() => undefined) ?? Promise.resolve();
-    const job = previous.then(() => this.#run(action)).finally(() => {
+    const job = previous.then(() => this.#run(action, preserveOutcomeOnClose)).finally(() => {
       this.#foreground = undefined;
       this.#schedule();
     });
     this.#foreground = job;
-    return whileActive(this.#authority.signal, () => job);
+    return preserveOutcomeOnClose ? job : whileActive(this.#authority.signal, () => job);
   }
 
   /** close() waits for the underlying WASM work even after callers observe the abort. */
@@ -114,10 +118,10 @@ export class AccountObserver<T> {
     await Promise.allSettled([this.#foreground, this.#activeRead, this.#reading]);
   }
 
-  async #run<R>(action: () => Promise<R>): Promise<R> {
+  async #run<R>(action: () => Promise<R>, preserveOutcomeOnClose = false): Promise<R> {
     this.#authority.assertActive();
     const result = await action();
-    this.#authority.assertActive();
+    if (!preserveOutcomeOnClose) this.#authority.assertActive();
     return result;
   }
 
