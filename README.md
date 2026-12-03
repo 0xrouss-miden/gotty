@@ -24,9 +24,9 @@ Open Miden from a user action. Pass your selected EIP-1193 provider and address,
 | To integrate | Start here |
 | --- | --- |
 | Reown AppKit, Privy, or Dynamic | [Reown provider](./examples/reown/host.tsx) · [Privy typed-data signer](./examples/privy/host.tsx) · [Optional Dynamic adapter](./sdk/README.md#dynamic-adapter) |
-| Transfers and account state | [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
+| Transfers and account state | [Read fungible balances](./sdk/README.md#read-the-accounts-fungible-balances) · [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
 | Private payments between users or apps | [Deliver a private payment](./sdk/README.md#deliver-a-private-payment) · [Claim an app payout](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [Claim a note with several currencies](./sdk/README.md#claim-one-private-note-with-several-fungible-assets) · [Create a private swap](./sdk/README.md#create-a-private-swap-offer) |
-| A Miden dapp using React’s `WalletProvider` | [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Pay a merchant privately](./sdk/README.md#pay-a-merchant-privately-with-usewallet) · [Claim a private payout](./sdk/README.md#claim-a-private-payout-with-usewallet) |
+| A Miden dapp using React’s `WalletProvider` | [Request balances with consent](./sdk/README.md#share-fungible-balances-with-usewallet) · [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Pay a merchant privately](./sdk/README.md#pay-a-merchant-privately-with-usewallet) · [Claim a private payout](./sdk/README.md#claim-a-private-payout-with-usewallet) |
 | Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |
 
 ## Run the demo

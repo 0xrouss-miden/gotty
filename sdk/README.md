@@ -144,7 +144,7 @@ else session.signal.addEventListener('abort', onEnded, { once: true })
 
 ## Read the account's fungible balances
 
-Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A note sent to this account first appears in its vault when claimed. [Account and note state](#watch-an-account)
+Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A payment received as a note enters the vault when the account claims it. [Account and note state](#watch-an-account)
 
 ```ts
 const balances = await session.getFungibleBalances({ signal: panelLifetime.signal })
@@ -506,7 +506,7 @@ if (status.status === 'included') showReceipt(status.txId, status.block)
 
 A pending payment, a proposal confirmation without a transaction hash, or an unknown outcome can be checked using the same invoice ID. The status error also distinguishes a denial, an expiry and a replaced proposal. Reading the invoice never starts a payment. Keep a previously verified hash if a later read is unavailable. After the host revokes the grant, the provider clears the connected address. A direct `connectPaymentHost` caller can observe the returned connection’s `signal` to do the same.
 
-The default adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The merchant can also enable public output lookup, private payout claims and private purchases to its receiving account. The host grants the requested capabilities together. The React hook exposes the official wallet methods. For private purchases, the merchant uses its concrete adapter instance to receive the funded file. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
+The default adapter exposes address sharing, public payments and invoice status. Its `publicKey` is `null`. The merchant can also enable public output lookup, private payout claims, private purchases to its receiving account and consented fungible balance reads. The host grants the requested capabilities together. The React hook exposes the official wallet methods. For private purchases, the merchant uses its concrete adapter instance to receive the funded file. [Official provider capabilities](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx#L324-L451)
 
 ### Share fungible balances with useWallet
 
@@ -537,10 +537,12 @@ import { WalletProvider } from '@miden-sdk/miden-wallet-adapter-react'
 
 const wallets = [new GottyWalletAdapter({ hostOrigin, fungibleAssets: true })]
 
-<WalletProvider wallets={wallets} autoConnect={false} network={WalletAdapterNetwork.Testnet}
-  privateDataPermission={PrivateDataPermission.UponRequest} allowedPrivateData={AllowedPrivateData.Assets}>
-  <Balances />
-</WalletProvider>
+export function BalancesApp() {
+  return <WalletProvider wallets={wallets} autoConnect={false} network={WalletAdapterNetwork.Testnet}
+    privateDataPermission={PrivateDataPermission.UponRequest} allowedPrivateData={AllowedPrivateData.Assets}>
+    <Balances />
+  </WalletProvider>
+}
 ```
 
 After connection, invoke `requestAssets` from the user's **Request balances** action. Handle a rejection separately from an empty list. Clear the displayed results on disconnect or an account change. Every call prompts again. The address and balance reads use the existing session and require zero spending signatures. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#read-fungible-balances-with-the-miden-react-walletprovider) · [React component](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/adapter-checkout/FungibleBalances.tsx)
