@@ -1,43 +1,62 @@
-import type { FungibleAmount, OperationHandle, PrivateFungibleNoteFile } from '@gotty/miden';
+import type { FungibleAmount, NonFungibleAsset, OperationHandle, PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { validateAmount } from '@gotty/miden/miden/amount';
 import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 import { decodeBytes, encodeBytes, sameBytes } from './swapBackup';
 
-export type SendBackup = { operation: OperationHandle; file: PrivateFungibleNoteFile };
-const format = 'gotty-private-fungible-send-v1';
+export type SendFile = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
+export type SendAssets = { assets: readonly FungibleAmount[] } | { asset: NonFungibleAsset };
+export type SendBackup = { operation: OperationHandle; file: SendFile };
+const fungibleFormat = 'gotty-private-fungible-send-v1';
+const nonFungibleFormat = 'gotty-private-non-fungible-send-v1';
 
 export function sameAssets(a: readonly FungibleAmount[], b: readonly FungibleAmount[]) {
   return a.length === b.length && a.every((asset, i) => asset.faucetId === b[i].faucetId && asset.amount === b[i].amount);
 }
 
+export function sameSendAssets(a: SendAssets, b: SendAssets) {
+  if ('asset' in a) return 'asset' in b && a.asset.issuerId === b.asset.issuerId &&
+    a.asset.vaultKey === b.asset.vaultKey && a.asset.value === b.asset.value;
+  return 'assets' in b && sameAssets(a.assets, b.assets);
+}
+
 export function senderBackupBlob({ operation, file }: SendBackup): Blob {
-  const assets = file.assets.map(asset => ({ faucetId: asset.faucetId, amount: asset.amount.toString() }));
-  return new Blob([JSON.stringify({ format, operation, file: { ...file, assets, bytes: encodeBytes(file.bytes) } })], { type: 'application/json' });
+  const format = 'asset' in file ? nonFungibleFormat : fungibleFormat;
+  const terms = 'asset' in file ? { asset: file.asset } : { assets: file.assets.map(asset => ({ faucetId: asset.faucetId, amount: asset.amount.toString() })) };
+  return new Blob([JSON.stringify({ format, operation, file: { ...file, ...terms, bytes: encodeBytes(file.bytes) } })], { type: 'application/json' });
 }
 
 export async function readSenderBackup(input: File, accountId: string): Promise<SendBackup> {
   if (!input.size || input.size > 128 * 1024) throw new Error('Choose a sender backup of up to 128 KiB.');
   const saved = JSON.parse(await input.text());
-  if (saved?.format !== format) throw new Error('Choose the private sender backup JSON.');
+  if (saved?.format !== fungibleFormat && saved?.format !== nonFungibleFormat) throw new Error('Choose the private sender backup JSON.');
   const operation = parseOperationHandle(saved.operation, accountId);
   const file = saved.file;
   if (!file || file.senderId !== accountId || file.proposalId !== operation.proposalId ||
-      typeof file.noteId !== 'string' || !/^0x[0-9a-f]{64}$/.test(file.noteId) || !Array.isArray(file.assets) ||
-      !file.assets.length || file.assets.length > 16) throw new Error('The saved note does not match this sender and proposal.');
+      typeof file.noteId !== 'string' || !/^0x[0-9a-f]{64}$/.test(file.noteId)) throw new Error('The saved note does not match this sender and proposal.');
+  const bytes = decodeBytes(file.bytes);
+  if (!bytes.length || bytes.length > 64 * 1024) throw new Error('The sender backup contains an invalid private note file.');
+  const note = { proposalId: operation.proposalId, senderId: accountId, recipientId: toTestnetAccountId(file.recipientId), noteId: file.noteId, bytes };
+  if (saved.format === nonFungibleFormat) {
+    const asset = file.asset;
+    if ('assets' in file || !asset || typeof asset.vaultKey !== 'string' || !/^0x[0-9a-f]{64}$/.test(asset.vaultKey) ||
+        typeof asset.value !== 'string' || !/^0x[0-9a-f]{64}$/.test(asset.value)) throw new Error('Choose a sender backup with one complete non-fungible asset.');
+    return { operation, file: { ...note, asset: { issuerId: toTestnetAccountId(asset.issuerId), vaultKey: asset.vaultKey, value: asset.value } } };
+  }
+  if ('asset' in file || !Array.isArray(file.assets) || !file.assets.length || file.assets.length > 16) throw new Error('Choose a sender backup with one to sixteen fungible issuers.');
   const assets = file.assets.map((line: { faucetId: string; amount: string }) => {
     if (!line || typeof line.amount !== 'string' || !/^[1-9]\d{0,18}$/.test(line.amount)) throw new Error('Invalid base units in the sender backup.');
     return { faucetId: toTestnetAccountId(line.faucetId), amount: validateAmount(BigInt(line.amount)) };
   });
   if (new Set(assets.map((asset: FungibleAmount) => asset.faucetId)).size !== assets.length) throw new Error('The backup contains a duplicate issuer.');
-  const bytes = decodeBytes(file.bytes);
-  if (!bytes.length || bytes.length > 64 * 1024) throw new Error('The sender backup contains an invalid private note file.');
-  return { operation, file: { proposalId: operation.proposalId, senderId: accountId, recipientId: toTestnetAccountId(file.recipientId), noteId: file.noteId, assets, bytes } };
+  return { operation, file: { ...note, assets } };
 }
 
-async function openSends(): Promise<IDBDatabase> {
+type SendKind = 'fungible' | 'non-fungible';
+
+async function openSends(kind: SendKind): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('gotty-example-private-fungible-sends-testnet', 1);
+    const open = indexedDB.open(`gotty-example-private-${kind}-sends-testnet`, 1);
     open.onupgradeneeded = () => {
       const store = open.result.createObjectStore('sends', { keyPath: ['wallet', 'operation.accountId', 'operation.proposalId'] });
       store.createIndex('byAccount', ['wallet', 'operation.accountId']);
@@ -47,8 +66,8 @@ async function openSends(): Promise<IDBDatabase> {
   });
 }
 
-export async function savedSends(wallet: string, accountId: string): Promise<SendBackup[]> {
-  const db = await openSends();
+async function readSends(kind: SendKind, wallet: string, accountId: string): Promise<SendBackup[]> {
+  const db = await openSends(kind);
   try {
     return await new Promise<SendBackup[]>((resolve, reject) => {
       const read = db.transaction('sends').objectStore('sends').index('byAccount').getAll([wallet.toLowerCase(), accountId]);
@@ -58,11 +77,28 @@ export async function savedSends(wallet: string, accountId: string): Promise<Sen
   } finally { db.close(); }
 }
 
+export async function savedSends(wallet: string, accountId: string): Promise<SendBackup[]> {
+  // Existing wallet tabs read the original database and understand only its fungible rows.
+  const [fungible, pieces] = await Promise.all([readSends('fungible', wallet, accountId), readSends('non-fungible', wallet, accountId)]);
+  return [...fungible, ...pieces];
+}
+
+export function mergeSendBackup(previous: SendBackup | undefined, operation: OperationHandle, file?: SendFile): SendBackup {
+  const original = previous?.file ?? file;
+  if (!original || original.senderId !== operation.accountId || original.proposalId !== operation.proposalId ||
+      (file && (file.proposalId !== original.proposalId || file.senderId !== original.senderId ||
+        file.recipientId !== original.recipientId || file.noteId !== original.noteId ||
+        !sameSendAssets(file, original) || !sameBytes(file.bytes, original.bytes)))) {
+    throw new Error('The note file conflicts with the saved private transfer.');
+  }
+  return { operation: mergeOperationHandle(previous?.operation, operation), file: original };
+}
+
 /** Commit original bytes and monotonically update the handle for the same proposal, including across tabs. */
-export async function saveSendBackup(walletAddress: string, operation: OperationHandle, signal: AbortSignal, file?: PrivateFungibleNoteFile): Promise<SendBackup> {
+export async function saveSendBackup(walletAddress: string, operation: OperationHandle, signal: AbortSignal, source?: SendFile | SendAssets): Promise<SendBackup> {
   signal.throwIfAborted();
   const wallet = walletAddress.toLowerCase();
-  const db = await openSends();
+  const db = await openSends(source && 'asset' in source ? 'non-fungible' : 'fungible');
   try {
     signal.throwIfAborted();
     return await new Promise<SendBackup>((resolve, reject) => {
@@ -77,15 +113,7 @@ export async function saveSendBackup(walletAddress: string, operation: Operation
       read.onsuccess = () => {
         try {
           signal.throwIfAborted();
-          const previous: SendBackup | undefined = read.result;
-          const original = previous?.file ?? file;
-          if (!original || original.senderId !== operation.accountId || original.proposalId !== operation.proposalId ||
-              (file && (file.proposalId !== original.proposalId || file.senderId !== original.senderId ||
-                file.recipientId !== original.recipientId || file.noteId !== original.noteId ||
-                !sameAssets(file.assets, original.assets) || !sameBytes(file.bytes, original.bytes)))) {
-            throw new Error('The note file conflicts with the saved private transfer.');
-          }
-          saved = { operation: mergeOperationHandle(previous?.operation, operation), file: original };
+          saved = mergeSendBackup(read.result, operation, source && 'bytes' in source ? source : undefined);
           store.put({ wallet, ...saved });
         } catch (error) { failure = error; tx.abort(); }
       };

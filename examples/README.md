@@ -1,6 +1,6 @@
 # Add Miden to an existing wallet app
 
-The Reown and Privy examples use the Ethereum wallet selected by the host app to send USDCx, claim notes and fill private swap offers on Miden Testnet. Before preparing a private claim or swap, the user reviews which services receive the note data. The Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
+The Reown and Privy examples use the Ethereum wallet selected by the host app to send fungible and non-fungible assets, claim notes and fill private swap offers on Miden Testnet. Before preparing a private transfer, claim or swap, the user reviews which services receive the note data. The Dynamic demo is the third runnable integration. [Dynamic demo](../demo/README.md)
 
 | Host | What Gotty receives | Integration |
 | --- | --- | --- |
@@ -151,7 +151,8 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.19.0.tgz
+sdk_version=$(node -p "require('../sdk/package.json').version")
+npm install --no-save --package-lock=true "../sdk/gotty-miden-$sdk_version.tgz"
 npm test
 npm run build
 npm run preview
@@ -194,6 +195,16 @@ export async function readCollection(session: MidenSession, issuer: string) {
 ```
 
 For the Miden Name testnet issuer, the example also displays a readable label when all four key elements and all four value elements match the published codec 1 layout. Other assets keep their raw fields. The example uses the fixed testnet issuer and local SDK words. It sends no account data to Miden Name. This display supports wallet inspection. Registration, payment resolution and independently verifiable ownership each require their own protocol evidence. [Example decoder](shared/midenName.ts) · [Deployment](https://testnet.miden.name/config.json) · [Asset layout](https://docs.miden.name/docs/miden-name/registry-and-ownership/) · [Integration guide](https://docs.miden.name/docs/miden-name/integration/)
+
+## Send one private non-fungible asset
+
+The Reown and Privy hosts call `session.preparePrivateNonFungibleSend` in Gotty 0.20 to send one asset from the selected account’s vault in a private Miden testnet P2ID. The asset’s issuer must have transfer callbacks disabled. The sender needs testnet USDCx to fund the note and the recipient needs USDCx for their own claim.
+
+1. Under **Non-fungible assets**, find the piece by its issuer, full vault key and full value. Expand **Send this asset** on that row, enter the recipient’s Miden testnet address and select **Review non-fungible send**. Refreshing the inventory or switching wallets closes the selection.
+2. Review the recipient, asset and services under **Share private transfer details**. Choose **Continue to transfer review** and verify the output note ID, exact piece and separate USDCx fee. **Authorize with wallet** commits the original file and proposal handle to this browser before asking for a signature. The browser saves the updated handle with its transaction ID before broadcast.
+3. Under **Recover or deliver a private note**, download the private sender backup and keep it with the sending wallet. If publication was interrupted, **Resume signed approval** in the original session continues with its existing signature. A new profile can open the same Miden account and Guardian and import the backup. **Recover published approval** verifies the original proposal and its signature with Guardian. A backup with a transaction ID follows that transaction through **Check funding receipt**.
+4. Choose **Check funding receipt**. Once the wallet verifies the original note in its funding transaction, enter the destination again under **Confirm recipient Miden address**. Save **Download private note for recipient** and **Download delivery order JSON** as separate files. Send both to that recipient through their chosen private channel.
+5. The recipient compares the issuer, full key and value with the piece they agreed to receive. They open **Claim a private non-fungible asset**, paste the delivery order JSON and select the original note. Their separate approval and fee claim the piece into their vault. [Recipient walkthrough](#claim-one-private-non-fungible-asset)
 
 ## Send and deliver one private note with several currencies
 

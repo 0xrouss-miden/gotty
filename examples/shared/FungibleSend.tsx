@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import type { FungibleAmount, MidenSession, OperationStatus, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateSendReceipt } from '@gotty/miden';
+import type { FungibleAmount, MidenSession, OperationStatus, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateSendReceipt } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { displayAsset, FungibleAssetForm, FungibleChanges } from './FungibleAssetForm';
+import { PieceFields } from './NonFungibleClaim';
 import { Download } from './SwapMaker';
 import { focusHeading } from './SwapFill';
-import { readSenderBackup, savedSends, senderBackupBlob, type SendBackup } from './fungibleSendBackup';
+import { mergeSendBackup, readSenderBackup, savedSends, senderBackupBlob, type SendBackup } from './fungibleSendBackup';
 
 export function FungibleSendForm({ disabled, prepare }: { disabled: boolean; prepare(to: string, assets: FungibleAmount[]): void }) {
   return <section><details><summary>Send a private note with multiple assets</summary>
@@ -15,14 +16,14 @@ export function FungibleSendForm({ disabled, prepare }: { disabled: boolean; pre
   </details></section>;
 }
 
-export function FungibleSendConsent({ disclosure, tokenId, restoring, decide }: {
-  disclosure: PrivateFungibleSendDisclosure; tokenId: string; restoring?: boolean; decide(accept: boolean): void;
+export function PrivateSendConsent({ disclosure, tokenId, restoring, decide }: {
+  disclosure: PrivateFungibleSendDisclosure | PrivateNonFungibleSendDisclosure; tokenId: string; restoring?: boolean; decide(accept: boolean): void;
 }) {
-  return <section aria-labelledby="fungible-send-consent">
-    <h2 id="fungible-send-consent" tabIndex={-1} ref={focusHeading}>{restoring ? 'Recover a signed private transfer' : 'Share private transfer details'}</h2>
+  return <section aria-labelledby="private-send-consent">
+    <h2 id="private-send-consent" tabIndex={-1} ref={focusHeading}>{restoring ? 'Recover a signed private transfer' : 'Share private transfer details'}</h2>
     <dl><dt>Sending account</dt><dd><code>{disclosure.accountId}</code></dd>
       <dt>Recipient</dt><dd><code>{disclosure.recipientId}</code></dd>
-      {disclosure.assets.map(asset => <Fragment key={asset.faucetId}>
+      {'asset' in disclosure ? <PieceFields asset={disclosure.asset} /> : disclosure.assets.map(asset => <Fragment key={asset.faucetId}>
         <dt>Asset to send</dt><dd>{displayAsset(asset.amount, asset.faucetId, tokenId)}<br /><code>{asset.faucetId}</code></dd>
       </Fragment>)}
       <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> {restoring ? 'supplies the recorded signed proposal for verification.' : 'receives the full private note and signed transaction summary when you approve.'}</dd>
@@ -34,20 +35,32 @@ export function FungibleSendConsent({ disclosure, tokenId, restoring, decide }: 
   </section>;
 }
 
-export function FungibleSendTerms({ review, tokenId }: { review: PrivateFungibleSendReview; tokenId: string }) {
+export function PrivateSendTerms({ review, tokenId }: { review: PrivateFungibleSendReview | PrivateNonFungibleSendReview; tokenId: string }) {
   return <>
-    <h2 id="operation-review-title" tabIndex={-1} ref={focusHeading}>Review private asset send</h2>
+    <h2 id="operation-review-title" tabIndex={-1} ref={focusHeading}>{'asset' in review ? 'Review private non-fungible send' : 'Review private asset send'}</h2>
     <dl><dt>Sending account</dt><dd><code>{review.senderId}</code></dd>
       <dt>Recipient</dt><dd><code>{review.recipientId}</code></dd>
       <dt>Output note ID</dt><dd><code>{review.noteId}</code></dd>
+      {'asset' in review && <PieceFields asset={review.asset} />}
       <dt>Network fee</dt><dd>{displayAsset(review.fee, review.feeFaucetId, tokenId)}<br /><code>{review.feeFaucetId}</code></dd>
       {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}</dl>
-    <FungibleChanges review={review} tokenId={tokenId} />
+    {'assets' in review ? <FungibleChanges review={review} tokenId={tokenId} />
+      : <p>Funding moves this asset out of your vault. The recipient approves a separate claim to add it to theirs.</p>}
     <p>The wallet saves your private sender backup in this browser before requesting approval.</p>
   </>;
 }
 
 type ReadResult = { backup: SendBackup; status: OperationStatus['status']; receipt: PrivateSendReceipt | null };
+
+function NonFungibleDeliveryOrder({ file }: { file: PrivateNonFungibleNoteFile }) {
+  const order = useMemo(() => new Blob([JSON.stringify({
+    noteId: file.noteId, recipientId: file.recipientId, expectedAsset: file.asset,
+  }, null, 2)], { type: 'application/json' }), [file]);
+  return <>
+    <p><Download data={order} name={`delivery-order-${file.noteId}.json`}>Download delivery order JSON</Download></p>
+    <p>Give the recipient the original note and the separate order through a private channel. They compare the issuer, key and value with their agreed order and approve their own claim.</p>
+  </>;
+}
 
 function VerifySend({ session, backup, disabled, restore }: {
   session: MidenSession; backup: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
@@ -67,6 +80,7 @@ function VerifySend({ session, backup, disabled, restore }: {
     try {
       const status = await session.getOperationStatus(operation);
       session.signal.throwIfAborted();
+      if (status.status === 'confirmed' && status.receipt.proposalId !== operation.proposalId) throw new Error('The receipt belongs to a different proposal.');
       const receipt = status.status === 'confirmed' ? await session.getPrivateSendReceipt({ operation, file, signal: session.signal }) : null;
       session.signal.throwIfAborted();
       if (receipt && (receipt.noteId !== file.noteId || (operation.txId && receipt.txId !== operation.txId))) throw new Error('The receipt does not match the selected note.');
@@ -80,7 +94,7 @@ function VerifySend({ session, backup, disabled, restore }: {
   }
   return <>
     <dl><dt>Recipient</dt><dd><code>{file.recipientId}</code></dd><dt>Note ID</dt><dd><code>{file.noteId}</code></dd>
-      {file.assets.map(asset => <Fragment key={asset.faucetId}><dt>Asset in note</dt><dd>{displayAsset(asset.amount, asset.faucetId, session.tokenId)}<br /><code>{asset.faucetId}</code></dd></Fragment>)}</dl>
+      {'asset' in file ? <PieceFields asset={file.asset} /> : file.assets.map(asset => <Fragment key={asset.faucetId}><dt>Asset in note</dt><dd>{displayAsset(asset.amount, asset.faucetId, session.tokenId)}<br /><code>{asset.faucetId}</code></dd></Fragment>)}</dl>
     <p>The sender backup contains the private note and operation handle. Keep it private for recovery.</p>
     <Download data={senderCopy} name={`private-sender-${operation.proposalId}.json`}>Download private sender backup</Download>
     <div className="actions"><button disabled={disabled || reading} onClick={() => void check()}>Check funding receipt</button>
@@ -91,12 +105,15 @@ function VerifySend({ session, backup, disabled, restore }: {
       <p role="status">Funding confirmed in block {verified.receipt.block}. <a href={`https://testnet.midenscan.com/tx/${verified.receipt.txId}`} target="_blank" rel="noreferrer">View funding transaction</a></p>
       <label>Confirm recipient Miden address<input value={recipient} onChange={event => setRecipient(event.target.value)} placeholder="mtst1… or 0x…" autoComplete="off" spellCheck={false} /></label>
       {enteredId && enteredId !== file.recipientId && <p role="alert">This address differs from the recipient on the funded note.</p>}
-      {enteredId === file.recipientId && <Download data={file.bytes} name={`private-${file.noteId}.miden`}>Download private note for recipient</Download>}
+      {enteredId === file.recipientId && <>
+        <Download data={file.bytes} name={`private-${file.noteId}.miden`}>Download private note for recipient</Download>
+        {'asset' in file && <NonFungibleDeliveryOrder file={file} />}
+      </>}
     </> : <p role="status">{verified.status === 'confirmed' ? 'Guardian confirmed the proposal. The funding receipt is not yet verified.' : `Funding status: ${verified.status}.`}</p>)}
   </>;
 }
 
-export function FungibleSendRecovery({ wallet, session, latest, disabled, restore }: {
+export function PrivateSendRecovery({ wallet, session, latest, disabled, restore }: {
   wallet: string; session: MidenSession; latest?: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
 }) {
   const [sends, setSends] = useState<SendBackup[]>([]);
@@ -113,7 +130,13 @@ export function FungibleSendRecovery({ wallet, session, latest, disabled, restor
     return () => { open = false; };
   }, [wallet, session, latest]);
   const all = latest ? [latest, ...sends.filter(saved => saved.operation.proposalId !== latest.operation.proposalId)] : sends;
-  const selected = openedFile ? imported : all.find(saved => saved.operation.proposalId === choice) ?? all[0];
+  const known = imported && all.find(saved => saved.operation.proposalId === imported.operation.proposalId);
+  const opened = useMemo(() => {
+    if (!imported || !known) return { backup: imported };
+    try { return { backup: mergeSendBackup(known, imported.operation, imported.file) }; }
+    catch { return { error: 'This backup conflicts with the transfer already saved for that proposal.' }; }
+  }, [imported, known]);
+  const selected = openedFile ? opened.backup : all.find(saved => saved.operation.proposalId === choice) ?? all[0];
   async function importBackup(file?: File) {
     const id = ++importId.current;
     setOpenedFile(file); setImported(undefined); setError('');
@@ -129,7 +152,7 @@ export function FungibleSendRecovery({ wallet, session, latest, disabled, restor
     <label>Private sender backup from another device<input type="file" accept=".json,application/json" disabled={disabled}
       onChange={event => { void importBackup(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} /></label>
     {openedFile && <p>{openedFile.name} <button className="secondary" disabled={disabled} onClick={() => void importBackup()}>Close imported backup</button></p>}
-    {error && <p role="alert">{error}</p>}
+    {(error || opened.error) && <p role="alert">{error || opened.error}</p>}
     {selected && <VerifySend key={selected.operation.proposalId} session={session} backup={selected} disabled={disabled} restore={restore} />}
   </details></section>;
 }

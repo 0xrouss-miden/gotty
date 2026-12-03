@@ -1,13 +1,14 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { AccountSnapshot, EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import type { AccountSnapshot, EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError, GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createPaymentJournal } from '@gotty/miden/dapp';
 import { PaymentCheckout } from './PaymentCheckout';
-import { FungibleSendConsent, FungibleSendForm, FungibleSendRecovery, FungibleSendTerms } from './FungibleSend';
-import { sameAssets, saveSendBackup, type SendBackup } from './fungibleSendBackup';
+import { FungibleSendForm, PrivateSendConsent, PrivateSendRecovery, PrivateSendTerms } from './FungibleSend';
+import { sameSendAssets, saveSendBackup, type SendAssets, type SendBackup, type SendFile } from './fungibleSendBackup';
 import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } from './FungibleClaim';
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
+import { mergeOperationHandle } from './operationHandle';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
@@ -16,10 +17,11 @@ import { makeBackup, readBackup, sameBytes } from './swapBackup';
 // The display codec uses Miden words. Load it after the user opens a Miden session.
 const NonFungibleInventory = lazy(() => import('./NonFungibleInventory'));
 
-type PanelReview = Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview | PrivateFungibleSendReview | SwapFillReview | SwapOfferReview;
+type PrivateSendReview = PrivateFungibleSendReview | PrivateNonFungibleSendReview;
+type PanelReview = Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview | PrivateSendReview | SwapFillReview | SwapOfferReview;
 type SwapKind = SwapFillReview['kind'] | SwapOfferReview['kind'];
 const isSwap = (review: PanelReview): review is SwapFillReview | SwapOfferReview => review.kind === 'swap-fill' || review.kind === 'swap-offer';
-type Disclosure = PrivateNoteDisclosure | PrivateFungibleClaimDisclosure | PrivateNonFungibleClaimDisclosure | PrivateFungibleSendDisclosure | SwapFillDisclosure | SwapOfferDisclosure | ReturnDisclosure;
+type Disclosure = PrivateNoteDisclosure | PrivateFungibleClaimDisclosure | PrivateNonFungibleClaimDisclosure | PrivateFungibleSendDisclosure | PrivateNonFungibleSendDisclosure | SwapFillDisclosure | SwapOfferDisclosure | ReturnDisclosure;
 type ConfirmDisclosure = (disclosure: Disclosure, signal: AbortSignal) => Promise<boolean>;
 type TrackedOperation = { handle: OperationHandle; receipt?: Receipt };
 
@@ -30,7 +32,7 @@ type Binding = {
   recoveryFile?: File;
   payment?: TrackedOperation;
   privateClaim?: OperationHandle;
-  fungibleSendId?: string;
+  privateSend?: PrivateSendReview;
   claimHandles?: OperationHandle[];
   checkoutProposals?: Map<string, number>;
   swapProposalId?: string;
@@ -115,6 +117,13 @@ const restoredOfferText = {
 const units = (amount: bigint) => `${formatAmount(amount)} USDCx`;
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request failed.';
 
+function checkSendFile(review: PrivateSendReview | undefined, file: SendFile): asserts review is PrivateSendReview {
+  if (!review || review.senderId !== file.senderId || review.recipientId !== file.recipientId ||
+      review.id !== file.proposalId || review.noteId !== file.noteId || !sameSendAssets(review, file)) {
+    throw new Error('The sender backup does not match the reviewed private transfer.');
+  }
+}
+
 function Confirmation({ receipt, label = 'Confirmed' }: { receipt: Receipt; label?: string }) {
   return <p role="status">{label}{receipt.block === undefined ? ' by Guardian' : ` in block ${receipt.block}`}.
     {receipt.txId && <> <a href={`https://testnet.midenscan.com/tx/${receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>}</p>;
@@ -192,8 +201,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
             await checkoutJournal.onOperationUpdate(handle, operationSignal);
             return;
           }
-          if (current.fungibleSendId === handle.proposalId) {
-            const saved = await saveSendBackup(address, handle, operationSignal);
+          if (current.privateSend?.id === handle.proposalId) {
+            const saved = await saveSendBackup(address, handle, operationSignal, current.privateSend);
             current.payment = { handle: saved.operation };
             update(current, { latestSend: saved });
             return;
@@ -396,31 +405,44 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       return review;
     }));
   }
-  function prepareFungibleSend(to: string, assets: FungibleAmount[]) {
+  function preparePrivateSend(to: string, selection: SendAssets) {
     void run('Preparing private asset send…', (session, current) => preparePrivateReview(current, async confirmDisclosure => {
-      let review: PrivateFungibleSendReview | undefined;
-      review = await session.preparePrivateFungibleSend({
-        to, assets, confirmDisclosure, signal: current.lifetime.signal,
-        async saveNoteFile(file, signal) {
-          if (!review || review.senderId !== file.senderId || review.recipientId !== file.recipientId ||
-              review.id !== file.proposalId || review.noteId !== file.noteId || !sameAssets(review.assets, file.assets)) {
-            throw new Error('The sender backup does not match the reviewed private transfer.');
-          }
+      let review: PrivateSendReview | undefined;
+      const options = {
+        to, confirmDisclosure, signal: current.lifetime.signal,
+        async saveNoteFile(file: SendFile, signal: AbortSignal) {
+          checkSendFile(review, file);
           const saved = await saveSendBackup(address, review.operation, signal, file);
           update(current, { latestSend: saved });
         },
-      });
+      };
+      review = 'asset' in selection
+        ? await session.preparePrivateNonFungibleSend({ ...options, asset: selection.asset })
+        : await session.preparePrivateFungibleSend({ ...options, assets: selection.assets });
+      if ('asset' in selection && (review.senderId !== session.id || review.recipientId !== to || !sameSendAssets(selection, review))) {
+        session.cancelReview(review.id);
+        throw new Error('The transfer differs from the selected vault asset or recipient.');
+      }
       return review;
     }));
   }
-  function restoreFungibleSend({ operation, file }: SendBackup) {
+  function restorePrivateSend({ operation, file }: SendBackup) {
     void run('Checking the published private transfer…', async (session, current) => {
-      const review = await withDisclosure(current, confirmDisclosure => session.restoreSignedPrivateFungibleSend({
-        operation, file, confirmDisclosure, signal: current.lifetime.signal,
-      }), true);
+      const review = await withDisclosure<PrivateSendReview>(current, confirmDisclosure => {
+        const options = { operation, confirmDisclosure, signal: current.lifetime.signal };
+        return 'asset' in file
+          ? session.restoreSignedPrivateNonFungibleSend({ ...options, file })
+          : session.restoreSignedPrivateFungibleSend({ ...options, file });
+      }, true);
       if (!review) return;
       try {
-        const saved = await saveSendBackup(address, review.operation, current.lifetime.signal, file);
+        checkSendFile(review, file);
+        const handle = mergeOperationHandle(operation, review.operation);
+        const saved = await saveSendBackup(address, handle, current.lifetime.signal, file);
+        if (saved.operation.txId) {
+          update(current, { latestSend: saved });
+          throw new Error('This approval already has a saved transaction. Check its funding receipt.');
+        }
         update(current, { review, latestSend: saved, signedReviewId: review.id, restoredApprovalId: review.id });
       } catch (failure) { session.cancelReview(review.id); throw failure; }
     });
@@ -572,7 +594,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         current.previousSwapId = saved?.proposalId;
       }
       current.privateClaim = review.kind === 'claim' && ('assets' in review || 'asset' in review) ? review.operation : undefined;
-      current.fungibleSendId = review.kind === 'send' && 'assets' in review ? review.id : undefined;
+      current.privateSend = review.kind === 'send' && ('assets' in review || 'asset' in review) ? review : undefined;
       const previousSwap = current.swapProposalId;
       const previousKind = current.swapKind;
       current.swapProposalId = isSwap(review) ? review.id : undefined;
@@ -663,8 +685,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       ? <SwapConsent disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
       : consent.disclosure.action === 'swap-offer' || consent.disclosure.action === 'swap-return'
       ? <MakerConsent restoring={consent.restoring} disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
-      : 'assets' in consent.disclosure && consent.disclosure.action === 'send'
-      ? <FungibleSendConsent disclosure={consent.disclosure} tokenId={session.tokenId} restoring={consent.restoring} decide={consent.decide} />
+      : ('assets' in consent.disclosure || 'asset' in consent.disclosure) && consent.disclosure.action === 'send'
+      ? <PrivateSendConsent disclosure={consent.disclosure} tokenId={session.tokenId} restoring={consent.restoring} decide={consent.decide} />
       : 'assets' in consent.disclosure || 'asset' in consent.disclosure ? <PrivateAssetClaimConsent disclosure={consent.disclosure} tokenId={session.tokenId} decide={consent.decide} />
       : <section aria-labelledby="private-claim-title">
       <h2 id="private-claim-title">Prepare a private claim</h2>
@@ -717,13 +739,14 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           : snapshot?.expired ? <p role="status">Transaction expired.</p>
           : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
         {snapshot?.recoveryIncomplete && <p>Note recovery is incomplete. Check status again.</p>}
-        <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} /></Suspense>
+        <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} disabled={!canPrepare}
+          prepare={(to, asset) => preparePrivateSend(to, { asset })} /></Suspense>
         {snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}
       </section>
       {review ? <section aria-labelledby="operation-review-title">
         {review.kind === 'swap-fill' ? <SwapReviewTerms review={review} tokenId={session.tokenId} />
           : review.kind === 'swap-offer' ? <MakerReview review={review} tokenId={session.tokenId} />
-          : 'assets' in review && review.kind === 'send' ? <FungibleSendTerms review={review} tokenId={session.tokenId} />
+          : ('assets' in review || 'asset' in review) && review.kind === 'send' ? <PrivateSendTerms review={review} tokenId={session.tokenId} />
           : 'assets' in review || 'asset' in review ? <PrivateAssetClaimTerms review={review} tokenId={session.tokenId} /> : <>
           <h2 id="operation-review-title">{review.kind === 'send' ? 'Review public transfer' : 'Review note claim'}</h2>
           <dl><dt>Amount</dt><dd><AssetAmount asset={{ faucetId: review.faucetId, amount: review.amount }} tokenId={session.tokenId} /></dd><dt>Recipient</dt><dd><code>{review.kind === 'send' ? review.recipient : session.address}</code></dd>
@@ -749,7 +772,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <label>Amount in USDCx<input name="amount" inputMode="decimal" placeholder="1.00" disabled={!canPrepare} required /></label>
           <button disabled={!canPrepare}>Review transfer</button>
         </form></section>
-        <FungibleSendForm disabled={!canPrepare} prepare={prepareFungibleSend} />
+        <FungibleSendForm disabled={!canPrepare} prepare={(to, assets) => preparePrivateSend(to, { assets })} />
         <FungibleClaimForm disabled={!canPrepare} prepare={prepareFungibleClaim} />
         <NonFungibleClaimForm key={session.id} accountId={session.id} signal={session.signal} disabled={!canPrepare} prepare={prepareNonFungibleClaim} />
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
@@ -765,7 +788,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
         </section>
       </>}
-      <FungibleSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restoreFungibleSend} />
+      <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
     </>}
   </>;
