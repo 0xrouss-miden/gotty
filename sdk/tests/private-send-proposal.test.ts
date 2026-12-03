@@ -85,6 +85,11 @@ test('fresh sender devices fund private P2IDs from the original backups', async 
     assert.equal(saved.afterBlockNum(), boundBlock);
     assert.throws(() => copyPrivateFungibleSendFile({ ...file, assets: [...assets].reverse() }));
     assert.throws(() => copyPrivateFungibleSendFile({ ...file, senderId: target }));
+    // Every accepted funding backup must also be usable to prove the funding receipt.
+    for (const extra of [{ amount: 1n }, { faucetId: native }]) {
+      const mixed = { ...file, ...extra };
+      assert.throws(() => copyPrivateFungibleSendFile(mixed));
+    }
     const alteredHint = NoteFile.fromExpectedNote(saved.noteDetails()!, saved.noteTag()!, boundBlock + 1).serialize();
 
     assert.throws(() => copyPrivateFungibleSendFile({ ...file, bytes: Uint8Array.from(alteredHint) }, boundBlock));

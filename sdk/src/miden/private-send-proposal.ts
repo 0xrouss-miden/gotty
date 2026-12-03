@@ -41,7 +41,7 @@ export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms
   checkPrivateClaimFileSize(original);
   const isId = (value: unknown) => typeof value === 'string' && value.length === 66 && /^0x[0-9a-f]{64}$/.test(value);
   if (!isId(proposalId) || !isId(noteId) ||
-      ('assets' in terms ? 'asset' in file : 'assets' in file || 'amount' in file || 'faucetId' in file)) mismatch();
+      'amount' in file || 'faucetId' in file || ('assets' in terms ? 'asset' in file : 'assets' in file)) mismatch();
   const bytes = Uint8Array.from(original);
   const target = accountId(recipientId), sender = accountId(senderId);
   const noteTerms = 'assets' in terms
