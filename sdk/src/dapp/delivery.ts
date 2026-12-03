@@ -1,5 +1,5 @@
 import type { MidenSession, OperationHandle, PrivateNoteDisclosure, Review } from '../index.ts';
-import { whileActive } from '../lifetime.ts';
+import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import { sameReviewedOperation, type PaymentJournal, type PaymentRequestKey } from './journal.ts';
 import { copySavedPrivatePayment, sameDeliveryKey, samePrivatePayment, type PrivatePaymentOutbox, type SavedPrivatePayment } from './outbox.ts';
@@ -48,7 +48,7 @@ export async function checkPrivatePayment(payment: SavedPrivatePayment, key: Pay
   if (terms.noteId !== file.noteId || terms.faucetId !== file.faucetId) throw new PaymentHostError('unavailable');
 }
 
-type DeliverySession = Pick<MidenSession, 'id'> & Partial<Pick<MidenSession, 'getPrivateSendReceipt'>>;
+type DeliverySession = Pick<MidenSession, 'id' | 'signal'> & Partial<Pick<MidenSession, 'getPrivateSendReceipt'>>;
 const unavailable = { state: 'unavailable' } as const;
 const awaiting = { state: 'awaiting-funding' } as const;
 type FileReply = typeof unavailable | typeof awaiting | { state: 'ready'; noteId: string; noteBytes: string };
@@ -71,6 +71,7 @@ function matchesFunding(handle: OperationHandle, txId: string, block: number): b
 
 export function privateDelivery(permission: PrivateSendPermission | undefined, session: DeliverySession, journal: PaymentJournal,
   signal: AbortSignal, check: () => void) {
+  const sessionLifetime = session.signal;
   // Only an explicit release of the original file on this grant can be acknowledged.
   const released = new Map<string, { noteId: string; digest: string; proposalId: string; txId: string; block: number }>();
   let reading: { id: string; result: Promise<FileReply> } | undefined;
@@ -127,7 +128,8 @@ export function privateDelivery(permission: PrivateSendPermission | undefined, s
     check();
     const request = Object.freeze({ origin: key.origin, requestId: key.requestId, senderId: file.senderId,
       recipientId: file.recipientId, faucetId: file.faucetId, amount: file.amount, ...funded });
-    if (await whileActive(signal, () => permission.confirmDelivery(request, signal)) !== true) throw new PaymentHostError('denied');
+    const allowed = await withHostDecision(sessionLifetime, signal, () => permission.confirmDelivery(request, signal));
+    if (allowed !== true) throw new PaymentHostError('denied');
     const digest = await privatePaymentDigest(file.bytes);
     if (!await stillBound(key, entry, funded.txId, funded.block)) return unavailable;
     check();

@@ -1,4 +1,5 @@
 import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { HostDecisionBusy, withHostDecision } from './decision.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, assetResult, readAssetResult, type AssetReadFrame, type AssetResultFrame, type FungibleBalance } from './protocol.ts';
 
 export type RequestedAssetDisclosure = Readonly<{ origin: string; accountId: string; address: string; network: 'testnet' }>;
@@ -62,7 +63,7 @@ export function assetReads(disclosure: RequestedAssetDisclosure, permission: Fun
     try {
       const reply = await whileActive(signal, async (): Promise<AssetResultFrame> => {
         check();
-        const allowed = await confirm(disclosure, signal);
+        const allowed = await withHostDecision(session, signal, () => confirm(disclosure, signal));
         check();
         if (allowed === false) return { ...frame, type: 'error', code: 'denied' };
         if (allowed !== true) throw new PaymentHostError('unavailable');
@@ -72,10 +73,10 @@ export function assetReads(disclosure: RequestedAssetDisclosure, permission: Fun
       });
       check();
       port.postMessage(reply);
-    } catch {
+    } catch (reason) {
       if (lifetime.aborted || canceled.signal.aborted) return;
       try { checkGrant(); } catch { return; }
-      port.postMessage({ ...frame, type: 'error', code: 'unavailable' });
+      port.postMessage({ ...frame, type: 'error', code: reason instanceof HostDecisionBusy ? 'busy' : 'unavailable' });
     } finally {
       if (activeReaders.get(session) === signal) activeReaders.delete(session);
       deadline.clear();

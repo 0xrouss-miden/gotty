@@ -2,6 +2,7 @@ import { accountIdHex } from './account-id.ts';
 import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
+import { withHostDecision } from './decision.ts';
 import { ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from '../miden/errors.ts';
 import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
 import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
@@ -72,6 +73,7 @@ function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate 
 /** Storage and authorization for the orders placed under one host grant. */
 export function checkoutOrders(options: CheckoutOptions, origin: string, signal: AbortSignal, check: () => void) {
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
+  const sessionLifetime = session.signal;
   const outputReader = options.publicPaymentOutput === true && typeof session.getPublicPaymentOutput === 'function'
     ? session.getPublicPaymentOutput.bind(session) : undefined;
   const swap = options.privateSwapFill && Object.freeze({ ...options.privateSwapFill });
@@ -210,29 +212,32 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
     if (review.operation.accountId !== session.id || review.operation.network !== 'testnet' ||
         review.operation.proposalId !== review.id || typeof review.fee !== 'bigint' || review.fee < 0n) throw invalid();
     const approval = Object.freeze({ origin, requestId: order.key.requestId, review });
-    const chosen = await whileActive(signal, () => confirm(approval, signal));
-    check();
-    if (chosen !== true) return deny(order);
-    const prior = await record(order, { operation: review.operation });
-    if (prior) return prior;
-    check();
-    const verifyOrder = verifyCheckout(journal, order);
-    const verify: OperationUpdate = verifyFile ? async (handle, lifetime) => {
-      await verifyFile(handle, lifetime);
-      await verifyOrder(handle, lifetime);
-    } : verifyOrder;
-    try { await session.authorize(review.id, signal, undefined, verify); }
-    catch (error) {
+    // Keep the financial approval and any recovery of its signature in the same turn.
+    return withHostDecision(sessionLifetime, signal, async () => {
+      const chosen = await whileActive(signal, () => confirm(approval, signal));
       check();
-      if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
-        const chosen = await whileActive(signal, () => retry(approval, signal));
+      if (chosen !== true) return deny(order);
+      const prior = await record(order, { operation: review.operation });
+      if (prior) return prior;
+      check();
+      const verifyOrder = verifyCheckout(journal, order);
+      const verify: OperationUpdate = verifyFile ? async (handle, lifetime) => {
+        await verifyFile(handle, lifetime);
+        await verifyOrder(handle, lifetime);
+      } : verifyOrder;
+      try { await session.authorize(review.id, signal, undefined, verify); }
+      catch (error) {
         check();
-        if (chosen === true) return resume(order, review, verify);
+        if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
+          const chosen = await whileActive(signal, () => retry(approval, signal));
+          check();
+          if (chosen === true) return resume(order, review, verify);
+        }
+        return afterInterruption(order, review, error);
       }
-      return afterInterruption(order, review, error);
-    }
-    check();
-    return savedStatus(order);
+      check();
+      return savedStatus(order);
+    });
   }
 
   async function publicOrder(requestId: string, transaction: unknown, checkActive = check) {
@@ -250,7 +255,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
   async function requestPayment(requestId: string, transaction: unknown) {
     const { intent, order, accountId } = await publicOrder(requestId, transaction);
     return place(order, async () => {
-      const inspect = await whileActive(signal, () => reviewRequest(Object.freeze({ origin, requestId, sender: session.id,
+      const inspect = await withHostDecision(sessionLifetime, signal, () => reviewRequest(Object.freeze({ origin, requestId, sender: session.id,
         recipient: intent.to, faucetId: intent.faucetId, amount: intent.amount }), signal));
       check();
       if (inspect !== true) return deny(order);
@@ -350,7 +355,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
         if (asked || !matches(info)) throw invalid();
         asked = true;
         const lifetime = AbortSignal.any([preparation, signal]);
-        allowed = (await whileActive(lifetime, () => ask(Object.freeze({ origin, requestId, disclosure: info }), lifetime))) === true;
+        allowed = (await withHostDecision(sessionLifetime, lifetime, () => ask(Object.freeze({ origin, requestId, disclosure: info }), lifetime))) === true;
         return allowed;
       },
     };

@@ -42,8 +42,8 @@ export function deferred<T>() {
 }
 
 /** Deliver messages at the two-origin browser boundary, including the actual transferred ports. */
-export function hostFrame(t: TestContext, origin: string, hostOrigin: string) {
-  const host = new EventTarget(), frame = new EventTarget();
+export function hostFrame(t: TestContext, origin: string, hostOrigin: string, sharedHost?: EventTarget) {
+  const host = sharedHost ?? new EventTarget(), frame = new EventTarget();
   const replies: PaymentResponseFrame[] = [];
   const waiting = new Map<string, (reply: PaymentResponseFrame) => void>();
   const peer = { postMessage(reply: PaymentResponseFrame, target: string) {
@@ -55,13 +55,15 @@ export function hostFrame(t: TestContext, origin: string, hostOrigin: string) {
   const element = Object.assign(frame, { contentWindow: peer, isConnected: true, ownerDocument: { defaultView: page, documentElement: {} } });
   const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const priorObserver = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
-  Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class { observe() {} disconnect() {} } });
-  t.after(() => {
-    frame.dispatchEvent(new Event('load'));
-    if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else Reflect.deleteProperty(globalThis, 'window');
-    if (priorObserver) Object.defineProperty(globalThis, 'MutationObserver', priorObserver); else Reflect.deleteProperty(globalThis, 'MutationObserver');
-  });
+  if (!sharedHost) {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
+    Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class { observe() {} disconnect() {} } });
+    t.after(() => {
+      page.dispatchEvent(new Event('pagehide'));
+      if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else Reflect.deleteProperty(globalThis, 'window');
+      if (priorObserver) Object.defineProperty(globalThis, 'MutationObserver', priorObserver); else Reflect.deleteProperty(globalThis, 'MutationObserver');
+    });
+  }
   const nonce = crypto.randomUUID();
   const header = (message: object) => ({ protocol: 'gotty:payment', type: 'request', version: 2, nonce, messageId: crypto.randomUUID(), ...message });
   function send(message: object, eventOrigin = origin, source: object = peer, ports: MessagePort[] = []) {
@@ -74,5 +76,5 @@ export function hostFrame(t: TestContext, origin: string, hostOrigin: string) {
     send(message);
     try { return await received; } finally { waiting.delete(message.messageId); }
   }
-  return { element: element as unknown as HTMLIFrameElement, header, ask, send, replies };
+  return { host, element: element as unknown as HTMLIFrameElement, header, ask, send, replies };
 }

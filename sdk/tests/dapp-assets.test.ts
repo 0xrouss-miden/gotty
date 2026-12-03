@@ -12,9 +12,9 @@ const asset = { faucetId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0_qr7qqq9wr6w', a
 type Consent = FungibleAssetsFrameOptions['fungibleAssets']['confirmDisclosure'];
 type Read = FungibleAssetsFrameOptions['session']['getFungibleBalances'];
 
-function reader(t: TestContext, confirm: Consent, read: Read) {
-  const frame = hostFrame(t, origin, wallet);
-  const life = new AbortController();
+function reader(t: TestContext, confirm: Consent, read: Read, shared?: { host: EventTarget; life: AbortController }) {
+  const frame = hostFrame(t, origin, wallet, shared?.host);
+  const life = shared?.life ?? new AbortController();
   const session = { ...payer, signal: life.signal, getFungibleBalances: read };
   const permission = { confirmDisclosure: confirm };
   attachPaymentFrame({ frame: frame.element, expectedOrigin: origin, signal: life.signal, session, fungibleAssets: permission });
@@ -29,6 +29,58 @@ function reader(t: TestContext, confirm: Consent, read: Read) {
   return { ...frame, open, life, session, permission, request,
     grant: (consent: Consent) => attachPaymentFrame({ frame: frame.element, expectedOrigin: origin, signal: life.signal, session, fungibleAssets: { confirmDisclosure: consent } }) };
 }
+
+test('one session keeps its balance and payment dialogs distinct across frames and releases the turn on revocation', { timeout: 5000 }, async t => {
+  const shop = 'https://invoices.example';
+  const payment = hostFrame(t, shop, wallet), life = new AbortController();
+  const invoiceShown = deferred<void>(), invoiceChoice = deferred<boolean>(), assetChoice = deferred<boolean>();
+  const journalDecision = t.mock.fn(async () => true);
+  const unexpected = () => { throw Error('A declined test invoice cannot prepare or authorize a payment.'); };
+  attachPaymentFrame({ frame: payment.element, expectedOrigin: shop, signal: life.signal,
+    session: { ...payer, signal: life.signal, tokenId: asset.faucetId, prepareSend: unexpected, authorize: unexpected,
+      getOperationStatus: unexpected, cancelReview: unexpected },
+    journal: { get: async () => undefined, decide: journalDecision, onOperationUpdate: unexpected },
+    reviewRequest: () => { invoiceShown.resolve(); return invoiceChoice.promise; }, confirmPayment: unexpected });
+  const v1 = (fields: object) => payment.ask({ version: 1, ...fields });
+  const request = () => v1({ method: 'requestPayment', requestId: 'original-invoice', transaction: { type: 'send',
+    payload: { senderAddress: payer.address, recipientAddress: 'mtst1aq04fhkpkyrxlsfqeuj7n4nnrg7fhlmu',
+      faucetId: '0x4cbdcaffe75f0a317482224dae6436', noteType: 'public', amount: 3 } } });
+  const status = async () => {
+    const reply = await v1({ method: 'getPaymentStatus', requestId: 'original-invoice' });
+    assert.equal(reply.type, 'result');
+    return reply.result;
+  };
+  assert.equal((await v1({ method: 'connect' })).type, 'result');
+  const confirm = t.mock.fn(() => assetChoice.promise), read = t.mock.fn(async () => [asset]);
+  const balances = reader(t, confirm, read, { host: payment.host, life });
+  await balances.open();
+  balances.request(1);
+  assert.equal(confirm.mock.callCount(), 1);
+  const busy = await Promise.race([request(), invoiceShown.promise.then(() => 'overlapping invoice dialog' as const)]);
+  assert.ok(typeof busy === 'object' && busy.type === 'error' && busy.code === 'busy', JSON.stringify(busy));
+  assert.equal(journalDecision.mock.callCount(), 0);
+  assert.deepEqual(await status(), { status: 'unknown' });
+
+  // The host's old disclosure callback deliberately ignores revocation.
+  balances.element.dispatchEvent(new Event('load'));
+  const invoice = request();
+  await invoiceShown.promise;
+  balances.grant(() => true);
+  await balances.open();
+  assetChoice.resolve(true);
+  const held = await balances.request(1).received;
+  assert.equal(held.type, 'error');
+  assert.equal(held.code, 'busy');
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await status(), { status: 'pending' });
+  invoiceChoice.resolve(false);
+  const decision = await invoice;
+  assert.equal(decision.type, 'result');
+  assert.deepEqual(decision.result, { status: 'denied' });
+  assert.equal(journalDecision.mock.callCount(), 1);
+  assert.equal((await balances.request(2).received).type, 'result');
+  assert.equal(read.mock.callCount(), 1);
+});
 
 test('a balances-only host rejects invoice reads, serializes consent and never replays a portfolio', { timeout: 5000 }, async t => {
   const decision = deferred<boolean>();
