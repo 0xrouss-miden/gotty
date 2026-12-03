@@ -82,6 +82,38 @@ export type PrivateFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | '
   assets: readonly FungibleAmount[];
 }>;
 
+/** One recipient and one standard private P2ID, with each amount in the issuer's base units. */
+export type PrivateFungibleSendDisclosure = Pick<PrivateNoteDisclosure, 'accountId' | 'recipientId' | 'prover' | 'validators'> & Readonly<{
+  action: 'send';
+  assets: readonly FungibleAmount[];
+  guardian: { url: string; receives: 'full-private-note-and-signed-summary' };
+  rpc: { url: string; receives: 'sync-queries-and-proven-transaction' };
+}>;
+
+export type PrivateFungibleNoteFile = Omit<PrivateNoteFile, 'amount' | 'faucetId'> & Readonly<{
+  assets: readonly FungibleAmount[];
+}>;
+export type PrivateFungibleSendOptions = {
+  to: string;
+  assets: readonly FungibleAmount[];
+  confirmDisclosure: (details: PrivateFungibleSendDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  /** Persist the original private note before the wallet is asked to approve funding it. */
+  saveNoteFile: (file: PrivateFungibleNoteFile, signal: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+};
+export type PrivateFungibleSendReview = Omit<PrivateFungibleClaimReview, 'kind' | 'expiresAt'> & Readonly<{
+  kind: 'send';
+  /** Gross debits in note order. The sender also pays the quoted fee in feeFaucetId. */
+  assets: readonly FungibleAmount[];
+  expiresAt: number;
+}>;
+export type RestoreSignedPrivateFungibleSendOptions = {
+  operation: OperationHandle;
+  file: PrivateFungibleNoteFile;
+  confirmDisclosure: PrivateFungibleSendOptions['confirmDisclosure'];
+  signal?: AbortSignal;
+};
+
 export type SwapAsset = FungibleAmount;
 export type SwapOfferDisclosure = Readonly<{
   action: 'swap-offer';
@@ -176,7 +208,7 @@ export type PrivateNoteFile = Readonly<{
   bytes: Uint8Array;
 }>;
 export type SavePrivateNoteFile = (file: PrivateNoteFile, signal: AbortSignal) => Promise<void>;
-export type PrivateSendReceiptOptions = Readonly<{ operation: OperationHandle; file: PrivateNoteFile; signal?: AbortSignal }>;
+export type PrivateSendReceiptOptions = Readonly<{ operation: OperationHandle; file: PrivateNoteFile | PrivateFungibleNoteFile; signal?: AbortSignal }>;
 export type PrivateSendReceipt = Readonly<{ txId: string; block: number; noteId: string }>;
 export type PublicPaymentOutputOptions = Readonly<{
   operation: OperationHandle;
