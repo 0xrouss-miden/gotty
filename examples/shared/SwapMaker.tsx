@@ -76,7 +76,7 @@ export function MakerReview({ review, tokenId }: { review: SwapOfferReview; toke
   </>;
 }
 
-function Download({ data, name, children }: { data: Uint8Array | Blob; name: string; children: string }) {
+export function Download({ data, name, children }: { data: Uint8Array | Blob; name: string; children: string }) {
   const link = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => {
     const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([Uint8Array.from(data)], { type: 'application/octet-stream' }));

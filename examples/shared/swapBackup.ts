@@ -4,13 +4,13 @@ export type MakerBackup = { files: SwapOfferFiles; operation: OperationHandle };
 
 const format = 'gotty-private-swap-maker-v1';
 
-function encode(bytes: Uint8Array): string {
+export function encodeBytes(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
 }
 
-function decode(value: unknown): Uint8Array {
+export function decodeBytes(value: unknown): Uint8Array {
   if (typeof value !== 'string' || value.length === 0) throw new Error('The backup is missing a note file.');
   return Uint8Array.from(atob(value), char => char.charCodeAt(0));
 }
@@ -25,7 +25,7 @@ function asset(value: Record<string, unknown> | null): SwapAsset {
 export function makeBackup({ files, operation }: MakerBackup): Blob {
   const descriptor = (a: SwapAsset) => ({ faucetId: a.faucetId, amount: a.amount.toString() });
   return new Blob([JSON.stringify({ format, operation, makerId: files.makerId, proposalId: files.proposalId, noteId: files.noteId,
-    offer: descriptor(files.offer), request: descriptor(files.request), offerFile: encode(files.offerFile), returnFile: encode(files.returnFile) })],
+    offer: descriptor(files.offer), request: descriptor(files.request), offerFile: encodeBytes(files.offerFile), returnFile: encodeBytes(files.returnFile) })],
   { type: 'application/json' });
 }
 
@@ -44,7 +44,7 @@ export async function readBackup(file: File, accountId: string): Promise<MakerBa
   }
   // The SDK validates the complete handle against this session and the files before restoring a signed creation.
   return { operation: handle, files: { makerId: accountId, proposalId: saved.proposalId, noteId: saved.noteId,
-    offer: asset(saved.offer), request: asset(saved.request), offerFile: decode(saved.offerFile), returnFile: decode(saved.returnFile) } };
+    offer: asset(saved.offer), request: asset(saved.request), offerFile: decodeBytes(saved.offerFile), returnFile: decodeBytes(saved.returnFile) } };
 }
 
 export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

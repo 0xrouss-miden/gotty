@@ -1,39 +1,18 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MidenSession, OperationHandle, OperationStatus } from '@gotty/miden';
+import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 
 const key = (wallet: string, accountId: string) => `gotty.example.fungible-claims.testnet.v1.${wallet.toLowerCase()}.${accountId}`;
-const keys = new Set(['version', 'network', 'accountId', 'guardianCommitment', 'proposalId', 'nonce', 'scanFrom', 'approvalExpiresAt', 'txId', 'txExpiresAt']);
-const word = (value: unknown) => typeof value === 'string' && /^0x[0-9a-f]{64}$/.test(value);
-const block = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
-
-function parseHandle(value: unknown, accountId: string): OperationHandle {
-  if (!value || typeof value !== 'object') throw new Error('Choose an operation handle for this Miden account.');
-  const handle = value as Partial<OperationHandle>;
-  if (Object.keys(value).some(k => !keys.has(k)) || handle.version !== 1 || handle.network !== 'testnet' ||
-      handle.accountId !== accountId || !word(handle.guardianCommitment) || !word(handle.proposalId) ||
-      !Number.isSafeInteger(handle.nonce) || handle.nonce! < 1 || !block(handle.scanFrom) ||
-      (handle.approvalExpiresAt !== undefined && !block(handle.approvalExpiresAt)) ||
-      (handle.txId === undefined) !== (handle.txExpiresAt === undefined) ||
-      (handle.txId !== undefined && (!word(handle.txId) || !block(handle.txExpiresAt)))) {
-    throw new Error('Choose an operation handle for this Miden account.');
-  }
-  return handle as OperationHandle;
-}
 
 export function readClaimHandles(wallet: string, accountId: string): OperationHandle[] {
   const saved: unknown = JSON.parse(sessionStorage.getItem(key(wallet, accountId)) ?? '[]');
   if (!Array.isArray(saved)) throw new Error('The saved claim history is unreadable.');
-  return saved.map(handle => parseHandle(handle, accountId));
+  return saved.map(handle => parseOperationHandle(handle, accountId));
 }
 
 export function mergeClaimHandle(handles: readonly OperationHandle[], handle: OperationHandle): OperationHandle[] {
   const previous = handles.find(item => item.proposalId === handle.proposalId);
-  if (previous && (previous.accountId !== handle.accountId || previous.guardianCommitment !== handle.guardianCommitment ||
-      previous.nonce !== handle.nonce || previous.scanFrom !== handle.scanFrom || previous.approvalExpiresAt !== handle.approvalExpiresAt ||
-      (previous.txId && handle.txId && (previous.txId !== handle.txId || previous.txExpiresAt !== handle.txExpiresAt)))) {
-    throw new Error('The operation handle conflicts with the saved proposal.');
-  }
-  return [previous?.txId && !handle.txId ? previous : handle, ...handles.filter(item => item.proposalId !== handle.proposalId)];
+  return [mergeOperationHandle(previous, handle), ...handles.filter(item => item.proposalId !== handle.proposalId)];
 }
 
 export function saveClaimHandles(wallet: string, accountId: string, handles: readonly OperationHandle[]) {
@@ -69,7 +48,7 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
       let handle = selected;
       if (file) {
         if (!file.size || file.size > 4096) throw new Error('Choose an operation handle JSON file of up to 4 KiB.');
-        const incoming = parseHandle(JSON.parse(await file.text()), session.id);
+        const incoming = parseOperationHandle(JSON.parse(await file.text()), session.id);
         handle = mergeClaimHandle(handles, incoming)[0];
       }
       if (!handle || !active()) return;
