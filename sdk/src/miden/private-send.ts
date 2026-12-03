@@ -43,7 +43,7 @@ export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteF
   }
   const expected = 'assets' in file ? file.assets : [{ faucetId: file.faucetId, amount: file.amount }];
   const bytes = new Uint8Array(original);
-  const terms = inspectPrivateFungibleClaim(bytes, noteId, recipientId, expected);
+  const terms = inspectPrivateFungibleClaim(bytes, noteId, recipientId, expected, 'original');
   return withNoteHandles(own => {
     const backup = own(NoteFile.deserialize(bytes));
     const full = backup.note();

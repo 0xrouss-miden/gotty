@@ -57,11 +57,10 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
   const execution = result.executedTransaction();
   const operation: OperationHandle = { version: 1, network: 'testnet', accountId, guardianCommitment,
     nonce: Number(execution.finalAccountHeader().nonce().asInt()), proposalId: summary.toCommitment().toHex(), scanFrom: anchor.blockNum() };
-  // The saved descriptor may show the assets in a different order than their canonical note.
   function backup(output: Note, secondAmount: bigint): PrivateFungibleNoteFile {
     const file = NoteFile.fromExpectedNote(new NoteDetails(output.assets(), output.recipient()), metadata.tag(), anchor.blockNum());
     return { proposalId: operation.proposalId, senderId: accountId, recipientId, noteId: output.id().toString(),
-      assets: [{ faucetId: other.toString(), amount: secondAmount }, { faucetId: native.toString(), amount: 501n }], bytes: Uint8Array.from(file.serialize()) };
+      assets: [{ faucetId: native.toString(), amount: 501n }, { faucetId: other.toString(), amount: secondAmount }], bytes: Uint8Array.from(file.serialize()) };
   }
   const original = backup(note, 43n);
   await chain.notes.import(NoteFile.deserialize(original.bytes));
@@ -99,7 +98,10 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
   assert.deepEqual(await lookup(authenticated, { ...operation, txId: expected.txId, txExpiresAt: expected.block }), expected);
   const [first, second] = original.assets;
   const reads = stored.mock.callCount(), scans = scan.mock.callCount();
-  for (const assets of [[first], [first, first], [first, { ...second, amount: 508n }]]) {
+  for (const file of [original, authenticated]) {
+    assert.throws(() => lookup({ ...file, assets: [second, first] }), /order/i);
+  }
+  for (const assets of [[first], [first, first], [{ ...first, amount: 508n }, second]]) {
     assert.throws(() => lookup({ ...original, assets }));
   }
   for (const [tag, from] of [[metadata.tag(), expected.block + 20], [new NoteTag(0), anchor.blockNum()]] as const) {

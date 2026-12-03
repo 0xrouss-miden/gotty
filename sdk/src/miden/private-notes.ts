@@ -112,14 +112,20 @@ export function canonicalFungibles(assets: readonly FungibleAmount[]): readonly 
   return Object.freeze(canonical);
 }
 
-/** Match by issuer while retaining the committed asset order in the review and original bytes. */
-export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expectedAssets: readonly FungibleAmount[]) {
+/** A recipient matches terms by issuer. A sender's saved descriptor also records the committed order. */
+export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string,
+  expectedAssets: readonly FungibleAmount[], order: 'any' | 'original' = 'any') {
   checkPrivateClaimFileSize(bytes);
   if (typeof noteId !== 'string' || noteId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
     throw new InvalidPrivatePaymentInput('Supply the original 32-byte private note ID.');
   }
-  const expected = new Map(canonicalFungibles(expectedAssets).map(({ faucetId, amount }) => [faucetId, amount]));
-  return readPayment(bytes, noteId, accountId(recipientId), expected);
+  const listed = canonicalFungibles(expectedAssets);
+  const expected = new Map(listed.map(({ faucetId, amount }) => [faucetId, amount]));
+  const note = readPayment(bytes, noteId, accountId(recipientId), expected);
+  if (order === 'original' && listed.some((asset, index) => asset.faucetId !== note.assets[index].faucetId)) {
+    throw new InvalidPrivatePaymentInput('The asset order in the backup differs from the original payment note.');
+  }
+  return note;
 }
 
 function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, own: OwnNoteHandle) {
