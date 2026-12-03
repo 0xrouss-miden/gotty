@@ -2,6 +2,7 @@ import {
   AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteMetadata, NoteScript, NoteTag, NoteType, Word,
   type FetchedNote, type MidenClient, type NoteDetails, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
+import { noteToBase64 } from '@openzeppelin/miden-multisig-client';
 import { whileActive } from '../lifetime.ts';
 import { accountId, isMidenDecodeError } from './address.ts';
 import { validateAmount } from './amount.ts';
@@ -164,7 +165,7 @@ export async function importPrivateP2id(
 
 type ClaimRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight'>;
 export type VerifiedClaimInput = {
-  noteId: string; senderId: string; nullifier: string; inclusion: { block: number; index: number };
+  noteId: string; senderId: string; nullifier: string; inclusion: { block: number; index: number }; serializedNote: string;
 };
 
 export async function checkClaimUnspent(rpc: Pick<RpcClient, 'getNullifierCommitHeight'>, input: VerifiedClaimInput, signal: AbortSignal) {
@@ -216,7 +217,8 @@ export async function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRp
         throw new PilotError('The file’s inclusion proof differs from the committed private note.');
       }
     }
-    const input = { noteId, senderId: own(own(note.metadata()).sender()).toString(), nullifier: own(note.nullifier()).toHex(), inclusion };
+    const input = { noteId, senderId: own(own(note.metadata()).sender()).toString(), nullifier: own(note.nullifier()).toHex(),
+      inclusion, serializedNote: noteToBase64(note) };
     await checkClaimUnspent(rpc, input, signal);
     const imported = await storeAuthenticatedNote(client, note, proof, signal);
     signal.throwIfAborted();

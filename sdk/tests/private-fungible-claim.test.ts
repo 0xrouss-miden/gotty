@@ -102,7 +102,8 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   assert.equal(await device.notes.get(id), null);
   for (const bytes of [expected, raw, committed]) {
     const verified = await authenticate(bytes);
-    assert.deepEqual(verified, { noteId: id, senderId: sender.toString(), nullifier: note.nullifier().toHex(), inclusion });
+    assert.deepEqual(verified, { noteId: id, senderId: sender.toString(), nullifier: note.nullifier().toHex(), inclusion,
+      serializedNote: Buffer.from(raw).toString('base64') });
   }
 
   const local = (await device.notes.get(id))!.toNote();

@@ -65,7 +65,8 @@ export type SendOptions = {
   { visibility?: 'public' } |
   { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
 );
-type PrivateClaimIntent = { kind: 'claim'; note: { id: string }; assets: readonly FungibleAmount[]; authenticated: VerifiedClaimInput };
+type PrivateClaimIntent = { kind: 'claim'; note: { id: string }; assets: readonly FungibleAmount[];
+  authenticated: VerifiedClaimInput; requireV2: boolean };
 type PaymentIntent = ({ kind: 'send'; recipient: string; amount: bigint; faucetId: string } & (
   { visibility: 'public' } | { visibility: 'private'; saveNoteFile: SavePrivateNoteFile }
 )) |
@@ -172,16 +173,24 @@ function canonicalWord(hex: string): string {
 }
 
 type IntentMetadata = Pick<GuardianProposalMetadata, 'proposalType' | 'noteIds' | 'consumeNotesMetadataVersion' |
-  'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> & { metadataVersion?: number; rawProposalType?: string };
+  'consumeNotesNotes' | 'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> &
+  { metadataVersion?: number; notes?: string[]; rawProposalType?: string };
 
-function matches(meta: IntentMetadata | undefined, intent: Intent): boolean {
+function matches(meta: IntentMetadata | undefined, intent: Intent, wire = false): boolean {
   if (!meta) return false;
   if (intent.kind === 'swap-offer') return meta.proposalType === 'custom' && meta.rawProposalType === 'swap_offer';
   if (intent.kind !== 'send') {
     const swap = intent.kind === 'swap-fill';
     const id = swap ? intent.offer.noteId : intent.note.id;
-    return meta.proposalType === 'consume_notes' && meta.noteIds?.length === 1 && meta.noteIds[0] === id &&
-      (!swap || (meta.metadataVersion ?? meta.consumeNotesMetadataVersion) === 2);
+    if (meta.proposalType !== 'consume_notes' || meta.noteIds?.length !== 1 || meta.noteIds[0] !== id) return false;
+    const version = wire ? meta.consumeNotesMetadataVersion : meta.metadataVersion;
+    if (intent.kind === 'claim' && intent.authenticated && intent.requireV2) {
+      const notes = wire ? meta.consumeNotesNotes : meta.notes;
+      if (version !== 2 || !Array.isArray(notes) || notes.length !== 1 || notes[0] !== intent.authenticated.serializedNote) {
+        throw new PilotError('This proposal must include the authenticated private note in Guardian v2 format.');
+      }
+    }
+    return !swap || version === 2;
   }
   return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
     meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
@@ -544,17 +553,21 @@ export class MidenPilotWallet {
 
   /** Inspect a supplied P2ID, ask before an account or note lookup, then review its authenticated credit and fee. */
   async preparePrivateClaim({ faucetId, amount, confirmDisclosure, ...options }: PrivateClaimOptions): Promise<PrivateClaimReview> {
-    const review = await this.preparePrivateFungibleClaim({
+    const review = await this.#prepareSuppliedClaim({
       ...options, expectedAssets: [{ faucetId, amount }],
       confirmDisclosure: ({ assets, ...details }, signal) =>
         typeof confirmDisclosure === 'function' && confirmDisclosure({ ...details, ...assets[0] }, signal),
-    });
+    }, false);
     const { assets, ...details } = review;
     return Object.freeze({ ...details, ...assets[0] });
   }
 
   /** Claim every fungible asset in one original private P2ID with one approval. */
-  async preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview> {
+  preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview> {
+    return this.#prepareSuppliedClaim(options, true);
+  }
+
+  async #prepareSuppliedClaim(options: PrivateFungibleClaimOptions, requireV2: boolean): Promise<PrivateFungibleClaimReview> {
     const caller = options.signal;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
@@ -570,7 +583,7 @@ export class MidenPilotWallet {
         if (this.#attempt || this.#review) throw new AccountConflictError('account_busy');
         const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.config, noteBytes, payment, confirmDisclosure, signal);
         check();
-        return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: payment.assets },
+        return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: payment.assets, requireV2 },
           reusePendingProposal, caller);
       }))));
   }
@@ -1071,7 +1084,16 @@ export class MidenPilotWallet {
     this.#active(signal);
   }
 
-  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, intent: StandardIntent, signal: AbortSignal): Promise<Proposal> {
+  async #loadMatchingProposal(id: string, nonce: number, txSummary: string, baseCommitment: string, intent: StandardIntent, signal: AbortSignal): Promise<Proposal> {
+    if (intent.kind === 'claim' && intent.authenticated && intent.requireV2) {
+      // Guardian's export can return cached metadata. Verify the current wire recipe independently before import.
+      const held = await this.multisigs.guardianClient.getDeltaProposal(this.id, id);
+      this.#active(signal);
+      if (held.accountId !== this.id || held.nonce !== nonce || canonicalWord(held.prevCommitment) !== baseCommitment ||
+          held.deltaPayload.txSummary.data !== txSummary || !matches(held.deltaPayload.metadata, intent, true)) {
+        throw new PilotError('The stored proposal differs from the selected transaction.');
+      }
+    }
     const stored = await this.account.exportProposal(id);
     this.#active(signal);
     if (stored.commitment !== id || stored.accountId !== this.id || stored.nonce !== nonce ||
@@ -1095,7 +1117,7 @@ export class MidenPilotWallet {
     for (const delta of candidates) {
       const metadata = delta.deltaPayload.metadata;
       if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
-          canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent)) continue;
+          canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent, true)) continue;
       const data = delta.deltaPayload.txSummary.data;
       const id = withNoteHandles(own => {
         const candidate = own(summaryFrom(data));
@@ -1106,7 +1128,7 @@ export class MidenPilotWallet {
       });
       if (!id || (retainedId && retainedId !== id)) continue;
       try {
-        const proposal = await this.#loadMatchingProposal(id, delta.nonce, data, intent, signal);
+        const proposal = await this.#loadMatchingProposal(id, delta.nonce, data, baseCommitment, intent, signal);
         draft = { proposal, metadata, baseCommitment, published: true };
         break;
       } catch (error) {
