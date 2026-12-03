@@ -34,16 +34,19 @@ export async function readSenderBackup(input: File, accountId: string): Promise<
   const file = saved.file;
   if (!file || file.senderId !== accountId || file.proposalId !== operation.proposalId ||
       typeof file.noteId !== 'string' || !/^0x[0-9a-f]{64}$/.test(file.noteId)) throw new Error('The saved note does not match this sender and proposal.');
+  if ('amount' in file || 'faucetId' in file || ('asset' in file && 'assets' in file)) {
+    throw new Error('Choose a sender backup with one asset description.');
+  }
   const bytes = decodeBytes(file.bytes);
   if (!bytes.length || bytes.length > 64 * 1024) throw new Error('The sender backup contains an invalid private note file.');
   const note = { proposalId: operation.proposalId, senderId: accountId, recipientId: toTestnetAccountId(file.recipientId), noteId: file.noteId, bytes };
   if (saved.format === nonFungibleFormat) {
     const asset = file.asset;
-    if ('assets' in file || !asset || typeof asset.vaultKey !== 'string' || !/^0x[0-9a-f]{64}$/.test(asset.vaultKey) ||
+    if (!asset || typeof asset.vaultKey !== 'string' || !/^0x[0-9a-f]{64}$/.test(asset.vaultKey) ||
         typeof asset.value !== 'string' || !/^0x[0-9a-f]{64}$/.test(asset.value)) throw new Error('Choose a sender backup with one complete non-fungible asset.');
     return { operation, file: { ...note, asset: { issuerId: toTestnetAccountId(asset.issuerId), vaultKey: asset.vaultKey, value: asset.value } } };
   }
-  if ('asset' in file || !Array.isArray(file.assets) || !file.assets.length || file.assets.length > 16) throw new Error('Choose a sender backup with one to sixteen fungible issuers.');
+  if (!Array.isArray(file.assets) || !file.assets.length || file.assets.length > 16) throw new Error('Choose a sender backup with one to sixteen fungible issuers.');
   const assets = file.assets.map((line: { faucetId: string; amount: string }) => {
     if (!line || typeof line.amount !== 'string' || !/^[1-9]\d{0,18}$/.test(line.amount)) throw new Error('Invalid base units in the sender backup.');
     return { faucetId: toTestnetAccountId(line.faucetId), amount: validateAmount(BigInt(line.amount)) };
@@ -52,7 +55,9 @@ export async function readSenderBackup(input: File, accountId: string): Promise<
   return { operation, file: { ...note, assets } };
 }
 
-type SendKind = 'fungible' | 'non-fungible';
+const sendKinds = ['fungible', 'non-fungible'] as const;
+type SendKind = typeof sendKinds[number];
+export type SavedSends = { rows: SendBackup[]; unavailable: SendKind[] };
 
 async function openSends(kind: SendKind): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -77,10 +82,13 @@ async function readSends(kind: SendKind, wallet: string, accountId: string): Pro
   } finally { db.close(); }
 }
 
-export async function savedSends(wallet: string, accountId: string): Promise<SendBackup[]> {
+export async function savedSends(wallet: string, accountId: string): Promise<SavedSends> {
   // Existing wallet tabs read the original database and understand only its fungible rows.
-  const [fungible, pieces] = await Promise.all([readSends('fungible', wallet, accountId), readSends('non-fungible', wallet, accountId)]);
-  return [...fungible, ...pieces];
+  const reads = await Promise.allSettled(sendKinds.map(kind => readSends(kind, wallet, accountId)));
+  return {
+    rows: reads.flatMap(read => read.status === 'fulfilled' ? read.value : []),
+    unavailable: sendKinds.filter((_, i) => reads[i].status === 'rejected'),
+  };
 }
 
 export function mergeSendBackup(previous: SendBackup | undefined, operation: OperationHandle, file?: SendFile): SendBackup {

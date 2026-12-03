@@ -5,7 +5,7 @@ import { displayAsset, FungibleAssetForm, FungibleChanges } from './FungibleAsse
 import { PieceFields } from './NonFungibleClaim';
 import { Download } from './SwapMaker';
 import { focusHeading } from './SwapFill';
-import { mergeSendBackup, readSenderBackup, savedSends, senderBackupBlob, type SendBackup } from './fungibleSendBackup';
+import { mergeSendBackup, readSenderBackup, savedSends, senderBackupBlob, type SavedSends, type SendBackup } from './fungibleSendBackup';
 
 export function FungibleSendForm({ disabled, prepare }: { disabled: boolean; prepare(to: string, assets: FungibleAmount[]): void }) {
   return <section><details><summary>Send a private note with multiple assets</summary>
@@ -116,7 +116,8 @@ function VerifySend({ session, backup, disabled, restore }: {
 export function PrivateSendRecovery({ wallet, session, latest, disabled, restore }: {
   wallet: string; session: MidenSession; latest?: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
 }) {
-  const [sends, setSends] = useState<SendBackup[]>([]);
+  const [{ rows: sends, unavailable }, setSends] = useState<SavedSends>({ rows: [], unavailable: [] });
+  const [retry, setRetry] = useState(0);
   const [choice, setChoice] = useState('');
   const [openedFile, setOpenedFile] = useState<File>();
   const [imported, setImported] = useState<SendBackup>();
@@ -124,11 +125,11 @@ export function PrivateSendRecovery({ wallet, session, latest, disabled, restore
   const importId = useRef(0);
   useEffect(() => {
     let open = true;
-    void savedSends(wallet, session.id).then(rows => {
-      if (open) setSends(rows.sort((a, b) => b.operation.nonce - a.operation.nonce));
-    }).catch(() => { if (open) setError('Saved sends are unavailable. You can open your private sender backup.'); });
+    void savedSends(wallet, session.id).then(({ rows, unavailable }) => {
+      if (open) setSends({ rows: rows.sort((a, b) => b.operation.nonce - a.operation.nonce), unavailable });
+    });
     return () => { open = false; };
-  }, [wallet, session, latest]);
+  }, [wallet, session, latest, retry]);
   const all = latest ? [latest, ...sends.filter(saved => saved.operation.proposalId !== latest.operation.proposalId)] : sends;
   const known = imported && all.find(saved => saved.operation.proposalId === imported.operation.proposalId);
   const opened = useMemo(() => {
@@ -147,6 +148,11 @@ export function PrivateSendRecovery({ wallet, session, latest, disabled, restore
     } catch (failure) { if (id === importId.current && !session.signal.aborted) setError(failure instanceof Error ? failure.message : 'The backup is unreadable.'); }
   }
   return <section><details><summary>Recover or deliver a private note</summary>
+    {unavailable.length > 0 && <>
+      <p role="status">{unavailable.length === 2 ? 'Saved sends are unavailable. You can open a private sender backup.'
+        : `Saved ${unavailable[0]} sends are unavailable.`}</p>
+      <button className="secondary" disabled={disabled} onClick={() => setRetry(value => value + 1)}>Retry saved sends</button>
+    </>}
     {all.length > 0 && !openedFile && <label>Saved send<select disabled={disabled} value={selected?.operation.proposalId} onChange={event => setChoice(event.target.value)}>
       {all.map(saved => <option key={saved.operation.proposalId} value={saved.operation.proposalId}>{saved.operation.proposalId}</option>)}</select></label>}
     <label>Private sender backup from another device<input type="file" accept=".json,application/json" disabled={disabled}
