@@ -535,7 +535,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       update(current, { checkStatus: true, swapKind: current.swapKind, returnClaim, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined,
         snapshot: view.snapshot && { ...view.snapshot, receipt: undefined } });
       let keepSignedReview = false;
-      try { await session.authorize(review.id, current.lifetime.signal); }
+      try {
+        if (resuming && view.restoredApprovalId !== review.id) await session.resumeSignedApproval(review.id, current.lifetime.signal);
+        else await session.authorize(review.id, current.lifetime.signal);
+      }
       catch (error) {
         if (error instanceof ApprovalPublicationError && error.proposalId === review.id &&
             !session.signal.aborted && !current.lifetime.signal.aborted) {

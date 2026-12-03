@@ -1488,9 +1488,13 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const payoutSigner = new EcdsaSigner(owner);
       const sign = t.mock.method(payoutSigner, 'signCommitment');
       const saved: OperationHandle[] = [];
+      let signedProposal: string | undefined;
       const hostNetwork = { ...network, tokenId: session.tokenId };
       const wallet = await MidenPilotWallet.open(hostNetwork, payoutSigner, () => {}, undefined,
-        { onOperationUpdate: handle => { saved.push(handle); } });
+        { onOperationUpdate: handle => {
+          if (handle.proposalId === signedProposal && !handle.txId) throw new Error('The saved pre-approval checkpoint is no longer writable.');
+          saved.push(handle);
+        } });
       t.after(() => wallet.close());
       t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
       const rpc = RpcClient.prototype;
@@ -1589,6 +1593,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const uncertain = { code: 'approval_publication_unknown', proposalId: approved.id };
       post.mock.mockImplementationOnce(async () => { throw new TypeError('Guardian write response unavailable'); });
       await assert.rejects(wallet.authorize(approved.id), uncertain);
+      signedProposal = approved.id;
       checkSpent.mock.mockImplementationOnce(async () => { throw new TypeError('Nullifier RPC unavailable'); });
       await assert.rejects(wallet.resumeSignedApproval(approved.id), uncertain);
       await wallet.resumeSignedApproval(approved.id);

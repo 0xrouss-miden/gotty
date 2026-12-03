@@ -390,11 +390,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         await wallet.retrySubmission(action.txId, controller.signal, progress);
       } else if (action.kind === 'retry-proof') {
         await wallet.retryProof(controller.signal, progress);
+      } else if (resuming) {
+        await wallet.resumeSignedApproval(action.id, controller.signal, progress);
       } else {
-        if (!resuming) {
-          setAuthorization({ id: action.id });
-          metrics.authorizations += 1;
-        }
+        setAuthorization({ id: action.id });
+        metrics.authorizations += 1;
         await wallet.authorize(action.id, controller.signal, progress);
       }
     } catch (failure) {

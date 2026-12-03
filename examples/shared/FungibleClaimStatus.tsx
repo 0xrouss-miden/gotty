@@ -92,15 +92,15 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
   return <section><details><summary>Track a private claim operation</summary>
     {selected && <><label>Saved proposal<select value={selected.proposalId} disabled={Boolean(file)} onChange={event => { reset(); setChoice(event.target.value); }}>
       {handles.map(handle => <option value={handle.proposalId} key={handle.proposalId}>{handle.proposalId}</option>)}</select></label>
-      <DownloadClaimHandle handle={selected}>Download operation handle</DownloadClaimHandle>
-      {selected.txId && <p>Saved transaction ID <code>{selected.txId}</code></p>}</>}
+      {!file && <><DownloadClaimHandle handle={selected}>Download operation handle</DownloadClaimHandle>
+        {selected.txId && <p>Saved transaction ID <code>{selected.txId}</code></p>}</>}</>}
     <label>Operation handle from another device<input type="file" accept=".json,application/json" onChange={event => { reset(); setFile(event.target.files?.[0]); }} /></label>
-    <p>Check this proposal with Guardian and Miden RPC using the same account. The handle contains no private note or asset amounts.</p>
+    <p>Use your saved order to match this proposal to its refund. Guardian and Miden RPC can verify any operation handle for this account. The handle contains no private note or asset amounts.</p>
     <button className="secondary" disabled={loading || (!selected && !file)} onClick={() => void check()}>Check claim operation status</button>
     {error && <p role="alert">{error}</p>}
     {visible && <p role="status">Proposal <code>{visible.handle.proposalId}</code>{' '}
       {visible.status.status === 'confirmed' ? visible.status.receipt.block === undefined ? 'confirmed by Guardian.' :
-        <>included in block {visible.status.receipt.block}. <a href={`https://testnet.midenscan.com/tx/${visible.status.receipt.txId}`} target="_blank" rel="noreferrer">View claim transaction</a></>
+        <>included in block {visible.status.receipt.block}. <a href={`https://testnet.midenscan.com/tx/${visible.status.receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>
         : `status: ${visible.status.status}.`}</p>}
   </details></section>;
 }
