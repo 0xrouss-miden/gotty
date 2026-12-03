@@ -83,6 +83,16 @@ test('recallable USDCx payments in the wallet host', async t => {
     await panel(page).getByText(/Transaction submitted/).waitFor();
     assert.equal(await page.evaluate(() => window.payments.broadcasts), 1);
     assert.deepEqual(await read(page, 'Download funding record'), funded);
+
+    const otherWallet = await open(context, { ...config, wallet: '0x' + '7'.repeat(40) });
+    await prepareSend(otherWallet);
+    await button(otherWallet, 'Cancel review').click();
+    assert.equal(await panel(otherWallet).getByLabel('Saved funding record').count(), 0);
+    const otherAccount = await open(context, { ...config, accountId: '0x' + '8'.repeat(30) });
+    await upload(otherAccount, funded);
+    await panel(otherAccount).getByRole('alert').filter({ hasText: /for this Miden account/ }).waitFor();
+    assert.equal(await panel(otherAccount).getByLabel('Saved funding record').count(), 0);
+    assert.equal(await otherAccount.evaluate(() => window.payments.recoveries + window.payments.approvals), 0);
   });
 
   await t.test('a fresh profile authenticates the original note and confirms a separate sender recovery', async test => {
