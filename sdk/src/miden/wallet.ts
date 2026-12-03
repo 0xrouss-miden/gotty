@@ -87,6 +87,8 @@ export type SendOptions = {
   amount: bigint;
   faucetId?: string;
   signal?: AbortSignal;
+  /** A payment with a sender recovery block requires prepareRecallableSend. */
+  reclaimAtBlock?: never;
   /** Set to false to create a fresh proposal for a separate purchase with identical terms. */
   reusePendingProposal?: boolean;
 } & (
@@ -229,6 +231,7 @@ type IntentMetadata = Pick<GuardianProposalMetadata, 'proposalType' | 'noteIds' 
   { metadataVersion?: number; notes?: string[]; rawProposalType?: string };
 
 const PRIVATE_CLAIM_RECIPE_ERROR = 'This proposal must include the authenticated private note in Guardian v2 format.';
+const recallableSendFields = new Set(['to', 'amount', 'reclaimAtBlock', 'signal']);
 
 function compareMetadata(meta: IntentMetadata | undefined, intent: Intent, wire: boolean): 'other' | 'match' | 'incompatible-claim' {
   if (!meta) return 'other';
@@ -707,6 +710,9 @@ export class MidenPilotWallet {
   prepareSend(input: SendOptions): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
   async prepareSend(value: string | SendOptions, amount?: string): Promise<Review> {
+    if (value && typeof value === 'object' && 'reclaimAtBlock' in value) {
+      throw new PilotError('Use prepareRecallableSend with an absolute recovery block for this payment.');
+    }
     const input = typeof value === 'string' ? value : { ...value };
     const caller = typeof input === 'string' ? undefined : input.signal;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
@@ -756,11 +762,18 @@ export class MidenPilotWallet {
   }
 
   /** Fund a public USDCx note that the sender may consume from an absolute Miden block. */
-  prepareRecallableSend({ to, amount, reclaimAtBlock, signal: caller }: RecallableSendOptions): Promise<RecallableSendReview> {
+  async prepareRecallableSend(options: RecallableSendOptions): Promise<RecallableSendReview> {
+    if (!options || typeof options !== 'object') throw new PilotError('Supply the public payment terms.');
+    for (const field in options) {
+      if (!recallableSendFields.has(field)) {
+        throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal for a public USDCx payment.');
+      }
+    }
+    const { to, amount, reclaimAtBlock, signal: caller } = options;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();
-    const recipient = accountId(to.trim()), units = validateAmount(amount);
+    const recipient = accountId(typeof to === 'string' ? to.trim() : ''), units = validateAmount(amount);
     if (recipient === this.id) throw new PilotError('Enter a different Miden account address.');
     const height = validateReclaimAtBlock(reclaimAtBlock);
     return whileActive(signal, () => this.#prepareReview(() => this.authority.readOnly(() =>
@@ -774,7 +787,7 @@ export class MidenPilotWallet {
   }
 
   /** Recover this sender's exact, still available public note after its reference height. */
-  prepareRecall({ operation: saved, noteId: expectedNoteId, signal: caller }: RecallOptions): Promise<RecallReview> {
+  async prepareRecall({ operation: saved, noteId: expectedNoteId, signal: caller }: RecallOptions): Promise<RecallReview> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();

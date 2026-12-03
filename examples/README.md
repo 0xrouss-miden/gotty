@@ -174,6 +174,16 @@ If Guardian’s reply is lost after the wallet signs, the review shows the origi
 
 The host controls login, wallet changes and logout. The panel aborts its binding when the selected address or provider changes or when the component unmounts. A Guardian grant ending leaves the host login available. The panel shows the last known balance and lets the user choose **Reconnect to Miden** to reopen the same account. If the Ethereum wallet changes accounts or disconnects, the panel clears the balance and saved Miden account choice. Two embedded wallets assigned to the same email can have different signing keys and Miden accounts. For a cross-connector recovery check, select the same external signing address and Miden testnet service in both apps.
 
+### Try a recallable USDCx payment
+
+Open **Recallable USDCx payments** in Reown, Privy or the Dynamic demo with a funded testnet account.
+
+1. Enter a different Miden recipient, a USDCx amount and a future **Absolute reclaim block**. The panel shows the last synced block for reference. Choose **Review recallable payment** and check the recipient, fee and height.
+2. Choose **Download funding record** to keep the operation and public note ID for another device. Choose **Authorize with wallet** to fund the note, then **Check funding status** for its receipt.
+3. The recipient can claim the payment in their inbox, including after the selected height. To recover an unclaimed payment as its sender, reconnect the original account, select its saved payment or choose **Import funding record**, then **Review sender recovery**. Check the funding transaction and fee before authorizing. **Check sender recovery status** shows the outcome of that recovery.
+
+From the chosen block both parties can consume the note. Only the first included consumption receives the funds. [SDK integration](../sdk/README.md#send-a-public-payment-the-sender-can-recover) · [Shared example](shared/RecallablePayments.tsx)
+
 ## Read non-fungible assets in the wallet
 
 Open Miden in the Reown or Privy host, then expand **Non-fungible assets** under **Your Miden account**. **Check status** refreshes the selected account. Each row shows the issuer, full vault key and full value in the account snapshot. The nonce identifies the account version. The block number shows how far the chain and note sync reached during that refresh. While an account update is pending, the host waits for a consistent snapshot. An empty result applies only to that account version. A piece still in a delivery note enters the vault when the recipient claims it.

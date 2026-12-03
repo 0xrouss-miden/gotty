@@ -249,7 +249,9 @@ if (await confirmWithUser(funding)) {
 }
 ```
 
-Show the destination, amount, fee, public visibility and recovery block before signing. The transaction approval also has its own `expiresAt`. Use `getOperationStatus(funding.operation)` to follow funding. The recipient selects the note in their refreshed account and uses the usual `prepareClaim(noteId)` and `authorize` flow, including after the recovery block.
+Pass only `to`, `amount`, `reclaimAtBlock` and an optional `signal`. The SDK rejects extra terms, including a private visibility or another asset issuer. For an ordinary `prepareSend`, omit the recovery block field entirely.
+
+Show the destination, amount, fee, public visibility and recovery block before signing. The transaction approval also has its own `expiresAt`. Use `getOperationStatus(funding.operation)` to follow funding. If funding lands at or after the chosen block, either party can consume the note once it is available. The recipient selects the note in their refreshed account and uses the usual `prepareClaim(noteId)` and `authorize` flow. [Try the connector example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/README.md#try-a-recallable-usdcx-payment)
 
 On another device, reconnect the original sender account and load the saved funding operation and note ID. `prepareRecall` checks the funding transaction and the note against Guardian and Miden. A successful review includes the original recipient, amount, recovery block, funding transaction and the fee for the new operation.
 
