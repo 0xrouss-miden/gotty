@@ -1,5 +1,5 @@
 import {
-  AccountId, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
+  AccountId, AccountInterface, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionRequest, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
@@ -14,7 +14,7 @@ import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
-import { createAccountAuthority, guardGuardianExecution, guardNotePreparation } from './authority.ts';
+import { createAccountAuthority, guardAccountSync, guardGuardianExecution, guardNotePreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from './errors.ts';
 import { noteHandleScope, withNoteHandles } from './note-file.ts';
@@ -408,6 +408,54 @@ export class MidenPilotWallet {
     this.multisigs.guardianClient.setSession(null);
     this.onClose?.();
     return this.#closing;
+  }
+
+  /** Read the canonical fungible vault for this account, without discovering notes or reconciling proposals. */
+  async getFungibleBalances({ signal: caller }: { signal?: AbortSignal } = {}): Promise<{ faucetId: string; amount: string }[]> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const check = () => this.#active(signal);
+    return whileActive(signal, () => this.#observer.read(async () => {
+      check();
+      if (this.#attempt || this.#review?.draft.signed) throw new AccountConflictError('account_busy');
+      // syncState reads only account state and can adopt a newer private account from Guardian.
+      const guardian = this.multisigs.guardianClient;
+      await guardAccountSync(this.client, guardian, check, () => this.account.syncState());
+      check();
+      const head = await guardian.getCanonicalNonce(this.id);
+      check();
+      const scope = noteHandleScope(), { own } = scope;
+      try {
+        const account = await this.client.accounts.get(this.id);
+        if (account) own(account);
+        check();
+        if (!account || !supportsSigner(this.account, this.authority.signer) || own(account.id()).toString() !== this.id ||
+            head.accountId !== this.id || !Number.isSafeInteger(head.nonce) || own(account.nonce()).asInt() !== BigInt(head.nonce)) {
+          throw new AccountConflictError('account_state_changed');
+        }
+        const commitment = own(account.to_commitment()).toHex();
+        if (canonicalWord(head.commitment) !== commitment) throw new AccountConflictError('account_state_changed');
+        const proof = own(await this.#rpc.getAccountProof(own(account.id())));
+        check();
+        const onChain = own(proof.accountCommitment()).toHex();
+        const undeployed = head.nonce === 0 && onChain === '0x' + '0'.repeat(64);
+        if (own(proof.accountId()).toString() !== this.id || (!undeployed && onChain !== commitment)) {
+          throw new AccountConflictError('account_state_changed');
+        }
+        // The tail is read last: a second device may have advanced the account during the RPC.
+        const tail = await guardian.getStateTail(this.id);
+        check();
+        if (tail.queue.length || tail.acceptsSubmissions !== true) throw new AccountConflictError('account_busy');
+        if (tail.state.accountId !== this.id || canonicalWord(tail.state.commitment) !== commitment) {
+          throw new AccountConflictError('account_state_changed');
+        }
+        const fungibles = own(account.vault()).fungibleAssets().map(own);
+        if (undeployed && fungibles.length) throw new AccountConflictError('account_state_changed');
+        return fungibles.map(asset => ({
+          faucetId: own(asset.faucetId()).toBech32(NetworkId.testnet(), AccountInterface.BasicWallet),
+          amount: asset.amount().toString(),
+        }));
+      } finally { scope.close(); }
+    }));
   }
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */

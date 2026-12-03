@@ -1399,6 +1399,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
         }
         if (mode === 'resend') {
+          const scansBeforeRead = ranges.length;
+          await assert.rejects(session.getFungibleBalances(), { code: 'account_busy' });
+          assert.equal(ranges.length, scansBeforeRead, 'a pending vault read never scans for the transaction');
           assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'pending');
           assert.equal((await session.getOperationStatus({ ...checkpoints[1], proposalId: otherDraft.id })).status, 'unknown');
           reservationAvailable = false;
