@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { GuardianHttpError } from '@openzeppelin/guardian-client';
-import { recoverTypedDataAddress, type Hex, type TypedDataDefinition } from 'viem';
+import { GuardianHttpError, RequestAuthPayload } from '@openzeppelin/guardian-client';
+import { Eip712Signer } from '@openzeppelin/miden-multisig-client';
+import type { TypedDataDefinition } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, fromEip1193, fromTypedDataSigner } from '../src/evm.ts';
 import { createAccountAuthority } from '../src/miden/authority.ts';
@@ -79,12 +80,16 @@ test('one reviewed candidate produces one owner-authenticated maintenance POST a
   assert.equal(init.method, 'POST');
   assert.equal(init.redirect, 'error');
   assert.equal(init.signal, f.operation.signal);
-  assert.deepEqual(JSON.parse(String(init.body)), { account_id: review.accountId, nonce: review.nonce, proposal_id: review.proposalId });
+  const body = JSON.parse(String(init.body));
+  assert.deepEqual(body, { account_id: review.accountId, nonce: review.nonce, proposal_id: review.proposalId });
   const headers = new Headers(init.headers);
   assert.equal(headers.get('x-pubkey'), f.signer.publicKey);
   assert.equal(headers.get('x-auth-format'), 'eip712');
   assert.equal(f.prompts[0].primaryType, 'GuardianRequest');
-  assert.equal(await recoverTypedDataAddress({ ...f.prompts[0], signature: headers.get('x-signature') as Hex }), f.owner.address);
+  // The official signer verifies the supplied signature against the digest reconstructed from the actual wire body.
+  const signature = headers.get('x-signature');
+  const verifier = new Eip712Signer({ request: async () => signature }, f.signer.publicKey, f.owner.address);
+  assert.equal(await verifier.signRequest(review.accountId, Number(headers.get('x-timestamp')), RequestAuthPayload.fromRequest(body)), signature);
 });
 
 test('a failed checkpoint, stale review, or rejected wallet prompt leaves the candidate untouched', async t => {
