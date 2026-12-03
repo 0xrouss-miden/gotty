@@ -478,6 +478,16 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         assert.deepEqual(hydrate.mock.calls.slice(imports).map(call => JSON.parse(call.arguments[0]).commitment), [otherDraft.id]);
         wallet.cancelReview(recovered.id);
       }
+      rows = [eligible, stored];
+      const selectedReads = get.mock.callCount(), selectedImports = hydrate.mock.callCount();
+      get.mock.mockImplementationOnce(async () => {
+        throw new GuardianHttpError(404, 'Not found', JSON.stringify({
+          code: 'proposal_not_found', message: 'Selected proposal unavailable', meta: { retryable: false },
+        }));
+      });
+      await assert.rejects(prepare(), (error: unknown) => error instanceof GuardianHttpError && error.code === 'proposal_not_found');
+      assert.deepEqual(get.mock.calls.slice(selectedReads).map(call => call.arguments[1]), [otherDraft.id]);
+      assert.equal(hydrate.mock.callCount(), selectedImports);
       assert.equal(approvals.mock.callCount(), 0);
     });
 
