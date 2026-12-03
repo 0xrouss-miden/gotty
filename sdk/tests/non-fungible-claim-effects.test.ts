@@ -6,13 +6,14 @@ import {
   type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
 import { reviewNonFungibleClaimEffects } from '../src/miden/payment.ts';
+import { verifyPrivateNonFungibleOutput } from '../src/miden/private-send.ts';
 
-test('a private NFA claim reconciles the complete signed input and vault with its fee note', async t => {
+test('private NFA sends and claims reconcile every signed note and vault change', async t => {
   const chain = await MidenClient.createMock();
   t.after(() => chain[Symbol.asyncDispose]());
   const owner = (await chain.accounts.create()).id();
   const issuer = AccountId.fromHex('0x3817b63f2cbdd551387e905c7b1a86');
-  const native = AccountId.fromHex('0x4cbdcaffe75f0a317482224dae6436');
+  const native = AccountId.fromHex('0x4cbdcaffe75f0a117482224dae6436');
   const other = AccountId.fromHex('0x69817bcc6fb9f99127c2245f6979c5');
   const word = (limbs: bigint[]) => new Word(BigUint64Array.from(limbs));
   const nft = (id: AccountId, fourth = 0n) => VaultAsset.nonFungible({
@@ -23,7 +24,7 @@ test('a private NFA claim reconciles the complete signed input and vault with it
   const recipient = NoteRecipient.fromScript(NoteScript.p2id(), new NoteStorage(new FeltArray([
     owner.suffix(), owner.prefix(), new Felt(0n), new Felt(0n),
   ])));
-  const makeNote = (assets: VaultAsset[], meta = metadata) => new Note(new NoteAssets(assets), meta, recipient);
+  const makeNote = (assets: VaultAsset[], meta = metadata, target = recipient) => new Note(new NoteAssets(assets), meta, target);
   const note = makeNote([original]);
   const proof = NoteInclusionProof.mockAtBlock(19);
   const input = InputNote.authenticated(note, proof);
@@ -105,5 +106,58 @@ test('a private NFA claim reconciles the complete signed input and vault with it
     const publicExpected = { ...expected, inputId: publicInput.id().toString() };
     assert.throws(() => reviewNonFungibleClaimEffects(proposed([original], [fee], outputs,
       [InputNote.authenticated(publicInput, proof)]), publicExpected), /differ/);
+  });
+
+  const sendFee = feeNote([fee], issuer);
+  const describe = (piece: VaultAsset) => ({ issuerId: piece.faucetId().toString(), vaultKey: piece.vaultKey().toHex(), value: piece.intoWord().toHex() });
+  const reviewSend = (summary: TransactionSummary, payment = note, piece = original) =>
+    verifyPrivateNonFungibleOutput(summary, payment, issuer.toString(), describe(piece), native.toString());
+
+  await t.test('reconciles both debit orderings and the fee issuer’s own non-fungible asset', () => {
+    // The native SDK orders the lower issuer's NFA before the fee and the higher issuer's NFA after it.
+    for (const id of [issuer, native, other]) {
+      const piece = nft(id, 9_007_199_254_740_993n), payment = makeNote([piece]);
+      assert.equal(reviewSend(proposed([], [piece, fee], [payment, sendFee], [], issuer), payment, piece), 126n);
+      assert.equal(reviewSend(proposed([], [piece], [payment], [], issuer), payment, piece), 0n);
+    }
+  });
+
+  await t.test('rejects substituted and extra vault movements, inputs, outputs and participants', () => {
+    const expectedOutputs = [note, sendFee];
+    const changed = nft(issuer, 1n), extra = nft(other);
+    for (const removed of [[changed, fee], [extra, fee], [original, fee, extra], [original], [original, VaultAsset.fungible(native, 125n)]]) {
+      assert.throws(() => reviewSend(proposed([], removed, expectedOutputs, [], issuer)), /differ/);
+    }
+    assert.throws(() => reviewSend(proposed([original], [fee], expectedOutputs, [], issuer)), /differ/);
+    const removed = [original, fee];
+    for (const proposedOutputs of [[note], [...expectedOutputs, sendFee], [...expectedOutputs, makeNote([extra])],
+      [note, feeNote([VaultAsset.fungible(other, 126n)], issuer)]]) {
+      assert.throws(() => reviewSend(proposed([], removed, proposedOutputs, [], issuer)), /differ/);
+    }
+    assert.throws(() => reviewSend(proposed([], removed, expectedOutputs, [input], issuer)), /differ/);
+    assert.throws(() => reviewSend(proposed([], removed, expectedOutputs, [], other)), /differ/);
+    assert.throws(() => reviewSend(proposed([], removed, expectedOutputs, [], issuer), note, changed), /differ/);
+  });
+
+  await t.test('requires one typed asset without callbacks and the standard private P2ID', () => {
+    const opaque = VaultAsset.fromVaultEntry(original.vaultKey(), word([5n, 6n, 7n, 8n]));
+    const callback = nft(AccountId.fromHex('0x3817b63f2cbdd571387e905c7b1a86'));
+    for (const piece of [opaque, callback]) {
+      const payment = makeNote([piece]);
+      assert.throws(() => reviewSend(proposed([], [piece], [payment], [], issuer), payment, piece), /differ/);
+    }
+    const mixed = makeNote([original, fee]);
+    assert.throws(() => reviewSend(proposed([], [original, fee], [mixed], [], issuer), mixed), /differ/);
+    const nonstandard = NoteRecipient.fromScript(NoteScript.p2id(), new NoteStorage(new FeltArray([
+      owner.suffix(), owner.prefix(), new Felt(1n), new Felt(0n),
+    ])));
+    for (const payment of [
+      makeNote([original], new NoteMetadata(issuer, NoteType.Private, new NoteTag(0))),
+      makeNote([original], metadata, nonstandard), makeNote([original], metadata, feeRecipient),
+      makeNote([original], new NoteMetadata(issuer, NoteType.Public, NoteTag.withAccountTarget(owner))),
+      makeNote([original], new NoteMetadata(other, NoteType.Private, NoteTag.withAccountTarget(owner))),
+    ]) {
+      assert.throws(() => reviewSend(proposed([], [original], [payment], [], issuer), payment), /P2ID|differ/);
+    }
   });
 });

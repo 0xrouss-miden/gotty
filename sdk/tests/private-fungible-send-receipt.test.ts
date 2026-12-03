@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import {
   AdviceMap, AuthSecretKey, Endpoint, FaucetType, Felt, FeltArray, FungibleAsset, InputNote, MidenClient, Note, NoteArray,
-  NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Poseidon2,
-  RpcClient, TransactionSummary, type AccountId, type TransactionRequest,
+  NoteAssets, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Poseidon2,
+  RpcClient, TransactionSummary, VaultAsset, Word, type AccountId, type TransactionRequest,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-client';
 import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
-import { privateSendReceipt, readPrivateSendFile } from '../src/miden/private-send.ts';
-import type { OperationHandle, PrivateFungibleNoteFile } from '../src/miden/types.ts';
+import { privateSendReceipt, readPrivateSendFile, verifyPrivateNonFungibleOutput } from '../src/miden/private-send.ts';
+import type { OperationHandle, PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../src/miden/types.ts';
+import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 
-test('a saved private P2ID proves its entire two-issuer payment and fee in the payer’s included transaction', async t => {
+test('a saved private P2ID proves its entire two-issuer payment and fee in the payer’s included transaction', t => verifyReceipt(t, 'fungible'));
+test('a minted non-fungible asset has a funding receipt only for its own included private P2ID', t => verifyReceipt(t, 'nonFungible'));
+
+async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
   const chain = await MidenClient.createMock();
   t.after(() => chain[Symbol.asyncDispose]());
   const mine = async () => { await chain.proveBlock(); await chain.syncChain(); };
@@ -35,6 +39,7 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
     faucets.push(id);
     await chain.transactions.mint({ account: id, to: payer, amount: 2_000n, type: 'private' });
   }
+  const piece = kind === 'nonFungible' ? (await mintNonFungibleFixture(chain, payer)).asset : undefined;
   await mine();
   const notes = await chain.notes.listAvailable({ account: payer });
   await submit((await buildConsumeNotesTransactionRequestFromNotes(chain, notes.map(n => n.toNote()), { accountId: payer.toString() })).request);
@@ -43,7 +48,7 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
   const recipient = NoteRecipient.fromScript(NoteScript.p2id(), new NoteStorage(new FeltArray([target.suffix(), target.prefix(), new Felt(0n), new Felt(0n)])));
   const metadata = new NoteMetadata(payer, NoteType.Private, NoteTag.withAccountTarget(target));
   const payment = (otherAmount: bigint) => new Note(new NoteAssets([new FungibleAsset(native, 501n), new FungibleAsset(other, otherAmount)]), metadata, recipient);
-  const note = payment(43n);
+  const note = piece ? new Note(new NoteAssets([piece]), metadata, recipient) : payment(43n);
   // MockChain has no base fee. Include the real public TX_FEE note so the same issuer pays 501 + 7.
   const feeScript = await chain.compile.noteScript({ code: '@note_script\npub proc main exec.::miden::standards::notes::tx_fee::main end' });
   const fee = new Note(new NoteAssets([new FungibleAsset(native, 7n)]), new NoteMetadata(payer, NoteType.Public, new NoteTag(0xfee)),
@@ -57,16 +62,20 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
   const execution = result.executedTransaction();
   const operation: OperationHandle = { version: 1, network: 'testnet', accountId, guardianCommitment,
     nonce: Number(execution.finalAccountHeader().nonce().asInt()), proposalId: summary.toCommitment().toHex(), scanFrom: anchor.blockNum() };
-  function backup(output: Note, secondAmount: bigint): PrivateFungibleNoteFile {
+  function backup(output: Note) {
     const file = NoteFile.fromExpectedNote(new NoteDetails(output.assets(), output.recipient()), metadata.tag(), anchor.blockNum());
     return { proposalId: operation.proposalId, senderId: accountId, recipientId, noteId: output.id().toString(),
-      assets: [{ faucetId: native.toString(), amount: 501n }, { faucetId: other.toString(), amount: secondAmount }], bytes: Uint8Array.from(file.serialize()) };
+      bytes: Uint8Array.from(file.serialize()) };
   }
-  const original = backup(note, 43n);
+  const fungibles = (amount: bigint) => [{ faucetId: native.toString(), amount: 501n }, { faucetId: other.toString(), amount }];
+  const descriptor = (asset: VaultAsset) => ({ issuerId: asset.faucetId().toString(), vaultKey: asset.vaultKey().toHex(), value: asset.intoWord().toHex() });
+  const original: PrivateFungibleNoteFile | PrivateNonFungibleNoteFile = piece ?
+    { ...backup(note), asset: descriptor(piece) } : { ...backup(note), assets: fungibles(43n) };
   await chain.notes.import(NoteFile.deserialize(original.bytes));
   await mine();
-  assert.equal(await chain.accounts.getBalance(payer, native), 1_492n);
-  assert.equal(await chain.accounts.getBalance(payer, other), 1_957n);
+  assert.equal(await chain.accounts.getBalance(payer, native), piece ? 1_993n : 1_492n);
+  if (piece) assert.equal((await chain.accounts.get(payer))!.vault().nonFungibleAssets().length, 0);
+  else assert.equal(await chain.accounts.getBalance(payer, other), 1_957n);
   const inclusion = (await chain.notes.get(original.noteId))!.inclusionProof()!;
   const included = (await chain.transactions.captureAnchor(request)).blockHeader();
   assert.equal(inclusion.location().blockNum(), included.blockNum());
@@ -74,6 +83,7 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
 
   // Serve only the Guardian delta and the account transaction/block read APIs from the local chain.
   const guardian = new GuardianHttpClient('http://127.0.0.1:1'), rpc = new RpcClient(new Endpoint('http://127.0.0.1:1'));
+  t.mock.method(rpc, 'getNotesById', () => assert.fail('A funding receipt must never look up a private note ID'));
   const delta: DeltaObject = { accountId, nonce: operation.nonce, prevCommitment: execution.initialAccountHeader().to_commitment().toHex(),
     newCommitment: execution.finalAccountHeader().to_commitment().toHex(), status: { status: 'canonical', timestamp: '' },
     deltaPayload: { txSummary: { data: Buffer.from(summary.serialize()).toString('base64') }, signatures: [] } };
@@ -86,30 +96,58 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
     assert.deepEqual(ids.map(id => id.toString()), [accountId]);
     return from <= expected.block && expected.block <= to ? [{ id: () => txId, blockNum: () => expected.block, accountId: () => payer }] : [];
   });
-  const lookup = (file: PrivateFungibleNoteFile, handle = operation, feeIssuer = native.toString()) =>
+  const lookup = (file: PrivateFungibleNoteFile | PrivateNonFungibleNoteFile, handle = operation, feeIssuer = native.toString()) =>
     privateSendReceipt(guardian, rpc, handle, readPrivateSendFile(file, handle), feeIssuer, () => {});
 
-  const mutable = { ...original, bytes: original.bytes.slice(), assets: original.assets.map(asset => ({ ...asset })) };
-  const pending = lookup(mutable);
-  mutable.bytes.fill(0);
-  mutable.assets[0].amount++;
-  assert.deepEqual(await pending, expected);
   const authenticated = { ...original, bytes: Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(note, inclusion)).serialize()) };
   assert.deepEqual(await lookup(authenticated, { ...operation, txId: expected.txId, txExpiresAt: expected.block }), expected);
-  const [first, second] = original.assets;
-  const reads = stored.mock.callCount(), scans = scan.mock.callCount();
-  for (const file of [original, authenticated]) {
-    assert.throws(() => lookup({ ...file, assets: [second, first] }), /order/i);
+  const wrongProof = NoteFile.fromInputNote(InputNote.authenticated(note, NoteInclusionProof.mockAtBlock(expected.block)));
+  assert.equal(await lookup({ ...original, bytes: Uint8Array.from(wrongProof.serialize()) }), null);
+  if ('asset' in original) {
+    const mutable = { ...original, bytes: original.bytes.slice(), asset: { ...original.asset } };
+    const pending = lookup(mutable);
+    mutable.asset.value = original.asset.vaultKey;
+    mutable.bytes.fill(0);
+    assert.deepEqual(await pending, expected);
+  } else {
+    const mutable = { ...original, bytes: original.bytes.slice(), assets: original.assets.map(asset => ({ ...asset })) };
+    const pending = lookup(mutable);
+    mutable.bytes.fill(0);
+    mutable.assets[0].amount++;
+    assert.deepEqual(await pending, expected);
   }
-  for (const assets of [[first], [first, first], [{ ...first, amount: 508n }, second]]) {
-    assert.throws(() => lookup({ ...original, assets }));
+  const reads = stored.mock.callCount(), scans = scan.mock.callCount();
+  if ('asset' in original) {
+    const asset = original.asset;
+    for (const file of [original, authenticated]) {
+      assert.throws(() => lookup({ ...file, asset: { ...asset, value: asset.vaultKey } }), /differs/);
+      for (const extra of [{ assets: fungibles(43n) }, { amount: 1n }, { faucetId: asset.issuerId }]) {
+        assert.throws(() => lookup({ ...file, ...extra }), /exactly once/);
+      }
+      assert.throws(() => lookup({ ...file, senderId: recipientId }), /sender/);
+      assert.throws(() => lookup({ ...file, proposalId: original.noteId }), /payment/);
+    }
+  } else {
+    const [first, second] = original.assets;
+    for (const file of [original, authenticated]) {
+      assert.throws(() => lookup({ ...file, assets: [second, first] }), /order/i);
+    }
+    for (const assets of [[first], [first, first], [{ ...first, amount: 508n }, second]]) {
+      assert.throws(() => lookup({ ...original, assets }));
+    }
   }
   for (const [tag, from] of [[metadata.tag(), expected.block + 20], [new NoteTag(0), anchor.blockNum()]] as const) {
     const file = NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), tag, from);
-    assert.throws(() => lookup({ ...original, bytes: file.serialize() }));
+    assert.throws(() => lookup({ ...original, bytes: Uint8Array.from(file.serialize()) }), /discovery tag or initial block/);
   }
   assert.equal(stored.mock.callCount(), reads);
-  assert.equal(await lookup(backup(payment(44n), 44n)), null);
+  if (piece) {
+    const limbs = piece.intoWord().toU64s();
+    limbs[3]++;
+    const changed = VaultAsset.nonFungible({ key: piece.vaultKey(), value: new Word(limbs) });
+    const unfunded = new Note(new NoteAssets([changed]), metadata, recipient);
+    assert.equal(await lookup({ ...backup(unfunded), asset: descriptor(changed) }), null);
+  } else assert.equal(await lookup({ ...backup(payment(44n)), assets: fungibles(44n) }), null);
   assert.equal(await lookup(original, operation, other.toString()), null);
   assert.equal(await lookup(original, { ...operation, txId: original.noteId, txExpiresAt: expected.block }), null);
   assert.equal(scan.mock.callCount(), scans);
@@ -123,6 +161,7 @@ test('a saved private P2ID proves its entire two-issuer payment and fee in the p
     note.recipient().digest().serialize(), full.subarray(metadataEnd, assetsEnd), Buffer.of(0), body.subarray(at + full.length)]));
   assert.equal(reduced.toCommitment().toHex(), operation.proposalId);
   assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === original.noteId)!.intoFull(), null);
+  if ('asset' in original) assert.throws(() => verifyPrivateNonFungibleOutput(reduced, note, accountId, original.asset, native.toString()), /full private output/i);
   stored.mock.mockImplementationOnce(async () => ({ ...delta, deltaPayload: { ...delta.deltaPayload, txSummary: { data: Buffer.from(reduced.serialize()).toString('base64') } } }));
   assert.deepEqual(await lookup(original), expected);
-});
+}

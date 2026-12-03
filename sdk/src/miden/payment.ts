@@ -1,7 +1,8 @@
 import { hex } from '@scure/base';
-import { AccountId, NoteTag, NoteType, type FungibleAsset, type TransactionSummary } from '@miden-sdk/miden-sdk';
+import { AccountId, NoteTag, NoteType, type FungibleAsset, type Note, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import { PilotError } from './errors.ts';
-import { withNoteHandles, type OwnNoteHandle } from './note-file.ts';
+import { noteAssetCount, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
+import type { NonFungibleAsset } from './types.ts';
 
 // miden-sdk 0.17.8, miden::standards::notes::tx_fee::main. The tag alone is caller-controlled.
 const TX_FEE_SCRIPT_ROOT = '0xc37eff1b503b0eb3630b85744a1f61b80a30f2798f5ab74b502dd4812d493999';
@@ -111,7 +112,7 @@ export function reviewFungibleEffects(summary: TransactionSummary, expected: {
 /** Verify the private claim's sole NFA credit and the complete native fee debit before approval. */
 export function reviewNonFungibleClaimEffects(summary: TransactionSummary, expected: {
   accountId: string; feeFaucetId: string; inputId: string; inclusion: { block: number; index: number };
-  asset: Readonly<{ issuerId: string; vaultKey: string; value: string }>;
+  asset: NonFungibleAsset;
 }): bigint {
   return withNoteHandles(own => {
     const { input, feeAsset } = reviewNotes(summary, { ...expected, outputId: undefined }, own);
@@ -123,23 +124,47 @@ export function reviewNonFungibleClaimEffects(summary: TransactionSummary, expec
         own(metadata.tag()).asU32() !== own(NoteTag.withAccountTarget(owner)).asU32() ||
         note.attachments().map(own).length) mismatch();
 
-    const [entry, extra] = own(note.assets()).assets().map(own);
-    if (!entry || extra || entry.kind() !== 'nonFungible') mismatch();
-    const asset = own(entry.asNonFungible());
-    const issuer = own(asset.faucetId()).toString();
-    const key = own(asset.vaultKey()), value = own(asset.intoWord());
-    if (issuer !== expected.asset.issuerId || key.toHex() !== expected.asset.vaultKey || value.toHex() !== expected.asset.value) mismatch();
-
-    // Protocol 0.17.1 AccountVaultDelta writes two u16 LE counts and their full Asset records.
-    // Each v1 ID encodes composition and issuer. An NFA also encodes its two-limb class.
-    // Both records end with the full value Word. The web ABI cannot enumerate NFA vault deltas.
-    const credit = [1, 0, ...hex.decode(issuer.slice(2)), ...key.serialize().subarray(0, 16), ...value.serialize()];
-    const debit = feeAsset ? [1, 1, ...hex.decode(expected.feeFaucetId.slice(2)), ...own(feeAsset.intoWord()).serialize()] : [];
-    const expectedVault = Uint8Array.of(1, 0, ...credit, feeAsset ? 1 : 0, 0, ...debit);
-    const delta = own(summary.accountDelta());
-    if (own(delta.id()).toString() !== expected.accountId) mismatch();
-    const actual = own(delta.vault()).serialize();
-    if (actual.length !== expectedVault.length || !expectedVault.every((byte, i) => byte === actual[i])) mismatch();
-    return feeAsset?.amount() ?? 0n;
+    return reviewNonFungibleVault(summary, note, expected, feeAsset, 'claim', own);
   });
+}
+
+export function reviewNonFungibleSendEffects(summary: TransactionSummary, note: Note, expected: {
+  accountId: string; feeFaucetId: string; outputId: string; asset: NonFungibleAsset;
+}): bigint {
+  return withNoteHandles(own => {
+    const { feeAsset } = reviewNotes(summary, expected, own);
+    return reviewNonFungibleVault(summary, note, expected, feeAsset, 'send', own);
+  });
+}
+
+function reviewNonFungibleVault(summary: TransactionSummary, note: Note,
+  expected: { accountId: string; feeFaucetId: string; asset: NonFungibleAsset },
+  feeAsset: FungibleAsset | undefined, kind: 'claim' | 'send', own: OwnNoteHandle): bigint {
+  const assets = own(note.assets());
+  const [asset] = assets.nonFungibleAssets().map(own);
+  if (!asset || noteAssetCount(assets) !== 1) mismatch();
+  const issuer = own(asset.faucetId()), key = own(asset.vaultKey()), value = own(asset.intoWord());
+  // A v1 issuer sets prefix bit 5 when its assets require a transfer callback.
+  if (issuer.toString() !== expected.asset.issuerId || key.toHex() !== expected.asset.vaultKey || value.toHex() !== expected.asset.value ||
+      (own(issuer.prefix()).asInt() & (1n << 5n)) !== 0n) mismatch();
+
+  // Protocol 0.17.1 AccountVaultDelta writes a u16 LE count and full Asset records for each side.
+  // A v1 ID encodes composition, issuer and, for an NFA, its two-limb class. Each value is a full Word.
+  // The bindings expose only the fungible entries of a delta.
+  const piece = [1, 0, ...hex.decode(expected.asset.issuerId.slice(2)), ...key.serialize().subarray(0, 16), ...value.serialize()];
+  const fee = feeAsset ? [1, 1, ...hex.decode(expected.feeFaucetId.slice(2)), ...own(feeAsset.intoWord()).serialize()] : [];
+  const send = kind === 'send';
+  const credits = send ? [0, 0] : [1, 0, ...piece];
+  const debitCount = Number(send) + Number(feeAsset !== undefined);
+  const delta = own(summary.accountDelta());
+  if (own(delta.id()).toString() !== expected.accountId) mismatch();
+  const actual = own(delta.vault()).serialize();
+  const matches = (debits: number[]) => {
+    const bytes = [...credits, debitCount, 0, ...debits];
+    return bytes.length === actual.length && bytes.every((byte, i) => byte === actual[i]);
+  };
+  const debit = send ? piece : [];
+  // The two debits are sorted by asset ID. Either the NFA or the fee may come first.
+  if (!matches([...debit, ...fee]) && !(send && feeAsset && matches([...fee, ...debit]))) mismatch();
+  return feeAsset?.amount() ?? 0n;
 }
