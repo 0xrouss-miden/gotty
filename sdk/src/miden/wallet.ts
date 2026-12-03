@@ -176,25 +176,36 @@ type IntentMetadata = Pick<GuardianProposalMetadata, 'proposalType' | 'noteIds' 
   'consumeNotesNotes' | 'recipientId' | 'amount' | 'faucetId' | 'noteType' | 'reclaimHeight' | 'timelockHeight'> &
   { metadataVersion?: number; notes?: string[]; rawProposalType?: string };
 
-function matches(meta: IntentMetadata | undefined, intent: Intent, wire = false): boolean {
-  if (!meta) return false;
-  if (intent.kind === 'swap-offer') return meta.proposalType === 'custom' && meta.rawProposalType === 'swap_offer';
-  if (intent.kind !== 'send') {
-    const swap = intent.kind === 'swap-fill';
-    const id = swap ? intent.offer.noteId : intent.note.id;
-    if (meta.proposalType !== 'consume_notes' || meta.noteIds?.length !== 1 || meta.noteIds[0] !== id) return false;
-    const version = wire ? meta.consumeNotesMetadataVersion : meta.metadataVersion;
-    if (intent.kind === 'claim' && intent.authenticated && intent.requireV2) {
-      const notes = wire ? meta.consumeNotesNotes : meta.notes;
-      if (version !== 2 || !Array.isArray(notes) || notes.length !== 1 || notes[0] !== intent.authenticated.serializedNote) {
-        throw new PilotError('This proposal must include the authenticated private note in Guardian v2 format.');
-      }
-    }
-    return !swap || version === 2;
+const PRIVATE_CLAIM_RECIPE_ERROR = 'This proposal must include the authenticated private note in Guardian v2 format.';
+
+function compareMetadata(meta: IntentMetadata | undefined, intent: Intent, wire: boolean): 'other' | 'match' | 'incompatible-claim' {
+  if (!meta) return 'other';
+  if (intent.kind === 'swap-offer') {
+    return meta.proposalType === 'custom' && meta.rawProposalType === 'swap_offer' ? 'match' : 'other';
   }
-  return meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
-    meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
-    meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
+  if (intent.kind === 'send') {
+    const same = meta.proposalType === 'p2id' && meta.recipientId === intent.recipient && meta.faucetId === intent.faucetId &&
+      meta.amount === intent.amount.toString() && (meta.noteType ?? 'public') === intent.visibility &&
+      meta.reclaimHeight === undefined && meta.timelockHeight === undefined;
+    return same ? 'match' : 'other';
+  }
+  const id = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
+  if (meta.proposalType !== 'consume_notes' || meta.noteIds?.length !== 1 || meta.noteIds[0] !== id) return 'other';
+  const version = wire ? meta.consumeNotesMetadataVersion : meta.metadataVersion;
+  if (intent.kind === 'claim' && intent.authenticated && intent.requireV2) {
+    const notes = wire ? meta.consumeNotesNotes : meta.notes;
+    if (version !== 2 || !Array.isArray(notes) || notes.length !== 1 || notes[0] !== intent.authenticated.serializedNote) {
+      return 'incompatible-claim';
+    }
+  }
+  return intent.kind === 'swap-fill' && version !== 2 ? 'other' : 'match';
+}
+
+/** A targeted proposal read must still describe the exact input selected from the listing. */
+function matches(meta: IntentMetadata | undefined, intent: Intent, wire = false): boolean {
+  const result = compareMetadata(meta, intent, wire);
+  if (result === 'incompatible-claim') throw new PilotError(PRIVATE_CLAIM_RECIPE_ERROR);
+  return result === 'match';
 }
 
 function swapAsset(input: SwapAsset): SwapAsset {
@@ -1112,12 +1123,19 @@ export class MidenPilotWallet {
     // A native reopen may recover the same published approval after a lost response.
     const retainedId = intent.kind === 'send' && this.#review?.draft.publicationUnknown ? this.#review.review.id : undefined;
     let draft: ReviewedProposal | undefined;
+    let incompatibleClaim = false;
     const candidates = reusePendingProposal ? await this.multisigs.guardianClient.getDeltaProposals(this.id) : [];
     this.#active(signal);
     for (const delta of candidates) {
       const metadata = delta.deltaPayload.metadata;
       if (!metadata || delta.accountId !== this.id || delta.nonce !== nonce + 1 ||
-          canonicalWord(delta.prevCommitment) !== baseCommitment || !matches(metadata, intent, true)) continue;
+          canonicalWord(delta.prevCommitment) !== baseCommitment) continue;
+      const matching = compareMetadata(metadata, intent, true);
+      if (matching === 'other') continue;
+      if (matching === 'incompatible-claim') {
+        incompatibleClaim = true;
+        continue;
+      }
       const data = delta.deltaPayload.txSummary.data;
       const id = withNoteHandles(own => {
         const candidate = own(summaryFrom(data));
@@ -1133,10 +1151,12 @@ export class MidenPilotWallet {
         break;
       } catch (error) {
         this.#active(signal);
+        if (intent.kind === 'claim' && intent.authenticated && intent.requireV2) throw error;
         if (!(error instanceof GuardianHttpError) || error.code !== 'proposal_not_found') throw error;
       }
     }
     this.#active(signal);
+    if (!draft && incompatibleClaim) throw new PilotError(PRIVATE_CLAIM_RECIPE_ERROR);
     if (!draft && retainedId) throw new AccountConflictError('account_busy');
     draft ??= await buildLocalProposal(this.client, this.#rpc, this.account, this.authority.signer, nonce + 1, baseCommitment,
       intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, signal);
