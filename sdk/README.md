@@ -233,25 +233,44 @@ When another operation occupies the account, `AccountConflictError` carries the 
 
 Use `prepareRecallableSend` when the recipient may need time to collect USDCx and the sender wants a way to recover an unclaimed payment. The recipient can claim the public note as soon as funding is included. From the absolute Miden block `reclaimAtBlock`, both accounts can consume it. The first consumption included on chain wins. Reaching that block alone leaves both balances unchanged. [Miden P2IDE script](https://github.com/0xMiden/protocol/blob/673ed0c7d080d82dfdaed3d36d69ce33c894fbbb/crates/miden-standards/asm/standards/notes/p2ide.masm#L57-L124)
 
+The example uses an app-owned journal scoped to the selected EVM wallet and Miden account. Its `updateOperation` merges the SDK's checkpoints into the existing record for that proposal. Await the IndexedDB transaction so a reload can recover the handle written before signing or its transaction ID written before broadcast. [Connector example journal](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/shared/recallablePaymentRecord.ts)
+
 ```ts
+import { connectMiden, type MidenSession, type RecallableSendReview, type RecallReview } from '@gotty/miden'
+
+const session = await connectMiden({
+  wallet, signal: walletSelection.signal,
+  onOperationUpdate: (handle, signal) => journal.updateOperation(handle, signal),
+})
+
+async function approvePayment(
+  session: MidenSession, review: RecallableSendReview | RecallReview, save: () => Promise<void>,
+) {
+  let saved = false
+  try {
+    if (!(await confirmWithUser(review))) return false
+    await save()
+    saved = true
+  } finally {
+    if (!saved) session.cancelReview(review.id)
+  }
+  await session.authorize(review.id)
+  return true
+}
+
 const funding = await session.prepareRecallableSend({
   to: recipientMidenAddress,
   amount: 1_000_000n,                 // 1 testnet USDCx
   reclaimAtBlock: selectedBlock,      // absolute future block chosen by the sender
   signal: walletSelection.signal,
 })
-if (await confirmWithUser(funding)) {
-  // Save durably under the selected wallet and Miden account before the signature.
-  await saveFunding({ operation: funding.operation, noteId: funding.noteId })
-  await session.authorize(funding.id)
-} else {
-  session.cancelReview(funding.id)
-}
+await approvePayment(session, funding, () =>
+  journal.saveFunding({ operation: funding.operation, noteId: funding.noteId }))
 ```
 
-Pass only `to`, `amount`, `reclaimAtBlock` and an optional `signal`. The SDK rejects extra terms, including a private visibility or another asset issuer. For an ordinary `prepareSend`, omit the recovery block field entirely.
+Pass a plain options object with `to`, `amount`, `reclaimAtBlock` and an optional `signal`. The SDK rejects extra terms, including private visibility or another asset issuer. For an ordinary `prepareSend`, omit the recovery block field entirely.
 
-Show the destination, amount, fee, public visibility and recovery block before signing. The transaction approval also has its own `expiresAt`. Use `getOperationStatus(funding.operation)` to follow funding. If funding lands at or after the chosen block, either party can consume the note once it is available. The recipient selects the note in their refreshed account and uses the usual `prepareClaim(noteId)` and `authorize` flow. [Try the connector example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/README.md#try-a-recallable-usdcx-payment)
+Show the destination, amount, fee, public visibility and recovery block before signing. The transaction approval also has its own `expiresAt`. A funding approval already delivered to Guardian can still be included at or after the recovery block. Either party can then consume the note. The recipient selects it in their refreshed account and uses the usual `prepareClaim(noteId)` and `authorize` flow. [Try the connector example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/README.md#try-a-recallable-usdcx-payment)
 
 On another device, reconnect the original sender account and load the saved funding operation and note ID. `prepareRecall` checks the funding transaction and the note against Guardian and Miden. A successful review includes the original recipient, amount, recovery block, funding transaction and the fee for the new operation.
 
@@ -259,15 +278,15 @@ On another device, reconnect the original sender account and load the saved fund
 const recall = await senderSession.prepareRecall({
   operation: saved.operation, noteId: saved.noteId, signal: walletSelection.signal,
 })
-if (await confirmWithUser(recall)) {
-  await senderSession.authorize(recall.id)
-  showStatus(await senderSession.getOperationStatus(recall.operation))
-} else {
-  senderSession.cancelReview(recall.id)
+if (await approvePayment(senderSession, recall, () => journal.saveRecoveryAttempt(saved, recall.operation))) {
+  const handle = await journal.getOperation(recall.operation)
+  showOperationStatus(await senderSession.getOperationStatus(handle))
 }
 ```
 
-`RecallUnavailableError.reason` is `too-early` when the observed tip is below `reclaimAtBlock`, `spent` when the note has already been consumed, or `unverified` when the SDK cannot establish its funding. For `too-early`, show the two heights from the error. For `spent`, use the receipt of the user's own claim or recall to attribute the credit. Keep the original funding record when a lookup is inconclusive. [Operation receipts](#recover-an-operation-after-a-reload)
+Each recovery attempt has its own proposal ID. Keep its handle alongside the original funding record and use the same `onOperationUpdate` writer on the reconnected session. A dismissed dialog or a failed first save releases the unsigned review. If signature delivery is inconclusive, use the saved handle and the session's `resumeSignedApproval` flow. [Reconcile a signed approval](#recover-an-operation-after-a-reload)
+
+`RecallUnavailableError.reason` is `too-early` when the observed tip is below `reclaimAtBlock`, `spent` when the note has been consumed, or `unverified` when the SDK cannot establish its funding. For `too-early`, show both heights from the error. For `spent`, an **included transaction for the user's own reviewed claim or recovery** identifies who received the credit. The lookup of an imported handle describes that operation alone. A receipt with only `proposalId` establishes Guardian canonicity. A matching `txId` and `block` establish transaction inclusion. To bind an imported funding operation to a particular note, use the funding evidence verified by `prepareRecall`. [Operation receipts](#recover-an-operation-after-a-reload)
 
 ## Accept a payment request from a Miden dapp
 
