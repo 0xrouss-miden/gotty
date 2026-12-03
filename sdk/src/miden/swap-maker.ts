@@ -4,30 +4,16 @@ import {
   TransactionSummary, Word, type Account, type MidenClient,
 } from '@miden-sdk/miden-sdk';
 import {
-  AccountInspector, executeForSummaryAtTip, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt,
-  type Multisig, type Proposal,
+  executeForSummaryAtTip, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt,
+  type Multisig,
 } from '@openzeppelin/miden-multisig-client';
 import { validateAmount } from './amount.ts';
 import { PilotError } from './errors.ts';
-import type { ReviewedProposal } from './local-proposal.ts';
+import { checkCustomSendPolicy, customSendDraft } from './custom-send.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { reviewFungibleEffects } from './payment.ts';
-import { randomSwapWord, readTerms, swapPaybackRecipient } from './swap.ts';
+import { randomNoteWord, readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapAsset, SwapOfferFiles } from './types.ts';
-
-function checkMakerPolicy(account: Multisig, local: Account) {
-  const policy = AccountInspector.fromAccount(local);
-  // Guardian's generic custom handler uses the default threshold. The VM also checks the two
-  // wallet procedures that create the offer. This SDK currently opens single-EVM-owner accounts.
-  if (policy.numSigners !== 1 || policy.threshold !== 1 || policy.signers.length !== 1 ||
-      policy.signers[0].scheme !== 'ecdsa' || policy.signers[0].commitment !== account.signers[0]?.commitment ||
-      !policy.guardianCommitment || policy.guardianCommitment !== account.guardianCommitment ||
-      !policy.guardianScheme || policy.guardianScheme !== account.guardianScheme ||
-      (policy.procedureThresholds.get('create_note') ?? 1) !== 1 || (policy.procedureThresholds.get('send_asset') ?? 1) !== 1 ||
-      account.getEffectiveThreshold('custom') !== 1 || account.getEffectiveThreshold('p2id') !== 1) {
-    throw new PilotError('This swap requires one EVM approver and Guardian for note creation and asset transfers.');
-  }
-}
 
 type OfferRecipe = { serial: BigUint64Array; boundBlock: number; salt: BigUint64Array };
 
@@ -73,7 +59,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     if (makerId !== account.accountId || !Number.isSafeInteger(nonce) || BigInt(nonce) !== own(local.nonce()).asInt() + 1n) {
       throw new PilotError('The swap must use the current maker account and its next nonce.');
     }
-    checkMakerPolicy(account, local);
+    checkCustomSendPolicy(account, local);
     const offerId = own(AccountId.fromHex(offered.faucetId)), wantId = own(AccountId.fromHex(requested.faucetId));
     const offer = Object.freeze({ faucetId: offerId.toString(), amount: validateAmount(offered.amount) });
     const request = Object.freeze({ faucetId: wantId.toString(), amount: validateAmount(requested.amount) });
@@ -83,7 +69,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const vault = own(local.vault());
     if (vault.getBalance(offerId) < offer.amount) throw new PilotError('Insufficient balance for the offered swap asset.');
 
-    const serial = recipe?.serial ?? randomSwapWord();
+    const serial = recipe?.serial ?? randomNoteWord();
     const returnRecipient = own(swapPaybackRecipient(serial, maker));
     const returnTag = own(NoteTag.withAccountTarget(maker));
     const ask = own(new FungibleAsset(wantId, request.amount));
@@ -109,7 +95,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const returnFile = Uint8Array.from(own(NoteFile.fromExpectedNote(returnDetails, returnTag, boundBlock)).serialize());
     const future = new NoteDetailsAndTag(new NoteDetails(returnAssets, returnRecipient), NoteTag.withAccountTarget(maker));
     const builder = own(await client.feeAwareTransactionRequestBuilder(maker, {
-      feeConversionSalt: new Word(recipe?.salt ?? randomSwapWord()), boundBlockNum: boundBlock, approvalExpirationDelta: 32,
+      feeConversionSalt: new Word(recipe?.salt ?? randomNoteWord()), boundBlockNum: boundBlock, approvalExpirationDelta: 32,
     }));
     // The WASM array constructor moves its elements. push borrows the note, which we also export below.
     const outputs = new MidenArrays.NoteArray();
@@ -128,14 +114,8 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
       throw new PilotError('Insufficient native balance to fund the swap and its transaction fee.');
     }
 
-    const proposalId = own(summary.toCommitment()).toHex();
-    const common = { description: '', requiredSignatures: 1, boundBlockNum: boundBlock };
-    const proposal: Proposal = { id: proposalId, accountId: makerId, nonce,
-      txSummary: btoa(Array.from(summary.serialize(), byte => String.fromCharCode(byte)).join('')),
-      metadata: { ...common, proposalType: 'custom', rawProposalType: 'swap_offer' },
-      status: 'pending', signatures: [], verification: { status: 'unchecked' } };
-    const draft: ReviewedProposal = { proposal, baseCommitment: own(local.to_commitment()).toHex(),
-      metadata: { ...common, proposalType: 'swap_offer' }, published: false };
+    const draft = customSendDraft(local, nonce, summary, boundBlock, 'swap_offer');
+    const proposalId = draft.proposal.id;
     const offerDetails = own(new NoteDetails(offerAssets, offerRecipient));
     const offerFile = Uint8Array.from(own(NoteFile.fromExpectedNote(offerDetails, tag, boundBlock)).serialize());
     const files: SwapOfferFiles = { proposalId, makerId, noteId, offer, request, offerFile, returnFile };
