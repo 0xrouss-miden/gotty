@@ -84,6 +84,8 @@ Guardian supplies the domain, types and message. The wallet must produce a recov
 
 The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
 
+If your signing callback performs asynchronous work, such as device verification, it can accept a third argument, `beforePrompt`. After that work, call `await beforePrompt?.()` and `signal.throwIfAborted()` immediately before invoking the wallet signer. This rechecks the reviewed payment after the delay. The bundled Dynamic adapter does this after its signing verification.
+
 Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
 
 ### Next.js App Router
