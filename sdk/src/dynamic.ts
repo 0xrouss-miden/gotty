@@ -141,7 +141,7 @@ export function fromDynamicWallet(options: {
     observeExternalAddresses(addresses);
     externalLifetime.signal.throwIfAborted();
   }
-  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal) {
+  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
     let signature;
@@ -149,6 +149,7 @@ export function fromDynamicWallet(options: {
       await verifyEmbeddedSignature(signal, check);
       check();
       embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
+      if (beforePrompt) await beforePrompt();
       check();
       signature = await embeddedClient.signTypedData(data);
     } else {
@@ -162,6 +163,7 @@ export function fromDynamicWallet(options: {
         account: address,
         transport: custom({ request: provider.request.bind(provider) }),
       });
+      if (beforePrompt) await beforePrompt();
       check();
       signature = await walletClient.signTypedData(data);
       check();
@@ -173,8 +175,8 @@ export function fromDynamicWallet(options: {
   }
   return fromTypedDataSigner({
     address, assertActive, subscribeDisconnect: embedded ? undefined : subscribeExternalDisconnect,
-    async signTypedData(data, signal) {
-      try { return await signTypedData(data, signal); }
+    async signTypedData(data, signal, beforePrompt) {
+      try { return await signTypedData(data, signal, beforePrompt); }
       catch (error) {
         signal.throwIfAborted();
         if (!embedded) checkExternalFailure(error, false);

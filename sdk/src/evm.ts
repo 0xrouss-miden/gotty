@@ -21,7 +21,7 @@ export interface Eip1193Provider {
 type ProviderWallet = Readonly<{ address: Address; provider: Eip1193Provider }>;
 type TypedDataWallet = Readonly<{
   address: Address;
-  signTypedData: (data: TypedDataDefinition, signal: AbortSignal) => Promise<string>;
+  signTypedData: (data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) => Promise<string>;
   assertActive?: () => void;
   subscribeDisconnect?: (disconnect: () => void) => () => void;
 }>;
@@ -101,8 +101,9 @@ function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal
     checkAccounts(accounts);
     active.throwIfAborted();
   }
-  return async (data: TypedDataDefinition, active: AbortSignal) => {
+  return async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
     await checkAuthorized(active);
+    if (beforePrompt) await beforePrompt();
     active.throwIfAborted();
     const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] }, active);
     await checkAuthorized(active);
@@ -140,11 +141,16 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
     }
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, disconnect)
-      : wallet.signTypedData.bind(wallet);
-    const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal) => {
+      : async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
+        if (beforePrompt) await beforePrompt();
+        active.throwIfAborted();
+        assertActive();
+        return wallet.signTypedData(data, active, beforePrompt);
+      };
+    const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => {
       const active = operation ? AbortSignal.any([signal, operation]) : signal;
       try {
-        const signature = await whileActive(active, () => sign(data, active));
+        const signature = await whileActive(active, () => sign(data, active, beforePrompt));
         if (!isHex(signature)) throw new Error('The wallet returned an invalid EIP-712 signature.');
         return signature;
       } catch (error) {

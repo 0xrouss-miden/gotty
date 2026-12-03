@@ -5,23 +5,25 @@ import { GuardianSessionEndedError, PilotError } from './errors.ts';
 
 export type AccountSigner = Signer & {
   bindAccountKey?(client: MidenClient, accountId: string): Promise<void>;
-  signCommitmentWithSignal?(id: string, signal: AbortSignal): Promise<string>;
+  signCommitmentWithSignal?(id: string, signal: AbortSignal, beforePrompt?: () => Promise<void>): Promise<string>;
   signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal): Promise<string>;
 };
 
 /** These methods belong to one account client, reserved by its enclosing exclusive operation. */
-async function guardCalls<T>(methods: readonly (readonly [object, string])[], check: () => void, execute: () => Promise<T>): Promise<T> {
+async function guardCalls<T>(methods: readonly (readonly [object, string, (() => Promise<void>)?])[], check: () => void, execute: () => Promise<T>): Promise<T> {
   const originals = methods.map(([target, name]) => ({ target, name, own: Object.getOwnPropertyDescriptor(target, name) }));
   try {
-    for (const [target, name] of methods) {
+    for (const [target, name, beforeCall] of methods) {
       const method = Reflect.get(target, name);
-      Object.defineProperty(target, name, { configurable: true, writable: true, value: (...args: unknown[]) => {
+      const invoke = (...args: unknown[]) => {
         check();
         const result = Reflect.apply(method, target, args);
         if (result instanceof Promise) return result.finally(check);
         check();
         return result;
-      } });
+      };
+      Object.defineProperty(target, name, { configurable: true, writable: true, value: beforeCall
+        ? async (...args: unknown[]) => { check(); await beforeCall(); return invoke(...args); } : invoke });
     }
     return await execute();
   } finally {
@@ -33,8 +35,8 @@ async function guardCalls<T>(methods: readonly (readonly [object, string])[], ch
 }
 
 /** Guardian 0.20 checks getSession after signing the HTTP request, immediately before fetch and on retries. */
-export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>): Promise<T> {
-  return guardCalls([[guardian, 'getSession'], [guardian, 'signDeltaProposal'], [guardian, 'pushDelta']], check, execute);
+export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>, beforeWrite?: () => Promise<void>): Promise<T> {
+  return guardCalls([[guardian, 'getSession'], [guardian, 'signDeltaProposal', beforeWrite], [guardian, 'pushDelta', beforeWrite]], check, execute);
 }
 
 /** Guardian checks its delegated session after signing each authenticated read, just before fetch. */
@@ -74,7 +76,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     });
   }
 
-  const signReviewed = guard<[string, AbortSignal], string>(source.signCommitmentWithSignal ?? source.signCommitment);
+  const signReviewed = guard<[string, AbortSignal, (() => Promise<void>)?], string>(source.signCommitmentWithSignal ?? source.signCommitment);
   const signer: AccountSigner = {
     commitment: source.commitment,
     publicKey: source.publicKey,
@@ -92,10 +94,10 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
       assertActive();
       if (!approval || approval.id !== id.toLowerCase()) throw new PilotError('Review the transaction before signing.');
       // Guardian uploads the approval as soon as the signer returns it.
-      const operation = approval.signal;
-      if (approval.beforeSign) await approval.beforeSign();
+      const { signal: operation, beforeSign } = approval;
+      if (beforeSign) await beforeSign();
       operation.throwIfAborted();
-      return whileActive(operation, () => signReviewed(id, operation));
+      return whileActive(operation, () => signReviewed(id, operation, beforeSign));
     },
   };
   return {

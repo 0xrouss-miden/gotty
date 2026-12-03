@@ -6,10 +6,10 @@ export type { SignTypedData } from './evm.ts';
 
 export async function connectGuardianSigner(
   address: Address,
-  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal) => ReturnType<SignTypedData>,
+  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => ReturnType<SignTypedData>,
   assertActive: () => void,
 ): Promise<Eip712Signer> {
-  const provider = (operation?: AbortSignal): Eip1193SignerProvider => ({
+  const provider = (operation?: AbortSignal, beforePrompt?: () => Promise<void>): Eip1193SignerProvider => ({
     async request({ method, params }) {
       assertActive();
       operation?.throwIfAborted();
@@ -23,7 +23,7 @@ export async function connectGuardianSigner(
       }
 
       // The pinned Guardian SDK owns the domain, types, primary type and message.
-      const signature = await signTypedData(JSON.parse(payload) as TypedDataDefinition, operation);
+      const signature = await signTypedData(JSON.parse(payload) as TypedDataDefinition, operation, beforePrompt);
       assertActive();
       operation?.throwIfAborted();
       return signature;
@@ -34,8 +34,8 @@ export async function connectGuardianSigner(
   const signer = await Eip712Signer.connect(provider());
   return Object.assign(signer, {
     // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
-    signCommitmentWithSignal(id: string, operation: AbortSignal) {
-      return new Eip712Signer(provider(operation), signer.publicKey, address).signCommitment(id);
+    signCommitmentWithSignal(id: string, operation: AbortSignal, beforePrompt?: () => Promise<void>) {
+      return new Eip712Signer(provider(operation, beforePrompt), signer.publicKey, address).signCommitment(id);
     },
     signRequestWithSignal(id: string, timestamp: number, payload: RequestAuthPayload, operation: AbortSignal) {
       return new Eip712Signer(provider(operation), signer.publicKey, address).signRequest(id, timestamp, payload);

@@ -146,6 +146,7 @@ export type Review = Readonly<{
 type Attempt = {
   operation: OperationHandle;
   verifyCheckpoint?: OperationUpdate;
+  verifyRecallInput?: (signal: AbortSignal) => Promise<void>;
   scanFrom: number;
   initialCommitment: string;
   inputNoteId?: string;
@@ -764,10 +765,10 @@ export class MidenPilotWallet {
   /** Fund a public USDCx note that the sender may consume from an absolute Miden block. */
   async prepareRecallableSend(options: RecallableSendOptions): Promise<RecallableSendReview> {
     if (!options || typeof options !== 'object') throw new PilotError('Supply the public payment terms.');
-    for (const field in options) {
-      if (!recallableSendFields.has(field)) {
-        throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal for a public USDCx payment.');
-      }
+    const prototype = Object.getPrototypeOf(options);
+    if ((prototype !== null && prototype !== Object.prototype) || 'visibility' in options || 'faucetId' in options ||
+        Reflect.ownKeys(options).some(key => typeof key !== 'string' || !recallableSendFields.has(key))) {
+      throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal in a plain options object for a public USDCx payment.');
     }
     const { to, amount, reclaimAtBlock, signal: caller } = options;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
@@ -1196,15 +1197,26 @@ export class MidenPilotWallet {
     }
     const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
     const suppliedClaim = intent.kind === 'claim' ? intent.authenticated : undefined;
-    const verify = async () => {
-      if (suppliedClaim) await checkClaimUnspent(this.#rpc, suppliedClaim, signal).catch(error => {
-        check();
-        if ('recall' in intent && error instanceof PrivateClaimUnavailableError && error.reason === 'consumed') {
-          throw new RecallUnavailableError(suppliedClaim.noteId, { reason: 'spent' });
-        }
-        return readFailed(error);
-      });
+    const isRecall = review.kind === 'recall';
+    const verifyInput = suppliedClaim && ((active: AbortSignal) => checkClaimUnspent(this.#rpc, suppliedClaim, active).catch(error => {
+      this.#active(active);
+      if (isRecall && error instanceof PrivateClaimUnavailableError && error.reason === 'consumed') {
+        throw new RecallUnavailableError(suppliedClaim.noteId, { reason: 'spent' });
+      }
+      throw error;
+    }));
+    const reclaim = intent.kind === 'send' ? intent.reclaimAtBlock : undefined;
+    const requireFundingWindow = (height: number) => {
+      if (reclaim !== undefined && height >= reclaim) {
+        this.#review = undefined;
+        throw new PilotError('The payment has reached its recovery block. Choose a later block and review it again.');
+      }
+    };
+    const verify = async (newApproval = false) => {
       if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
+      // The host can wait for storage or consent while the recipient spends the note or the chain reaches H.
+      if (verifyInput) await verifyInput(signal).catch(readFailed);
+      if (newApproval && reclaim !== undefined) requireFundingWindow(await this.#rpcTip().catch(readFailed));
       check();
     };
     const validateState = async (beforeWrite = false) => {
@@ -1226,14 +1238,11 @@ export class MidenPilotWallet {
         } finally { record?.free?.(); }
       }
       // The Guardian queue and note reads can outlast the height captured at the start of sync.
-      const reclaim = intent.kind === 'send' ? intent.reclaimAtBlock : undefined;
-      const limit = reclaim === undefined ? review.expiresAt : Math.min(reclaim, review.expiresAt ?? reclaim);
+      const enforceFundingWindow = reclaim !== undefined && (!resuming || beforeWrite);
+      const limit = enforceFundingWindow ? Math.min(reclaim, review.expiresAt ?? reclaim) : review.expiresAt;
       const tip = beforeWrite && limit !== undefined && syncHeight < limit
         ? await this.#rpcTip().catch(readFailed) : syncHeight;
-      if (reclaim !== undefined && (syncHeight >= reclaim || tip >= reclaim)) {
-        this.#review = undefined;
-        throw new PilotError('The payment has reached its recovery block. Choose a later block and review it again.');
-      }
+      if (enforceFundingWindow) requireFundingWindow(Math.max(syncHeight, tip));
       if (review.expiresAt !== undefined && (syncHeight >= review.expiresAt || tip >= review.expiresAt)) {
         this.#review = undefined;
         throw new PilotError('The review expired. Prepare the transaction again.');
@@ -1254,27 +1263,30 @@ export class MidenPilotWallet {
     } else {
       const publish = () => publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check,
         async () => {
-          if (verifyCheckpoint) await verify();
+          if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
           await validateState(true);
-          await verify();
+          await verify(true);
         });
       if (resuming) {
         approved = await publish();
       } else {
         progress('signing');
-        approved = await this.authority.approve(proposal.id, signal, publish, verifyCheckpoint || suppliedClaim ? verify : undefined);
+        const beforePrompt = verifyCheckpoint || verifyInput || reclaim !== undefined ? () => verify(true) : undefined;
+        approved = await this.authority.approve(proposal.id, signal, publish, beforePrompt);
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matches(approved.metadata, intent)) {
       throw new PilotError('The signed transaction differs from the one you reviewed.');
     }
-    if (verifyCheckpoint) await verify(); // Guardian may already hold this approval from an earlier delivery.
+    // A previously delivered approval can be reconciled without signing or publishing it again.
+    if (verifyCheckpoint || verifyInput) await verify();
     check();
     progress('proving');
     check();
     this.#review = undefined;
     const attempt: Attempt = {
-      operation: review.operation, verifyCheckpoint, scanFrom: review.operation.scanFrom, canRetryProof: false,
+      operation: review.operation, verifyCheckpoint, verifyRecallInput: isRecall ? verifyInput : undefined,
+      scanFrom: review.operation.scanFrom, canRetryProof: false,
       initialCommitment: draft.baseCommitment,
       inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
     };
@@ -1284,7 +1296,8 @@ export class MidenPilotWallet {
     const request = 'requestBytes' in intent
       ? await this.#signedCreationRequest(proposal.id, intent.requestBytes, check)
       : await this.authority.withExecutionSignal(signal, () => guardGuardianExecution(this.multisigs.guardianClient, check,
-        () => this.account.createTransactionProposalRequest(proposal.id)));
+        () => this.account.createTransactionProposalRequest(proposal.id), isRecall ? verify : undefined));
+    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
     attempt.execution = await this.client.transactions.executeRequest(this.id, request);
     await this.#proveAndSubmit(attempt, signal, progress);
@@ -1376,6 +1389,7 @@ export class MidenPilotWallet {
       check();
       progress('submitting');
       if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
+      if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
       check();
       // Spend the single retry before crossing the network, including if its acknowledgement is lost.
       attempt.submission = undefined;
@@ -1403,6 +1417,7 @@ export class MidenPilotWallet {
     const check = () => { this.#active(); signal.throwIfAborted(); };
     const execution = attempt.execution;
     if (!execution) throw new Error('Execute the transaction locally before proving it.');
+    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
     const proof = await execution.prove({ prover: TransactionProver.newRemoteProver(this.config.proverUrl, 35_000n) });
     check();
@@ -1419,6 +1434,7 @@ export class MidenPilotWallet {
     check();
     progress('submitting');
     if (verify) await whileActive(signal, () => verify(operation, signal));
+    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
     attempt.operation = operation;
     attempt.execution = undefined;
@@ -1446,7 +1462,10 @@ export class MidenPilotWallet {
     return this.#exclusive(() => {
       const current = this.#review;
       if (current?.lifetime.signal.aborted && !current.draft.signed) this.cancelReview(current.review.id);
-      else if (current?.intent.kind === 'private-send') throw new AccountConflictError('account_busy');
+      else if (current && (current.intent.kind === 'private-send' || current.review.kind === 'recall' ||
+          (current.intent.kind === 'send' && current.intent.reclaimAtBlock !== undefined))) {
+        throw new AccountConflictError('account_busy');
+      }
       return prepare();
     });
   }
