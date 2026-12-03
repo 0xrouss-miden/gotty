@@ -1,4 +1,5 @@
 import type { MidenSession } from '../index.ts';
+import { isBasicWalletIssuer } from './account-encoding.ts';
 
 type Send<V extends 'public' | 'private'> = { to: string; faucetId: string; amount: bigint; visibility: V };
 type SelectedAccount = Pick<MidenSession, 'address' | 'id'>;
@@ -12,13 +13,17 @@ export function isMidenAddressText(value: unknown): value is string {
   return typeof value === 'string' && (/^0x[0-9a-f]{30}$/i.test(value) || /^mtst1[0-9a-z]{6,100}$/.test(value));
 }
 
+export function isFaucetIdText(value: unknown): value is string {
+  return isMidenAddressText(value) || isBasicWalletIssuer(value);
+}
+
 // Both send methods accept the standard P2ID envelope from Transaction.createSendTransaction.
 function copySend<V extends 'public' | 'private'>(transaction: unknown, visibility: V) {
   if (!hasOnlyFields(transaction, ['type', 'payload']) || transaction.type !== 'send') return;
   const p = transaction.payload;
   if (!hasOnlyFields(p, ['senderAddress', 'recipientAddress', 'faucetId', 'noteType', 'amount', 'recallBlocks'])) return;
   const { senderAddress, recipientAddress, faucetId, noteType, amount, recallBlocks } = p;
-  if (!isMidenAddressText(senderAddress) || !isMidenAddressText(recipientAddress) || !isMidenAddressText(faucetId) ||
+  if (!isMidenAddressText(senderAddress) || !isMidenAddressText(recipientAddress) || !isFaucetIdText(faucetId) ||
       noteType !== visibility || recallBlocks !== undefined || typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) return;
   return { type: 'send', payload: { senderAddress, recipientAddress, faucetId, noteType: visibility, amount, recallBlocks: undefined } } as const;
 }

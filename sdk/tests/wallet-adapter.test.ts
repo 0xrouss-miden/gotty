@@ -109,6 +109,36 @@ test('WalletProvider asset discovery honors the selected scope without spending 
   await assert.rejects(denied, { name: 'WalletPrivateDataPermissionError' });
 });
 
+test('the faucet returned by a balance read can be used in a send and a private claim', async t => {
+  const expectedIssuer = '0x4cbdcaffe75f0a317482224dae6436';
+  const adapter = new GottyWalletAdapter({
+    hostOrigin: wallet, fungibleAssets: true, getRequestId: () => 'purchase',
+    privateP2idClaim: { getRequestId: claim => { assert.equal(claim.faucetId, expectedIssuer); return 'payout'; } },
+  });
+  t.after(() => adapter.disconnect());
+  const frame = merchantFrame(t);
+  const opening = adapter.connect(scope[0], scope[1], AllowedPrivateData.Assets);
+  frame.receive(paymentReply(frame.sent[0], { address: payer.address, network: 'testnet', features: ['privateP2idClaim', 'fungibleAssets'] }));
+  await opening;
+  const reading = adapter.requestAssets();
+  const request = frame.sent.at(-1)!;
+  frame.ports.get(request.messageId)!.postMessage({ ...request, type: 'result',
+    result: [{ faucetId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0_qr7qqq9wr6w', amount: '11' }] });
+  const [{ faucetId }] = await reading;
+  const payout = { noteId: '0x' + 'ab'.repeat(32), faucetId, amount: 3, noteType: 'private' as const, noteBytes: 'AQI=' };
+  for (const [method, submit] of [
+    ['requestPayment', () => adapter.requestSend({ ...send, faucetId })],
+    ['requestPrivateClaim', () => adapter.requestConsume!(payout)],
+  ] as const) {
+    const result = submit().catch((error: unknown) => error);
+    await nextTurn();
+    const message = frame.sent.at(-1)!;
+    assert.equal(message.method, method);
+    frame.receive(paymentReply(message, { status: 'denied' }));
+    assert.equal((await result as GottyPaymentStatusError).status, 'denied');
+  }
+});
+
 test('a failed merchant save cannot report a financial denial or acknowledge the private file', async t => {
   const adapter = new GottyWalletAdapter({
     hostOrigin: wallet, getRequestId: () => assert.fail('Delivery cannot reserve a public purchase.'),
