@@ -284,6 +284,12 @@ const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, ex
 3. In **Review swap fill**, check the maker, private return ID and network fee. **Authorize with wallet** signs the reviewed fill. Use **Check status** for its receipt, including after reloading the tab. The panel saves one swap operation handle per selected Ethereum and Miden account. It saves the proposal before asking the wallet to sign and the transaction ID before broadcasting. If a save fails, the panel stops at that step. To follow a different offer while a previous fill is unresolved, choose which one to track.
 4. The maker imports the saved return details with `makerClient.notes.import(NoteFile.deserialize(makerReturnFile))` and calls `makerClient.syncChain()`. Once the record at the confirmed fill’s `paybackNoteId` is authenticated and unspent, the maker calls `makerClient.transactions.consume({ account: makerId, notes: [paybackNoteId] })`. That claim has its own receipt and fee. [SDK integration and disclosure flow](../sdk/README.md#accept-a-private-swap-offer)
 
+### Recover an expired Guardian candidate
+
+In the Reown or Privy wallet, open **Recover an expired Guardian candidate** and import the original operation handle. The same panel is available in the Dynamic demo's saved operations. Select **Inspect candidate** to read the queue and signed block interval. An eligible review shows the transaction, its account and Guardian, the two account commitments, and whether the queue currently admits a successor.
+
+Before asking Guardian to discard the candidate, review what can happen to a dependent operation created on another device. Confirm the consequence and select **Request abandonment with owner wallet**. The browser stores a checkpoint before opening the signing prompt. Download the checkpoint and open it in another browser with the same wallet. **Check candidate status** reads the outcome. Keep the original operation handle if you need to review another request. [SDK states and integration code](../sdk/README.md#resolve-an-expired-guardian-candidate)
+
 ### If a submitted fill stays pending
 
 Keep the operation handle and select **Check status**. A failed RPC response can follow an approval that Guardian has already recorded. A second profile with the same EVM wallet can check that handle after opening its own session. The offer's return ID becomes claimable only when the fill lands. [Operation status and receipts](../sdk/README.md#recover-an-operation-after-a-reload)

@@ -27,7 +27,7 @@ Open Miden from a user action. Pass your selected EIP-1193 provider and address,
 | Transfers and account state | [Read fungible balances](./sdk/README.md#read-the-accounts-fungible-balances) · [Inspect non-fungible assets](./examples/README.md#read-non-fungible-assets-in-the-wallet) · [Send a private non-fungible asset](./sdk/README.md#send-one-private-non-fungible-asset) · [Claim it](./sdk/README.md#claim-one-private-non-fungible-asset) · [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
 | Private payments between users or apps | [Deliver a private payment](./sdk/README.md#deliver-a-private-payment) · [Claim an app payout](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [Send several currencies in one note](./sdk/README.md#send-one-private-note-with-several-fungible-assets) · [Claim a note with several currencies](./sdk/README.md#claim-one-private-note-with-several-fungible-assets) · [Create a private swap](./sdk/README.md#create-a-private-swap-offer) |
 | A Miden dapp using React’s `WalletProvider` | [Request balances with consent](./sdk/README.md#share-fungible-balances-with-usewallet) · [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Pay a merchant privately](./sdk/README.md#pay-a-merchant-privately-with-usewallet) · [Claim a private payout](./sdk/README.md#claim-a-private-payout-with-usewallet) |
-| Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |
+| Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Resolve an expired Guardian candidate](./sdk/README.md#resolve-an-expired-guardian-candidate) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |
 
 ## Run the demo
 
@@ -50,7 +50,7 @@ npm run dev -- --host localhost --port 5173
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
-| `node --test examples/tests/privateSendRecovery.browser.mjs` | After `npm ci --prefix examples`, checks recovery of sender backups across browser-store versions and partial storage failures in Chromium. |
+| `node --test examples/tests/*.browser.mjs` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
