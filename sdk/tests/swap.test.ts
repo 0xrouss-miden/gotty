@@ -9,7 +9,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
-  GuardianSession, MultisigClient, requestBoundBlockNum, WebCryptoSessionKey,
+  GuardianSession, Multisig, MultisigClient, requestBoundBlockNum, WebCryptoSessionKey,
 } from '@openzeppelin/miden-multisig-client';
 import {
   GuardianHttpClient, GuardianHttpError, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
@@ -398,6 +398,62 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         assert.equal(Boolean(await local.notes.get(noteId)), imported);
       });
     }
+
+    await t.test('recovering a fungible claim requires the original embedded Note even for one issuer', async t => {
+      const row = drafts.get(otherDraft.id)!;
+      const canonical = row.deltaPayload.metadata!;
+      const legacy = { ...canonical, consumeNotesMetadataVersion: undefined, consumeNotesNotes: undefined };
+      const bytes = Uint8Array.from(NoteFile.fromExpectedNote(new NoteDetails(otherNote.assets(), otherNote.recipient()),
+        otherNote.metadata().tag(), otherProof.location().blockNum()).serialize());
+      const fileInsteadOfNote = { ...canonical, consumeNotesNotes: [Buffer.from(bytes).toString('base64')] };
+      const fromWire = (metadata: typeof canonical) => ({ ...row, deltaPayload: { ...row.deltaPayload, metadata } });
+      let listed = legacy as typeof canonical, directed = listed;
+      t.mock.method(guardianApi, 'getDeltaProposals', async () => [fromWire(listed)]);
+      const get = t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, proposalId: string) => {
+        assert.equal(proposalId, otherDraft.id);
+        return fromWire(directed);
+      });
+      t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+      t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => {
+        assert.deepEqual(ids.map(id => id.toString()), [secondId]);
+        return [otherFetched];
+      });
+      t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async () => undefined);
+      async function openWallet() {
+        const client = await openDevice(chain, accountFile);
+        t.mock.method(MidenClient, 'create', async () => client);
+        const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, signer, () => {});
+        t.after(() => wallet.close());
+        return wallet;
+      }
+      const scalarWallet = await openWallet();
+      const options = { noteId: secondId, noteBytes: bytes, reusePendingProposal: true, confirmDisclosure: () => true };
+      const credit = { faucetId: offeredToken.id().toString(), amount: 1n };
+      const scalar = await scalarWallet.preparePrivateClaim({ ...options, ...credit });
+      assert.equal(scalar.id, otherDraft.id);
+      scalarWallet.cancelReview(scalar.id);
+
+      const wallet = await openWallet();
+      const prepare = () => wallet.preparePrivateFungibleClaim({ ...options, expectedAssets: [credit] });
+      listed = directed = canonical;
+      const bundled = await prepare();
+      assert.equal(bundled.id, scalar.id);
+      assert.deepEqual(bundled.assets, [credit]);
+      wallet.cancelReview(bundled.id);
+      // The SDK now has the genuine v2 metadata cached. A later inconsistent response cannot borrow its approval.
+      const hydrate = t.mock.method(Multisig.prototype, 'importProposal');
+      for (const mismatch of [legacy, fileInsteadOfNote]) {
+        listed = directed = mismatch;
+        const before = get.mock.callCount();
+        await assert.rejects(prepare());
+        assert.equal(get.mock.callCount(), before, 'a mismatched listing must not fetch the proposal');
+        listed = canonical;
+        await assert.rejects(prepare());
+        assert.ok(get.mock.callCount() > before, 'the directed response must be checked even after a valid cached import');
+        assert.equal(hydrate.mock.callCount(), 0, 'unverified metadata must not reach Guardian note hydration');
+      }
+      assert.equal(approvals.mock.callCount(), 0);
+    });
 
     await t.test('a new order for the same offer keeps a distinct approval and its originating grant', async t => {
       const local = await openDevice(chain, accountFile);
