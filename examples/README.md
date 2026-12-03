@@ -22,10 +22,10 @@ The current SDK targets Miden testnet with Guardian 0.20.0 and Miden JS 0.17.8. 
 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
-| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account, make a purchase, fund a private payout and claim two currencies from one private note through the live relay. | Chromium, Gotty 0.12.0, 0.14.0 and 0.16.0. [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) · [Two-currency claim](#a-private-two-currency-claim-in-0160) |
+| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account, make a purchase, fund a private payout and claim two currencies from one private note, and read their balances from two concurrent sessions. | Chromium, live relay, Gotty 0.12–0.17. [Two-session balance read](#reading-fungible-balances-in-0170) · [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) · [Two-currency claim](#a-private-two-currency-claim-in-0160) |
 | Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
 | Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
-| Privy with an external Ethereum wallet | Sign in with SIWE, select the receiving account and claim a private payout through React's `useWallet().requestConsume`. | Chromium, Gotty 0.14.0. [Private payout and claim](#a-private-payout-with-miden-walletprovider-in-0140) |
+| Privy with an external Ethereum wallet | Sign in with SIWE, claim a private payout and share the selected account's balance through React's `useWallet()`. | Chromium, Gotty 0.14 and 0.17. [Balance read](#reading-fungible-balances-in-0170) · [Private payout and claim](#a-private-payout-with-miden-walletprovider-in-0140) |
 | Privy with an embedded Ethereum wallet | Claim the first USDCx and send 0.01 USDCx to a linked external account, which claimed the note. | Browser, Gotty 0.4.1. [Balances and receipts](#privy-embedded-and-external-wallets) |
 | Dynamic with an external Ethereum wallet | Recover the existing account and balance, then sign out. | Dynamic sandbox, EIP-6963 test wallet, Gotty 0.2.0. [External wallet run](../demo/README.md#sdk-020-with-existing-evm-wallets) |
 | Dynamic with an embedded wallet | Send, claim and send again after restoring the funded account in another browser profile. | Dynamic sandbox, device registration and MFA disabled. Signing with additional verification remains unverified. [Pilot transactions](../demo/README.md#earlier-pilot-runs) |
@@ -151,7 +151,7 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.16.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.17.0.tgz
 npm test
 npm run build
 npm run preview
@@ -225,6 +225,22 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
 ## Verification
+
+### Reading fungible balances in 0.17.0
+
+A React checkout on a second origin used the official Miden `useWallet().requestAssets()` hook to read balances from two existing testnet accounts. Each wallet session declined two requests and approved a third. The host made one vault read per approved request. Each read checked the account against the Miden RPC and Guardian's canonical state and queue. The checkout received the faucet address and exact integer amount for each fungible asset. [Try the example](#read-fungible-balances-with-the-miden-react-walletprovider) · [SDK integration](../sdk/README.md#share-fungible-balances-with-usewallet)
+
+| Wallet session | Confirmed account nonce | USDCx | GOTTY |
+| --- | ---: | ---: | ---: |
+| Reown, first profile while the second was connected | 18 | 9.122732 | 1,250 |
+| Reown, second profile after the first signed out | 18 | 9.122732 | 1,250 |
+| Privy, external wallet after SIWE | 11 | 0.019614 | — |
+
+The two Reown profiles paired the same WalletKit signer over the live relay and opened separate Guardian grants. Each profile needed three opening signatures. The first signed out with a successful Guardian logout. The second read the same vault with its existing grant. Privy authenticated a separate external test wallet with SIWE and three opening signatures. Across all three sessions the approved reads required zero EVM signatures, submissions, fees or Guardian key rotations. The account commitments stayed unchanged.
+
+We ran the Bridge Portal balance reader and the Playground's asset importer locally against the rows received by the checkout. Both recognized the issuers and exact amounts. An additional synthetic case preserved `9007199254740993` base units. The Portal also retained the unlisted GOTTY faucet alongside USDCx. [Bridge Portal reader](https://github.com/0xMiden/bridge-portal/blob/0ccf995aa6f41255a81501fac587900a28781201/src/bridge/miden-balances.ts#L36-L93) · [Playground importer](https://github.com/walnuthq/miden-playground/blob/4877202b83516a3326b643291ae7814de65b6755/apps/web/hooks/use-accounts.ts#L210-L248)
+
+The package passed 143 SDK tests, 50 packaged browser checks and three testnet checks for cancellation and storage failure. Chromium and WebKit used a returned faucet address for both a public send and a private claim with a simulated ledger. An independent clean consumer compiled the React example directly from the packed README and built all four Vite routes. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
 ### A private two-currency claim in 0.16.0
 
