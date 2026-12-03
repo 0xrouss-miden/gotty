@@ -442,20 +442,43 @@ Show the recipient, the note ID, every issuer and gross amount, and the quoted f
 
 The private sender backup holds the operation handle and original `{ proposalId, noteId, senderId, recipientId, assets, bytes }`. For a portable JSON backup encode each amount as a decimal string and the bytes as Base64, then restore them as `bigint` and `Uint8Array`. Keep that backup under the sender’s control. A fresh device needs the same signing account and Guardian plus this private backup.
 
-On reload, inspect the saved operation. If Guardian already has the signed approval and it still needs execution, restore it from an explicit user action. The review rechecks the note and order against the published proposal. Continuing it uses the recorded approval. If publication of a new signature was interrupted while the original session is still open, use `resumeSignedApproval(review.id, signal)` for that same review. [Interrupted approvals](#recover-an-operation-after-a-reload)
+When the sender chooses to check the backup, reuse the matching open Miden session. On a new device, connect the selected EVM wallet with the host's original network and Guardian configuration and the backup's `operation.accountId`. This selects the sending account even when the wallet controls several. If a different account is open, let the user select the sender. [Account selection](#recover-or-choose-an-account)
+
+Check the original operation and its private funding receipt first. When the handle includes `txId`, retain that ID and `txExpiresAt` and check the same transaction again if inclusion is pending. A confirmed proposal can still be waiting for verified funding. Only an approval-only handle can reopen a published, unexecuted approval. The SDK verifies that approval against the original note. Continuing the restored review can prove and submit the original funding transaction with the recorded EVM signature.
 
 ```ts
+import { connectMiden } from '@gotty/miden'
+
 const { operation, file } = await transfers.readSelectedBackup()
-const restored = await session.restoreSignedPrivateFungibleSend({
-  operation, file, signal: screen.signal,
-  confirmDisclosure: (details, signal) => ui.confirmRecoveryLookup(details, signal),
+const recovered = activeSession ?? await connectMiden({
+  wallet, network: configuredNetwork, accountId: operation.accountId, signal: lifetime.signal,
+  onOperationUpdate: (handle, signal) => transfers.updateHandle(handle, signal),
 })
-if (await ui.confirmResume(restored, screen.signal)) {
-  await session.authorize(restored.id, screen.signal)
+if (recovered.id !== operation.accountId) throw new Error('Select the sending Miden account.')
+
+const status = await recovered.getOperationStatus(operation)
+const receipt = await recovered.getPrivateSendReceipt({ operation, file, signal: screen.signal })
+if (receipt) {
+  ui.showFundingReceipt(receipt)
 } else {
-  session.cancelReview(restored.id)
+  ui.showFundingStatus(status, operation.txId)
+  const canCheckApproval = !operation.txId && (status.status === 'pending' || status.status === 'unknown')
+  if (canCheckApproval && await ui.chooseRecoverPublishedApproval(operation)) {
+    const restored = await recovered.restoreSignedPrivateFungibleSend({
+      operation, file, signal: screen.signal,
+      confirmDisclosure: (details, signal) => ui.confirmRecoveryLookup(details, signal),
+    })
+    if (await ui.confirmResume(restored, screen.signal)) {
+      await transfers.saveOriginal(restored.operation, file, screen.signal)
+      await recovered.authorize(restored.id, screen.signal)
+    } else {
+      recovered.cancelReview(restored.id)
+    }
+  }
 }
 ```
+
+If the original open session raises `ApprovalPublicationError` after signing, its explicit resume action can call `resumeSignedApproval(review.id, signal)` to publish that same signature. A fresh session can recover a signature that reached Guardian. The sender backup contains the note and operation handle, and the original session holds any signature that still needs publication. [Interrupted approvals](#recover-an-operation-after-a-reload)
 
 For delivery, check the funding receipt against the **same original file**. A confirmed proposal alone can lack a verified transaction or block. Hold the recipient download until `getPrivateSendReceipt` returns the funding transaction, block and matching note ID. Ask the user to confirm the intended recipient and explicitly deliver the original bytes through the recipient’s chosen private channel.
 
