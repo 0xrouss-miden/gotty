@@ -10,7 +10,7 @@ With read access to this repository, download the verified 0.22.0 package into y
 mkdir -p vendor &&
   gh release download sdk-v0.22.0 --repo 0xrouss-miden/gotty \
     --pattern gotty-miden-0.22.0.tgz --dir vendor &&
-  printf '%s\n' 'a4a7b34a02c16b2476a882abe9fd4e64ac6af7260099b6ee3808ff8dd7c13788  vendor/gotty-miden-0.22.0.tgz' \
+  printf '%s\n' '2aa2c0184a719fb5b097f92b865f99dc24940bb1ef147d61738d178f81d299f1  vendor/gotty-miden-0.22.0.tgz' \
     | shasum -a 256 -c - &&
   npm install ./vendor/gotty-miden-0.22.0.tgz
 ```
@@ -55,6 +55,8 @@ npm run dev -- --host localhost --port 5173
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
+
+The 0.22 release archive was built from a fresh checkout with a POSIX umask of `022`. To reproduce the checksum, set the umask before checking out the files, then run `npm ci` and `npm run pack:sdk`.
 
 ### Browser regression on testnet
 
