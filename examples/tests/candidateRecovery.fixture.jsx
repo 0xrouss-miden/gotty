@@ -30,6 +30,7 @@ window.mountCandidate = ({ wallet, accountId, identity }) => {
       signal.throwIfAborted();
       control.ownerPrompts++;
       await pause('owner');
+      if (control.reply === 'declined') throw new Error('The owner declined the wallet request.');
       if (control.reply === 'unknown') return { status: 'requestUnknown', checkpoint };
       acknowledged = true;
       const receipt = { ...checkpoint, phase: 'acknowledged', guardianState: 'pending', abandonRequestedAt: '2026-12-03T01:02:04Z' };

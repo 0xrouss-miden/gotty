@@ -23,7 +23,13 @@ export function candidateKey(identity: ExpiredCandidateReview | CandidateAbandon
   return JSON.stringify(identityKeys.map(key => identity[key]));
 }
 
-export type SavedCandidate = { key: string; attempt: number; checkpoint: CandidateAbandonmentCheckpoint };
+type Acknowledgement = Extract<CandidateAbandonmentCheckpoint, { phase: 'acknowledged' }>;
+export type SavedCandidate = {
+  key: string;
+  attempt: number;
+  checkpoint: CandidateAbandonmentCheckpoint;
+  previousAcknowledgement?: Acknowledgement;
+};
 
 function openCheckpoints(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -63,7 +69,7 @@ export async function saveCandidateCheckpoint(
       const store = tx.objectStore('checkpoints');
       const read = store.get([wallet, key]);
       const attempt = reviewedAttempt + 1;
-      const saved = { wallet, key, attempt, checkpoint };
+      const saved: SavedCandidate & { wallet: string } = { wallet, key, attempt, checkpoint };
       let failure: Error | undefined;
       const abort = () => { try { tx.abort(); } catch { /* The transaction may already have committed. */ } };
       signal.addEventListener('abort', abort, { once: true });
@@ -76,6 +82,11 @@ export async function saveCandidateCheckpoint(
           failure = new Error('The saved request changed in another tab. Inspect the operation again to find its checkpoint.');
           tx.abort();
         } else {
+          // Older rows keep their acknowledgement only in checkpoint. Move it to history
+          // when a new attempt replaces it, in the same transaction as the revision check.
+          const earlier = checkpoint.phase === 'prepared' && previous?.checkpoint.phase === 'acknowledged'
+            ? previous.checkpoint : previous?.previousAcknowledgement;
+          if (earlier?.phase === 'acknowledged' && candidateKey(earlier) === key) saved.previousAcknowledgement = earlier;
           store.put(saved);
         }
       };

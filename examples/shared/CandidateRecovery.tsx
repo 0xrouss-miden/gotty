@@ -196,6 +196,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
 
   const { operation, checkpoint, inspection, status } = view;
   const target = checkpoint ?? operation;
+  const previousAcknowledgement = checkpoint && saved.find(row => row.key === candidateKey(checkpoint))?.previousAcknowledgement;
   const locked = disabled || Boolean(activity) || session.signal.aborted;
   const selecting = disabled || activity === requestStage || session.signal.aborted;
   return <section><details ref={details}><summary>Recover an expired Guardian candidate</summary>
@@ -230,11 +231,16 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
     </>}
     {inspection && inspection.status !== 'eligible' && operation && <Outcome result={inspection} target={operation} />}
     {checkpoint && <>
-      <p>Candidate transaction <code>{checkpoint.txId}</code>. The checkpoint identifies the candidate for a fresh status check.</p>
+      <p>Candidate transaction <code>{checkpoint.txId}</code>. {previousAcknowledgement && checkpoint.phase === 'prepared'
+        ? 'This attempt has a pre-signature checkpoint.' : 'The checkpoint identifies the candidate for a fresh status check.'}</p>
       <div className="actions">
         <a href={`data:application/json,${encodeURIComponent(JSON.stringify(checkpoint))}`} download={`miden-abandonment-${checkpoint.proposalId}.json`}>Download candidate checkpoint</a>
         <button className="secondary" disabled={locked} onClick={() => void follow(checkpoint)}>Check candidate status</button>
       </div>
+      {previousAcknowledgement && <p>Guardian acknowledged an earlier request for this candidate
+        {previousAcknowledgement.abandonRequestedAt && <> at <time dateTime={previousAcknowledgement.abandonRequestedAt}>{previousAcknowledgement.abandonRequestedAt}</time></>}.
+        {' '}<a href={`data:application/json,${encodeURIComponent(JSON.stringify(previousAcknowledgement))}`}
+          download={`miden-abandonment-${checkpoint.proposalId}-previous-acknowledgement.json`}>Download previous acknowledgement</a></p>}
       {view.message && !status && <p role="status">{view.message}</p>}
       {view.unsavedAcknowledgement && <p role="status">This browser could not save the acknowledgement. Download the updated checkpoint. The pre-signature checkpoint can also track this request.</p>}
       {status && <Outcome result={status} target={checkpoint} />}

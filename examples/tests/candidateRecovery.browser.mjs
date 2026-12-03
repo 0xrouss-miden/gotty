@@ -32,9 +32,9 @@ async function acceptRisk(page) {
   assert.equal(await owner(page).isEnabled(), true);
 }
 
-async function download(page) {
+async function download(page, name = 'Download candidate checkpoint') {
   const next = page.waitForEvent('download');
-  await page.getByRole('link', { name: 'Download candidate checkpoint' }).click();
+  await page.getByRole('link', { name, exact: true }).click();
   return JSON.parse(await readFile(await (await next).path(), 'utf8'));
 }
 
@@ -180,5 +180,49 @@ test('owner candidate recovery in Chromium', async t => {
     await page.getByRole('alert').filter({ hasText: /for this Miden account/ }).waitFor();
     assert.equal(await owner(page).count(), 0);
     assert.equal(await page.evaluate(() => window.candidate.inspections + window.candidate.requests), 0);
+  });
+
+  await t.test('a declined retry preserves its own prepared checkpoint and the earlier Guardian acknowledgement', async test => {
+    const context = await profile(test), first = await openPage(context);
+    await inspect(first);
+    await acceptRisk(first);
+    await owner(first).click();
+    await status(first, /acknowledged the request/);
+    const acknowledged = await download(first);
+    assert.deepEqual(acknowledged, {
+      ...identity, phase: 'acknowledged', guardianState: 'pending', abandonRequestedAt: '2026-12-03T01:02:04Z',
+    });
+
+    const retry = await openPage(context);
+    await openFile(retry, operation);
+    await retry.getByRole('button', { name: 'Inspect candidate', exact: true }).click();
+    await check(retry).click();
+    await status(retry, /receipt of the request is unconfirmed/);
+    assert.equal(await retry.evaluate(() => window.candidate.ownerPrompts), 0);
+    await retry.getByRole('button', { name: 'Review candidate for a new request' }).click();
+    await acceptRisk(retry);
+    await retry.evaluate(() => Object.assign(window.candidate, { hold: 'owner', reply: 'declined' }));
+    await owner(retry).click();
+    await retry.waitForFunction(() => window.candidate.ownerPrompts === 1);
+
+    const reader = await openPage(context);
+    await reader.getByLabel('Saved candidate checkpoint').selectOption({ index: 1 });
+    assert.deepEqual(await download(reader), { ...identity, phase: 'prepared' });
+    await retry.evaluate(() => window.candidate.release());
+    await retry.getByRole('alert').filter({ hasText: /owner declined/ }).waitFor();
+    await check(reader).click();
+    await status(reader, /receipt of the request is unconfirmed/);
+    await reader.getByText(acknowledged.abandonRequestedAt, { exact: true }).waitFor();
+    assert.deepEqual(await download(reader, 'Download previous acknowledgement'), acknowledged);
+    assert.equal(await reader.evaluate(() => window.candidate.ownerPrompts), 0);
+
+    await reader.evaluate(config => window.mountCandidate(config), { wallet: '0x' + '7'.repeat(40), accountId, identity });
+    await openFile(reader, acknowledged);
+    await check(reader).click();
+    await status(reader, /receipt of the request is unconfirmed/);
+    assert.equal(await reader.getByRole('link', { name: 'Download previous acknowledgement' }).count(), 0);
+    await inspect(reader);
+    assert.equal(await reader.getByLabel('Saved candidate checkpoint').count(), 0);
+    assert.equal(await reader.evaluate(() => window.candidate.ownerPrompts), 0);
   });
 });
