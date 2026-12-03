@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
-import { build, preview } from 'vite';
+import { browserFixture } from './browserFixture.mjs';
 
 const wallet = '0x' + '1'.repeat(40);
 const sender = '0x' + '2'.repeat(30);
@@ -71,23 +67,14 @@ async function openBackup(page, original) {
 }
 
 test('private sender backup recovery in Chromium', async t => {
-  const root = fileURLToPath(new URL('../', import.meta.url));
-  const outDir = await mkdtemp(join(tmpdir(), 'gotty-sender-recovery-'));
-  t.after(() => rm(outDir, { recursive: true, force: true }));
-  await build({ root, configFile: false, logLevel: 'silent', worker: { format: 'es' }, build: { outDir, target: 'esnext',
-    rollupOptions: { input: join(root, 'tests/privateSendRecovery.fixture.jsx'), output: { entryFileNames: 'recovery.js' } } } });
-  await writeFile(join(outDir, 'index.html'), '<main id="root"></main><script type="module" src="/recovery.js"></script>');
-  const app = await preview({ root, configFile: false, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
-  t.after(() => app.close());
-  const browser = await chromium.launch({ channel: 'chrome' });
-  t.after(() => browser.close());
+  const { browser, origin } = await browserFixture(t, 'privateSendRecovery.fixture.jsx');
 
   const records = kinds.map((kind, i) => ({ kind, backup: backups[i] }));
   async function openRecovery(test, unavailable) {
     const page = await browser.newPage();
     test.after(() => page.context().close());
     page.setDefaultTimeout(5000);
-    await page.goto(app.resolvedUrls.local[0]);
+    await page.goto(origin);
     await page.waitForFunction(() => typeof window.mountRecovery === 'function');
     await page.evaluate(installStores, { records, wallet, unavailable });
     await page.evaluate(args => window.mountRecovery(args), { wallet, sender, feeIssuer, receipts });

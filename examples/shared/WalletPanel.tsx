@@ -10,6 +10,7 @@ import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } f
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
 import { mergeOperationHandle } from './operationHandle';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
+import { CandidateRecovery } from './CandidateRecovery';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
 import { makeBackup, readBackup, sameBytes } from './swapBackup';
@@ -790,6 +791,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       </>}
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
+      <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} disabled={busy || Boolean(review)}
+        runOwnerAction={action => run('Requesting candidate abandonment…', active => active === session ? action() : Promise.resolve())} />
     </>}
   </>;
 }
