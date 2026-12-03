@@ -295,6 +295,8 @@ The issuer's first proof arrived after its transaction expired. A chain check co
 
 A second, clean Chromium profile signed in to the same Privy account and imported just the saved operation handle. It recovered the same transaction, block and vault entry with zero spending signatures or submissions. The claim used the packaged SDK with Guardian 0.20.0. The package also passed 152 SDK tests, 50 browser checks and three testnet cancellation and storage checks. [Reopen a saved operation](../sdk/README.md#recover-an-operation-after-a-reload)
 
+A fresh app downloaded the 133,226-byte archive from private GitHub. Its SHA-256 matched the package used in testnet. Both `npm install` and `npm ci` installed all 98 files byte for byte. The consumer type-checked both EVM connection paths and the new claim API. It also loaded the optional Miden wallet adapter 0.17.8 in a separate installation. [Private release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.19.0)
+
 ### Non-fungible inventory in Reown and Privy
 
 Two independent browser profiles used the 0.18.0 package on testnet. Reown paired with WalletKit over the live relay and displayed an empty non-fungible vault at account nonce 19. Privy signed in with an external Ethereum wallet and displayed an empty vault at nonce 12. After Reown disconnected, Privy refreshed the same account with the same Guardian grant. Both hosts cleared their inventories at logout. Each made three EVM signatures to open its own grant and zero spending signatures. Independent reads deserialized both Guardian account states, matched their commitments against Miden RPC and enumerated the vaults.
