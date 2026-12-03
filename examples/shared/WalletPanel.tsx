@@ -11,6 +11,7 @@ import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
 import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { CandidateRecovery } from './CandidateRecovery';
+import { RecallablePayments } from './RecallablePayments';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
@@ -158,6 +159,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   const retainedHost = useRef<AbortController>(undefined);
   const chosenId = useRef<string>(undefined);
   const [view, setView] = useState<View>({});
+  const [recallActive, setRecallActive] = useState(false);
 
   function releaseRetainedHost() {
     const host = retainedHost.current;
@@ -688,7 +690,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     ? view.checkedReturn.result.status === 'awaiting-fill' && view.checkedReturn.verifiedCreation
       ? { noteId: view.checkedReturn.terms.noteId, offerFile: view.checkedReturn.files.offerFile } : undefined
     : view.savedMaker && view.swapReceipt?.proposalId === view.savedMaker.proposalId && view.swapReceipt.block !== undefined ? view.savedMaker : undefined;
-  const busy = Boolean(stage);
+  const busy = Boolean(stage) || recallActive;
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
   return <>
     <section>
@@ -818,6 +820,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
         </section>
       </>}
+      <RecallablePayments key={address + session.id} wallet={address} session={session} observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)}
+        onActiveChange={setRecallActive} />
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
       <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}

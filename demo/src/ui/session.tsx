@@ -9,6 +9,7 @@ import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, Pilo
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations } from './operation-journal.tsx';
+import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
@@ -25,6 +26,7 @@ const labels = {
   signing: 'Waiting for your wallet signature…',
   publishing: 'Checking the signed approval with Guardian…',
   abandonment: 'Requesting candidate abandonment from Guardian…',
+  recallable: 'Reviewing a recallable payment…',
   proving: 'Generating the transaction proof…',
   submitting: 'Submitting to Miden…',
   confirming: 'Checking confirmation…',
@@ -101,6 +103,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     activeStage.current = next;
     setStage(next);
   }, []);
+  const trackRecallablePayment = useCallback((active: boolean) => {
+    if (active) changeStage('recallable');
+    else if (activeStage.current === 'recallable') changeStage();
+  }, [changeStage]);
 
   const stop = useCallback(() => {
     const current = binding.current;
@@ -471,6 +477,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
+      <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} observedBlock={snapshot?.syncHeight}
+        disabled={Boolean((stage && stage !== 'recallable') || panel || review)}
+        onActiveChange={trackRecallablePayment} />
       <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={Boolean(stage || panel || review)}
         runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} />
