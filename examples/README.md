@@ -22,7 +22,7 @@ The current SDK targets Miden testnet with Guardian 0.20.0 and Miden JS 0.17.8. 
 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
-| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account through the live relay, make a public purchase and fund a private payout. | Chromium, Gotty 0.12.0 and 0.14.0. [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) |
+| Reown with an external WalletKit 1.7.0 test wallet | Recover a funded account, make a purchase, fund a private payout and claim two currencies from one private note through the live relay. | Chromium, Gotty 0.12.0, 0.14.0 and 0.16.0. [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) · [Two-currency claim](#a-private-two-currency-claim-in-0160) |
 | Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
 | Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
 | Privy with an external Ethereum wallet | Sign in with SIWE, select the receiving account and claim a private payout through React's `useWallet().requestConsume`. | Chromium, Gotty 0.14.0. [Private payout and claim](#a-private-payout-with-miden-walletprovider-in-0140) |
@@ -217,6 +217,21 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the proof and approval have both expired and Guardian still reports the same candidate, account maintenance is a separate wallet action. First check that Miden has no matching transaction across the full proof window, the offer is unspent, and Guardian still holds that proposal at the reviewed nonce. Guardian's `abandonCandidate(accountId, nonce, proposalId)` registers a request. Poll `abandonStatus` with the **state commitment returned by that request**. For `landed`, recover the receipt. For `abandoned`, refresh the account and offer before preparing another fill. For `waiting`, `retained` or `unexpected`, keep reconciling the original operation. [Guardian candidate maintenance](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/http.ts#L755-L815)
 
 ## Verification
+
+### A private two-currency claim in 0.16.0
+
+A reference Miden wallet sent a single private P2ID containing 0.001 USDCx and 1 GOTTY to an existing Reown account. The recipient opened the 0.16.0 example through the live WalletConnect relay and supplied the original note file. Entering the currencies in reverse order still produced a review in the note's original order. Declining the first disclosure used zero financial signatures. Accepting it and authorizing the reviewed claim used one spending signature, one Guardian proposal and one transaction submission. [Run the example](#claim-one-private-note-with-several-currencies)
+
+| Testnet operation | USDCx before → after | GOTTY before → after | Fee paid in USDCx | Confirmation |
+| --- | ---: | ---: | ---: | --- |
+| Reference wallet sends the note | 0.998643 → 0.997524 | 1 → 0 | 0.000119 | [Block 1651109](https://testnet.midenscan.com/tx/0x8759c75a0410ae5efeb0601f93ca53190de0b8d4509e7a6a11622f7483824e53) |
+| Reown account claims both currencies | 9.121858 → 9.122732 | 1249 → 1250 | 0.000126 | [Block 1651214](https://testnet.midenscan.com/tx/0x7250ef6aa07dd6207b0983446e00ffc3d9c4929ed7b9d6a54038ffccf98e9f4f) |
+
+The testnet RPC verified the original note's Merkle proof, its consumption in the claim block and the recipient's account commitments before and after the claim. A fresh Chromium profile paired the same external wallet, opened its own Guardian session and imported only the saved operation handle. It recovered the same transaction and block with three account-opening signatures, zero spending signatures and zero submissions.
+
+The first local execution on the reference sender expired while the test runner compared a JavaScript number with a bigint. It incurred zero fees. The runner verified the expiry and the unchanged account on-chain before signing the same backed-up note again. The second execution was the only funding submission.
+
+The package passed 129 SDK tests, 50 packaged Chromium checks and three browser checks on testnet. The SDK tests also covered a two-currency claim above JavaScript's safe integer limit and competing Guardian proposals returned in either order. The four Vite example routes built from a clean consumer. Next.js 16.4.6 hosts recovered a historical account on a cold visit and after reload using both Turbopack and webpack. [Native claim API](../sdk/README.md#claim-one-private-note-with-several-fungible-assets) · [Next.js integration](../sdk/README.md#nextjs-app-router)
 
 ### Recovering a private merchant payment with Miden WalletProvider in 0.15.0
 
@@ -417,7 +432,9 @@ The same AppKit example then paired with Reown's native Swift WalletApp 1.0 (184
 | Send 0.01 USDCx | 0.874244 | 0.864118 | [Block 1632710](https://testnet.midenscan.com/tx/0x9840aea898526f94e4028bd5498529d9b3c8be1cc52279f7ca2f41217327a38a) |
 | Claim the same note | 9.123992 | 9.133866 | [Block 1632779](https://testnet.midenscan.com/tx/0x0890f87029e66db28808eea28ec7e8ee0fe3fbd28b98e89bf762b1bab75e1858) |
 
-The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested. The MetaMask Mobile 8.24.0 simulator test build opened the deep link, then requested wallet restoration. Its pairing and signatures remain unverified.
+The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested.
+
+The official MetaMask Mobile 8.24.0 simulator build (4823) requested wallet restoration on the first deep-link attempt. In a separate fresh simulator it created a wallet and reached the home screen. AppKit reached the real relay, then the simulator ran out of disk headroom before pairing. Pairing and signing with MetaMask Mobile remain unverified.
 
 ### Installation and browser checks
 
