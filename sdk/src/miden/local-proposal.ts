@@ -12,8 +12,12 @@ import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError } from './errors.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 import { noteHandleScope, withNoteHandles } from './note-file.ts';
+import { validateReclaimAtBlock } from './recallable-note.ts';
+import { signedSummaryAnchor } from './transaction-id.ts';
 
-type Transfer = { recipient: string; faucetId: string; amount: bigint; visibility: 'public' | 'private' };
+type Transfer = { recipient: string; faucetId: string; amount: bigint } & (
+  { visibility: 'public'; reclaimAtBlock?: number } | { visibility: 'private'; reclaimAtBlock?: never }
+);
 type Terms = Transfer | { noteId: string };
 
 /** Retained only for this review, including a wallet approval whose upload may need reconciliation. */
@@ -75,11 +79,17 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
     let wire: WireMetadata;
     if ('recipient' in terms) {
       const { recipient, faucetId, amount, visibility } = terms;
+      let heights: { reclaimHeight?: number } = {};
+      if ('reclaimAtBlock' in terms) {
+        if (visibility !== 'public') throw new PilotError('Recallable funding requires a public note.');
+        if (accountId.toLowerCase() === recipient.toLowerCase()) throw new PilotError('Choose a different recipient for the recallable payment.');
+        heights = { reclaimHeight: validateReclaimAtBlock(terms.reclaimAtBlock) };
+      }
       built = await buildP2idTransactionRequest(client, accountId, recipient, faucetId, amount, {
-        ...options, noteType: visibility === 'private' ? NoteType.Private : NoteType.Public,
+        ...options, ...heights, noteType: visibility === 'private' ? NoteType.Private : NoteType.Public,
       });
       metadata = { proposalType: 'p2id', description: `Send ${amount} of asset ${faucetId.slice(0, 10)}... to ${recipient.slice(0, 10)}...`,
-        recipientId: recipient, faucetId,
+        recipientId: recipient, faucetId, ...heights,
         amount: amount.toString(), noteType: visibility === 'private' ? 'private' : undefined };
       wire = { ...metadata };
     } else {
@@ -112,7 +122,10 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
     signal.throwIfAborted();
     const summary = own(await executeForSummaryAtTip(client, accountId, built.request));
     signal.throwIfAborted();
-    const boundBlockNum = summaryBoundBlockNum(summary);
+    const boundBlockNum = signedSummaryAnchor(summary).block;
+    if (metadata.proposalType === 'p2id' && metadata.reclaimHeight !== undefined) {
+      validateReclaimAtBlock(metadata.reclaimHeight, boundBlockNum);
+    }
     const requiredSignatures = account.getEffectiveThreshold(metadata.proposalType);
     const salt = built.salt.toHex();
     const txSummary = btoa(Array.from(summary.serialize(), byte => String.fromCharCode(byte)).join(''));
