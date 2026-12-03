@@ -2,6 +2,9 @@ export type AccountAsset =
   | { kind: 'fungible'; issuerId: string; amount: bigint }
   | { kind: 'nonFungible'; issuerId: string; vaultKey: string; value: string };
 
+/** One non-fungible asset, identified by its issuer and complete key and value words. */
+export type NonFungibleAsset = Readonly<Omit<Extract<AccountAsset, { kind: 'nonFungible' }>, 'kind'>>;
+
 /** JSON-safe identity of a reviewed operation. Contains no note, amount, signature or proof. */
 export type OperationHandle = Readonly<{
   version: 1;
@@ -80,6 +83,18 @@ export type PrivateFungibleClaimOptions = Omit<PrivateClaimOptions, 'amount' | '
 export type PrivateFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | 'amount'> & Readonly<{
   /** Gross credits in note order. The network fee is charged once in feeFaucetId. */
   assets: readonly FungibleAmount[];
+}>;
+
+export type PrivateNonFungibleClaimDisclosure = Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> & Readonly<{
+  asset: NonFungibleAsset;
+}>;
+export type PrivateNonFungibleClaimOptions = Omit<PrivateClaimOptions, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
+  /** Expect exactly this piece in a standard private P2ID from an issuer without transfer callbacks. */
+  expectedAsset: NonFungibleAsset;
+  confirmDisclosure: (details: PrivateNonFungibleClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+};
+export type PrivateNonFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | 'amount'> & Readonly<{
+  asset: NonFungibleAsset;
 }>;
 
 /** One recipient and one standard private P2ID, with each amount in the issuer's base units. */

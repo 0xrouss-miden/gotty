@@ -24,9 +24,12 @@ import { noteHandleScope, withNoteHandles } from './note-file.ts';
 import { AccountObserver } from './observer.ts';
 import { approvalReadError, buildLocalProposal, pendingPrivateP2idFile, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationDelta, readOperationHandle } from './operations.ts';
-import { reviewFungibleEffects } from './payment.ts';
+import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
-import { authenticatePrivateClaim, checkClaimUnspent, checkPrivateClaimFileSize, importPrivateP2id, inspectPrivateFungibleClaim, type VerifiedClaimInput } from './private-notes.ts';
+import {
+  authenticatePrivateClaim, authenticatePrivateNonFungibleClaim, checkClaimUnspent, checkPrivateClaimFileSize, importPrivateP2id,
+  inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim, type VerifiedClaimInput,
+} from './private-notes.ts';
 import { privateSendReceipt, readPrivateSendFile } from './private-send.ts';
 import { publicPaymentOutput } from './public-output.ts';
 import { prepareSwapOffer, reviewSwapEffects, type VerifiedSwapOffer } from './swap.ts';
@@ -36,7 +39,7 @@ import type { SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts
 import type {
   AccountAsset, ConfirmPrivateDisclosure, FungibleAmount, OperationHandle, OperationStatus, OperationUpdate, PrivateClaimOptions, PrivateClaimReview,
   PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateFungibleNoteFile, PrivateFungibleSendOptions, PrivateFungibleSendReview,
-  PrivateNoteDisclosure, RestoreSignedPrivateFungibleSendOptions,
+  NonFungibleAsset, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNoteDisclosure, RestoreSignedPrivateFungibleSendOptions,
   PrivateNoteFile, PrivateNoteImport, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, Receipt, RestoreSwapOfferOptions, SavePrivateNoteFile, SwapAsset,
   SwapFillOptions, SwapFillReview, SwapOfferFiles, SwapOfferOptions, SwapOfferReview, WatchOptions,
 } from './types.ts';
@@ -69,13 +72,14 @@ export type SendOptions = {
   { visibility?: 'public' } |
   { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
 );
-type PrivateClaimIntent = { kind: 'claim'; note: { id: string }; assets: readonly FungibleAmount[];
-  authenticated: VerifiedClaimInput; requireV2: boolean };
+type AuthenticatedClaim = { kind: 'claim'; note: { id: string }; authenticated: VerifiedClaimInput };
+type PrivateClaimIntent = AuthenticatedClaim & { assets: readonly FungibleAmount[]; requireV2: boolean };
+type NonFungibleClaimIntent = AuthenticatedClaim & { asset: NonFungibleAsset; requireV2: true };
 type PaymentIntent = ({ kind: 'send'; recipient: string; amount: bigint; faucetId: string } & (
   { visibility: 'public' } | { visibility: 'private'; saveNoteFile: SavePrivateNoteFile }
 )) |
   { kind: 'claim'; note: FungibleNoteToClaim; authenticated?: undefined };
-type StandardIntent = PaymentIntent | PrivateClaimIntent | { kind: 'swap-fill'; offer: VerifiedSwapOffer };
+type StandardIntent = PaymentIntent | PrivateClaimIntent | NonFungibleClaimIntent | { kind: 'swap-fill'; offer: VerifiedSwapOffer };
 type MakerSource = { restored: true } | { restored: false; saveOfferFiles: SwapOfferOptions['saveOfferFiles'] };
 type MakerIntent = { kind: 'swap-offer'; requestBytes: Uint8Array; files: SwapOfferFiles } & MakerSource;
 type PrivateSendSource = { restored: false; saveNoteFile: PrivateFungibleSendOptions['saveNoteFile'] } |
@@ -243,7 +247,7 @@ async function releaseStore(client: MidenClient | undefined, name: string): Prom
 type PendingReview = {
   draft: ReviewedProposal;
   verifyCheckpoint?: OperationUpdate;
-  review: Review | PrivateFungibleClaimReview | PrivateFungibleSendReview | SwapFillReview | SwapOfferReview;
+  review: Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview | PrivateFungibleSendReview | SwapFillReview | SwapOfferReview;
   intent: Intent;
   lifetime: AbortController;
   file?: PrivateNoteFile;
@@ -638,36 +642,58 @@ export class MidenPilotWallet {
 
   /** Inspect a supplied P2ID, ask before an account or note lookup, then review its authenticated credit and fee. */
   async preparePrivateClaim({ faucetId, amount, confirmDisclosure, ...options }: PrivateClaimOptions): Promise<PrivateClaimReview> {
-    const review = await this.#prepareSuppliedClaim({
+    const review = await this.#prepareSuppliedClaim('legacy', {
       ...options, expectedAssets: [{ faucetId, amount }],
       confirmDisclosure: ({ assets, ...details }, signal) =>
         typeof confirmDisclosure === 'function' && confirmDisclosure({ ...details, ...assets[0] }, signal),
-    }, false);
+    });
     const { assets, ...details } = review;
     return Object.freeze({ ...details, ...assets[0] });
   }
 
   /** Claim every fungible asset in one original private P2ID with one approval. */
   preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview> {
-    return this.#prepareSuppliedClaim(options, true);
+    return this.#prepareSuppliedClaim('fungible', options);
   }
 
-  async #prepareSuppliedClaim(options: PrivateFungibleClaimOptions, requireV2: boolean): Promise<PrivateFungibleClaimReview> {
+  /** Claim one exact non-fungible asset from an authenticated private P2ID. */
+  preparePrivateNonFungibleClaim(options: PrivateNonFungibleClaimOptions): Promise<PrivateNonFungibleClaimReview> {
+    return this.#prepareSuppliedClaim('nonFungible', options);
+  }
+
+  #prepareSuppliedClaim(kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview>;
+  #prepareSuppliedClaim(kind: 'nonFungible', options: PrivateNonFungibleClaimOptions): Promise<PrivateNonFungibleClaimReview>;
+  async #prepareSuppliedClaim(...args: [kind: 'nonFungible', options: PrivateNonFungibleClaimOptions] |
+    [kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions]) {
+    const [kind, options] = args;
     const caller = options.signal;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();
-    checkPrivateClaimFileSize(options.noteBytes);
-    const noteBytes = Uint8Array.from(options.noteBytes);
-    const payment = inspectPrivateFungibleClaim(noteBytes, options.noteId, this.id, options.expectedAssets);
-    const { confirmDisclosure, reusePendingProposal = false } = options;
+    const original = options.noteBytes;
+    checkPrivateClaimFileSize(original);
+    const noteBytes = Uint8Array.from(original);
+    const request = kind === 'nonFungible' ? {
+      kind: 'nonFungible' as const, payment: inspectPrivateNonFungibleClaim(noteBytes, options.noteId, this.id, options.expectedAsset),
+      confirm: options.confirmDisclosure,
+    } : {
+      kind: 'fungible' as const, payment: inspectPrivateFungibleClaim(noteBytes, options.noteId, this.id, options.expectedAssets),
+      confirm: options.confirmDisclosure,
+    };
+    const { reusePendingProposal = false } = options;
     return whileActive(signal, () => this.#prepareReview(() => this.authority.readOnly(() =>
       guardNotePreparation(this.client, this.multisigs.guardianClient, check, async () => {
         check();
         if (this.#attempt || this.#review) throw new AccountConflictError('account_busy');
-        const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.config, noteBytes, payment, confirmDisclosure, signal);
+        if (request.kind === 'nonFungible') {
+          const authenticated = await authenticatePrivateNonFungibleClaim(this.client, this.#rpc, this.config, noteBytes, request.payment, request.confirm, signal);
+          check();
+          return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, asset: request.payment.asset, requireV2: true },
+            reusePendingProposal, caller);
+        }
+        const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.config, noteBytes, request.payment, request.confirm, signal);
         check();
-        return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: payment.assets, requireV2 },
+        return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: request.payment.assets, requireV2: kind !== 'legacy' },
           reusePendingProposal, caller);
       }))));
   }
@@ -1363,8 +1389,10 @@ export class MidenPilotWallet {
   }
 
   #prepare(intent: PrivateClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateFungibleClaimReview>;
+  #prepare(intent: NonFungibleClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateNonFungibleClaimReview>;
   #prepare(intent: PaymentIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review>;
-  async #prepare(intent: PaymentIntent | PrivateClaimIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review | PrivateFungibleClaimReview> {
+  async #prepare(intent: PaymentIntent | PrivateClaimIntent | NonFungibleClaimIntent, reusePendingProposal?: boolean, caller?: AbortSignal):
+    Promise<Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     this.#active(signal);
     const { pending, nonce, local, localCommitment } = await this.#sync({ signal });
@@ -1384,22 +1412,28 @@ export class MidenPilotWallet {
         this.#active(signal);
       }
       verifyPaymentAccount(summary, local, intent.kind);
-      const changes: readonly (readonly [string, bigint])[] = intent.kind === 'send' ? [[intent.faucetId, -intent.amount]]
-        : (intent.authenticated ? intent.assets : [intent.note]).map(asset => [asset.faucetId, asset.amount] as const);
-      const fee = reviewFungibleEffects(summary, { accountId: this.id, feeFaucetId: this.tokenId, changes,
-        inputId: intent.kind === 'claim' ? noteId : undefined, outputId: intent.kind === 'send' ? noteId : undefined,
-        inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
-      const nativeChange = changes.find(([id]) => id === this.tokenId)?.[1] ?? 0n;
+      let nativeChange = 0n, fee: bigint;
+      if ('asset' in intent) {
+        fee = reviewNonFungibleClaimEffects(summary, { accountId: this.id, feeFaucetId: this.tokenId,
+          inputId: noteId, inclusion: intent.authenticated.inclusion, asset: intent.asset });
+      } else {
+        const changes: readonly (readonly [string, bigint])[] = intent.kind === 'send' ? [[intent.faucetId, -intent.amount]]
+          : (intent.authenticated ? intent.assets : [intent.note]).map(asset => [asset.faucetId, asset.amount] as const);
+        fee = reviewFungibleEffects(summary, { accountId: this.id, feeFaucetId: this.tokenId, changes,
+          inputId: intent.kind === 'claim' ? noteId : undefined, outputId: intent.kind === 'send' ? noteId : undefined,
+          inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
+        nativeChange = changes.find(([id]) => id === this.tokenId)?.[1] ?? 0n;
+      }
       if (balance(this.tokenId) + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const common = { id: proposal.id, fee, feeFaucetId: this.tokenId, expiresAt,
         operation: this.#operationFor(proposal, summaryBoundBlockNum(summary), expiresAt) };
       let file: PrivateNoteFile | undefined;
-      let review: Review | PrivateFungibleClaimReview;
+      let review: Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview;
       if (intent.kind === 'claim') {
         review = intent.authenticated
           ? Object.freeze({ ...common, kind: 'claim', visibility: 'private', noteId, senderId: intent.authenticated.senderId,
-            recipientId: this.id, assets: intent.assets })
+            recipientId: this.id, ...('asset' in intent ? { asset: intent.asset } : { assets: intent.assets }) })
           : Object.freeze({ ...common, kind: 'claim', visibility: intent.note.visibility, noteId,
             faucetId: intent.note.faucetId, amount: intent.note.amount });
       } else {

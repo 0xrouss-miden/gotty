@@ -3,9 +3,9 @@ import { test, type TestContext } from 'node:test';
 import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
-  AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
+  AccountId, AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
   MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript,
-  NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionId, TransactionProver, TransactionSummary, Word, type AccountFile, type NoteId,
+  NoteStorage, NoteTag, NoteType, OutputNote, Poseidon2, RpcClient, TransactionId, TransactionProver, TransactionSummary, VaultAsset, Word, type AccountFile, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
@@ -398,6 +398,57 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         assert.equal(Boolean(await local.notes.get(noteId)), imported);
       });
     }
+
+    await t.test('a private non-fungible claim checks the order before disclosing the note ID', async t => {
+      const ownerId = account.id();
+      const recipient = NoteRecipient.fromScript(NoteScript.p2id(), new NoteStorage(new FeltArray([
+        ownerId.suffix(), ownerId.prefix(), new Felt(12n), new Felt(34n),
+      ])));
+      const metadata = new NoteMetadata(maker.id(), NoteType.Private, NoteTag.withAccountTarget(ownerId));
+      function piece(issuerId: string, last = 9_007_199_254_740_993n) {
+        const issuer = AccountId.fromHex(issuerId);
+        return VaultAsset.nonFungible({
+          key: new Word(BigUint64Array.of(42n, 0n, issuer.suffix().asInt() | 1n, issuer.prefix().asInt())),
+          value: new Word(BigUint64Array.of(42n, 0n, 1n, last)),
+        });
+      }
+      const terms = (asset: VaultAsset) => ({ issuerId: asset.faucetId().toString(),
+        vaultKey: asset.vaultKey().toHex(), value: asset.intoWord().toHex() });
+      const supplied = (assets: VaultAsset[]) => {
+        const note = new Note(new NoteAssets(assets), metadata, recipient);
+        return { noteBytes: Uint8Array.from(note.serialize()), noteId: note.id().toString() };
+      };
+      const issuer = '0x3817b63f2cbdd551387e905c7b1a86';
+      const original = piece(issuer), expectedAsset = terms(original), input = supplied([original]);
+      const changed = terms(piece(issuer, 9_007_199_254_740_992n));
+      assert.equal(changed.vaultKey, expectedAsset.vaultKey);
+      const lookup = t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => {
+        assert.deepEqual(ids.map(id => id.toString()), [input.noteId]);
+        return [];
+      });
+      const signs = approvals.mock.callCount();
+      let prompts = 0;
+      const options = { ...input, expectedAsset, confirmDisclosure: () => { prompts++; return true; } };
+      await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, expectedAsset: changed }), /differs/);
+      const mixed = supplied([original, VaultAsset.fungible(offeredToken.id(), 1n)]);
+      await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...mixed }), /exactly one/);
+      const callback = piece('0x3817b63f2cbdd571387e905c7b1a86');
+      await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...supplied([callback]), expectedAsset: terms(callback) }), /callback/);
+      // A caller can pass a JS object with fields for two different methods.
+      const ambiguous = { ...options, expectedAssets: [{ faucetId: offeredToken.id().toString(), amount: 1n }] };
+      await assert.rejects(session.preparePrivateFungibleClaim(ambiguous), /fungible assets/);
+      assert.equal(prompts, 0);
+      await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, confirmDisclosure: details => {
+        assert.deepEqual(details.asset, expectedAsset);
+        assert.equal(details.recipientId, accountId);
+        return false;
+      } }), /permission/i);
+      assert.equal(lookup.mock.callCount(), 0);
+      await assert.rejects(session.preparePrivateNonFungibleClaim(options), (error: unknown) =>
+        error instanceof PrivateClaimUnavailableError && error.reason === 'awaiting-inclusion' && error.noteId === input.noteId);
+      assert.equal(lookup.mock.callCount(), 1);
+      assert.equal(approvals.mock.callCount(), signs);
+    });
 
     await t.test('recovering a fungible claim requires the original embedded Note even for one issuer', async t => {
       const row = drafts.get(otherDraft.id)!;
