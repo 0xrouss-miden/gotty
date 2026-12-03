@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { PilotError, type MidenSession, type OperationHandle, type OperationStatus } from '@gotty/miden';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
+import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
+import { parseOperationHandle } from '../../../examples/shared/operationHandle.ts';
 import { explorerUrl } from '../config.ts';
 
 const prefix = (id: string) => `gotty:operations/v1/${id}/`;
@@ -24,8 +26,8 @@ async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
     const value = localStorage.getItem(key);
     if (!value) continue;
     try {
-      const handle: OperationHandle = JSON.parse(value);
-      if (handle.accountId !== wallet.id || typeof handle.proposalId !== 'string' || storageKey(handle) !== key) throw new Error();
+      const handle = parseOperationHandle(JSON.parse(value), wallet.id);
+      if (storageKey(handle) !== key) throw new Error();
       const handles = proposals.get(handle.proposalId) ?? [];
       handles.push(handle);
       proposals.set(handle.proposalId, handles);
@@ -50,7 +52,7 @@ async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
 export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
   wallet: MidenSession; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
 }) {
-  const [selected, setSelected] = useState<OperationHandle>();
+  const [selected, setSelected] = useState<{ operation: OperationHandle; revision: number }>();
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -84,10 +86,11 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
         <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
       {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}
-        onClick={() => setSelected(operation)}>Select for candidate recovery</button>}
+        onClick={() => setSelected(previous => ({ operation, revision: (previous?.revision ?? 0) + 1 }))}>Select for candidate recovery</button>}
+      <DownloadOperationHandle handle={operation} accountId={wallet.id}>Download operation handle</DownloadOperationHandle>
       {result.status === 'confirmed' && result.receipt.txId && <a href={`${explorerUrl}/tx/${result.receipt.txId}`} rel="noreferrer" target="_blank">View transaction</a>}
     </li>)}</ul>
     </section>}
-    <CandidateRecovery wallet={evmAddress} session={wallet} operation={selected} disabled={busy} runOwnerAction={runOwnerAction} />
+    <CandidateRecovery key={selected?.revision ?? 0} wallet={evmAddress} session={wallet} operation={selected?.operation} disabled={busy} runOwnerAction={runOwnerAction} />
   </>;
 }

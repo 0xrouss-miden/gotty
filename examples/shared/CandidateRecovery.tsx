@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { CandidateAbandonmentCheckpoint, CandidateAbandonmentStatus, ExpiredCandidateInspection, ExpiredCandidateReview, MidenSession, OperationHandle } from '@gotty/miden';
 import { candidateKey, parseCandidateCheckpoint, savedCandidates, saveCandidateCheckpoint, type SavedCandidate } from './candidateCheckpoint';
 import { parseOperationHandle } from './operationHandle';
+import { DownloadOperationHandle } from './DownloadOperationHandle';
 import './candidateRecovery.css';
 
 type Recovery = {
@@ -19,6 +20,7 @@ type Props = {
   session: MidenSession;
   operation?: OperationHandle;
   disabled?: boolean;
+  savedOperations?: readonly OperationHandle[];
   runOwnerAction?(action: () => Promise<void>): Promise<void>;
 };
 
@@ -73,7 +75,7 @@ const storageUnavailable = 'This browser could not read its saved checkpoints. Y
 const requestStage = 'Requesting candidate abandonment…';
 const runDirectly = (action: () => Promise<void>) => action();
 
-export function CandidateRecovery({ wallet, session, operation: journalOperation, disabled = false, runOwnerAction = runDirectly }: Props) {
+export function CandidateRecovery({ wallet, session, operation: journalOperation, savedOperations = [], disabled = false, runOwnerAction = runDirectly }: Props) {
   const [view, setView] = useState<Recovery>({});
   const [saved, setSaved] = useState<SavedCandidate[]>([]);
   const [storageError, setStorageError] = useState(false);
@@ -200,6 +202,13 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
   const locked = disabled || Boolean(activity) || session.signal.aborted;
   const selecting = disabled || activity === requestStage || session.signal.aborted;
   return <section><details ref={details}><summary>Recover an expired Guardian candidate</summary>
+    {savedOperations.length > 0 && <ul>{savedOperations.map(handle => <li key={handle.proposalId + (handle.txId ?? '')}>
+      Proposal <code>{handle.proposalId}</code>{handle.txId && <> · Transaction <code>{handle.txId}</code></>}
+      <div className="actions"><button type="button" className="secondary" disabled={selecting} onClick={() => {
+        begin(''); setView({ operation: handle });
+      }}>Select for candidate recovery</button>
+        <DownloadOperationHandle handle={handle} accountId={session.id}>Download operation handle</DownloadOperationHandle></div>
+    </li>)}</ul>}
     <label>Operation handle or candidate checkpoint<input type="file" accept=".json,application/json" disabled={selecting} onChange={event => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = '';
@@ -216,6 +225,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
     {error && <p role="alert">{error}</p>}
     {activity && <p role="status">{activity}</p>}
     {target && <p>Selected proposal <code>{target.proposalId}</code></p>}
+    {operation && <DownloadOperationHandle handle={operation} accountId={session.id}>Download original operation handle</DownloadOperationHandle>}
     {operation && !checkpoint && inspection?.status !== 'eligible' && <>
       <p>Inspect the original operation with Guardian and Miden RPC. Requesting abandonment requires a separate owner signature.</p>
       <button className="secondary" disabled={locked} onClick={() => void inspect(operation)}>Inspect candidate</button>

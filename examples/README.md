@@ -286,9 +286,9 @@ const makerReturnFile = NoteFile.fromExpectedNote(expectedReturn.noteDetails, ex
 
 ### Recover an expired Guardian candidate
 
-In the Reown or Privy wallet, open **Recover an expired Guardian candidate** and import the original operation handle. The same panel is available in the Dynamic demo's saved operations. Select **Inspect candidate** to read the queue and signed block interval. An eligible review shows the transaction, its account and Guardian, the two account commitments, and whether the queue currently admits a successor.
+In the Reown or Privy wallet, open **Recover an expired Guardian candidate** and select a wallet operation or import its original handle. The Dynamic demo offers the same action from its saved operations. Private sender and swap maker backups each offer a separate download of their operation handle. Select **Inspect candidate** to read the queue and signed block interval. An eligible review shows the transaction, its account and Guardian, the two account commitments, and whether the queue currently admits a successor.
 
-Before asking Guardian to discard the candidate, review what can happen to a dependent operation created on another device. Confirm the consequence and select **Request abandonment with owner wallet**. The browser stores a checkpoint before opening the signing prompt. Download the checkpoint and open it in another browser with the same wallet. **Check candidate status** reads the outcome. Keep the original operation handle if you need to review another request. [SDK states and integration code](../sdk/README.md#resolve-an-expired-guardian-candidate)
+Before asking Guardian to discard the candidate, review what can happen to a dependent operation created on another device. Confirm the consequence and select **Request abandonment with owner wallet**. The browser stores a checkpoint before opening the signing prompt. Download the checkpoint and open it in another browser with the same wallet. **Check candidate status** reads the outcome. Choose **Download original operation handle** to keep the selected handle for a fresh review if the request remains unconfirmed. [SDK states and integration code](../sdk/README.md#resolve-an-expired-guardian-candidate)
 
 ### If a submitted fill stays pending
 

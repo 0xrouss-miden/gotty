@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { browserFixture } from './browserFixture.mjs';
+
+const word = n => '0x' + n.toString(16).padStart(64, '0');
+const wallet = '0x' + '1'.repeat(40);
+const accountId = '0x' + '2'.repeat(30);
+const operation = n => ({ version: 1, network: 'testnet', accountId, guardianCommitment: word(1), nonce: n, proposalId: word(n),
+  scanFrom: 90, approvalExpiresAt: 130, txId: word(n + 100), txExpiresAt: 129 });
+const first = operation(2), imported = operation(3);
+const upload = (page, label, value) => page.getByLabel(label).setInputFiles({
+  name: 'original.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
+});
+async function download(link) {
+  await link.waitFor();
+  const wait = link.page().waitForEvent('download');
+  await link.click();
+  return JSON.parse(await readFile(await (await wait).path(), 'utf8'));
+}
+
+test('operation selection and portable originals in Chromium', async t => {
+  const sdkFixture = fileURLToPath(new URL('./operationSelection.sdk.mjs', import.meta.url));
+  const { browser, origin } = await browserFixture(t, 'operationSelection.fixture.jsx', [{ find: /^@gotty\/miden$/, replacement: sdkFixture }]);
+  async function open(test, mode, swap) {
+    const page = await browser.newPage();
+    test.after(() => page.context().close());
+    page.setDefaultTimeout(5000);
+    await page.route('**/*', route => new URL(route.request().url()).origin === new URL(origin).origin ? route.continue() : route.abort());
+    await page.goto(origin);
+    await page.waitForFunction(() => typeof window.openOperationHost === 'function');
+    await page.evaluate(properties => window.openOperationHost(properties), { mode, wallet, original: first, swap, payment: imported });
+    return page;
+  }
+
+  await t.test('selecting the same journal row retires the imported review and its consent', async test => {
+    const page = await open(test, 'journal');
+    const choose = page.getByRole('button', { name: 'Select for candidate recovery' });
+    const inspect = page.getByRole('button', { name: 'Inspect candidate', exact: true });
+    const accepted = page.getByRole('checkbox', { name: /retain or discard dependent/ });
+    await choose.click();
+    await upload(page, 'Operation handle or candidate checkpoint', imported);
+    await inspect.click();
+    await accepted.check();
+    await choose.click();
+    await page.getByText('Selected proposal').filter({ hasText: first.proposalId }).waitFor();
+    assert.equal(await accepted.count(), 0);
+    assert.equal(await page.evaluate(() => window.selection.inspections), 1);
+    assert.deepEqual(await download(page.getByRole('link', { name: 'Download original operation handle' })), first);
+    assert.deepEqual(await download(page.getByRole('listitem').getByRole('link', { name: 'Download operation handle' })), first);
+
+    await inspect.click();
+    await accepted.check();
+    const reads = await page.evaluate(() => window.selection.journalReads);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(before => window.selection.journalReads > before, reads);
+    assert.equal(await accepted.isChecked(), true);
+
+    await page.evaluate(() => { window.selection.hold = true; });
+    await upload(page, 'Operation handle or candidate checkpoint', imported);
+    await inspect.click();
+    await page.waitForFunction(() => typeof window.selection.finish === 'function');
+    await choose.click();
+    await page.getByText('Selected proposal').filter({ hasText: first.proposalId }).waitFor();
+    assert.equal(await page.evaluate(() => { window.selection.finish(); return window.selection.reading.aborted; }), true);
+    assert.equal(await accepted.count(), 0);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+  });
+
+  await t.test('exports the saved swap, current payment and maker backup without wrapper fields or note files', async test => {
+    const page = await open(test, 'wallet', { ...first, locallyRejected: true, swapKind: 'swap-offer' });
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    await page.getByText('Recover an expired Guardian candidate').click();
+    const row = item => page.getByRole('listitem').filter({ hasText: item.proposalId });
+    assert.deepEqual(await download(row(first).getByRole('link', { name: 'Download operation handle' })), first);
+    const transfer = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Send USDCx', exact: true }) });
+    await transfer.getByLabel('Recipient Miden address').fill(accountId);
+    await transfer.getByLabel('Amount in USDCx').fill('1');
+    await transfer.getByRole('button', { name: 'Review transfer' }).click();
+    assert.deepEqual(await download(page.getByRole('link', { name: 'Download reviewed operation handle' })), imported);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const { txId, txExpiresAt, ...review } = imported;
+    await page.evaluate(async ({ review, updated }) => {
+      await window.recordFixtureOperation(review);
+      await window.recordFixtureOperation(updated);
+      await window.recordFixtureOperation(review);
+    }, { review, updated: imported });
+    assert.deepEqual(await download(row(imported).getByRole('link', { name: 'Download operation handle' })), imported);
+    await row(imported).getByRole('button', { name: 'Select for candidate recovery' }).click();
+    assert.deepEqual(await download(page.getByRole('link', { name: 'Download original operation handle' })), imported);
+    const creation = operation(4);
+    const asset = { faucetId: accountId, amount: '2' };
+    const maker = { format: 'gotty-private-swap-maker-v1', makerId: accountId, proposalId: creation.proposalId,
+      noteId: word(8), offer: asset, request: asset, offerFile: 'AQID', returnFile: 'BAUG', operation: creation };
+    await upload(page, 'Maker recovery file', maker);
+    const link = page.getByRole('link', { name: 'Download swap creation operation handle' });
+    assert.deepEqual(await download(link), creation);
+    await upload(page, 'Maker recovery file', { ...maker, operation: { ...creation, offerFile: 'AQID' } });
+    await link.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.selection.inspections + window.selection.requests), 0);
+  });
+});

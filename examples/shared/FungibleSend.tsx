@@ -4,6 +4,7 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { displayAsset, FungibleAssetForm, FungibleChanges } from './FungibleAssetForm';
 import { PieceFields } from './NonFungibleClaim';
 import { Download } from './SwapMaker';
+import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { focusHeading } from './SwapFill';
 import { mergeSendBackup, readSenderBackup, savedSends, senderBackupBlob, type SavedSends, type SendBackup } from './fungibleSendBackup';
 
@@ -97,6 +98,7 @@ function VerifySend({ session, backup, disabled, restore }: {
       {'asset' in file ? <PieceFields asset={file.asset} /> : file.assets.map(asset => <Fragment key={asset.faucetId}><dt>Asset in note</dt><dd>{displayAsset(asset.amount, asset.faucetId, session.tokenId)}<br /><code>{asset.faucetId}</code></dd></Fragment>)}</dl>
     <p>The sender backup contains the private note and operation handle. Keep it private for recovery.</p>
     <Download data={senderCopy} name={`private-sender-${operation.proposalId}.json`}>Download private sender backup</Download>
+    <p><DownloadOperationHandle handle={operation} accountId={session.id}>Download private send operation handle</DownloadOperationHandle></p>
     <div className="actions"><button disabled={disabled || reading} onClick={() => void check()}>Check funding receipt</button>
       {!operation.txId && (!verified || verified.status === 'pending' || verified.status === 'unknown') &&
         <button className="secondary" disabled={disabled || reading} onClick={() => restore(backup)}>Recover published approval</button>}</div>

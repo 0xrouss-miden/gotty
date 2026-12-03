@@ -8,9 +8,10 @@ import { FungibleSendForm, PrivateSendConsent, PrivateSendRecovery, PrivateSendT
 import { sameSendAssets, saveSendBackup, type SendAssets, type SendBackup, type SendFile } from './fungibleSendBackup';
 import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } from './FungibleClaim';
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
-import { mergeOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { CandidateRecovery } from './CandidateRecovery';
+import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
 import { makeBackup, readBackup, sameBytes } from './swapBackup';
@@ -35,6 +36,7 @@ type Binding = {
   privateClaim?: OperationHandle;
   privateSend?: PrivateSendReview;
   claimHandles?: OperationHandle[];
+  originalOperations?: OperationHandle[];
   checkoutProposals?: Map<string, number>;
   swapProposalId?: string;
   swapKind?: SwapKind;
@@ -44,6 +46,8 @@ type Binding = {
 type View = {
   latestSend?: SendBackup;
   claimHandles?: OperationHandle[];
+  originalOperations?: OperationHandle[];
+  makerOperation?: OperationHandle;
   checkoutOpen?: boolean;
   checkoutJournal?: ReturnType<typeof createPaymentJournal>;
   session?: MidenSession;
@@ -177,6 +181,17 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     if (binding.current === current) setView(previous => binding.current === current ? { ...previous, ...change } : previous);
   }
 
+  function rememberOperation(current: Binding, handle: OperationHandle) {
+    let original: OperationHandle;
+    try { original = parseOperationHandle(handle, current.session?.id ?? handle.accountId); }
+    catch { return; }
+    const previous = current.originalOperations ?? [];
+    if (!original.txId && previous.some(item => item.proposalId === original.proposalId && item.txId)) return;
+    current.originalOperations = [original, ...previous.filter(item => item.proposalId !== original.proposalId ||
+      (item.txId && item.txId !== original.txId))];
+    update(current, { originalOperations: current.originalOperations });
+  }
+
   async function connect() {
     if (binding.current) return;
     const current: Binding = { lifetime: new AbortController(), busy: true };
@@ -199,6 +214,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         async onOperationUpdate(handle, operationSignal) {
           operationSignal.throwIfAborted();
           if (current.checkoutProposals?.get(handle.proposalId) === handle.nonce) {
+            rememberOperation(current, handle);
             await checkoutJournal.onOperationUpdate(handle, operationSignal);
             return;
           }
@@ -219,6 +235,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
               : 'The claim stopped before requesting a new approval because its operation handle could not be saved.'); }
             return;
           }
+          rememberOperation(current, handle);
           if (handle.proposalId !== current.swapProposalId) {
             current.payment = { handle };
             return;
@@ -271,6 +288,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       try { current.claimHandles = readClaimHandles(address, session.id); } catch { /* Portable handles still work without tab storage. */ }
       if (saved) {
         current.payment = { handle: operationHandle(saved) };
+        rememberOperation(current, current.payment.handle);
         current.swapProposalId = saved.proposalId;
         current.swapKind = saved.swapKind ?? 'swap-fill';
       }
@@ -530,7 +548,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     const current = binding.current;
     if (!current) return;
     current.recoveryFile = file;
-    update(current, { checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined });
+    update(current, { checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined, makerOperation: undefined });
+    const session = current.session;
+    if (file && session) void readBackup(file, session.id).then(({ operation }) => {
+      if (current.recoveryFile === file && !session.signal.aborted) {
+        update(current, { makerOperation: parseOperationHandle(operation, session.id) });
+      }
+    }).catch(() => { /* The recovery action reports invalid backup files. */ });
   }
   function restoreCreation(file: File) {
     void run('Looking for the signed offer creation…', async (session, current) => {
@@ -710,7 +734,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     {session && view.checkoutOpen && view.checkoutJournal && <PaymentCheckout session={session} ethereumAddress={address} journal={view.checkoutJournal}
       onApprove={operation => {
         const current = binding.current;
-        if (current?.session === session) (current.checkoutProposals ??= new Map()).set(operation.proposalId, operation.nonce);
+        if (current?.session === session) {
+          (current.checkoutProposals ??= new Map()).set(operation.proposalId, operation.nonce);
+          rememberOperation(current, operation);
+        }
       }} onClose={() => setView(v => ({ ...v, checkoutOpen: false }))} />}
     {session && !view.checkoutOpen && <>
       <section>
@@ -753,6 +780,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <dl><dt>Amount</dt><dd><AssetAmount asset={{ faucetId: review.faucetId, amount: review.amount }} tokenId={session.tokenId} /></dd><dt>Recipient</dt><dd><code>{review.kind === 'send' ? review.recipient : session.address}</code></dd>
           {review.kind === 'claim' && <><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></>}
           <dt>Fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={session.tokenId} /></dd></dl></>}
+        <p><DownloadOperationHandle handle={review.operation} accountId={session.id}>Download reviewed operation handle</DownloadOperationHandle></p>
         {review.kind === 'swap-offer' && !resumeApproval && <p>Save and verify your private maker backup before your wallet signs.</p>}
         {resumeApproval && (view.restoredApprovalId === review.id
           ? <p role="status">Guardian has the recorded approval for <code>{review.id}</code>. Resume to continue with the existing signature.</p>
@@ -782,6 +810,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           onSelect={selectRecovery}
           claimedNoteId={view.returnClaim && snapshot?.receipt?.proposalId === view.returnClaim.proposalId ? view.returnClaim.noteId : undefined}
           claim={claim} verifyCreation={verifyCreation} checked={view.checkedReturn} share={share} creationStatus={view.restoredCreation} />
+        {view.makerOperation && <p><DownloadOperationHandle handle={view.makerOperation} accountId={session.id}>Download swap creation operation handle</DownloadOperationHandle></p>}
         <section><h2>Notes to claim</h2>
           {Boolean(snapshot?.notes.length) && <p>Approving a new claim shares the note with Guardian.</p>}
           {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}
@@ -791,7 +820,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       </>}
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
-      <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} disabled={busy || Boolean(review)}
+      <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}
         runOwnerAction={action => run('Requesting candidate abandonment…', active => active === session ? action() : Promise.resolve())} />
     </>}
   </>;

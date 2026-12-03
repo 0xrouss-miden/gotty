@@ -52,6 +52,11 @@ async function installStores({ records, wallet, unavailable }) {
 }
 
 async function deliver(page, original) {
+  const originalLink = page.getByRole('link', { name: 'Download private send operation handle' });
+  await originalLink.waitFor();
+  const handle = page.waitForEvent('download');
+  await originalLink.click();
+  assert.deepEqual(JSON.parse(await readFile(await (await handle).path(), 'utf8')), original.operation);
   await page.getByRole('button', { name: 'Check funding receipt' }).click();
   await page.getByLabel('Confirm recipient Miden address').fill(recipient);
   const pending = page.waitForEvent('download');

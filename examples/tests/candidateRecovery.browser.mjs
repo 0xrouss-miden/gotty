@@ -92,6 +92,7 @@ test('owner candidate recovery in Chromium', async t => {
 
     await first.evaluate(() => window.candidate.release());
     await status(first, /acknowledgement is unknown/);
+    assert.deepEqual(await download(first, 'Download original operation handle'), operation);
     await check(first).click();
     await status(first, /receipt of the request is unconfirmed/);
     assert.equal(await owner(first).count(), 0);
