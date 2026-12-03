@@ -212,6 +212,29 @@ Use Gotty 0.18 or later in the Reown or Privy host. Open the funded sender’s M
 3. **Save the operation handle before approval** downloads the proposal reference. **Authorize with wallet** approves the reviewed transaction. The tab records an updated handle with the transaction ID before broadcast. Open **Track a private claim operation** and choose **Download operation handle** to keep that version when closing the tab.
 4. Open the same Miden account on another device. Choose the saved JSON under **Operation handle from another device** and select **Check claim operation status**. An included result links the exact transaction and block. A handle from a different operation on the same account can also be verified. Your saved order associates its handle with the refund. A proposal-only confirmation can identify the approved operation while the transaction ID is still unavailable. Keep the original note and order terms separately if you need to prepare the claim again. [SDK contract and disclosures](../sdk/README.md#claim-one-private-note-with-several-fungible-assets)
 
+## Claim one private non-fungible asset
+
+The Reown and Privy hosts call `session.preparePrivateNonFungibleClaim` to receive one non-fungible asset in a standard private Miden testnet P2ID with asset callbacks disabled. The recipient needs testnet USDCx for the network fee. Obtain the expected issuer, full vault key and full value from the order you accepted. Ask the sender for the original `.miden` file or serialized note and its note ID. An Expected note file can omit the ID and sender metadata. [Miden note assets](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#build-notes-with-either-asset-type) · [Private note handoff](https://docs.darwin.market/developers/client-notes#the-durable-handoff)
+
+For example, a storefront can fill the wallet’s **Delivery order JSON** field from its order record and the sender’s delivery notice. The `recipientId` field is optional. When supplied, it must identify the open Miden account. `issuerId` accepts a testnet Bech32 address or hex account ID. The note ID, key and value are each complete 32-byte hex strings with a `0x` prefix.
+
+```ts
+const deliveryOrder = JSON.stringify({
+  noteId: delivery.noteId,
+  recipientId: order.midenAccountId,
+  expectedAsset: {
+    issuerId: order.item.issuerId,
+    vaultKey: order.item.vaultKey,
+    value: order.item.value,
+  },
+})
+```
+
+1. Open the receiving Miden account and expand **Claim a private non-fungible asset**. Paste the order, select the original note (up to 64 KiB), then choose **Review non-fungible claim**. The host checks the file against the order locally. A mismatch stops the claim.
+2. Under **Share private claim details**, compare the receiving account, note ID and piece with your order. **Verify note and review claim** permits the RPC lookup of the note ID and a nullifier prefix. Before authorizing, check the services shown, the verified sender, the issuer, full key and value, and the separate native fee. The asset issuer identifies the collection. The verified sender is the account that created this note. You can cancel at either review.
+3. Save the operation handle from the review with the order, then choose **Authorize with wallet**. For an interrupted signed approval in this session, **Resume signed approval** continues with the recorded signature. Under **Track a private claim operation**, download the updated handle when it shows the transaction ID. Keep the delivery order and original note file as well.
+4. On another device, open the same Miden account and Guardian. Under **Track a private claim operation**, import the latest handle and choose **Check claim operation status**. Track an existing transaction ID until inclusion. Guardian confirmation can precede a transaction and block. The saved order associates the proposal with this piece. After inclusion, **Check status** refreshes **Non-fungible assets**, where you can compare the issuer, vault key and value in the recipient’s current account snapshot.
+
 ## Try a private swap
 
 The Reown and Privy examples let two EVM wallets complete a private fixed-price SWAP on Miden testnet. Fund the maker with the offered asset and the taker with the requested asset. Both accounts need USDCx for fees.

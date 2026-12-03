@@ -1,8 +1,9 @@
 import { Fragment } from 'react';
-import type { FungibleAmount, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview } from '@gotty/miden';
+import type { FungibleAmount, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview } from '@gotty/miden';
 import { displayAsset as amount, FungibleAssetForm, FungibleChanges } from './FungibleAssetForm';
 import { focusHeading } from './SwapFill';
 import { DownloadClaimHandle } from './FungibleClaimStatus';
+import { PieceFields } from './NonFungibleClaim';
 
 type ClaimInput = { file: File; noteId: string; expectedAssets: FungibleAmount[] };
 
@@ -23,18 +24,18 @@ export function FungibleClaimForm({ disabled, prepare }: { disabled: boolean; pr
   </details></section>;
 }
 
-export function FungibleClaimConsent({ disclosure, tokenId, decide }: {
-  disclosure: PrivateFungibleClaimDisclosure; tokenId: string; decide(accept: boolean): void;
+export function PrivateAssetClaimConsent({ disclosure, tokenId, decide }: {
+  disclosure: PrivateFungibleClaimDisclosure | PrivateNonFungibleClaimDisclosure; tokenId: string; decide(accept: boolean): void;
 }) {
-  return <section aria-labelledby="fungible-claim-consent">
-    <h2 id="fungible-claim-consent" tabIndex={-1} ref={focusHeading}>Share private claim details</h2>
+  return <section aria-labelledby="asset-claim-consent">
+    <h2 id="asset-claim-consent" tabIndex={-1} ref={focusHeading}>Share private claim details</h2>
     <p>Allow the wallet to verify this note and its order on testnet.</p>
     <dl><dt>Beneficiary</dt><dd><code>{disclosure.accountId}</code></dd>
       <dt>Input note ID</dt><dd><code>{disclosure.noteId}</code></dd>
-      {disclosure.assets.map(asset => <Fragment key={asset.faucetId}>
+      {'asset' in disclosure ? <PieceFields asset={disclosure.asset} /> : disclosure.assets.map(asset => <Fragment key={asset.faucetId}>
         <dt>Expected credit</dt><dd>{amount(asset.amount, asset.faucetId, tokenId)}<br /><code>{asset.faucetId}</code></dd>
       </Fragment>)}
-      <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> receives the input note ID, sync queries and the proven transaction on submission.</dd>
+      <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> receives the input note ID, a 16-bit nullifier prefix for the spent check, sync queries and the proven transaction on submission.</dd>
       <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full input note when you authorize a new proposal.</dd>
       <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize.</dd>
       <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd></dl>
@@ -43,14 +44,15 @@ export function FungibleClaimConsent({ disclosure, tokenId, decide }: {
   </section>;
 }
 
-export function FungibleClaimTerms({ review, tokenId }: { review: PrivateFungibleClaimReview; tokenId: string }) {
+export function PrivateAssetClaimTerms({ review, tokenId }: { review: PrivateFungibleClaimReview | PrivateNonFungibleClaimReview; tokenId: string }) {
   return <>
-    <h2 id="operation-review-title" tabIndex={-1} ref={focusHeading}>Review private asset claim</h2>
+    <h2 id="operation-review-title" tabIndex={-1} ref={focusHeading}>{'asset' in review ? 'Review private non-fungible claim' : 'Review private asset claim'}</h2>
     <dl><dt>Verified sender</dt><dd><code>{review.senderId}</code></dd><dt>Beneficiary</dt><dd><code>{review.recipientId}</code></dd>
       <dt>Input note ID</dt><dd><code>{review.noteId}</code></dd>
+      {'asset' in review && <PieceFields asset={review.asset} />}
       <dt>Network fee</dt><dd>{amount(review.fee, review.feeFaucetId, tokenId)}<br /><code>{review.feeFaucetId}</code></dd>
       {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}</dl>
-    <FungibleChanges review={review} tokenId={tokenId} />
+    {'assets' in review && <FungibleChanges review={review} tokenId={tokenId} />}
     <p><DownloadClaimHandle handle={review.operation}>Save the operation handle before approval</DownloadClaimHandle></p>
   </>;
 }

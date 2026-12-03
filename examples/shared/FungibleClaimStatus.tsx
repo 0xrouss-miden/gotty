@@ -74,7 +74,7 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
       {!file && <><DownloadClaimHandle handle={selected}>Download operation handle</DownloadClaimHandle>
         {selected.txId && <p>Saved transaction ID <code>{selected.txId}</code></p>}</>}</>}
     <label>Operation handle from another device<input type="file" accept=".json,application/json" onChange={event => { reset(); setFile(event.target.files?.[0]); }} /></label>
-    <p>Use your saved order to match this proposal to its refund. Guardian and Miden RPC can verify any operation handle for this account. The handle contains no private note or asset amounts.</p>
+    <p>Keep the original private note and its proposal ID with your order. Guardian and Miden RPC can check any operation handle for the selected account.</p>
     <button className="secondary" disabled={loading || (!selected && !file)} onClick={() => void check()}>Check claim operation status</button>
     {error && <p role="alert">{error}</p>}
     {visible && <p role="status">Proposal <code>{visible.handle.proposalId}</code>{' '}
