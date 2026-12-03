@@ -239,7 +239,7 @@ export type PrivateNoteFile = Readonly<{
   bytes: Uint8Array;
 }>;
 export type SavePrivateNoteFile = (file: PrivateNoteFile, signal: AbortSignal) => Promise<void>;
-export type PrivateSendReceiptOptions = Readonly<{ operation: OperationHandle; file: PrivateNoteFile | PrivateFungibleNoteFile; signal?: AbortSignal }>;
+export type PrivateSendReceiptOptions = Readonly<{ operation: OperationHandle; file: PrivateNoteFile | PrivateFungibleNoteFile | PrivateNonFungibleNoteFile; signal?: AbortSignal }>;
 export type PrivateSendReceipt = Readonly<{ txId: string; block: number; noteId: string }>;
 export type PublicPaymentOutputOptions = Readonly<{
   operation: OperationHandle;
