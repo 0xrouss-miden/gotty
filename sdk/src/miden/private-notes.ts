@@ -126,13 +126,18 @@ function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, o
   return own(new Note(own(details.assets()), metadata, own(details.recipient())));
 }
 
+/** An Expected P2ID contains its details. The selected sender and target supply its standard metadata. */
+export function expectedPrivatePaymentNote(details: Note | NoteDetails, recipientId: string, senderId: string, own: OwnNoteHandle): Note {
+  const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
+  const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
+  return noteWithMetadata(details, metadata, own);
+}
+
 /** Rebuild an Expected payout with the creator shown in the host's approval sheet. */
 export function matchesExpectedClaimSender(bytes: Uint8Array, noteId: string, recipientId: string, senderId: string): boolean {
   return withNoteHandles(own => {
-    const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
-    const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
     const { details } = paymentSource(bytes, own, false);
-    const note = noteWithMetadata(details, metadata, own);
+    const note = expectedPrivatePaymentNote(details, recipientId, senderId, own);
     return own(note.id()).toString() === noteId;
   });
 }

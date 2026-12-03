@@ -1,15 +1,15 @@
-import { NoteFile, NoteType, Word, type Note, type RpcClient, type TransactionSummary } from '@miden-sdk/miden-sdk';
+import { Note, NoteFile, NoteType, Word, type RpcClient, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { accountId } from './address.ts';
 import { PilotError } from './errors.ts';
 import { matchesNoteFileEncoding, withNoteHandles } from './note-file.ts';
 import { findPaymentBlock, readOperationDelta } from './operations.ts';
-import { reviewFungibleEffects, reviewPayment } from './payment.ts';
+import { reviewFungibleEffects } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
-import { checkPrivateClaimFileSize, inspectPrivateClaim, matchesExpectedClaimSender } from './private-notes.ts';
+import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim } from './private-notes.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
-import type { FungibleAmount, OperationHandle, PrivateNoteFile, PrivateSendReceipt } from './types.ts';
+import type { FungibleAmount, OperationHandle, PrivateFungibleNoteFile, PrivateNoteFile, PrivateSendReceipt } from './types.ts';
 
 /** An approval requires the full output. A canonical receipt may use Miden's commitment to the original note. */
 export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
@@ -32,27 +32,45 @@ export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: N
 }
 
 /** Snapshot all caller-owned data and bind the actual private file to the selected payer. */
-export function readPrivateSendFile(file: PrivateNoteFile, operation: OperationHandle) {
-  const { bytes: original, proposalId, senderId, recipientId, faucetId, amount, noteId } = file;
+export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteFile, operation: OperationHandle) {
+  const { bytes: original, proposalId, senderId, recipientId, noteId } = file;
   checkPrivateClaimFileSize(original);
   if (proposalId !== operation.proposalId || accountId(senderId) !== operation.accountId) {
     throw new PilotError('This private note backup belongs to a different payment or sender.');
   }
+  if ('assets' in file && ('faucetId' in file || 'amount' in file)) {
+    throw new PilotError('The private payment backup contains two descriptions of its assets.');
+  }
+  const expected = 'assets' in file ? file.assets : [{ faucetId: file.faucetId, amount: file.amount }];
   const bytes = new Uint8Array(original);
-  const terms = inspectPrivateClaim(bytes, noteId, recipientId, faucetId, amount);
-  const creatorMatches = terms.senderId === undefined
-    ? matchesExpectedClaimSender(bytes, terms.noteId, terms.recipientId, operation.accountId)
-    : terms.senderId === operation.accountId;
-  if (!creatorMatches) throw new PilotError('The private note file does not match the reviewed sender and note ID.');
-  const proof = terms.senderId === undefined ? undefined : withNoteHandles(own => {
-    const inclusion = own(NoteFile.deserialize(bytes)).inclusionProof();
-    if (!inclusion) throw new PilotError('The authenticated private note file has no inclusion proof.');
-    const location = own(own(inclusion).location());
-    const path = own(inclusion.notePath());
-    const root = own(path.computeRoot(BigInt(location.blockNoteTreeIndex()), own(Word.fromHex(terms.noteId))));
-    return { block: location.blockNum(), root: root.toHex() };
+  const terms = inspectPrivateFungibleClaim(bytes, noteId, recipientId, expected);
+  return withNoteHandles(own => {
+    const backup = own(NoteFile.deserialize(bytes));
+    const full = backup.note();
+    const details = full ? undefined : backup.noteDetails();
+    const note = full ? own(full) : details && expectedPrivatePaymentNote(own(details), terms.recipientId, operation.accountId, own);
+    if (!note || own(note.id()).toString() !== terms.noteId) {
+      throw new PilotError('The private note file does not match the reviewed sender and note ID.');
+    }
+    const metadata = own(note.metadata());
+    if (own(metadata.sender()).toString() !== operation.accountId) throw new PilotError('The private note has a different sender.');
+    let proof: { block: number; root: string } | undefined;
+    if (full) {
+      const inclusion = backup.inclusionProof();
+      if (!inclusion) throw new PilotError('The authenticated private note file has no inclusion proof.');
+      const location = own(own(inclusion).location());
+      const path = own(inclusion.notePath());
+      const root = own(path.computeRoot(BigInt(location.blockNoteTreeIndex()), own(Word.fromHex(terms.noteId))));
+      proof = { block: location.blockNum(), root: root.toHex() };
+    } else if ('assets' in file) {
+      const tag = backup.noteTag();
+      if (!tag || own(tag).asU32() !== own(metadata.tag()).asU32() || backup.afterBlockNum() !== operation.scanFrom) {
+        throw new PilotError('The backup’s discovery tag or initial block differs from the original private payment.');
+      }
+    }
+    return { noteId: terms.noteId, assets: terms.assets, noteBytes: Uint8Array.from(note.serialize()), proof,
+      faucetId: terms.assets.length === 1 ? terms.assets[0].faucetId : undefined };
   });
-  return { noteId: terms.noteId, faucetId: terms.faucetId, amount: terms.amount, proof };
 }
 
 /** Link the private file to its exact signed output and the canonical transaction reported by this RPC. */
@@ -64,8 +82,8 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
     const approvalExpiresAt = summaryApprovalExpirationBlockNum(summary);
     if (operation.approvalExpiresAt !== undefined && approvalExpiresAt !== operation.approvalExpiresAt) return null;
     verifyPaymentAccount(summary, operation.accountId, 'send');
-    reviewPayment(summary, { kind: 'send', accountId: operation.accountId, feeFaucetId,
-      noteId: file.noteId, faucetId: file.faucetId, amount: file.amount });
+    withNoteHandles(own => verifyPrivateFungibleOutput(summary, own(Note.deserialize(file.noteBytes)),
+      operation.accountId, file.assets, feeFaucetId, true));
     return {
       txId: transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary),
       approvalExpiresAt,
