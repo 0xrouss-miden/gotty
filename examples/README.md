@@ -242,6 +242,8 @@ We ran the Bridge Portal balance reader and the Playground's asset importer loca
 
 The package passed 143 SDK tests, 50 packaged browser checks and three testnet checks for cancellation and storage failure. Chromium and WebKit used a returned faucet address for both a public send and a private claim with a simulated ledger. An independent clean consumer compiled the React example directly from the packed README and built all four Vite routes. Next.js 16.4.6 hosts using Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload. [Next.js integration](../sdk/README.md#nextjs-app-router)
 
+An empty app downloaded the 123,686-byte prerelease from private GitHub and verified its SHA-256. Both `npm install` and `npm ci` reproduced all 94 files, first with the base SDK and then with the optional Miden wallet adapter 0.17.8. The app type-checked the native balance API and loaded the balances-only adapter during server rendering. [Verified release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.17.0)
+
 ### A private two-currency claim in 0.16.0
 
 A reference Miden wallet sent a single private P2ID containing 0.001 USDCx and 1 GOTTY to an existing Reown account. The recipient opened the 0.16.0 example through the live WalletConnect relay and supplied the original note file. Entering the currencies in reverse order still produced a review in the note's original order. Declining the first disclosure used zero financial signatures. Accepting it and authorizing the reviewed claim used one spending signature, one Guardian proposal and one transaction submission. [Run the example](#claim-one-private-note-with-several-currencies)
