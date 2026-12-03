@@ -147,13 +147,21 @@ else session.signal.addEventListener('abort', onEnded, { once: true })
 Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A payment received as a note enters the vault when the account claims it. [Account and note state](#watch-an-account)
 
 ```ts
+import { formatAmount } from '@gotty/miden'
+import { toTestnetAccountId } from '@gotty/miden/dapp'
+
 const balances = await session.getFungibleBalances({ signal: panelLifetime.signal })
 for (const { faucetId, amount } of balances) {
-  showBalance(faucetId, BigInt(amount))
+  const issuer = toTestnetAccountId(faucetId)
+  const units = BigInt(amount)
+  const display = issuer === session.tokenId ? formatAmount(units) + ' USDCx' : units + ' base units'
+  showBalance(issuer, display)
 }
 ```
 
-The read checks the selected account with Guardian and the testnet RPC. If the account is changing, or its state cannot be verified, the promise rejects. A successful empty array means the account holds no fungibles. If a separate app needs access to these balances, the wallet host can ask the user before sharing them. [Share balances with a Miden dapp](#share-fungible-balances-with-usewallet)
+The official adapter uses a Bech32 address with the BasicWallet routing suffix for each faucet. The wallet session's `tokenId` is hex. Normalize IDs when matching your token registry and use each known token's own decimals.
+
+The read checks the selected account with Guardian and the testnet RPC. When another device has advanced the account, it verifies the newer state in memory. If the wallet and the services disagree, the promise rejects. A successful empty array means the account holds no fungibles. For a separate app, the wallet host can ask the user before sharing these balances. [Share balances with a Miden dapp](#share-fungible-balances-with-usewallet)
 
 ## Watch an account
 
@@ -526,26 +534,68 @@ const revoke = attachPaymentFrame({
 })
 ```
 
-Show the requesting origin, selected account and network in the wallet host's prompt. Resolve it with the user's decision and close it when the signal aborts. The host checks the account with Guardian and the testnet RPC after approval. Calling `revoke()`, navigating the frame or closing the session ends the grant. Data already received by the site stays under its control.
+Show the requesting origin, selected account and network in the wallet host's prompt. Resolve it with the user's decision and close it when the signal aborts. The host checks the account with Guardian and the testnet RPC after approval. Calling `revoke()`, navigating the frame or closing the session ends the grant. A service may finish a request it already received. The site can retain balances it received before revocation.
 
 In the Miden app, create one adapter for the wallet host and mount it with the testnet permission settings below. This configuration enables balance requests without requiring invoice storage.
 
 ```tsx
+import { useEffect, useState } from 'react'
 import { GottyWalletAdapter } from '@gotty/miden/wallet-adapter'
-import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base'
-import { WalletProvider } from '@miden-sdk/miden-wallet-adapter-react'
+import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork, type Asset } from '@miden-sdk/miden-wallet-adapter-base'
+import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react'
 
-const wallets = [new GottyWalletAdapter({ hostOrigin, fungibleAssets: true })]
+const adapter = new GottyWalletAdapter({ hostOrigin: 'https://wallet.example', fungibleAssets: true })
+const wallets = [adapter]
+const scope = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.Assets] as const
 
 export function BalancesApp() {
-  return <WalletProvider wallets={wallets} autoConnect={false} network={WalletAdapterNetwork.Testnet}
-    privateDataPermission={PrivateDataPermission.UponRequest} allowedPrivateData={AllowedPrivateData.Assets}>
+  return <WalletProvider wallets={wallets} autoConnect={false}
+    privateDataPermission={scope[0]} network={scope[1]} allowedPrivateData={scope[2]}>
     <Balances />
   </WalletProvider>
 }
+
+function Balances() {
+  const { address, connected, connecting, wallet, select, connect } = useWallet()
+  const [error, setError] = useState('')
+  useEffect(() => { if (!wallet) select(adapter.name) }, [wallet, select])
+  if (connected && address) return <BalanceButton key={address} />
+  return <>
+    <button disabled={!wallet || connecting} onClick={() => {
+      setError('')
+      void connect(...scope).catch(() => setError('Could not connect to the wallet host.'))
+    }}>Connect wallet host</button>
+    {error && <p role="alert">{error}</p>}
+  </>
+}
+
+function BalanceButton() {
+  const { requestAssets } = useWallet()
+  const [rows, setRows] = useState<Asset[]>()
+  const [error, setError] = useState('')
+  const [reading, setReading] = useState(false)
+  async function read() {
+    if (!requestAssets || reading) return
+    setReading(true)
+    setRows(undefined)
+    setError('')
+    try { setRows(await requestAssets()) }
+    catch (cause) {
+      setError(cause instanceof Error && cause.name === 'WalletPrivateDataPermissionError'
+        ? 'The user declined to share balances.' : 'Balances are unavailable.')
+    } finally { setReading(false) }
+  }
+  return <>
+    <button disabled={!requestAssets || reading} onClick={() => void read()}>Request balances</button>
+    {error && <p role="alert">{error}</p>}
+    {rows?.length === 0 && <p>No fungible assets.</p>}
+    {rows && rows.length > 0 && <ul>{rows.map(({ faucetId, amount }) =>
+      <li key={faucetId}>{faucetId} · {amount} base units</li>)}</ul>}
+  </>
+}
 ```
 
-After connection, invoke `requestAssets` from the user's **Request balances** action. Handle a rejection separately from an empty list. Clear the displayed results on disconnect or an account change. Every call prompts again. The address and balance reads use the existing session and require zero spending signatures. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#read-fungible-balances-with-the-miden-react-walletprovider) · [React component](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/adapter-checkout/FungibleBalances.tsx)
+Replace `https://wallet.example` with the exact origin that embeds the Miden app. Each balance request prompts again. Connecting and sharing balances use the host's existing Miden session and require zero spending signatures. To match the issuer to a token in your app, use `toTestnetAccountId(row.faucetId)`. Its integer balance is `BigInt(row.amount)`. Use `row.faucetId` directly as the issuer in a Miden send or consume request whose amount fits the official adapter's safe integer range. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/README.md#read-fungible-balances-with-the-miden-react-walletprovider) · [React component](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.17.0/examples/adapter-checkout/FungibleBalances.tsx)
 
 ### Read the public note for a purchase
 
