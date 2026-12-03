@@ -1857,6 +1857,132 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal((await local.notes.get(laterId))?.isConsumed(), true);
     });
 
+    await t.test('a public EVM session reviews recallable funding and refuses recovery when the recipient wins', async t => {
+      const transport = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected network request'); });
+      const ledger = await openDevice(chain, accountFile), issuer = requestedToken.id();
+      // The JS MockChain has a fixed fee-asset ID without an issuing account and charges zero fees.
+      // Report this fixture’s minted token as the configured asset. Its balances, notes and inclusions run in the VM.
+      t.mock.method(ledger, 'feeFaucetId', async () => issuer);
+      const create = t.mock.method(MidenClient, 'create', async () => ledger);
+      const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
+      const prompts: string[] = [], handles: OperationHandle[] = [];
+      const wallet = fromTypedDataSigner({ address: signer.address, signTypedData: async data => {
+        prompts.push(data.primaryType);
+        return signer.signTypedData(data);
+      } });
+      const open = () => connectMiden({ wallet, signal: new AbortController().signal, network: { ...network, tokenId: issuer.toString() },
+        onOperationUpdate: handle => { handles.push(handle); } });
+      const first = await open();
+      t.after(() => first.close());
+      const recipient = (await ledger.accounts.create()).id(), amount = 5n;
+      const anchor = (await ledger.transactions.captureAnchor(request)).blockHeader();
+      const height = anchor.blockNum() + 3, to = recipient.toString();
+      const rpc = RpcClient.prototype;
+      const headers = new Map([[anchor.blockNum(), anchor]]);
+      let tip = anchor;
+      const preflight = t.mock.method(guardianApi, 'getStateTail');
+      const blockReads = t.mock.method(rpc, 'getBlockHeaderByNumber', async (height?: number) => {
+        if (height === undefined) return tip;
+        const header = headers.get(height);
+        assert.ok(header);
+        return header;
+      });
+      async function mine() {
+        await advance(ledger);
+        tip = (await ledger.transactions.captureAnchor(request)).blockHeader();
+        headers.set(tip.blockNum(), tip);
+      }
+      // Exercise options exactly as a JavaScript app can pass them. Cancel any erroneously returned review so both calls run.
+      const invalid = [
+        [first.prepareSend, { to, amount, reclaimAtBlock: height, reusePendingProposal: false }, /Use prepareRecallableSend/],
+        [first.prepareRecallableSend, { to, amount, reclaimAtBlock: height, visibility: 'private', faucetId: otherToken.id().toString() },
+          /prepareRecallableSend accepts only/],
+      ] as const;
+      const invalidResults: (true | string)[] = [];
+      const reviewIO = () => [blockReads.mock.callCount(), preflight.mock.callCount(), listings.mock.callCount(), post.mock.callCount(), prompts.length];
+      const before = reviewIO();
+      for (const [prepare, options, expected] of invalid) {
+        try {
+          const review = await Reflect.apply(prepare, first, [options]);
+          first.cancelReview(review.id);
+          invalidResults.push('returned a payment review');
+        } catch (error) {
+          const message = (error as Error).message;
+          invalidResults.push(expected.test(message) || message);
+        }
+      }
+      assert.deepEqual(invalidResults, [true, true], 'Both incompatible payment option shapes must be rejected at entry.');
+      assert.deepEqual(reviewIO(), before);
+      const funding = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: height });
+      const common = { senderId: accountId, recipientId: to, amount, faucetId: issuer.toString(), reclaimAtBlock: height,
+        visibility: 'public', feeFaucetId: issuer.toString(), fee: 0n };
+      const payment = (review: typeof funding | Awaited<ReturnType<typeof first.prepareRecall>>) => ({
+        senderId: review.senderId, recipientId: review.recipientId, amount: review.amount, faucetId: review.faucetId,
+        reclaimAtBlock: review.reclaimAtBlock, visibility: review.visibility, feeFaucetId: review.feeFaucetId, fee: review.fee,
+      });
+      assert.deepEqual(payment(funding), common);
+      assert.equal(funding.kind, 'send');
+      assert.equal(AccountId.fromBech32(funding.recipient).toString(), to);
+      assert.equal(funding.id, funding.operation.proposalId);
+      assert.equal(funding.expiresAt, anchor.blockNum() + 32);
+      const ack = new EcdsaSigner(guardian);
+      const acknowledgements = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({
+        accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(funding.id),
+      }));
+      useLocalProver(t, ledger);
+      await first.authorize(funding.id);
+      await mine();
+      const operation = handles.at(-1)!;
+      assert.equal(operation.proposalId, funding.id);
+      const funded = (await ledger.transactions.list()).find(tx => tx.id().toHex() === operation.txId)!;
+      const included = funded.transactionStatus().getBlockNum()!;
+      const record = (await ledger.notes.get(funding.noteId))!, note = record.toNote(), proof = record.inclusionProof()!;
+      assert.equal(proof.location().blockNum(), included);
+      assert.equal(await ledger.accounts.getBalance(taker.id(), issuer), 100n - amount);
+      assert.equal(prompts.filter(kind => kind === 'MidenTransaction').length, 1);
+      while (tip.blockNum() < height) await mine();
+
+      const latest = (await ledger.accounts.get(accountId))!;
+      const canonicalState = { ...state, commitment: latest.to_commitment().toHex(),
+        stateJson: { data: Buffer.from(latest.serialize()).toString('base64') } };
+      t.mock.method(guardianApi, 'getState', async () => canonicalState);
+      t.mock.method(guardianApi, 'getStateTail', async () => ({ state: canonicalState, queue: [], acceptsSubmissions: true }));
+      t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(latest.nonce().asInt()), commitment: canonicalState.commitment }));
+      t.mock.method(guardianApi, 'getDelta', async () => ({ ...drafts.get(funding.id)!, newCommitment: funded.finalAccountState().toHex(),
+        status: { status: 'canonical', timestamp: now } }));
+      t.mock.method(rpc, 'syncTransactions', async (from: number, to: number) => from <= included && included <= to
+        ? [{ id: () => funded.id(), accountId: () => funded.accountId(), blockNum: () => included }] : []);
+      t.mock.method(rpc, 'getNotesById', async (ids: NoteId[]) => ids.flatMap(id => id.toString() === funding.noteId
+        ? [new FetchedNote(note.id(), note.metadata(), proof, note)] : []));
+      let spentAt: number | undefined;
+      t.mock.method(rpc, 'getNullifierCommitHeight', async (word: Word, from: number) => {
+        assert.deepEqual([word.toHex(), from], [note.nullifier().toHex(), included]);
+        return spentAt;
+      });
+      const device = await openDevice(ledger, await ledger.accounts.export(taker.id()));
+      t.mock.method(device, 'feeFaucetId', async () => issuer);
+      create.mock.mockImplementation(async () => device);
+      const second = await open();
+      t.after(() => second.close());
+      const broadcast = t.mock.method(device.transactions, 'executeRequest');
+      const recall = await second.prepareRecall({ operation: structuredClone(operation), noteId: funding.noteId });
+      assert.deepEqual(payment(recall), common);
+      assert.deepEqual([recall.kind, recall.noteId, recall.funding, recall.expiresAt, recall.operation.nonce],
+        ['recall', funding.noteId, { txId: funded.id().toHex(), block: included }, height + 32, operation.nonce + 1]);
+      assert.equal(recall.id, recall.operation.proposalId);
+
+      const rival = await ledger.transactions.consume({ account: recipient, notes: [funding.noteId] });
+      await mine();
+      spentAt = (await ledger.transactions.list()).find(tx => tx.id().toHex() === rival.txId.toHex())!.transactionStatus().getBlockNum()!;
+      assert.equal(await ledger.accounts.getBalance(recipient, issuer), amount);
+      assert.equal((await device.notes.get(funding.noteId))!.isConsumed(), false); // The second device still holds its unspent snapshot.
+      const writes = () => [prompts.length, post.mock.callCount(), put.mock.callCount(), acknowledgements.mock.callCount(), broadcast.mock.callCount()];
+      const beforeAuthorization = writes();
+      await assert.rejects(second.authorize(recall.id), { code: 'recall_unavailable', reason: 'spent', noteId: funding.noteId });
+      assert.deepEqual(writes(), beforeAuthorization);
+      assert.equal(transport.mock.callCount(), 0);
+    });
+
   });
 
   await t.test('both file kinds bind an authenticated fill to the maker’s private return and the two vault changes', async () => {
