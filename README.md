@@ -4,18 +4,18 @@ Gotty lets a web app use its connected Ethereum wallet to open a Miden account o
 
 ## Install the testnet SDK
 
-With read access to this repository, download the verified 0.19.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+With read access to this repository, download the verified 0.20.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
 
 ```sh
 mkdir -p vendor &&
-  gh release download sdk-v0.19.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.19.0.tgz --dir vendor &&
-  printf '%s\n' '65ac8a5a73c0ae5c9a3e6ec09e3d3e4ba990789ddb21cc8c97f87721d8ed5a60  vendor/gotty-miden-0.19.0.tgz' \
+  gh release download sdk-v0.20.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.20.0.tgz --dir vendor &&
+  printf '%s\n' 'da72403c77acb7242ff4c2dbee1895e8b5ca539278a1586e1e5e19127482e6fe  vendor/gotty-miden-0.20.0.tgz' \
     | shasum -a 256 -c - &&
-  npm install ./vendor/gotty-miden-0.19.0.tgz
+  npm install ./vendor/gotty-miden-0.20.0.tgz
 ```
 
-Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.19.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.20.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Use the wallet already connected to your app
 
