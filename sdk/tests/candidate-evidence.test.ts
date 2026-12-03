@@ -202,6 +202,9 @@ test('expired candidate inspection reconciles the signed window against the guar
     const s = service(next), first = await s.inspect();
     assert.equal(first.status, 'eligible');
     if (first.status !== 'eligible') return;
+    // This discard predates the reviewed generation by a single nanosecond.
+    s.finish({ status: 'discarded', timestamp: '2026-11-26T01:00:00.100199999Z', reason: 'client_abandoned' });
+    assert.equal((await s.inspect(next.handle, first.review)).status, 'inconclusive');
     s.finish({ status: 'retained', timestamp: terminal, reason: 'retry_exhausted' });
     assert.deepEqual(await s.inspect(next.handle, first.review), { status: 'retained' });
     s.finish({ status: 'discarded', timestamp: terminal, reason: 'client_abandoned' });

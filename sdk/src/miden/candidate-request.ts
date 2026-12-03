@@ -1,5 +1,6 @@
 import { GuardianHttpClient, GuardianHttpError } from '@openzeppelin/guardian-client';
 import { whileActive } from '../lifetime.ts';
+import { candidateTimeAtOrAfter } from './candidate-time.ts';
 import type { AccountSigner } from './authority.ts';
 import type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
@@ -21,16 +22,6 @@ function preparedCheckpoint(review: ExpiredCandidateReview) {
     boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp } = review;
   return Object.freeze({ version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment,
     newCommitment, boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp, phase: 'prepared' } as const);
-}
-
-/** Guardian emits RFC 3339 UTC and may include nanoseconds. Reject dates normalized by Date.parse, such as February 30. */
-function validRequestTime(value: unknown, candidateTimestamp: string): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|\+00:00)$/.test(value)) return false;
-  const millis = Date.parse(value);
-  if (!Number.isFinite(millis) || new Date(millis).toISOString().slice(0, 10) !== value.slice(0, 10)) return false;
-  const created = Date.parse(candidateTimestamp);
-  const fraction = (stamp: string) => (/\.(\d+)/.exec(stamp)?.[1] ?? '').padEnd(9, '0');
-  return millis > created || (millis === created && fraction(value) >= fraction(candidateTimestamp));
 }
 
 /** Request maintenance for one session-reviewed candidate using the owner's HTTP signer. */
@@ -102,7 +93,7 @@ export async function requestCandidateAbandonment({
     if (reply.accountId !== accountId || reply.nonce !== nonce || reply.commitment !== prepared.newCommitment ||
       !['pending', 'abandoned', 'retained'].includes(reply.state) ||
       ((reply.state === 'pending' || reply.abandonRequestedAt !== undefined) &&
-        !validRequestTime(reply.abandonRequestedAt, prepared.candidateTimestamp))) {
+        !candidateTimeAtOrAfter(reply.abandonRequestedAt, prepared.candidateTimestamp))) {
       return { status: 'requestUnknown', checkpoint: prepared };
     }
     checkpoint = Object.freeze({ ...prepared, phase: 'acknowledged', guardianState: reply.state,

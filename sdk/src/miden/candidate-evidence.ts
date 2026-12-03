@@ -1,5 +1,6 @@
 import { Account, AccountId, TransactionSummary, Word, type RpcClient } from '@miden-sdk/miden-sdk';
 import type { DeltaObject, GuardianHttpClient, StateObject } from '@openzeppelin/guardian-client';
+import { candidateTimeAtOrAfter, guardianTime } from './candidate-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './candidate-types.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from './note-file.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
@@ -47,7 +48,7 @@ function readDelta(row: DeltaObject, handle: Locator) {
   requireEvidence(row.accountId === handle.accountId && row.nonce === handle.nonce);
   const { status, timestamp } = row.status;
   requireEvidence(status === 'candidate' || status === 'canonical' || status === 'retained' || status === 'discarded');
-  requireEvidence(typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp)));
+  requireEvidence(guardianTime(timestamp) !== null);
   const prevCommitment = word(row.prevCommitment), newCommitment = word(row.newCommitment);
   requireEvidence(prevCommitment !== newCommitment && newCommitment !== emptyWord);
   const bytes = Uint8Array.from(atob(row.deltaPayload.txSummary.data), ch => ch.charCodeAt(0));
@@ -168,7 +169,7 @@ export async function inspectCandidateEvidence(sources: CandidateSources, handle
     const exact = sameProposal && (!handle.txId || handle.txId === identity.txId) && (!expected || sameTransition(identity, expected));
     if (!exact && status !== 'canonical') return inconclusive('Guardian is tracking a different candidate at this nonce.');
     if (expected && exact && (status === 'candidate' ? !sameCandidate(identity, expected) :
-      Date.parse(identity.candidateTimestamp) < Date.parse(expected.candidateTimestamp))) {
+      !candidateTimeAtOrAfter(identity.candidateTimestamp, expected.candidateTimestamp))) {
       return inconclusive('The recorded candidate generation has changed.');
     }
     const head = await guardian.getCanonicalNonce(handle.accountId);

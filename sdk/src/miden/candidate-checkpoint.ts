@@ -1,3 +1,4 @@
+import { candidateTimeAtOrAfter, guardianTime } from './candidate-time.ts';
 import { PilotError } from './errors.ts';
 import { readOperationHandle } from './operations.ts';
 import type { CandidateAbandonmentCheckpoint, CandidateIdentity } from './candidate-types.ts';
@@ -13,11 +14,6 @@ export function candidateOperation(candidate: CandidateIdentity): OperationHandl
 }
 
 const word = /^0x[0-9a-f]{64}$/;
-const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function validTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 40 && timestamp.test(value) && Number.isFinite(Date.parse(value));
-}
 
 /** Snapshot only portable fields before starting an authenticated request. */
 export function readCandidateCheckpoint(input: CandidateAbandonmentCheckpoint, accountId: string, guardian: string): CandidateAbandonmentCheckpoint {
@@ -29,7 +25,7 @@ export function readCandidateCheckpoint(input: CandidateAbandonmentCheckpoint, a
     version, network, guardianCommitment, accountId: input.accountId, nonce, proposalId, txId, prevCommitment, newCommitment,
     boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp,
   };
-  if (!validTimestamp(candidateTimestamp) || approvalExpiresAt <= boundBlock ||
+  if (guardianTime(candidateTimestamp) === null || approvalExpiresAt <= boundBlock ||
       !Number.isSafeInteger(approvalExpiresAt) ||
       ![proposalId, txId, prevCommitment, newCommitment, boundBlockCommitment].every(value => typeof value === 'string' && word.test(value))) throw invalid();
   readOperationHandle(candidateOperation(identity), accountId, guardian);
@@ -37,6 +33,6 @@ export function readCandidateCheckpoint(input: CandidateAbandonmentCheckpoint, a
   if (phase !== 'acknowledged') throw invalid();
   const { guardianState, abandonRequestedAt } = input;
   if (!['pending', 'abandoned', 'retained'].includes(guardianState) ||
-      (abandonRequestedAt !== undefined && !validTimestamp(abandonRequestedAt))) throw invalid();
+      ((guardianState === 'pending' || abandonRequestedAt !== undefined) && !candidateTimeAtOrAfter(abandonRequestedAt, candidateTimestamp))) throw invalid();
   return Object.freeze({ ...identity, phase, guardianState, ...(abandonRequestedAt !== undefined && { abandonRequestedAt }) });
 }
