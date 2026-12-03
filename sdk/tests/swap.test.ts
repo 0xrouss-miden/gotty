@@ -408,7 +408,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const fileInsteadOfNote = { ...canonical, consumeNotesNotes: [Buffer.from(bytes).toString('base64')] };
       const fromWire = (metadata: typeof canonical) => ({ ...row, deltaPayload: { ...row.deltaPayload, metadata } });
       let listed = legacy as typeof canonical, directed = listed;
-      t.mock.method(guardianApi, 'getDeltaProposals', async () => [fromWire(listed)]);
+      let rows: DeltaObject[] | undefined;
+      t.mock.method(guardianApi, 'getDeltaProposals', async () => rows ?? [fromWire(listed)]);
       const get = t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, proposalId: string) => {
         assert.equal(proposalId, otherDraft.id);
         return fromWire(directed);
@@ -451,6 +452,31 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         await assert.rejects(prepare());
         assert.ok(get.mock.callCount() > before, 'the directed response must be checked even after a valid cached import');
         assert.equal(hydrate.mock.callCount(), 0, 'unverified metadata must not reach Guardian note hydration');
+      }
+      // Another wallet can have proposed this same authenticated input at the same nonce with a different expiry.
+      const alternative = await previous.createConsumeNotesProposal([secondId], { approvalExpirationDelta: 31 });
+      assert.notEqual(alternative.id, otherDraft.id);
+      const stored = drafts.get(alternative.id)!;
+      drafts.delete(alternative.id);
+      const older = { ...stored, deltaPayload: { ...stored.deltaPayload, metadata: {
+        ...stored.deltaPayload.metadata!, consumeNotesMetadataVersion: undefined, consumeNotesNotes: undefined,
+      } } };
+      directed = canonical;
+      rows = [older, fromWire(legacy)];
+      const before = get.mock.callCount();
+      await assert.rejects(prepare());
+      assert.equal(get.mock.callCount(), before);
+      assert.equal(hydrate.mock.callCount(), 0);
+
+      const eligible = fromWire(canonical);
+      for (const order of [[eligible, older], [older, eligible]]) {
+        rows = order;
+        const reads = get.mock.callCount(), imports = hydrate.mock.callCount();
+        const recovered = await prepare();
+        assert.equal(recovered.id, otherDraft.id);
+        assert.deepEqual(new Set(get.mock.calls.slice(reads).map(call => call.arguments[1])), new Set([otherDraft.id]));
+        assert.deepEqual(hydrate.mock.calls.slice(imports).map(call => JSON.parse(call.arguments[0]).commitment), [otherDraft.id]);
+        wallet.cancelReview(recovered.id);
       }
       assert.equal(approvals.mock.callCount(), 0);
     });
