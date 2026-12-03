@@ -11,7 +11,8 @@ export type {
   NonFungibleAsset, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview,
   PrivateFungibleClaimDisclosure, PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
   PrivateFungibleNoteFile, PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview,
-  RestoreSignedPrivateFungibleSendOptions, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, SavePrivateNoteFile,
+  PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview,
+  RestoreSignedPrivateNonFungibleSendOptions, RestoreSignedPrivateFungibleSendOptions, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, SavePrivateNoteFile,
   RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles,
   SwapOfferOptions, SwapOfferReview,
 } from './miden/types.ts';

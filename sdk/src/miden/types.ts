@@ -129,6 +129,22 @@ export type RestoreSignedPrivateFungibleSendOptions = {
   signal?: AbortSignal;
 };
 
+/** The exact piece leaving the connected account and the services involved in funding its note. */
+export type PrivateNonFungibleSendDisclosure = Omit<PrivateFungibleSendDisclosure, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
+export type PrivateNonFungibleNoteFile = Omit<PrivateFungibleNoteFile, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
+export type PrivateNonFungibleSendOptions = Pick<PrivateFungibleSendOptions, 'to' | 'signal'> & {
+  /** Match this issuer, vault key and value in the current sender vault. */
+  asset: NonFungibleAsset;
+  confirmDisclosure: (details: PrivateNonFungibleSendDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  /** Persist the original file before approving the transfer. */
+  saveNoteFile: (file: PrivateNonFungibleNoteFile, signal: AbortSignal) => Promise<void>;
+};
+export type PrivateNonFungibleSendReview = Omit<PrivateFungibleSendReview, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
+export type RestoreSignedPrivateNonFungibleSendOptions = Pick<RestoreSignedPrivateFungibleSendOptions, 'operation' | 'signal'> & {
+  file: PrivateNonFungibleNoteFile;
+  confirmDisclosure: PrivateNonFungibleSendOptions['confirmDisclosure'];
+};
+
 export type SwapAsset = FungibleAmount;
 export type SwapOfferDisclosure = Readonly<{
   action: 'swap-offer';
