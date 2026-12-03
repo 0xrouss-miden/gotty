@@ -1,10 +1,11 @@
 import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { readAssetsFromHost } from './assets.ts';
 import { accountIdHex } from './account-id.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import {
-  PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, isPaymentRequestId, isWordId,
+  PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, featureOrder, fungibleAssetFeatures, isPaymentRequestId, isWordId,
   paymentOrigin, privateClaimFeatures, privateSendFeatures, privateSwapFeatures, publicOutputFeatures, readPaymentResponse,
-  type GrantedFeatures, type PaymentAccount, type PaymentFeature, type PaymentRequestFrame, type PaymentRequestStatus,
+  type FungibleBalance, type PaymentAccount, type PaymentFeature, type PaymentRequestFrame, type PaymentRequestStatus,
   type PrivateAckResult, type PrivateFileResult, type PublicPaymentOutput, type PublicOutputResult, type RequestedFeatures,
 } from './protocol.ts';
 import { copyPrivatePayment, copyPublicPayment } from './payment.ts';
@@ -40,11 +41,14 @@ type PublicOutputMethod = {
   getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, signal?: AbortSignal): Promise<PublicPaymentOutput | null>;
 };
 // A reverse-order request exposes the same frozen features tuple and methods as its canonical order.
-type CanonicalFeatures<F extends RequestedFeatures, C extends GrantedFeatures = GrantedFeatures> = C extends GrantedFeatures
-  ? [C[number], C['length']] extends [F[number], F['length']] ? C : never : never;
+type CanonicalFeatures<F extends RequestedFeatures, T extends readonly PaymentFeature[] = typeof featureOrder> =
+  T extends readonly [infer First extends PaymentFeature, ...infer Rest extends PaymentFeature[]]
+    ? First extends F[number] ? readonly [First, ...CanonicalFeatures<F, Rest>] : CanonicalFeatures<F, Rest> : readonly [];
 type GrantedConnection<F extends RequestedFeatures> = F extends RequestedFeatures ? PaymentHostConnection & Readonly<{ features: CanonicalFeatures<F> }> &
   ('privateSwapFill' extends F[number] ? SwapMethod : {}) & ('privateP2idClaim' extends F[number] ? ClaimMethod : {}) &
+  ('fungibleAssets' extends F[number] ? { requestAssets(): Promise<FungibleBalance[]> } : {}) &
   ('privateP2idSend' extends F[number] ? SendMethod : {}) & ('publicPaymentOutput' extends F[number] ? PublicOutputMethod : {}) : never;
+export type FungibleAssetHostConnection = GrantedConnection<typeof fungibleAssetFeatures>;
 export type PublicPaymentOutputHostConnection = GrantedConnection<typeof publicOutputFeatures>;
 export type SwapPaymentHostConnection = GrantedConnection<typeof privateSwapFeatures>;
 export type PrivateClaimHostConnection = GrantedConnection<typeof privateClaimFeatures>;
@@ -232,6 +236,17 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
     // A transaction getter can close the grant. exchange checks it again immediately before posting.
     return exchange(method === 'requestPayment' ? { ...fields, method, transaction: copy } : { ...fields, version: 2, method, transaction: copy });
   }
+  let assetSequence = 0;
+  let readingAssets = false;
+  async function requestAssets(): Promise<FungibleBalance[]> {
+    lifetime.signal.throwIfAborted();
+    if (readingAssets) throw new PaymentHostError('busy');
+    readingAssets = true;
+    try {
+      return await readAssetsFromHost({ ...base, version: 2, type: 'request', method: 'requestAssets', messageId: crypto.randomUUID(),
+        sequence: ++assetSequence }, host, origin, lifetime.signal);
+    } finally { readingAssets = false; }
+  }
   async function getPublicPaymentOutput(requestId: string, txId: string, transaction: unknown, caller?: AbortSignal): Promise<PublicPaymentOutput | null> {
     caller?.throwIfAborted();
     const fields = order(requestId);
@@ -292,6 +307,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
   if (!features) return Object.freeze(connection);
   return Object.freeze({ ...connection, features, ...(pin !== undefined && { expectedRecipientId: pin }),
     ...(granted.includes('publicPaymentOutput') && { getPublicPaymentOutput }),
+    ...(granted.includes('fungibleAssets') && { requestAssets }),
     ...(granted.includes('privateSwapFill') && { requestSwapFill: (id: string, tx: unknown) => query('requestSwapFill', id, tx) }),
     ...(granted.includes('privateP2idClaim') && { requestPrivateClaim: (id: string, tx: unknown) => query('requestPrivateClaim', id, tx) }),
     ...(granted.includes('privateP2idSend') && { requestPrivatePayment: (id: string, tx: unknown) => query('requestPrivatePayment', id, tx), receivePrivatePayment }),

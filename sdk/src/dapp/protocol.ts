@@ -1,3 +1,5 @@
+import { isBasicWalletIssuer } from './account-encoding.ts';
+import { validateAmount } from '../miden/amount.ts';
 import { isNoteFile } from './swap.ts';
 
 export const PAYMENT_PROTOCOL = 'gotty:payment';
@@ -9,17 +11,15 @@ export const privateClaimFeatures = Object.freeze(['privateP2idClaim'] as const)
 export const bothPrivateFeatures = Object.freeze(['privateSwapFill', 'privateP2idClaim'] as const);
 export const privateSendFeatures = Object.freeze(['privateP2idSend'] as const);
 export const publicOutputFeatures = Object.freeze(['publicPaymentOutput'] as const);
-const privateFeatureSets = [privateSwapFeatures, privateClaimFeatures, bothPrivateFeatures, privateSendFeatures,
-  Object.freeze(['privateSwapFill', 'privateP2idSend'] as const), Object.freeze(['privateP2idClaim', 'privateP2idSend'] as const),
-  Object.freeze(['privateSwapFill', 'privateP2idClaim', 'privateP2idSend'] as const)] as const;
-const featureSets = [...privateFeatureSets, publicOutputFeatures,
-  ...privateFeatureSets.map(features => Object.freeze([...features, ...publicOutputFeatures] as const))] as const;
-export type GrantedFeatures = typeof featureSets[number];
-export type PaymentFeature = GrantedFeatures[number];
+export const fungibleAssetFeatures = Object.freeze(['fungibleAssets'] as const);
+export const featureOrder = Object.freeze([...privateSwapFeatures, ...privateClaimFeatures, ...privateSendFeatures, ...publicOutputFeatures, ...fungibleAssetFeatures] as const);
+export type PaymentFeature = typeof featureOrder[number];
 export type BothRequestedFeatures = typeof bothPrivateFeatures | readonly ['privateP2idClaim', 'privateSwapFill'];
 type FeatureOrders<F extends PaymentFeature, All extends PaymentFeature = F> = F extends unknown
   ? readonly [F] | readonly [F, ...FeatureOrders<Exclude<All, F>>] : never;
 export type RequestedFeatures = FeatureOrders<PaymentFeature>;
+export type GrantedFeatures = RequestedFeatures;
+const featureSets = new Map<string, GrantedFeatures>();
 type GrantedAccount = PaymentAccount & Readonly<{ features: RequestedFeatures; expectedRecipientId?: string }>;
 export type SwapPaymentAccount = PaymentAccount & Readonly<{ features: typeof privateSwapFeatures }>;
 export type PaymentRequestStatus =
@@ -43,10 +43,13 @@ type AckRequest = { method: 'ackPrivatePaymentFile'; requestId: string; noteId: 
 export type { PublicPaymentOutput } from '../miden/types.ts';
 export type PublicOutputResult = { txId: string; block: number; noteId: string; noteBytes: string } | null;
 type OutputRequest = { method: 'getPublicPaymentOutput'; requestId: string; txId: string; transaction: unknown };
+export type FungibleBalance = { faucetId: string; amount: string };
+export type AssetReadFrame = Header<2> & { type: 'request'; method: 'requestAssets'; sequence: number };
+export type AssetResultFrame = Omit<AssetReadFrame, 'type'> & ({ type: 'result'; result: FungibleBalance[] } | { type: 'error'; code: 'denied' | 'busy' | 'unavailable' | 'unsupported_feature' });
 type CancelOutput = { method: 'cancelPublicPaymentOutput'; requestId: string; txId: string };
 export type PrivateFileResult = { state: 'awaiting-funding' | 'unavailable' } | { state: 'ready'; noteId: string; noteBytes: string };
 export type PrivateAckResult = { state: 'acknowledged' | 'unavailable' };
-export type PaymentRequestFrame = { type: 'request' } & (
+export type PaymentRequestFrame = AssetReadFrame | { type: 'request' } & (
   | Header<1> & (PublicRequest | { method: 'connect' })
   | Header<2> & (PublicRequest | PrivateRequest | FileRequest | AckRequest | OutputRequest | CancelOutput | { method: 'connect'; requiredFeatures: RequestedFeatures; expectedRecipientId?: string })
 );
@@ -110,11 +113,19 @@ function hasHeader(value: unknown): value is Record<string, unknown> & Header {
 export function canonicalFeatures(value: unknown): GrantedFeatures | undefined {
   if (!Array.isArray(value)) return;
   const length = value.length;
-  if (length < 1 || length > 4) return;
+  if (length < 1 || length > featureOrder.length) return;
   const keys = Object.keys(value);
   if (keys.length !== length || keys.some((key, index) => key !== String(index))) return;
   const requested: unknown[] = keys.map(key => value[Number(key)]);
-  return featureSets.find(set => set.length === length && set.every(feature => requested.includes(feature)));
+  const ordered = featureOrder.filter(feature => requested.includes(feature));
+  if (ordered.length !== length) return; // unknown or duplicate feature
+  const key = ordered.join(',');
+  let grant = featureSets.get(key);
+  if (!grant) {
+    grant = Object.freeze(ordered) as GrantedFeatures;
+    featureSets.set(key, grant); // bounded by the subsets of featureOrder; identity scopes reconnects
+  }
+  return grant;
 }
 function isFeatureGrant(value: Record<string, unknown>, featureKey: 'requiredFeatures' | 'features', fields: string[]) {
   const features = canonicalFeatures(value[featureKey]);
@@ -180,6 +191,9 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
       }
       if (exact(value, common)) return value as PaymentRequestFrame;
       break;
+    case 'requestAssets':
+      if (value.version === 2 && Number.isSafeInteger(value.sequence) && (value.sequence as number) > 0 && exact(value, [...common, 'sequence'])) return value as AssetReadFrame;
+      break;
     case 'disconnect':
       if (exact(value, common)) return value as PaymentRequestFrame;
       break;
@@ -206,6 +220,36 @@ export function readPaymentRequest(value: unknown): PaymentRequestFrame | undefi
       if (value.method !== 'requestPayment' && value.version !== 2) break;
       if (isPaymentRequestId(value.requestId) && exact(value, [...common, 'requestId', 'transaction'])) return value as PaymentRequestFrame;
   }
+}
+
+// A private vault reply travels only on the reading document's transferred port.
+export function assetResult(frame: AssetReadFrame, data: unknown): Extract<AssetResultFrame, { type: 'result' }> {
+  if (!Array.isArray(data)) throw new PaymentHostError('unavailable');
+  const assets: FungibleBalance[] = [];
+  const issuers = new Set<string>();
+  const length = data.length;
+  if (Object.keys(data).length !== length) throw new PaymentHostError('unavailable');
+  for (let i = 0; i < length; i++) {
+    const asset: unknown = data[i];
+    if (!isRecord(asset) || !exact(asset, ['faucetId', 'amount'])) throw new PaymentHostError('unavailable');
+    const { faucetId, amount } = asset;
+    if (!isBasicWalletIssuer(faucetId) || issuers.has(faucetId) || typeof amount !== 'string' ||
+        amount.length > 19 || !/^[1-9][0-9]*$/.test(amount)) throw new PaymentHostError('unavailable');
+    try { validateAmount(BigInt(amount)); } catch { throw new PaymentHostError('unavailable'); }
+    issuers.add(faucetId);
+    assets.push({ faucetId, amount });
+  }
+  return { ...frame, type: 'result', result: assets };
+}
+
+export function readAssetResult(frame: AssetReadFrame, data: unknown): FungibleBalance[] {
+  if (hasHeader(data) && data.version === 2 && data.nonce === frame.nonce && data.messageId === frame.messageId &&
+      data.method === 'requestAssets' && data.sequence === frame.sequence) {
+    if (data.type === 'result' && exact(data, [...common, 'sequence', 'result'])) return assetResult(frame, data.result).result;
+    if (data.type === 'error' && exact(data, [...common, 'sequence', 'code']) &&
+        (data.code === 'denied' || data.code === 'busy' || data.code === 'unsupported_feature')) throw new PaymentHostError(data.code);
+  }
+  throw new PaymentHostError('unavailable');
 }
 
 export function readPaymentResponse(value: unknown): PaymentResponseFrame | undefined {

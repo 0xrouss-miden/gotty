@@ -3,8 +3,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { attachPaymentFrame, type PaymentFrameOptions } from '../src/dapp/host.ts';
 import type { SavedPayment } from '../src/dapp/journal.ts';
-import type { PublicPaymentOutput, PaymentResponseFrame } from '../src/dapp/protocol.ts';
-import { deferred } from './helpers/payment-frame.ts';
+import type { PublicPaymentOutput } from '../src/dapp/protocol.ts';
+import { deferred, hostFrame } from './helpers/payment-frame.ts';
 
 // Identifiers from the ephemeral browser MockChain. These two invoices use identical terms.
 const origin = 'https://shop.example', hostOrigin = 'https://wallet.example';
@@ -25,21 +25,8 @@ const invoice = (requestId = 'purchase-1', txId = first.txId, bill: unknown = tr
 });
 
 function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2idSend?: PaymentFrameOptions['privateP2idSend']) {
-  const host = new EventTarget(), frame = new EventTarget();
-  const replies: PaymentResponseFrame[] = [];
-  const waiting = new Map<string, (reply: PaymentResponseFrame) => void>();
-  const peer = { postMessage(reply: PaymentResponseFrame, target: string) {
-    assert.equal(target, origin);
-    replies.push(structuredClone(reply));
-    waiting.get(reply.messageId)?.(reply);
-  } };
-  const page = Object.assign(host, { location: new URL(hostOrigin), top: host, setTimeout, clearTimeout });
-  const element = Object.assign(frame, { contentWindow: peer, isConnected: true, ownerDocument: { defaultView: page, documentElement: {} } });
-  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const priorObserver = Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver');
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
-  Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class { observe() {} disconnect() {} } });
-  const nonce = crypto.randomUUID(), life = new AbortController();
+  const { element, replies, header, ask, send } = hostFrame(t, origin, hostOrigin);
+  const life = new AbortController();
   const rows = new Map<string, SavedPayment>([['purchase-1', { fingerprint, operation: { ...first } }],
     ['purchase-2', { fingerprint, operation: { ...second } }]]);
   const unexpected = () => assert.fail('A public output read must never initiate an approval, spend, general status lookup or storage write.');
@@ -49,24 +36,8 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2
     get: async key => key.origin === origin && key.accountId === payer.id && key.network === 'testnet' ? rows.get(key.requestId) : undefined,
     decide: unexpected, onOperationUpdate: unexpected,
   };
-  const dispose = attachPaymentFrame({ frame: element as unknown as HTMLIFrameElement, expectedOrigin: origin,
+  attachPaymentFrame({ frame: element, expectedOrigin: origin,
     publicPaymentOutput: enabled, privateP2idSend, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected, journal });
-  t.after(() => {
-    dispose();
-    if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow); else Reflect.deleteProperty(globalThis, 'window');
-    if (priorObserver) Object.defineProperty(globalThis, 'MutationObserver', priorObserver); else Reflect.deleteProperty(globalThis, 'MutationObserver');
-  });
-  const header = (message: object) => ({ protocol: 'gotty:payment', type: 'request', version: 2, nonce, messageId: crypto.randomUUID(), ...message });
-  function send(message: object, eventOrigin = origin, source: object = peer) {
-    const event = Object.assign(new Event('message'), { origin: eventOrigin, source, data: structuredClone(message) });
-    page.dispatchEvent(Object.defineProperty(event, 'isTrusted', { value: true }));
-  }
-  async function ask(fields: object) {
-    const message = header(fields);
-    const received = new Promise<PaymentResponseFrame>(resolve => waiting.set(message.messageId, resolve));
-    send(message);
-    try { return await received; } finally { waiting.delete(message.messageId); }
-  }
   async function open() {
     const reply = await ask({ method: 'connect', requiredFeatures: ['publicPaymentOutput'] });
     assert.equal(reply.type, 'result');

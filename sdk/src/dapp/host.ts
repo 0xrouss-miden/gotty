@@ -1,4 +1,5 @@
 import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
 import { AccountConflictError } from '../miden/errors.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
@@ -6,24 +7,39 @@ import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDi
 
 export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval,
   PrivateClaimApproval, RequestedClaimDisclosure, PrivateClaimPermission } from './orders.ts';
-export type PaymentFrameOptions = CheckoutOptions & {
+export type { RequestedAssetDisclosure, FungibleAssetsPermission } from './assets.ts';
+type FrameOptions = {
   frame: HTMLIFrameElement;
   expectedOrigin: string;
   signal: AbortSignal;
   onClose?: () => void;
 };
 
+export type PaymentFrameOptions = FrameOptions & CheckoutOptions & {
+  session: CheckoutOptions['session'] & { getFungibleBalances?: AssetReader };
+  fungibleAssets?: FungibleAssetsPermission;
+};
+/** Authorize only consented fungible reads without granting access to any checkout orders. */
+export type FungibleAssetsFrameOptions = FrameOptions & {
+  session: Pick<CheckoutOptions['session'], 'address' | 'id' | 'signal'> & { getFungibleBalances: AssetReader };
+  fungibleAssets: FungibleAssetsPermission;
+  journal?: never;
+  reviewRequest?: never;
+  confirmPayment?: never;
+};
+
 const frameGrants = new WeakMap<HTMLIFrameElement, () => void>();
 
 /** Call from the wallet host after the user chooses to share this address with this loaded frame. */
-export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
+export function attachPaymentFrame(options: PaymentFrameOptions | FungibleAssetsFrameOptions): () => void {
   const { frame, expectedOrigin, session, signal: hostSignal, onClose } = options;
   const origin = paymentOrigin(expectedOrigin);
   const peer = frame.contentWindow;
   if (!peer || !frame.isConnected || frame.ownerDocument.defaultView !== window || window.top !== window ||
       origin === window.location.origin) throw new PaymentHostError('invalid_request');
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([hostSignal, session.signal, lifetime.signal]);
+  const selectedSession = session.signal;
+  const signal = AbortSignal.any([hostSignal, selectedSession, lifetime.signal]);
   signal.throwIfAborted();
   frameGrants.get(frame)?.();
   // The previous grant's onClose can end the wallet session or remove the frame.
@@ -34,10 +50,12 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   let connection: { nonce: string; version: 1 | 2; features?: GrantedFeatures; expectedRecipientId?: string } | undefined;
   let closed = false;
   let declinedUnpinned = false;
-  const orders = checkoutOrders(options, origin, signal, check);
-
-  const supported = { privateSwapFill: orders.supportsSwap, privateP2idClaim: orders.supportsPrivateClaim, privateP2idSend: orders.supportsPrivateSend,
-    publicPaymentOutput: orders.supportsPublicPaymentOutput };
+  const orders = options.journal && checkoutOrders(options, origin, signal, check);
+  const permission = options.fungibleAssets;
+  const balances = assetReads(Object.freeze({ origin, accountId: selectedId, address: selectedAddress, network: 'testnet' }),
+    permission, permission && session.getFungibleBalances?.bind(session), selectedSession, signal, check);
+  const supported = { privateSwapFill: orders?.supportsSwap, privateP2idClaim: orders?.supportsPrivateClaim,
+    privateP2idSend: orders?.supportsPrivateSend, publicPaymentOutput: orders?.supportsPublicPaymentOutput, fungibleAssets: () => balances.enabled };
 
   function close() {
     if (closed) return;
@@ -53,7 +71,7 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     finally { onClose?.(); }
   }
   function check() {
-    if (!frame.isConnected || frame.contentWindow !== peer || session.id !== selectedId || session.address !== selectedAddress) close();
+    if (!frame.isConnected || frame.contentWindow !== peer || session.id !== selectedId || session.address !== selectedAddress || session.signal !== selectedSession) close();
     signal.throwIfAborted();
   }
 
@@ -61,7 +79,7 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   type OrderMessage = Exclude<Extract<PaymentRequestFrame, { requestId: string }>, { method: 'getPublicPaymentOutput' | 'cancelPublicPaymentOutput' }>;
 
   async function respondOutput(message: OutputRead) {
-    if (outputReads.has(message.messageId)) return;
+    if (!orders || outputReads.has(message.messageId)) return;
     if (outputReads.size >= 8) { peer?.postMessage(paymentError(message, 'unavailable'), origin); return; }
     const controller = new AbortController();
     const deadline = createReadDeadline(PAYMENT_REQUEST_TIMEOUT, new PaymentHostError('unavailable'));
@@ -91,6 +109,7 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
     }
   }
   async function handle(message: OrderMessage, features: readonly string[]) {
+    if (!orders) throw new PaymentHostError('unsupported_feature');
     function requireFeature(feature: keyof typeof supported) {
       if (!features.includes(feature)) throw new PaymentHostError('unsupported_feature');
     }
@@ -142,17 +161,18 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
   function onMessage(event: MessageEvent) {
     if (closed || signal.aborted || !event.isTrusted || event.source !== peer || event.origin !== origin ||
         !frame.isConnected || frame.contentWindow !== peer) return;
-    if (session.id !== selectedId || session.address !== selectedAddress) { close(); return; }
+    if (session.id !== selectedId || session.address !== selectedAddress || session.signal !== selectedSession) { close(); return; }
     const message = readPaymentRequest(event.data);
     if (!message) return;
     if (message.method === 'connect') {
+      if (message.version === 1 && !orders) { peer?.postMessage(paymentError(message, 'denied'), origin); return; }
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
       const features = message.version === 2 ? canonicalFeatures(message.requiredFeatures) : undefined;
       const pin = message.version === 2 ? message.expectedRecipientId : undefined;
       const changed = connection ? connection.features !== features || connection.expectedRecipientId !== pin
         : declinedUnpinned && pin !== undefined;
-      if (message.version === 2 && (!features || changed || features.some(feature => !supported[feature]()) ||
-          (pin !== undefined && !orders.matchesPrivateRecipient(pin)))) {
+      if (message.version === 2 && (!features || changed || features.some(feature => !supported[feature]?.()) ||
+          (pin !== undefined && !orders?.matchesPrivateRecipient(pin)))) {
         try { peer?.postMessage(paymentError(message, 'unsupported_feature'), origin); }
         finally {
           // Only a new host grant may switch between legacy and pinned negotiation after a refusal.
@@ -165,7 +185,9 @@ export function attachPaymentFrame(options: PaymentFrameOptions): () => void {
       const account = { network: 'testnet', address: selectedAddress } as const;
       peer?.postMessage(paymentReply(message, features ? { ...account, features, ...(pin !== undefined && { expectedRecipientId: pin }) } : account), origin);
     } else if (connection?.nonce === message.nonce && connection.version === message.version) {
-      if (message.method === 'disconnect') close();
+      if (message.method === 'requestAssets') {
+        if (event.ports?.length === 1) void balances.respond(message, event.ports[0], connection.features?.some(feature => feature === 'fungibleAssets') === true);
+      } else if (message.method === 'disconnect') close();
       else if (message.method === 'cancelPublicPaymentOutput') {
         const read = outputReads.get(message.messageId);
         if (read?.requestId === message.requestId && read.txId === message.txId) read.controller.abort();

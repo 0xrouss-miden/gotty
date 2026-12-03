@@ -100,7 +100,7 @@ test('only the granted v2 session can send the offer and receive its result', as
 test('a refused feature or a silent v1 host leaves only negotiation messages on the wire', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { sent, posted, receive } = merchantFrame(t);
-  for (const requiredFeatures of [['privateSwapFill'], ['publicPaymentOutput']] as const) {
+  for (const requiredFeatures of [['privateSwapFill'], ['publicPaymentOutput'], ['fungibleAssets']] as const) {
     const options = { hostOrigin: wallet, signal: new AbortController().signal, requiredFeatures };
     const refused = assert.rejects(connectPaymentHost(options), { code: 'unsupported_feature' });
     receive(paymentError(sent.at(-1)!, 'unsupported_feature'));
@@ -571,4 +571,36 @@ test('a late timer cannot send an expired output request or settle a response af
   await assert.rejects(read, { code: 'unavailable' });
   assert.deepEqual(sent.map(message => message.method), ['connect', 'getPublicPaymentOutput', 'cancelPublicPaymentOutput']);
   assert.equal(client.signal.aborted, false);
+});
+
+test('a fungible read uses its requesting document’s port and validates the whole portfolio', { timeout: 5000 }, async t => {
+  const life = new AbortController();
+  t.after(() => life.abort());
+  const { sent, receive, ports } = merchantFrame(t);
+  const opening = connectPaymentHost({ hostOrigin: wallet, signal: life.signal, requiredFeatures: ['fungibleAssets'] });
+  assert.equal(sent[0]?.method, 'connect');
+  receive(paymentReply(sent[0], { ...account, features: ['fungibleAssets'] }));
+  const client = await opening;
+  const faucetId = 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0_qr7qqq9wr6w';
+  const asset = { faucetId, amount: '9007199254740993' };
+  for (const result of [[asset], [], [{ ...asset, amount: '09001' }], [{ ...asset, amount: '9223372034707292161' }],
+    [{ ...asset, faucetId: faucetId.split('_')[0] }], [{ ...asset, faucetId: faucetId.toUpperCase() }],
+    // Valid Bech32m checksums for invalid AccountId V1 fields (version, prefix field, suffix high bit).
+    ...['mtst1apxtmjhlua0s5vr5sg3ymtnyxc36ey9p', 'mtst1arllllllqqqqqqt5sg3ymtnyxc4yl8fw',
+      'mtst1apxtmjhlua0s5vvysg3ymtnyxcfyp9rw'].map(id => [{ ...asset, faucetId: id + '_qr7qqq9wr6w' }]),
+    [{ ...asset, noteId: 'private' }], [asset, asset]]) {
+    const read = client.requestAssets();
+    const request = sent.at(-1)!;
+    assert.equal(request.method, 'requestAssets');
+    assert.equal('requestId' in request, false);
+    const response = { ...request, type: 'result', result };
+    receive({ ...response, result: [] }); // A WindowProxy reply could have come from a later document.
+    const port = ports.get(request.messageId)!;
+    port.postMessage(response);
+    if (result.length === 0 || (result.length === 1 && result[0] === asset)) assert.deepEqual(await read, result);
+    else await assert.rejects(read, { code: 'unavailable' });
+  }
+  const lost = client.requestAssets();
+  ports.get(sent.at(-1)!.messageId)!.close();
+  await assert.rejects(lost, { code: 'unavailable' });
 });

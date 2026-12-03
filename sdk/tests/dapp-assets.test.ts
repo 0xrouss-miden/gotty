@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { test, type TestContext } from 'node:test';
+import { attachPaymentFrame, type FungibleAssetsFrameOptions } from '../src/dapp/host.ts';
+import { accountIdHex } from '../src/dapp/account-id.ts';
+import type { AssetResultFrame } from '../src/dapp/protocol.ts';
+import { deferred, hostFrame } from './helpers/payment-frame.ts';
+
+const origin = 'https://commerce.example', wallet = 'https://wallet.example';
+const payer = { id: '0x9aa0b2fbbbf70d416310f9553d4772', address: 'mtst1azd2pvhmh0ms6strzru42028wgcddq9t' };
+const asset = { faucetId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0_qr7qqq9wr6w', amount: '9007199254740993' };
+type Consent = FungibleAssetsFrameOptions['fungibleAssets']['confirmDisclosure'];
+type Read = FungibleAssetsFrameOptions['session']['getFungibleBalances'];
+
+function reader(t: TestContext, confirm: Consent, read: Read) {
+  const frame = hostFrame(t, origin, wallet);
+  const life = new AbortController();
+  const session = { ...payer, signal: life.signal, getFungibleBalances: read };
+  const permission = { confirmDisclosure: confirm };
+  attachPaymentFrame({ frame: frame.element, expectedOrigin: origin, signal: life.signal, session, fungibleAssets: permission });
+  function request(sequence: number, header = frame.header({ method: 'requestAssets', sequence }), eventOrigin?: string, source?: object) {
+    const { port1, port2 } = new MessageChannel();
+    t.after(() => { port1.close(); port2.close(); });
+    const received = new Promise<AssetResultFrame>(resolve => { port1.onmessage = event => resolve(event.data); });
+    frame.send(header, eventOrigin, source, [port2]);
+    return { header, received, port: port1 };
+  }
+  const open = () => frame.ask({ method: 'connect', requiredFeatures: ['fungibleAssets'] });
+  return { ...frame, open, life, session, permission, request,
+    grant: (consent: Consent) => attachPaymentFrame({ frame: frame.element, expectedOrigin: origin, signal: life.signal, session, fungibleAssets: { confirmDisclosure: consent } }) };
+}
+
+test('a balances-only host rejects invoice reads, serializes consent and never replays a portfolio', { timeout: 5000 }, async t => {
+  const decision = deferred<boolean>();
+  const confirm = t.mock.fn<Consent>(async (request, signal) => {
+    assert.equal(signal.aborted, false);
+    assert.deepEqual(request, { origin, accountId: payer.id, address: payer.address, network: 'testnet' });
+    return decision.promise;
+  });
+  const read = t.mock.fn<Read>(async () => [asset]);
+  const frame = reader(t, confirm, read);
+  assert.equal((await frame.ask({ version: 1, method: 'connect' })).type, 'error');
+  assert.equal((await frame.ask({ method: 'connect', requiredFeatures: ['fungibleAssets', 'publicPaymentOutput'] })).type, 'error');
+  assert.equal((await frame.open()).type, 'result');
+  assert.equal((await frame.ask({ method: 'getPaymentStatus', requestId: 'earlier-real-order' })).type, 'error');
+  assert.equal((await frame.ask({ method: 'requestPayment', requestId: 'previous-order', transaction: {} })).type, 'error');
+  const fields = frame.header({ method: 'requestAssets', sequence: 1 });
+  frame.send(fields); // a read without a private reply channel must not prompt
+  frame.request(1, fields, 'https://third.example');
+  frame.request(1, fields, origin, {});
+  frame.request(1, { ...fields, nonce: crypto.randomUUID() });
+  await nextTurn();
+  assert.equal(confirm.mock.callCount(), 0);
+  frame.permission.confirmDisclosure = () => false; // the original grant captured its callback
+  const first = frame.request(1, fields);
+  assert.equal(confirm.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await frame.request(1, fields).received, { ...fields, type: 'error', code: 'unavailable' });
+  const second = frame.request(2);
+  assert.deepEqual(await second.received, { ...second.header, type: 'error', code: 'busy' });
+  decision.resolve(true);
+  assert.deepEqual(await first.received, { ...fields, type: 'result', result: [asset] });
+  assert.equal(accountIdHex(asset.faucetId), '0x4cbdcaffe75f0a317482224dae6436');
+  assert.deepEqual(await frame.request(1, fields).received, { ...fields, type: 'error', code: 'unavailable' });
+  assert.equal(confirm.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(frame.replies), /9007199254740993|_qr7qqq9wr6w/);
+});
+
+test('denial and an unavailable vault have distinct results from consent to an empty vault', { timeout: 5000 }, async t => {
+  let allow = false, fail = true;
+  const read = t.mock.fn<Read>(async () => { if (fail) throw Error('private service origin'); return []; });
+  const frame = reader(t, () => allow, read);
+  await frame.open();
+  const denied = frame.request(1);
+  assert.deepEqual(await denied.received, { ...denied.header, type: 'error', code: 'denied' });
+  assert.equal(read.mock.callCount(), 0);
+  allow = true;
+  const failed = frame.request(2);
+  assert.deepEqual(await failed.received, { ...failed.header, type: 'error', code: 'unavailable' });
+  fail = false;
+  const empty = frame.request(3);
+  assert.deepEqual(await empty.received, { ...empty.header, type: 'result', result: [] });
+});
+
+test('a changing account or navigated document cannot finish a previously consented private read', { timeout: 5000 }, async t => {
+  for (const change of ['selection during consent', 'load during read', 'revoked during read'] as const) await t.test(change, async t => {
+    const consent = deferred<boolean>(), vault = deferred<typeof asset[]>(), started = deferred<void>();
+    let readSignal: AbortSignal | undefined;
+    const read = t.mock.fn<Read>(async ({ signal }) => { readSignal = signal; started.resolve(); return vault.promise; });
+    const frame = reader(t, () => consent.promise, read);
+    await frame.open();
+    const request = frame.request(1);
+    const finished = t.mock.fn();
+    void request.received.then(finished);
+    if (change === 'selection during consent') frame.session.id = '0x1f54dec1b1066fc120cf25e9d6731a';
+    consent.resolve(true);
+    if (change !== 'selection during consent') {
+      await started.promise;
+      if (change === 'load during read') frame.element.dispatchEvent(new Event('load'));
+      else frame.life.abort();
+      assert.equal(readSignal?.aborted, true);
+    }
+    vault.resolve([asset]);
+    await nextTurn();
+    assert.equal(read.mock.callCount(), change === 'selection during consent' ? 0 : 1);
+    assert.equal(finished.mock.callCount(), 0);
+    assert.deepEqual(frame.replies.map(r => r.type), ['result', 'event']);
+  });
+});
+
+
+test('ending a read releases its slot even when the previous host prompt ignores its signal', { timeout: 5000 }, async t => {
+  for (const end of ['replace the grant', 'expire the read'] as const) await t.test(end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const old = deferred<boolean>(), current = deferred<boolean>();
+    let next = old;
+    const confirm = t.mock.fn<Consent>(() => next.promise);
+    const read = t.mock.fn<Read>(async () => [asset]);
+    const frame = reader(t, confirm, read);
+    await frame.open();
+    const first = frame.request(1);
+    if (end === 'replace the grant') {
+      frame.grant(confirm);
+      await frame.open();
+    } else {
+      t.mock.timers.tick(60_000);
+      assert.deepEqual(await first.received, { ...first.header, type: 'error', code: 'unavailable' });
+    }
+    next = current;
+    const second = frame.request(2);
+    assert.equal(confirm.mock.callCount(), 2);
+    old.resolve(true);
+    await nextTurn();
+    assert.equal(read.mock.callCount(), 0);
+    const overlapping = frame.request(3);
+    assert.deepEqual(await overlapping.received, { ...overlapping.header, type: 'error', code: 'busy' });
+    current.resolve(true);
+    assert.deepEqual(await second.received, { ...second.header, type: 'result', result: [asset] });
+    const later = frame.request(4);
+    assert.deepEqual(await later.received, { ...later.header, type: 'result', result: [asset] });
+    assert.equal(confirm.mock.callCount(), 3);
+    assert.equal(read.mock.callCount(), 2);
+  });
+});
