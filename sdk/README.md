@@ -518,7 +518,7 @@ The default adapter exposes address sharing, public payments and invoice status.
 
 ### Share fungible balances with useWallet
 
-A Miden app can call the official `useWallet().requestAssets()` to ask for the connected account's entire fungible vault. Each call needs the user's approval in the EVM wallet host. The site receives each faucet ID and its exact balance, including unknown currencies, and can keep a copy. Notes, NFT holdings, symbols and transaction history are outside this permission. [Miden adapter permissions](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/skills/wallet-adapter-integration/SKILL.md#L175-L191)
+With Gotty 0.17 or later on both origins, a Miden app can call the official `useWallet().requestAssets()` to ask for the connected account's entire fungible vault. Each call needs the user's approval in the EVM wallet host. The site receives each faucet ID and its exact balance, including unknown currencies, and can keep a copy. Notes, NFT holdings, symbols and transaction history are outside this permission. [Miden adapter permissions](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/skills/wallet-adapter-integration/SKILL.md#L175-L191)
 
 In the wallet host, grant the loaded frame access from a user action. A balance-only frame needs the selected account session, its expected origin and a disclosure prompt.
 

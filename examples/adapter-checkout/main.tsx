@@ -187,14 +187,14 @@ function Checkout({ name, children }: { name: GottyWalletAdapter['name']; childr
   useEffect(() => { if (!wallet) select(name); }, [name, select, wallet]);
   return <>
     {connected && address ? <>
-      <button className="secondary" disabled={disconnecting} onClick={() => void disconnect().catch(e => setError(message(e)))}>Disconnect payment host</button>
+      <button className="secondary" disabled={disconnecting} onClick={() => void disconnect().catch(e => setError(message(e)))}>{readAssets ? 'Disconnect Miden account' : 'Disconnect payment host'}</button>
       {children(address)}
     </> : <button disabled={!wallet || connecting} onClick={() => {
       setError('');
       void connect(...permissions).catch(failure => setError(privateRecipient
         ? `${message(failure)} Use Gotty 0.15 or later on the wallet host and configure its merchant recipient as ${privateRecipient}.`
         : readAssets ? `${message(failure)} Use a wallet host that supports on-demand fungible balances and share the address again.` : message(failure)));
-    }}>Connect payment host</button>}
+    }}>{readAssets ? 'Connect Miden account' : 'Connect payment host'}</button>}
     {error && <p role="alert">{error}</p>}
   </>;
 }

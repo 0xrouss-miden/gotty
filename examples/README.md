@@ -93,7 +93,9 @@ In 0.17.8 the React adapter’s default entry imports the Miden client and start
 
 ### Read fungible balances with the Miden React WalletProvider
 
-1. Open a funded Miden account in the Reown or Privy host. Choose **Open merchant checkout**, select **Read fungible balances with Miden WalletProvider**, then **Share Miden address**. In the embedded app, choose **Connect payment host**.
+Use Gotty 0.17 or later in both apps. You can try it with an empty account.
+
+1. Open your Miden account in the Reown or Privy host. Choose **Open merchant checkout**, select **Read fungible balances with Miden WalletProvider**, then **Share Miden address**. In the embedded app, choose **Connect Miden account**.
 2. Choose **Request balances**. The wallet host shows the requesting site and the selected account. **Decline balance request** leaves the app without a result. Choose **Request balances** again and **Share balances once** to disclose all fungible holdings.
 3. Each row identifies the faucet by its testnet address and shows its integer balance in base units. An empty vault produces a separate empty state. A subsequent read needs a fresh approval. [Configure both apps](../sdk/README.md#share-fungible-balances-with-usewallet) · [Example component](adapter-checkout/FungibleBalances.tsx)
 
