@@ -307,6 +307,8 @@ A second sender profile opened the same account through Reown and imported the p
 
 The same archive passed 159 SDK tests, 50 packaged browser checks and three testnet cancellation and storage checks. Four Chromium recovery cases covered old and new browser stores, a partially unavailable store and a fallback through file import. Next.js 16.4.6 production apps built with Turbopack and webpack each recovered the same funded account on first load and reload with zero spending signatures. [Run the browser checks](../README.md#browser-regression-on-testnet)
 
+An empty app downloaded the 136,498-byte archive from private GitHub and verified its SHA-256. Both `npm install` and `npm ci` reproduced all 102 files. With strict TypeScript it exercised the EIP-1193 and typed-data connection contracts, the send and claim reviews, restoration and the funding receipt. The ESM entries loaded with Dynamic absent. A separate install also loaded the optional Miden wallet adapter 0.17.8. [Private release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.20.0)
+
 ### A private non-fungible claim in 0.19.0
 
 A test issuer created one standard non-fungible asset and sent it in a private P2ID to an existing Privy account. The recipient signed in with SIWE using an external Ethereum test wallet. The host compared the original note with the issuer, vault key and value supplied separately by the order before asking for approval. [Run the claim](#claim-one-private-non-fungible-asset)
