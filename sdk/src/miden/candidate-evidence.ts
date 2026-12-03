@@ -3,7 +3,7 @@ import type { DeltaObject, GuardianHttpClient, StateObject } from '@openzeppelin
 import { candidateTimeAtOrAfter, guardianTime } from './candidate-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './candidate-types.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from './note-file.ts';
-import { transactionIdFromDelta } from './transaction-id.ts';
+import { signedSummaryAnchor, transactionIdFromDelta } from './transaction-id.ts';
 import type { OperationHandle } from './types.ts';
 
 type Locator = Pick<OperationHandle, 'version' | 'network' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;
@@ -58,13 +58,7 @@ function readDelta(row: DeltaObject, handle: Locator) {
     const delta = own(summary.accountDelta());
     requireEvidence(own(delta.id()).toString() === handle.accountId && own(delta.nonceDelta()).asInt() === 1n);
 
-    // Pinned Miden 0.17 v1 tail, also read by Guardian 0.20's summaryBoundBlockNum:
-    // height (u32 LE), block commitment, kernel expiration delta (u16), six user-param felts.
-    // Reading the owned words here also works on Node, whose GC-backed Word has no free().
-    const offset = bytes.length - (4 + 32 + 2 + 6 * 8);
-    const commitment = own(summary.blockCommitment());
-    requireEvidence(bytes[0] === 1 && offset > 0 && matchesNoteFileEncoding(commitment, bytes.subarray(offset + 4, offset + 36)));
-    const boundBlock = new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0, true);
+    const { block: boundBlock, commitment: boundBlockCommitment } = signedSummaryAnchor(summary, bytes);
     const params = summary.userParams().map(own);
     requireEvidence(params.length === 6);
     const approvalExpiresAt = Number(params[0].asInt());
@@ -72,7 +66,7 @@ function readDelta(row: DeltaObject, handle: Locator) {
     return {
       version: 1, network: 'testnet', accountId: handle.accountId, guardianCommitment: handle.guardianCommitment, nonce: handle.nonce,
       proposalId: own(summary.toCommitment()).toHex(), txId: transactionIdFromDelta(row.nonce, prevCommitment, newCommitment, summary),
-      prevCommitment, newCommitment, boundBlock, boundBlockCommitment: commitment.toHex(), approvalExpiresAt, candidateTimestamp: timestamp,
+      prevCommitment, newCommitment, boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp: timestamp,
     };
   });
   return { identity, status, reason: status === 'discarded' ? row.status.reason : undefined };
