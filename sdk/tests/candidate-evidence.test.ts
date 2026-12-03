@@ -107,7 +107,7 @@ function service(tx: Transition) {
 
 test('expired candidate inspection reconciles the signed window against the guarded account and its queue', async t => {
   const { all: [creation, next], owner } = await transitions(t);
-  await t.test('the original caller receives the dispatched maintenance outcome when its session closes', async t => {
+  await t.test('candidate request cancellation follows the HTTP dispatch boundary', async t => {
     const { sources } = service(creation);
     const { handle } = creation;
     const guardian = GuardianHttpClient.prototype;
@@ -123,19 +123,59 @@ test('expired candidate inspection reconciles the signed window against the guar
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     t.mock.method(Multisig.prototype, 'recoverNotes', async () => ({ problems: [] }));
+    async function openSession(t: TestContext) {
+      const device = await MidenClient.createMock();
+      t.mock.method(MidenClient, 'create', async () => device);
+      const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+        proverUrl: 'https://prover.invalid', tokenId: (await device.feeFaucetId()).toString() };
+      const signer = new EcdsaSigner(owner);
+      const approval = t.mock.method(signer, 'signRequest');
+      const session = await MidenPilotWallet.open(network, signer, () => {});
+      t.after(() => session.close());
+      const read = await session.inspectExpiredCandidate(handle);
+      assert.ok(read.status === 'eligible');
+      return { session, review: read.review, approval };
+    }
+    for (const phase of ['queued', 'before the signature', 'after the signature'] as const) {
+      await t.test('cancels promptly while ' + phase, async t => {
+        const { session, review, approval } = await openSession(t);
+        const caller = new AbortController();
+        let enter!: () => void, release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const expectedPrompts = Number(phase === 'after the signature');
+        const post = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected maintenance POST'); });
+        let previous: Promise<unknown> | undefined;
+        if (phase === 'queued') {
+          t.mock.method(Multisig.prototype, 'deltaHistory', async () => { enter(); await held; return { entries: [] }; });
+          previous = session.getHistory().catch(() => {});
+          await entered;
+        } else {
+          t.mock.method(guardian, 'getDelta', async () => {
+            if (approval.mock.callCount() === expectedPrompts) { enter(); await held; }
+            return sources.guardian.getDelta();
+          });
+        }
+        const saved: string[] = [];
+        const request = session.requestCandidateAbandonment(review, { signal: caller.signal, acceptDependentOperationRisk: true,
+          saveCheckpoint: async checkpoint => { saved.push(checkpoint.phase); } });
+        const outcome = request.then(() => 'unexpected success', (error: Error) => error.name);
+        try {
+          await entered;
+          if (phase === 'before the signature') caller.abort();
+          else void session.close();
+          assert.equal(await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve('still pending')))]), 'AbortError');
+        } finally { release(); }
+        await previous;
+        await session.close();
+        assert.equal(approval.mock.callCount(), expectedPrompts);
+        assert.deepEqual(saved, phase === 'queued' ? [] : ['prepared']);
+        assert.equal(post.mock.callCount(), 0);
+      });
+    }
     for (const phase of ['dispatched', 'acknowledged'] as const) {
       await t.test(phase, async t => {
-        const device = await MidenClient.createMock();
-        t.mock.method(MidenClient, 'create', async () => device);
-        const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
-          proverUrl: 'https://prover.invalid', tokenId: (await device.feeFaucetId()).toString() };
-        const signer = new EcdsaSigner(owner);
-        const approval = t.mock.method(signer, 'signRequest');
-        const session = await MidenPilotWallet.open(network, signer, () => {});
-        t.after(() => session.close());
-        const read = await session.inspectExpiredCandidate(handle);
-        assert.equal(read.status, 'eligible');
-        if (read.status !== 'eligible') return;
+        const { session, review, approval } = await openSession(t);
         const dispatch = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
           if (phase === 'dispatched') {
             void session.close();
@@ -145,7 +185,7 @@ test('expired candidate inspection reconciles the signed window against the guar
             state: 'pending', abandon_requested_at: terminal }, { status: 202 });
         });
         const saved: string[] = [];
-        const result = await session.requestCandidateAbandonment(read.review, { acceptDependentOperationRisk: true,
+        const result = await session.requestCandidateAbandonment(review, { acceptDependentOperationRisk: true,
           saveCheckpoint: async checkpoint => {
             if (checkpoint.phase === 'acknowledged') {
               void session.close();

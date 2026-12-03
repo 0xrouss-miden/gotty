@@ -15,7 +15,19 @@ type RequestOptions = {
   revalidate(): Promise<void>;
   check(): void;
   signal: AbortSignal;
+  onDispatch?(): void;
 };
+
+/** End the caller's wait promptly before dispatch. An in-flight POST owns its eventual outcome. */
+export function waitForCandidateRequest(signal: AbortSignal,
+  reserve: (onDispatch: () => void) => Promise<CandidateAbandonmentRequest>): Promise<CandidateAbandonmentRequest> {
+  signal.throwIfAborted();
+  const pending = new AbortController();
+  const cancel = () => pending.abort(signal.reason);
+  const stopFollowing = () => signal.removeEventListener('abort', cancel);
+  signal.addEventListener('abort', cancel, { once: true });
+  return whileActive(pending.signal, () => reserve(stopFollowing)).finally(stopFollowing);
+}
 
 function preparedCheckpoint(review: ExpiredCandidateReview) {
   const { version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment, newCommitment,
@@ -26,7 +38,7 @@ function preparedCheckpoint(review: ExpiredCandidateReview) {
 
 /** Request maintenance for one session-reviewed candidate using the owner's HTTP signer. */
 export async function requestCandidateAbandonment({
-  guardianUrl, signer, review, saveCheckpoint, revalidate, check, signal,
+  guardianUrl, signer, review, saveCheckpoint, revalidate, check, signal, onDispatch,
 }: RequestOptions): Promise<CandidateAbandonmentRequest> {
   const prepared = preparedCheckpoint(review);
   const { accountId, nonce, proposalId } = prepared;
@@ -72,6 +84,8 @@ export async function requestCandidateAbandonment({
     if (!signed || dispatched || path !== '/delta/candidate/abandon' || init.method !== 'POST' || init.body !== body) {
       throw new PilotError('The Guardian request does not match the reviewed candidate.');
     }
+    // Mark dispatch synchronously after the final authorization check and before invoking fetch.
+    onDispatch?.();
     dispatched = true;
     try {
       const response: Response = await transport.call(guardian, path, { ...init, signal, redirect: 'error' });

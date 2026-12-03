@@ -12,7 +12,7 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { inspectCandidateEvidence, sameCandidate } from './candidate-evidence.ts';
 import { readCandidateCheckpoint, candidateOperation } from './candidate-checkpoint.ts';
-import { requestCandidateAbandonment } from './candidate-request.ts';
+import { requestCandidateAbandonment, waitForCandidateRequest } from './candidate-request.ts';
 import type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   CandidateIdentity, ExpiredCandidateInspection, ExpiredCandidateReview,
@@ -605,7 +605,7 @@ export class MidenPilotWallet {
     if (typeof saveCheckpoint !== 'function') throw new TypeError('Supply a durable checkpoint writer for this request.');
     this.#candidateReview = undefined;
     const operation = candidateOperation(review);
-    return this.#exclusive(async () => {
+    return waitForCandidateRequest(signal, onDispatch => this.#exclusive(async () => {
       const check = () => this.#active(signal);
       const revalidate = async () => {
         check();
@@ -614,11 +614,11 @@ export class MidenPilotWallet {
         if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
       };
       const result = await requestCandidateAbandonment({
-        guardianUrl: this.config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check,
+        guardianUrl: this.config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check, onDispatch,
       });
       if (result.status === 'acknowledged' && !this.signal.aborted) this.#acknowledgedCandidate = result.checkpoint;
       return result;
-    }, { preserveOutcomeOnClose: true });
+    }, { preserveOutcomeOnClose: true }));
   }
 
   /** Check a portable request without obtaining another owner signature. */

@@ -1222,7 +1222,7 @@ The SDK calls `saveCheckpoint` before it opens the owner wallet. If the save fai
 | `retained` | Guardian has taken the candidate out of its active queue and kept it for reconciliation. Keep the original operation in the journal. |
 | `inconclusive` | The available Guardian and chain evidence cannot establish the outcome. Keep the checkpoint for another read. |
 
-If the wallet disconnects after the HTTP request goes out, the original caller can still receive its outcome. An `acknowledged` result with `persisted: false` contains the verified acknowledgement. Offer to save that checkpoint for its original account. A `requestUnknown` result contains the pre-signature checkpoint. Each lets the owner resume on another device.
+If the wallet disconnects before the HTTP request goes out, the call ends with the session's cancellation reason. A Guardian read already in progress may finish in the background. After dispatch, the original caller can still receive the outcome. An `acknowledged` result with `persisted: false` contains the verified acknowledgement. Offer to save that checkpoint for its original account. A `requestUnknown` result contains the pre-signature checkpoint. Each lets the owner resume on another device.
 
 The recovery request changes the Guardian queue. Any later transfer or claim has its own review and spending signature. Reading the checkpoint on a second device uses that device's own Guardian session. [Private note claim](#send-usdcx-and-claim-notes)
 
