@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import type { AccountSnapshot, EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError, GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createPaymentJournal } from '@gotty/miden/dapp';
@@ -11,6 +11,9 @@ import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandl
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
 import { makeBackup, readBackup, sameBytes } from './swapBackup';
+
+// The display codec uses Miden words. Load it after the user opens a Miden session.
+const NonFungibleInventory = lazy(() => import('./NonFungibleInventory'));
 
 type PanelReview = Review | PrivateFungibleClaimReview | PrivateFungibleSendReview | SwapFillReview | SwapOfferReview;
 type SwapKind = SwapFillReview['kind'] | SwapOfferReview['kind'];
@@ -40,7 +43,7 @@ type View = {
   checkoutOpen?: boolean;
   checkoutJournal?: ReturnType<typeof createPaymentJournal>;
   session?: MidenSession;
-  snapshot?: Snapshot;
+  snapshot?: AccountSnapshot;
   review?: PanelReview;
   signedReviewId?: string;
   restoredApprovalId?: string;
@@ -709,6 +712,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           : snapshot?.expired ? <p role="status">Transaction expired.</p>
           : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
         {snapshot?.recoveryIncomplete && <p>Note recovery is incomplete. Check status again.</p>}
+        <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} /></Suspense>
         {snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}
       </section>
       {review ? <section aria-labelledby="operation-review-title">

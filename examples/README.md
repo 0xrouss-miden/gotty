@@ -172,6 +172,27 @@ If Guardian’s reply is lost after the wallet signs, the review shows the origi
 
 The host controls login, wallet changes and logout. The panel aborts its binding when the selected address or provider changes or when the component unmounts. A Guardian grant ending leaves the host login available. The panel shows the last known balance and lets the user choose **Reconnect to Miden** to reopen the same account. If the Ethereum wallet changes accounts or disconnects, the panel clears the balance and saved Miden account choice. Two embedded wallets assigned to the same email can have different signing keys and Miden accounts. For a cross-connector recovery check, select the same external signing address and Miden testnet service in both apps.
 
+## Read non-fungible assets in the wallet
+
+Open Miden in the Reown or Privy host, then expand **Non-fungible assets** under **Your Miden account**. **Check status** refreshes the selected account. Each row shows the issuer, full vault key and full value at the last sync. While an account update is pending, the host waits for a consistent snapshot. An empty result applies only to that account's vault at that sync. A piece still in a delivery note enters the vault when the recipient claims it.
+
+An application that already owns the wallet session can select its collection by issuer using the native SDK. The inventory panel reads the snapshot already used for the balance. Opening the panel makes no additional RPC request or wallet signature. The merchant frame receives none of these rows. [Account snapshots](../sdk/README.md#watch-an-account) · [Host component](shared/NonFungibleInventory.tsx)
+
+```ts
+import type { MidenSession } from '@gotty/miden'
+
+export async function readCollection(session: MidenSession, issuerId: string) {
+  const snapshot = await session.refresh()
+  session.signal.throwIfAborted()
+  if (snapshot.pending) return { status: 'updating' } as const
+  const assets = snapshot.account.assets.filter(asset =>
+    asset.kind === 'nonFungible' && asset.issuerId === issuerId)
+  return { status: 'synced', accountId: snapshot.account.id, syncHeight: snapshot.syncHeight, assets } as const
+}
+```
+
+For the Miden Name testnet issuer, the example also displays a readable label when all four key elements and all four value elements match the published codec 1 layout. Other assets keep their raw fields. The example uses the fixed testnet issuer and local SDK words. It sends no account data to Miden Name. This display supports wallet inspection. Registration, payment resolution and independently verifiable ownership each require their own protocol evidence. [Example decoder](shared/midenName.ts) · [Deployment](https://testnet.miden.name/config.json) · [Asset layout](https://docs.miden.name/docs/miden-name/registry-and-ownership/) · [Integration guide](https://docs.miden.name/docs/miden-name/integration/)
+
 ## Send and deliver one private note with several currencies
 
 Use Gotty 0.18 or later in the Reown or Privy host. Open the funded sender’s Miden account. The sender needs the assets to send and enough testnet USDCx for the network fee. The recipient can reopen their own account after delivery.
