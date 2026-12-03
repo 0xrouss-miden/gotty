@@ -1,4 +1,5 @@
 import type { Eip712Signer, Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
+import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
 import type { Address, TypedDataDefinition } from 'viem';
 import type { SignTypedData } from './evm.ts';
 export type { SignTypedData } from './evm.ts';
@@ -35,6 +36,9 @@ export async function connectGuardianSigner(
     // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
     signCommitmentWithSignal(id: string, operation: AbortSignal) {
       return new Eip712Signer(provider(operation), signer.publicKey, address).signCommitment(id);
+    },
+    signRequestWithSignal(id: string, timestamp: number, payload: RequestAuthPayload, operation: AbortSignal) {
+      return new Eip712Signer(provider(operation), signer.publicKey, address).signRequest(id, timestamp, payload);
     },
   });
 }

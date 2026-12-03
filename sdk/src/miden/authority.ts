@@ -1,11 +1,12 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
-import type { GuardianHttpClient, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
+import type { GuardianHttpClient, RequestAuthPayload, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
 import { whileActive } from '../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from './errors.ts';
 
-type AccountSigner = Signer & {
+export type AccountSigner = Signer & {
   bindAccountKey?(client: MidenClient, accountId: string): Promise<void>;
   signCommitmentWithSignal?(id: string, signal: AbortSignal): Promise<string>;
+  signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal): Promise<string>;
 };
 
 /** These methods belong to one account client, reserved by its enclosing exclusive operation. */
@@ -82,6 +83,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     proposalMessageFormat: source.proposalMessageFormat,
     signAccountIdWithTimestamp: guard(source.signAccountIdWithTimestamp),
     signRequest: source.signRequest && guard(source.signRequest),
+    signRequestWithSignal: source.signRequestWithSignal && guard(source.signRequestWithSignal),
     signLookupMessage: source.signLookupMessage && guard(source.signLookupMessage),
     signSessionGrant: source.signSessionGrant && guard(source.signSessionGrant),
     signSessionRevokeAll: source.signSessionRevokeAll && guard(source.signSessionRevokeAll),
