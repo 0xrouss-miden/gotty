@@ -17,7 +17,11 @@ export type CandidateIdentity = Readonly<{
 }>;
 
 /** Issued by the current session after checking the entire signed interval. */
-export type ExpiredCandidateReview = CandidateIdentity & Readonly<{ observedTip: number }>;
+export type ExpiredCandidateReview = CandidateIdentity & Readonly<{
+  observedTip: number;
+  /** Whether Guardian could accept a successor when the single candidate was last observed. */
+  acceptsSubmissions: boolean;
+}>;
 
 type CandidateLanded = Readonly<{
   status: 'landed';
@@ -43,6 +47,8 @@ type AcknowledgedCheckpoint = CandidateIdentity & Readonly<{
 export type CandidateAbandonmentCheckpoint = PreparedCheckpoint | AcknowledgedCheckpoint;
 
 export type CandidateAbandonmentOptions = Readonly<{
+  /** The owner accepted that a dependent operation added during quarantine can lose its base. */
+  acceptDependentOperationRisk: true;
   signal?: AbortSignal;
   saveCheckpoint: (checkpoint: CandidateAbandonmentCheckpoint, signal: AbortSignal) => Promise<void>;
 }>;

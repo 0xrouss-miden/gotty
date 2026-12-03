@@ -15,9 +15,9 @@ const review: ExpiredCandidateReview = {
   proposalId: '0x' + '22'.repeat(32), txId: '0x' + '33'.repeat(32),
   prevCommitment: '0x' + '44'.repeat(32), newCommitment: '0x' + '55'.repeat(32),
   boundBlock: 510, boundBlockCommitment: '0x' + '66'.repeat(32), approvalExpiresAt: 542,
-  candidateTimestamp: '2026-11-20T09:12:50Z', observedTip: 548,
+  candidateTimestamp: '2026-11-20T09:12:50Z', observedTip: 548, acceptsSubmissions: true,
 };
-const { observedTip: _tip, ...identity } = review;
+const { observedTip: _tip, acceptsSubmissions: _admission, ...identity } = review;
 const requestedAt = '2026-11-20T09:26:11.451728Z';
 const reply = {
   account_id: review.accountId, nonce: review.nonce, commitment: review.newCommitment,
