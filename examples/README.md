@@ -151,7 +151,7 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
 
 ```sh
-npm install --no-save --package-lock=true ../sdk/gotty-miden-0.18.0.tgz
+npm install --no-save --package-lock=true ../sdk/gotty-miden-0.19.0.tgz
 npm test
 npm run build
 npm run preview
@@ -233,7 +233,7 @@ const deliveryOrder = JSON.stringify({
 1. Open the receiving Miden account and expand **Claim a private non-fungible asset**. Paste the order, select the original note (up to 64 KiB), then choose **Review non-fungible claim**. The host checks the file against the order locally. A mismatch stops the claim.
 2. Under **Share private claim details**, compare the receiving account, note ID and piece with your order. **Verify note and review claim** permits the RPC lookup of the note ID and a nullifier prefix. Before authorizing, check the services shown, the verified sender, the issuer, full key and value, and the separate native fee. The asset issuer identifies the collection. The verified sender is the account that created this note. You can cancel at either review.
 3. Save the operation handle from the review with the order, then choose **Authorize with wallet**. For an interrupted signed approval in this session, **Resume signed approval** continues with the recorded signature. Under **Track a private claim operation**, download the updated handle when it shows the transaction ID. Keep the delivery order and original note file as well.
-4. On another device, open the same Miden account and Guardian. Under **Track a private claim operation**, import the latest handle and choose **Check claim operation status**. Track an existing transaction ID until inclusion. Guardian confirmation can precede a transaction and block. The saved order associates the proposal with this piece. After inclusion, **Check status** refreshes **Non-fungible assets**, where you can compare the issuer, vault key and value in the recipient’s current account snapshot.
+4. On another device, open the same Miden account and Guardian. Under **Track a private claim operation**, import the latest handle and choose **Check claim operation status**. Track an existing transaction ID until inclusion. Guardian confirmation can precede a transaction and block. The saved order associates the proposal with this piece. After inclusion, **Check status** refreshes **Non-fungible assets**, where you can compare the issuer, vault key and value in the recipient’s current account snapshot. [Native SDK example](../sdk/README.md#claim-one-private-non-fungible-asset)
 
 ## Try a private swap
 

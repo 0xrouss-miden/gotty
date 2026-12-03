@@ -4,18 +4,18 @@ Gotty lets a web app use its connected Ethereum wallet to open a Miden account o
 
 ## Install the testnet SDK
 
-With read access to this repository, download the verified 0.18.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+With read access to this repository, download the verified 0.19.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
 
 ```sh
 mkdir -p vendor &&
-  gh release download sdk-v0.18.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.18.0.tgz --dir vendor &&
-  printf '%s\n' '7ba25c9a57e94b89a403d66f124b396827135814ddc32b42fa969be0e65e1ecf  vendor/gotty-miden-0.18.0.tgz' \
+  gh release download sdk-v0.19.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.19.0.tgz --dir vendor &&
+  printf '%s\n' '7846f363f1be5134d700cd89069c033a55e177312a1c2331d639a9ef10170aeb  vendor/gotty-miden-0.19.0.tgz' \
     | shasum -a 256 -c - &&
-  npm install ./vendor/gotty-miden-0.18.0.tgz
+  npm install ./vendor/gotty-miden-0.19.0.tgz
 ```
 
-Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.18.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.19.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Use the wallet already connected to your app
 
@@ -24,7 +24,7 @@ Open Miden from a user action. Pass your selected EIP-1193 provider and address,
 | To integrate | Start here |
 | --- | --- |
 | Reown AppKit, Privy, or Dynamic | [Reown provider](./examples/reown/host.tsx) · [Privy typed-data signer](./examples/privy/host.tsx) · [Optional Dynamic adapter](./sdk/README.md#dynamic-adapter) |
-| Transfers and account state | [Read fungible balances](./sdk/README.md#read-the-accounts-fungible-balances) · [Inspect non-fungible assets](./examples/README.md#read-non-fungible-assets-in-the-wallet) · [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
+| Transfers and account state | [Read fungible balances](./sdk/README.md#read-the-accounts-fungible-balances) · [Inspect non-fungible assets](./examples/README.md#read-non-fungible-assets-in-the-wallet) · [Claim a private non-fungible asset](./sdk/README.md#claim-one-private-non-fungible-asset) · [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
 | Private payments between users or apps | [Deliver a private payment](./sdk/README.md#deliver-a-private-payment) · [Claim an app payout](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [Send several currencies in one note](./sdk/README.md#send-one-private-note-with-several-fungible-assets) · [Claim a note with several currencies](./sdk/README.md#claim-one-private-note-with-several-fungible-assets) · [Create a private swap](./sdk/README.md#create-a-private-swap-offer) |
 | A Miden dapp using React’s `WalletProvider` | [Request balances with consent](./sdk/README.md#share-fungible-balances-with-usewallet) · [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Pay a merchant privately](./sdk/README.md#pay-a-merchant-privately-with-usewallet) · [Claim a private payout](./sdk/README.md#claim-a-private-payout-with-usewallet) |
 | Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |

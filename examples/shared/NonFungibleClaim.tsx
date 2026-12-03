@@ -6,7 +6,7 @@ type Piece = PrivateNonFungibleClaimReview['asset'];
 export type PieceClaimInput = { noteId: string; expectedAsset: Piece; noteBytes: Uint8Array };
 
 function hexWord(value: unknown, label: string) {
-  if (typeof value !== 'string' || !/^0x[0-9a-f]{64}$/i.test(value)) throw new Error(`Use a complete 32-byte hex ${label} from the delivery order.`);
+  if (typeof value !== 'string' || value.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(value)) throw new Error(`Use a complete 32-byte hex ${label} from the delivery order.`);
   return value.toLowerCase();
 }
 
