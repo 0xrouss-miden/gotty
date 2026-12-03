@@ -36,7 +36,7 @@ function expectedFile(note: Note, boundBlock: number, own: OwnNoteHandle) {
 }
 
 /** Snapshot caller-owned bytes and verify the actual contents before disclosing anything about the payment. */
-export function copyPrivateFungibleSendFile(file: PrivateFungibleNoteFile): PrivateFungibleNoteFile {
+export function copyPrivateFungibleSendFile(file: PrivateFungibleNoteFile, expectedBoundBlock?: number): PrivateFungibleNoteFile {
   const { bytes: original, assets: input, senderId, recipientId, proposalId, noteId } = file;
   checkPrivateClaimFileSize(original);
   if (!/^0x[0-9a-f]{64}$/.test(proposalId) || !/^0x[0-9a-f]{64}$/.test(noteId)) mismatch();
@@ -53,7 +53,7 @@ export function copyPrivateFungibleSendFile(file: PrivateFungibleNoteFile): Priv
     const metadata = own(new NoteMetadata(own(AccountId.fromHex(sender)), NoteType.Private, tag));
     const note = own(new Note(own(details.assets()), metadata, own(details.recipient())));
     const bound = saved.afterBlockNum();
-    if (bound === undefined || own(note.id()).toString() !== noteId ||
+    if (bound === undefined || (expectedBoundBlock !== undefined && bound !== expectedBoundBlock) || own(note.id()).toString() !== noteId ||
         !matchesNoteFileEncoding(expectedFile(note, bound, own), bytes)) mismatch();
   });
   return Object.freeze({ bytes, assets, proposalId, noteId, senderId: sender, recipientId: target });

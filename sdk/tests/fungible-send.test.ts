@@ -70,6 +70,7 @@ test('a second sender device replays one funded P2ID with the original two asset
   assert.throws(() => copyPrivateFungibleSendFile({ ...file, senderId: target }));
   const alteredHint = NoteFile.fromExpectedNote(saved.noteDetails()!, saved.noteTag()!, boundBlock + 1).serialize();
 
+  assert.throws(() => copyPrivateFungibleSendFile({ ...file, bytes: Uint8Array.from(alteredHint) }, boundBlock));
   await mine(chain);
   const peer = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await chain.serializeMockChain()) });
   t.after(() => peer[Symbol.asyncDispose]());
