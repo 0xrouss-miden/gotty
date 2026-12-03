@@ -96,21 +96,29 @@ export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipient
   return Object.freeze({ ...note, ...assets[0] });
 }
 
+/** Snapshot exact base units per issuer and preserve the order chosen for the private P2ID. */
+export function canonicalFungibles(assets: readonly FungibleAmount[]): readonly FungibleAmount[] {
+  if (!Array.isArray(assets) || assets.length < 1 || assets.length > 16) {
+    throw new InvalidPrivatePaymentInput('Supply between one and sixteen fungible assets for this note.');
+  }
+  const issuers = new Set<string>();
+  const canonical: FungibleAmount[] = [];
+  for (const asset of assets) {
+    const faucetId = accountId(asset?.faucetId);
+    if (issuers.has(faucetId)) throw new InvalidPrivatePaymentInput('Each fungible issuer must appear exactly once.');
+    issuers.add(faucetId);
+    canonical.push(Object.freeze({ faucetId, amount: validateAmount(asset.amount) }));
+  }
+  return Object.freeze(canonical);
+}
+
 /** Match by issuer while retaining the committed asset order in the review and original bytes. */
 export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expectedAssets: readonly FungibleAmount[]) {
   checkPrivateClaimFileSize(bytes);
   if (typeof noteId !== 'string' || noteId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
     throw new InvalidPrivatePaymentInput('Supply the original 32-byte private note ID.');
   }
-  if (!Array.isArray(expectedAssets) || expectedAssets.length < 1 || expectedAssets.length > 16) {
-    throw new InvalidPrivatePaymentInput('Supply between one and sixteen expected fungible assets for this note.');
-  }
-  const expected = new Map<string, bigint>();
-  for (const asset of expectedAssets) {
-    const id = accountId(asset?.faucetId);
-    if (expected.has(id)) throw new InvalidPrivatePaymentInput('Each expected fungible issuer must appear exactly once.');
-    expected.set(id, validateAmount(asset.amount));
-  }
+  const expected = new Map(canonicalFungibles(expectedAssets).map(({ faucetId, amount }) => [faucetId, amount]));
   return readPayment(bytes, noteId, accountId(recipientId), expected);
 }
 

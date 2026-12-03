@@ -1,15 +1,35 @@
-import { NoteFile, Word, type RpcClient } from '@miden-sdk/miden-sdk';
+import { NoteFile, NoteType, Word, type Note, type RpcClient, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { accountId } from './address.ts';
 import { PilotError } from './errors.ts';
-import { withNoteHandles } from './note-file.ts';
+import { matchesNoteFileEncoding, withNoteHandles } from './note-file.ts';
 import { findPaymentBlock, readOperationDelta } from './operations.ts';
-import { reviewPayment } from './payment.ts';
+import { reviewFungibleEffects, reviewPayment } from './payment.ts';
 import { verifyPaymentAccount } from './payment-account.ts';
 import { checkPrivateClaimFileSize, inspectPrivateClaim, matchesExpectedClaimSender } from './private-notes.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
-import type { OperationHandle, PrivateNoteFile, PrivateSendReceipt } from './types.ts';
+import type { FungibleAmount, OperationHandle, PrivateNoteFile, PrivateSendReceipt } from './types.ts';
+
+/** An approval requires the full output. A canonical receipt may use Miden's commitment to the original note. */
+export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
+  assets: readonly FungibleAmount[], feeFaucetId: string, allowReduced = false): bigint {
+  const noteId = withNoteHandles(own => {
+    const id = own(note.id()).toString();
+    const metadata = own(note.metadata());
+    const output = own(summary.outputNotes()).notes().map(own).find(item => own(item.id()).toString() === id);
+    if (!output || metadata.noteType() !== NoteType.Private || own(metadata.sender()).toString() !== senderId) {
+      throw new PilotError('The proposed output differs from the private payment.');
+    }
+    const full = output.intoFull();
+    if (full ? !matchesNoteFileEncoding(own(full), note.serialize()) : !allowReduced) {
+      throw new PilotError('The full private output differs from the original payment note.');
+    }
+    return id;
+  });
+  return reviewFungibleEffects(summary, { accountId: senderId, feeFaucetId, outputId: noteId,
+    changes: assets.map(({ faucetId, amount }) => [faucetId, -amount]) });
+}
 
 /** Snapshot all caller-owned data and bind the actual private file to the selected payer. */
 export function readPrivateSendFile(file: PrivateNoteFile, operation: OperationHandle) {
