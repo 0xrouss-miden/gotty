@@ -11,6 +11,9 @@ const identity = { version: 1, network: 'testnet', accountId, guardianCommitment
   approvalExpiresAt: 160, candidateTimestamp: '2026-12-03T01:02:03Z' };
 const operation = { version: 1, network: 'testnet', accountId, guardianCommitment: identity.guardianCommitment, nonce: 3,
   proposalId: identity.proposalId, scanFrom: 95, txId: identity.txId, txExpiresAt: 160, approvalExpiresAt: 160 };
+const originalWallet = { wallet, accountId, identity };
+const replacementWallet = { ...originalWallet, wallet: '0x' + '7'.repeat(40) };
+const requestedAt = '2026-12-03T01:02:04Z';
 const owner = page => page.getByRole('button', { name: 'Request abandonment with owner wallet' });
 const check = page => page.getByRole('button', { name: 'Check candidate status' });
 const status = (page, text) => page.getByRole('status').filter({ hasText: text }).waitFor();
@@ -52,13 +55,25 @@ async function upgradeDatabases(page) {
 
 test('owner candidate recovery in Chromium', async t => {
   const { browser, origin } = await browserFixture(t, 'candidateRecovery.fixture.jsx');
+  async function mountOriginal(page) {
+    await page.waitForFunction(() => typeof window.mountCandidate === 'function');
+    await page.evaluate(config => window.mountCandidate(config), originalWallet);
+    await page.getByText('Recover an expired Guardian candidate').click();
+  }
   async function openPage(context) {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== new URL(origin).origin) return route.abort();
+      if (url.pathname !== '/delta/candidate/abandon') return route.continue();
+      const reply = await page.evaluate(() => { window.candidate.posts++; return window.candidate.reply; });
+      if (reply === 'unknown') return route.abort();
+      return route.fulfill({ status: 202, json: { account_id: accountId, nonce: identity.nonce, commitment: identity.newCommitment,
+        state: 'pending', abandon_requested_at: requestedAt } });
+    });
     await page.goto(origin);
-    await page.waitForFunction(() => typeof window.mountCandidate === 'function');
-    await page.evaluate(config => window.mountCandidate(config), { wallet, accountId, identity });
-    await page.getByText('Recover an expired Guardian candidate').click();
+    await mountOriginal(page);
     return page;
   }
   async function profile(test) {
@@ -161,6 +176,86 @@ test('owner candidate recovery in Chromium', async t => {
     assert.equal((await download(after)).phase, 'acknowledged');
     await check(after).click();
     await status(after, /during quarantine/);
+  });
+
+  for (const timing of ['before acknowledgement write', 'during acknowledgement write', 'during prepared write']) {
+    await t.test('switching wallets ' + timing, async test => {
+      const page = await openPage(await profile(test));
+      await inspect(page);
+      await acceptRisk(page);
+      const phase = timing === 'during prepared write' ? 'prepared' : 'acknowledged';
+      await page.evaluate(({ timing, phase, replacementWallet }) => {
+        window.originalCandidate = window.candidate;
+        if (timing === 'before acknowledgement write') {
+          window.candidate.hold = 'acknowledgement';
+          return;
+        }
+        // Switch after the real IndexedDB put succeeds but before its transaction commits.
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (value, ...args) {
+          const request = put.call(this, value, ...args);
+          if (value?.checkpoint?.phase === phase) {
+            IDBObjectStore.prototype.put = put;
+            request.addEventListener('success', () => window.mountCandidate(replacementWallet), { once: true });
+          }
+          return request;
+        };
+      }, { timing, phase, replacementWallet });
+      await owner(page).click();
+      if (timing === 'before acknowledgement write') {
+        await page.waitForFunction(() => typeof window.originalCandidate.release === 'function');
+        await page.evaluate(config => { window.mountCandidate(config); window.originalCandidate.release(); }, replacementWallet);
+      }
+      await page.waitForFunction(phase => window.candidate !== window.originalCandidate && window.originalCandidate.settledWrite === phase, phase);
+      const signed = phase === 'acknowledged' ? 1 : 0;
+      assert.deepEqual(await page.evaluate(() => [window.originalCandidate.ownerPrompts, window.originalCandidate.posts]), [signed, signed]);
+      assert.equal(await page.getByLabel('Saved candidate checkpoint').count(), 0);
+      assert.equal(await page.getByText('Selected proposal').count(), 0);
+      assert.equal(await owner(page).count(), 0);
+      assert.equal(await page.evaluate(() => window.candidate.inspections + window.candidate.requests + window.candidate.ownerPrompts +
+        window.candidate.posts + window.candidate.follows), 0);
+
+      await page.reload();
+      await mountOriginal(page);
+      if (phase === 'acknowledged') {
+        await page.getByLabel('Saved candidate checkpoint').selectOption({ index: 1 });
+        assert.deepEqual(await download(page), { ...identity, phase, guardianState: 'pending', abandonRequestedAt: requestedAt });
+        assert.equal(await page.evaluate(() => window.candidate.inspections + window.candidate.follows), 0);
+      } else {
+        // Inspecting the original still offers its first request when the prepared transaction was cancelled.
+        await inspect(page);
+        assert.equal(await page.getByLabel('Saved candidate checkpoint').count(), 0);
+      }
+      assert.equal(await page.evaluate(() => window.candidate.requests + window.candidate.ownerPrompts + window.candidate.posts), 0);
+    });
+  }
+
+  await t.test('a late acknowledgement cannot replace a newer attempt made in another tab', async test => {
+    const context = await profile(test), first = await openPage(context);
+    await inspect(first);
+    await acceptRisk(first);
+    await first.evaluate(() => { window.candidate.hold = 'acknowledgement'; });
+    await owner(first).click();
+    await first.waitForFunction(() => typeof window.candidate.release === 'function');
+    await first.evaluate(config => { window.originalCandidate = window.candidate; window.mountCandidate(config); }, replacementWallet);
+
+    const retry = await openPage(context);
+    await openFile(retry, operation);
+    await retry.getByRole('button', { name: 'Inspect candidate', exact: true }).click();
+    await check(retry).click();
+    await status(retry, /receipt of the request is unconfirmed/);
+    await retry.getByRole('button', { name: 'Review candidate for a new request' }).click();
+    await acceptRisk(retry);
+    await retry.evaluate(() => { window.candidate.reply = 'declined'; });
+    await owner(retry).click();
+    await retry.getByRole('alert').filter({ hasText: /owner declined/ }).waitFor();
+    await first.evaluate(() => window.originalCandidate.release());
+    await first.waitForFunction(() => window.originalCandidate.settledWrite === 'acknowledged');
+
+    await retry.reload();
+    await mountOriginal(retry);
+    await retry.getByLabel('Saved candidate checkpoint').selectOption({ index: 1 });
+    assert.deepEqual(await download(retry), { ...identity, phase: 'prepared' });
   });
 
   await t.test('a late inspection cannot authorize the next wallet session', async test => {

@@ -172,7 +172,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
           const saving = AbortSignal.any([signal, sdkSignal]);
           if (candidateKey(checkpoint) !== candidateKey(review)) throw new Error('The checkpoint belongs to a different candidate.');
           const entry = await saveCandidateCheckpoint(wallet, checkpoint, approved.attempt, saving);
-          saving.throwIfAborted();
+          if (saving.aborted) return;
           setSaved(rows => [entry, ...rows.filter(row => row.key !== entry.key)]);
           setView({ operation, checkpoint });
         } });

@@ -56,14 +56,16 @@ export async function savedCandidates(wallet: string, accountId: string): Promis
 
 /** One owner request per reviewed revision, even when two tabs have inspected the same candidate. */
 export async function saveCandidateCheckpoint(
-  address: string, checkpoint: CandidateAbandonmentCheckpoint, reviewedAttempt: number, signal: AbortSignal,
+  address: string, checkpoint: CandidateAbandonmentCheckpoint, reviewedAttempt: number, sessionSignal: AbortSignal,
 ): Promise<SavedCandidate> {
-  signal.throwIfAborted();
+  // After Guardian replies, finish recording its acknowledgement on the original wallet's prepared attempt.
+  const signal = checkpoint.phase === 'prepared' ? sessionSignal : undefined;
+  signal?.throwIfAborted();
   const wallet = address.toLowerCase();
   const key = candidateKey(checkpoint);
   const db = await openCheckpoints();
   try {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     return await new Promise<SavedCandidate>((resolve, reject) => {
       const tx = db.transaction('checkpoints', 'readwrite', { durability: 'strict' });
       const store = tx.objectStore('checkpoints');
@@ -72,9 +74,9 @@ export async function saveCandidateCheckpoint(
       const saved: SavedCandidate & { wallet: string } = { wallet, key, attempt, checkpoint };
       let failure: Error | undefined;
       const abort = () => { try { tx.abort(); } catch { /* The transaction may already have committed. */ } };
-      signal.addEventListener('abort', abort, { once: true });
-      tx.oncomplete = () => { signal.removeEventListener('abort', abort); resolve(saved); };
-      tx.onabort = () => { signal.removeEventListener('abort', abort); reject(failure ?? signal.reason ?? new Error('This browser could not save the candidate checkpoint.', { cause: tx.error })); };
+      signal?.addEventListener('abort', abort, { once: true });
+      tx.oncomplete = () => { signal?.removeEventListener('abort', abort); resolve(saved); };
+      tx.onabort = () => { signal?.removeEventListener('abort', abort); reject(failure ?? signal?.reason ?? new Error('This browser could not save the candidate checkpoint.', { cause: tx.error })); };
       read.onsuccess = () => {
         const previous = read.result as SavedCandidate | undefined;
         const expected = checkpoint.phase === 'prepared' ? reviewedAttempt : attempt;

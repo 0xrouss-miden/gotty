@@ -23,10 +23,10 @@ The current SDK targets Miden testnet with Guardian 0.20.0 and Miden JS 0.17.8. 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
 | Reown with an external WalletKit 1.7.0 test wallet | Make a purchase, send and claim two currencies in one private note, and read a funded account from two concurrent sessions. | Chromium, live relay, Gotty 0.12–0.18. [Two-currency send](#a-private-two-currency-payment-from-reown-to-privy-in-0180) · [Two-session balance read](#reading-fungible-balances-in-0170) · [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) · [Two-currency claim](#a-private-two-currency-claim-in-0160) |
-| Reown with an injected EIP-6963 test wallet | Recover the original private non-fungible send in another browser and claim the piece in the recipient account. | Chromium, Gotty 0.20.0. [Sender recovery and recipient claim](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) |
+| Reown with an injected EIP-6963 test wallet | Recover a private non-fungible transfer and request abandonment of an expired account operation. | Chromium, Gotty 0.20 and 0.21. [Sender recovery and recipient claim](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) · [Expired operation](#recovering-an-expired-operation-from-reown-and-privy-in-0210) |
 | Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
 | Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
-| Privy with an external Ethereum wallet | Sign in with SIWE, send a private non-fungible asset, claim private notes, reopen a receipt and share balances through React's `useWallet()`. | Chromium, Gotty 0.14 and 0.17 through 0.20. [Non-fungible send](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) · [Non-fungible claim](#a-private-non-fungible-claim-in-0190) · [Two-currency claim](#a-private-two-currency-payment-from-reown-to-privy-in-0180) · [Balance read](#reading-fungible-balances-in-0170) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) |
+| Privy with an external Ethereum wallet | Sign in with SIWE, send and claim private notes, check a recovery from another device and share balances through React's `useWallet()`. | Chromium, Gotty 0.14 and 0.17 through 0.21. [Cross-device recovery](#recovering-an-expired-operation-from-reown-and-privy-in-0210) · [Non-fungible send](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) · [Non-fungible claim](#a-private-non-fungible-claim-in-0190) · [Two-currency claim](#a-private-two-currency-payment-from-reown-to-privy-in-0180) · [Balance read](#reading-fungible-balances-in-0170) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) |
 | Privy with an embedded Ethereum wallet | Claim the first USDCx and send 0.01 USDCx to a linked external account, which claimed the note. | Browser, Gotty 0.4.1. [Balances and receipts](#privy-embedded-and-external-wallets) |
 | Dynamic with an external Ethereum wallet | Recover the existing account and balance, then sign out. | Dynamic sandbox, EIP-6963 test wallet, Gotty 0.2.0. [External wallet run](../demo/README.md#sdk-020-with-existing-evm-wallets) |
 | Dynamic with an embedded wallet | Send, claim and send again after restoring the funded account in another browser profile. | Dynamic sandbox, device registration and MFA disabled. Signing with additional verification remains unverified. [Pilot transactions](../demo/README.md#earlier-pilot-runs) |
@@ -290,6 +290,8 @@ In the Reown or Privy wallet, open **Recover an expired Guardian candidate** and
 
 Before asking Guardian to discard the candidate, review what can happen to a dependent operation created on another device. Confirm the consequence and select **Request abandonment with owner wallet**. The browser stores a checkpoint before opening the signing prompt. Download the checkpoint and open it in another browser with the same wallet. **Check candidate status** reads the outcome. Choose **Download original operation handle** to keep the selected handle for a fresh review if the request remains unconfirmed. [SDK states and integration code](../sdk/README.md#resolve-an-expired-guardian-candidate)
 
+If you switch wallets while the browser records Guardian’s acknowledgement, reconnect the original wallet in the same browser and select its saved checkpoint to download the acknowledgement.
+
 ### If a submitted fill stays pending
 
 Keep the operation handle and select **Check status**. A failed RPC response can follow an approval that Guardian has already recorded. A second profile with the same EVM wallet can check that handle after opening its own session. The offer's return ID becomes claimable only when the fill lands. [Operation status and receipts](../sdk/README.md#recover-an-operation-after-a-reload)
@@ -299,6 +301,21 @@ If the original tab still holds the proof, **Check status** can offer **Resend t
 If the signed approval has expired and the original proposal still holds the nonce, import its handle in **Recover an expired Guardian candidate**. The wallet checks Guardian and Miden and can ask the holder to authorize quarantine. Once the original fill is confirmed as abandoned, reread the account and the offer before preparing another fill. [Owner review and recovery states](../sdk/README.md#resolve-an-expired-guardian-candidate)
 
 ## Verification
+
+### Recovering an expired operation from Reown and Privy in 0.21.0
+
+Two funded accounts each authorized a small testnet payment and deliberately stopped before proving. This left a Guardian candidate with an expiring approval. A Reown host inspected each original operation. The first resolved through Guardian's retry policy. For the second, the owner reviewed the active queue and authorized one abandonment request after the approval expired. [Run the owner recovery](../sdk/README.md#resolve-an-expired-guardian-candidate)
+
+| Testnet case | Signed block interval | What the second device verified | Confirmed nonce and USDCx |
+| --- | --- | --- | --- |
+| Guardian exhausted its retries | 1662024–1662056 | `retained` with reason `retry_exhausted`. The owner sent zero maintenance requests. | 3 and 0.249622 at block 1663167 |
+| Owner requested abandonment from Reown | 1664324–1664356 | Guardian returned HTTP 202 with `pending`. Privy later reported `abandoned` for both the prepared and acknowledged checkpoints. | 2 and 0.249748 at block 1664385 |
+
+The second case used one spending signature to create the candidate, then one separate EIP-712 maintenance signature and one request from Reown. Privy signed in with SIWE in a separate profile and reconciled both files with zero maintenance signatures or maintenance requests. An independent account proof at block 1664424 matched the original Guardian head. The queue was empty, accepted new submissions and recorded `client_abandoned`. Both cases had zero transactions in their signed intervals and paid zero on-chain fees.
+
+The installed Reown example also recognized a previously landed funding operation and a different operation whose nonce had been used, with zero spend signatures or maintenance requests. The landed operation linked to its original transaction. The SDK passed 201 tests, 50 packaged browser checks and three live cancellation and storage checks. Chromium exercised switching wallets during both IndexedDB checkpoint writes. [Original funding receipt](https://testnet.midenscan.com/tx/0xdbe1584b31675bdcbf1e6d93480109b2fa6fe25d3a79589e67a291033a7ec1ee) · [Browser checks](../README.md#browser-regression-on-testnet)
+
+An empty external app downloaded the 147,038-byte archive from the private GitHub release and checked its SHA-256. All 112 installed files matched after `npm install`, a clean `npm ci` and a second clean install with the optional Miden wallet adapter. Strict TypeScript checked both EVM connector contracts and the three candidate recovery methods. The core and dapp entries loaded with Dynamic absent. All 17 Chromium example checks passed. [Private release and archive](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.21.0)
 
 ### A private non-fungible transfer from Privy to Reown in 0.20.0
 
