@@ -431,11 +431,13 @@ const review: PrivateFungibleSendReview = await session.preparePrivateFungibleSe
   saveNoteFile: (file, signal) => transfers.saveOriginal(review.operation, file, signal),
   signal: screen.signal,
 })
-if (await ui.approveSend(review, screen.signal)) {
-  await session.authorize(review.id, screen.signal)
-} else {
-  session.cancelReview(review.id)
+let confirmed = false
+try {
+  confirmed = await ui.approveSend(review, screen.signal)
+} finally {
+  if (!confirmed) session.cancelReview(review.id)
 }
+if (confirmed) await session.authorize(review.id, screen.signal)
 ```
 
 Show the recipient, the note ID, every issuer and gross amount, and the quoted fee in `feeFaucetId`. For example, sending 1,000 USDCx base units and 1 unit from another faucet with a 126-unit USDCx fee debits the sender by 1,126 USDCx base units and 1 unit respectively. The recipient’s note contains the original 1,000 and 1. Guardian receives the full private note and signed summary when the approval is published. The remote prover receives the witness, the RPC receives sync queries and the proven transaction, and validators can decrypt the submitted inputs.
@@ -515,11 +517,13 @@ const review: PrivateNonFungibleSendReview = await session.preparePrivateNonFung
   confirmDisclosure: (details, signal) => ui.confirmPrivateSendDisclosure(details, signal),
   saveNoteFile: (file, signal) => transfers.saveOriginal(review.operation, file, signal),
 })
-if (await ui.approveSend(review, screen.signal)) {
-  await session.authorize(review.id, screen.signal)
-} else {
-  session.cancelReview(review.id)
+let confirmed = false
+try {
+  confirmed = await ui.approveSend(review, screen.signal)
+} finally {
+  if (!confirmed) session.cancelReview(review.id)
 }
+if (confirmed) await session.authorize(review.id, screen.signal)
 ```
 
 Show the sender, recipient, piece, fee and fee issuer before authorizing. Guardian receives the private note and signed summary, the configured prover receives the witness, and the RPC receives sync queries and the proven transaction. The SDK checks current ownership and the signed vault debit. It waits for the original file and operation storage callbacks before requesting a spending signature. The recipient pays a separate fee when claiming. [Private note disclosure](#deliver-a-private-payment)
