@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
+  Account, AdviceMap, AuthSecretKey, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote,
   Address, MidenClient, NetworkId, Note, NoteArray, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
   NoteStorage, NoteTag, NoteType, Poseidon2, RpcClient, Word, type NoteId,
 } from '@miden-sdk/miden-sdk';
-import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, Multisig, MultisigClient } from '@openzeppelin/miden-multisig-client';
+import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, GuardianSession, Multisig, MultisigClient, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, SESSION_REQUEST_VERSION } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { authenticatePrivateClaim, inspectPrivateClaim, inspectPrivateFungibleClaim } from '../src/miden/private-notes.ts';
@@ -147,10 +147,11 @@ test('a second device authenticates and consumes one private P2ID carrying two d
       sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
     t.mock.method(guardianApi, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: recipientId }] }));
     const fullState = t.mock.method(guardianApi, 'getState', async () => state());
+    const readNonceOverHttp = guardianApi.getCanonicalNonce;
     const head = t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ accountId: recipientId, commitment: canonical.to_commitment().toHex(),
       nonce: Number(canonical.nonce().asInt()) }));
     const tail = t.mock.method(guardianApi, 'getStateTail', async () => ({ state: state(), queue: [], acceptsSubmissions: true }));
-    t.mock.method(RpcClient.prototype, 'getAccountDetails', async () => ({ commitment: () => chainCommitment }));
+    const accountDetails = t.mock.method(RpcClient.prototype, 'getAccountDetails', async () => ({ commitment: () => chainCommitment }));
     const rpcProof = () => ({ accountId: () => account.id(), accountCommitment: () => chainCommitment });
     const proofs = t.mock.method(RpcClient.prototype, 'getAccountProof', async () => rpcProof());
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
@@ -164,7 +165,10 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     for (const method of ['sync', 'syncChain', 'syncNoteTransport'] as const) t.mock.method(chain, method, forbidden);
     for (const method of ['get', 'listAvailable'] as const) t.mock.method(chain.notes, method, forbidden);
     for (const method of ['getDeltaHistory', 'getDeltaProposals', 'getDelta', 'pushDelta'] as const) t.mock.method(guardianApi, method, forbidden);
+    accountDetails.mock.mockImplementation(() => { throw Error('A vault read performed an extra account-details RPC'); });
+    const localGenesis = (await chain.accounts.get(recipientId))!.to_commitment().toHex();
     const balances = () => wallet.getFungibleBalances();
+    const stored = t.mock.method(chain.accounts, 'get', chain.accounts.get);
     assert.deepEqual(await balances(), []);
     canonical = funded;
     chainCommitment = funded.to_commitment();
@@ -175,7 +179,7 @@ test('a second device authenticates and consumes one private P2ID carrying two d
       return { accountId: recipientId, commitment: chainCommitment.toHex(), nonce: Number(funded.nonce().asInt()) };
     });
     await assert.rejects(wallet.getFungibleBalances({ signal: canceled.signal }), { name: 'AbortError' });
-    // This first nonce read on the next grant runs after the abandoned SDK sync drained.
+    // The following read starts after the canceled operation drains.
     head.mock.mockImplementationOnce(async () => {
       assert.equal(fullState.mock.callCount(), fullReads, 'the revoked grant cannot fetch the new account state');
       return { accountId: recipientId, commitment: chainCommitment.toHex(), nonce: Number(funded.nonce().asInt()) };
@@ -185,6 +189,52 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     }));
     assert.deepEqual((await balances()).sort((a, b) => a.faucetId.localeCompare(b.faucetId)), expected.sort((a, b) => a.faucetId.localeCompare(b.faucetId)));
     assert.equal(fullState.mock.callCount() - fullReads, 1, 'only the active read fetched the new account state');
+    assert.equal((await chain.accounts.get(recipientId))!.to_commitment().toHex(), localGenesis, 'a balance read leaves the local account unchanged');
+    stored.mock.mockImplementationOnce(async () => null);
+    assert.deepEqual((await balances()).sort((a, b) => a.faucetId.localeCompare(b.faucetId)), expected);
+    stored.mock.mockImplementationOnce(async () => funded);
+    const previous = fullState.mock.callCount();
+    canonical = account;
+    await assert.rejects(balances(), { code: 'account_state_changed' });
+    assert.equal(fullState.mock.callCount(), previous, 'a local state ahead of Guardian cannot be replaced by an older account');
+    canonical = funded;
+    // A real delegated HTTP signature which finishes after revocation cannot start a fetch.
+    const grantEnded = new AbortController();
+    const delegate = new GuardianSession(await WebCryptoSessionKey.generate(), new EcdsaSigner(owner).commitment,
+      Math.floor(Date.now() / 1000) + 3600, 'test');
+    const sign = delegate.signRequest.bind(delegate);
+    const signed = t.mock.method(delegate, 'signRequest', async (...args: Parameters<typeof sign>) => {
+      const signature = await sign(...args);
+      grantEnded.abort();
+      return signature;
+    });
+    head.mock.mockImplementationOnce(async function (this: GuardianHttpClient, id: string) {
+      this.setSession(delegate);
+      try { return await readNonceOverHttp.call(this, id); } finally { this.setSession(null); }
+    });
+    const http = t.mock.method(globalThis, 'fetch', async () => { throw Error('A revoked read initiated network access'); });
+    await assert.rejects(wallet.getFungibleBalances({ signal: grantEnded.signal }), { name: 'AbortError' });
+    // Queueing another vault read waits for the canceled SDK request to finish and release its guard.
+    await balances();
+    assert.equal(signed.mock.callCount(), 1);
+    assert.equal(http.mock.callCount(), 0);
+
+    const encoded = Buffer.from(funded.serialize());
+    const previousKey = owner.publicKey().toCommitment().serialize();
+    const offset = encoded.indexOf(previousKey);
+    assert.notEqual(offset, -1);
+    encoded.set(AuthSecretKey.ecdsaWithRNG().publicKey().toCommitment().serialize(), offset);
+    canonical = Account.deserialize(encoded);
+    assert.equal(canonical.id().toString(), recipientId);
+    assert.equal(canonical.nonce().asInt(), funded.nonce().asInt());
+    chainCommitment = canonical.to_commitment();
+    await assert.rejects(balances(), { code: 'account_state_changed' });
+    stored.mock.mockImplementationOnce(async () => funded);
+    const priorReads = fullState.mock.callCount();
+    await assert.rejects(balances(), { code: 'account_state_changed' });
+    assert.equal(fullState.mock.callCount(), priorReads, 'equal local nonce with a different commitment is a conflict');
+    canonical = funded;
+    chainCommitment = funded.to_commitment();
     const queued = { nonce: Number(funded.nonce().asInt()) + 1, prevCommitment: funded.to_commitment().toHex(),
       newCommitment: account.to_commitment().toHex() };
     for (const [queue, acceptsSubmissions] of [[[], false], [[queued], true]] as const) {

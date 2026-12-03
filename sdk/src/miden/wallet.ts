@@ -1,5 +1,5 @@
 import {
-  AccountId, AccountInterface, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
+  Account, AccountId, AccountInterface, Address, Endpoint, MidenClient, NetworkId, NoteScript, NoteType, RpcClient,
   TransactionProver, TransactionRequest, TransactionSummary, Word, type TransactionExecution, type TransactionProof,
 } from '@miden-sdk/miden-sdk';
 import {
@@ -14,7 +14,7 @@ import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
-import { createAccountAuthority, guardAccountSync, guardGuardianExecution, guardNotePreparation } from './authority.ts';
+import { createAccountAuthority, guardGuardianRead, guardGuardianExecution, guardNotePreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from './errors.ts';
 import { noteHandleScope, withNoteHandles } from './note-file.ts';
@@ -253,6 +253,9 @@ export class MidenPilotWallet {
   #closing?: Promise<void>;
   #recoveryIncomplete = false;
   readonly #rpc: RpcClient;
+  readonly #openingCommitment: string;
+  readonly #guardianCommitment: string;
+  readonly #guardianScheme: Multisig['guardianScheme'];
 
   private constructor(
     private readonly client: MidenClient,
@@ -268,6 +271,9 @@ export class MidenPilotWallet {
     private readonly noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
     this.id = account.accountId;
+    this.#openingCommitment = withNoteHandles(own => own(account.account.to_commitment()).toHex());
+    this.#guardianCommitment = canonicalWord(account.guardianCommitment);
+    this.#guardianScheme = account.guardianScheme;
     this.address = testnetAddress(this.id);
     this.tokenId = accountId(config.tokenId);
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
@@ -417,45 +423,57 @@ export class MidenPilotWallet {
     return whileActive(signal, () => this.#observer.read(async () => {
       check();
       if (this.#attempt || this.#review?.draft.signed) throw new AccountConflictError('account_busy');
-      // syncState reads only account state and can adopt a newer private account from Guardian.
       const guardian = this.multisigs.guardianClient;
-      await guardAccountSync(this.client, guardian, check, () => this.account.syncState());
-      check();
-      const head = await guardian.getCanonicalNonce(this.id);
-      check();
-      const scope = noteHandleScope(), { own } = scope;
-      try {
-        const account = await this.client.accounts.get(this.id);
-        if (account) own(account);
-        check();
-        if (!account || !supportsSigner(this.account, this.authority.signer) || own(account.id()).toString() !== this.id ||
-            head.accountId !== this.id || !Number.isSafeInteger(head.nonce) || own(account.nonce()).asInt() !== BigInt(head.nonce)) {
-          throw new AccountConflictError('account_state_changed');
-        }
-        const commitment = own(account.to_commitment()).toHex();
-        if (canonicalWord(head.commitment) !== commitment) throw new AccountConflictError('account_state_changed');
-        const proof = own(await this.#rpc.getAccountProof(own(account.id())));
-        check();
-        const onChain = own(proof.accountCommitment()).toHex();
-        const undeployed = head.nonce === 0 && onChain === '0x' + '0'.repeat(64);
-        if (own(proof.accountId()).toString() !== this.id || (!undeployed && onChain !== commitment)) {
-          throw new AccountConflictError('account_state_changed');
-        }
-        // The tail is read last: a second device may have advanced the account during the RPC.
-        const tail = await guardian.getStateTail(this.id);
-        check();
-        if (tail.queue.length || tail.acceptsSubmissions !== true) throw new AccountConflictError('account_busy');
-        if (tail.state.accountId !== this.id || canonicalWord(tail.state.commitment) !== commitment) {
-          throw new AccountConflictError('account_state_changed');
-        }
-        const fungibles = own(account.vault()).fungibleAssets().map(own);
-        if (undeployed && fungibles.length) throw new AccountConflictError('account_state_changed');
-        return fungibles.map(asset => ({
-          faucetId: own(asset.faucetId()).toBech32(NetworkId.testnet(), AccountInterface.BasicWallet),
-          amount: asset.amount().toString(),
-        }));
-      } finally { scope.close(); }
+      return guardGuardianRead(guardian, check, () => this.#readFungibleBalances(check));
     }));
+  }
+
+  async #readFungibleBalances(check: () => void): Promise<{ faucetId: string; amount: string }[]> {
+    const guardian = this.multisigs.guardianClient;
+    const head = await guardian.getCanonicalNonce(this.id);
+    check();
+    const changed = () => new AccountConflictError('account_state_changed');
+    if (head.accountId !== this.id || !Number.isSafeInteger(head.nonce) || head.nonce < 0) throw changed();
+    const nonce = BigInt(head.nonce), commitment = canonicalWord(head.commitment);
+    const scope = noteHandleScope(), { own } = scope;
+    try {
+      let account = await this.client.accounts.get(this.id);
+      if (account) own(account);
+      check();
+      const localNonce = account ? own(account.nonce()).asInt() : undefined;
+      if (account && own(account.id()).toString() !== this.id) throw changed();
+      if (localNonce !== undefined && localNonce > nonce) throw changed();
+      if (account && localNonce === nonce && own(account.to_commitment()).toHex() !== commitment) throw changed();
+      if (!account || localNonce !== nonce) {
+        if (nonce === 0n) throw changed();
+        const state = await guardian.getState(this.id);
+        check();
+        if (state.accountId !== this.id || canonicalWord(state.commitment) !== commitment) throw changed();
+        // Another device advanced the private account. Verify this snapshot without changing our store.
+        account = own(Account.deserialize(Uint8Array.from(atob(state.stateJson.data), char => char.charCodeAt(0))));
+        if (own(account.id()).toString() !== this.id || own(account.nonce()).asInt() !== nonce ||
+            own(account.to_commitment()).toHex() !== commitment) throw changed();
+      }
+      const policy = AccountInspector.fromAccount(account);
+      if (policy.numSigners !== 1 || policy.signerCommitments.length !== 1 ||
+          !supportsSigner(policy, this.authority.signer) || policy.guardianScheme !== this.#guardianScheme ||
+          !policy.guardianCommitment || canonicalWord(policy.guardianCommitment) !== this.#guardianCommitment) throw changed();
+      const vault = own(account.vault());
+      if (nonce === 0n && (commitment !== this.#openingCommitment || vault.assets().map(own).length)) throw changed();
+      const proof = own(await this.#rpc.getAccountProof(own(account.id())));
+      check();
+      const onChain = own(proof.accountCommitment()).toHex();
+      const undeployed = nonce === 0n && onChain === '0x' + '0'.repeat(64);
+      if (own(proof.accountId()).toString() !== this.id || (!undeployed && onChain !== commitment)) throw changed();
+      const tail = await guardian.getStateTail(this.id);
+      check();
+      if (tail.queue.length || tail.acceptsSubmissions !== true) throw new AccountConflictError('account_busy');
+      if (tail.state.accountId !== this.id || canonicalWord(tail.state.commitment) !== commitment) throw changed();
+      return vault.fungibleAssets().map(own).map(asset => ({
+        faucetId: own(asset.faucetId()).toBech32(NetworkId.testnet(), AccountInterface.BasicWallet),
+        amount: asset.amount().toString(),
+      }));
+    } finally { scope.close(); }
   }
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */

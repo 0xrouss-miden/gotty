@@ -36,9 +36,9 @@ export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: (
   return guardCalls([[guardian, 'getSession'], [guardian, 'signDeltaProposal'], [guardian, 'pushDelta']], check, execute);
 }
 
-/** syncState may fetch and adopt a newer account after its initial canonical-nonce read. */
-export function guardAccountSync<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, sync: () => Promise<T>): Promise<T> {
-  return guardCalls([[guardian, 'getCanonicalNonce'], [guardian, 'getState'], [client.accounts, 'get'], [client.accounts, 'insert']], check, sync);
+/** Guardian checks its delegated session after signing each authenticated read, just before fetch. */
+export function guardGuardianRead<T>(guardian: GuardianHttpClient, check: () => void, read: () => Promise<T>): Promise<T> {
+  return guardCalls([[guardian, 'getSession']], check, read);
 }
 
 /** Guardian 0.20 composes multiple Miden calls inside a single import or preview helper. */
