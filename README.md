@@ -50,6 +50,7 @@ npm run dev -- --host localhost --port 5173
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
+| `node --test examples/tests/privateSendRecovery.browser.mjs` | After `npm ci --prefix examples`, checks recovery of sender backups across browser-store versions and partial storage failures in Chromium. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
