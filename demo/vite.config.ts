@@ -14,6 +14,6 @@ export default defineConfig(({ command }) => ({
     alias: command === 'serve'
       ? { '@gotty/miden': fileURLToPath(new URL('../sdk/src', import.meta.url)) }
       : undefined,
-    dedupe: ['@miden-sdk/miden-sdk'],
+    dedupe: ['react', 'react-dom', '@miden-sdk/miden-sdk'],
   },
 }));

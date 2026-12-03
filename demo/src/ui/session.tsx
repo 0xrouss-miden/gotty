@@ -24,6 +24,7 @@ const labels = {
   importing: 'Checking the private note…',
   signing: 'Waiting for your wallet signature…',
   publishing: 'Checking the signed approval with Guardian…',
+  abandonment: 'Requesting candidate abandonment from Guardian…',
   proving: 'Generating the transaction proof…',
   submitting: 'Submitting to Miden…',
   confirming: 'Checking confirmation…',
@@ -432,6 +433,16 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     }
   }
 
+  async function runCandidateRequest(action: () => Promise<void>) {
+    const current = binding.current;
+    if (!current?.wallet || current.wallet !== wallet || activeStage.current || review || panel) {
+      throw new Error('Finish the current wallet action before requesting candidate abandonment.');
+    }
+    changeStage('abandonment');
+    try { await action(); }
+    finally { if (binding.current === current) changeStage(); }
+  }
+
   const onSignOut = () => { clearWallet(); onLogout(); };
   const blocked = stage === 'proving' || stage === 'submitting' || stage === 'confirming';
   const currentSnapshot = snapshot?.receipt && authorization && snapshot.receipt.proposalId !== authorization.id
@@ -460,7 +471,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
-      <SavedOperations wallet={wallet} busy={Boolean(stage)} />
+      <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={Boolean(stage || panel || review)}
+        runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} />
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
         refresh={() => void refresh()} importFile={importNote} busy={Boolean(stage)} error={error} />}

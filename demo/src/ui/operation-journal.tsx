@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PilotError, type MidenSession, type OperationHandle, type OperationStatus } from '@gotty/miden';
+import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { explorerUrl } from '../config.ts';
 
 const prefix = (id: string) => `gotty:operations/v1/${id}/`;
@@ -13,7 +14,7 @@ export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
   catch { throw new PilotError('Unable to save the operation on this device. Check browser storage and try again.'); }
 }
 
-type Row = { id: string; result: OperationStatus };
+type Row = { operation: OperationHandle; result: OperationStatus };
 
 async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
   const proposals = new Map<string, OperationHandle[]>();
@@ -31,23 +32,25 @@ async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
     } catch { incomplete = true; }
   }
   const rows: Row[] = [];
-  for (const [id, handles] of proposals) {
+  for (const handles of proposals.values()) {
     const enriched = handles.filter(handle => handle.txId);
-    const results: OperationStatus[] = [];
-    for (const handle of enriched.length ? enriched : handles) {
+    const results: Row[] = [];
+    for (const operation of enriched.length ? enriched : handles) {
       signal.throwIfAborted();
-      try { results.push(await wallet.getOperationStatus(handle)); }
-      catch { signal.throwIfAborted(); incomplete = true; results.push({ status: 'unknown' }); }
+      try { results.push({ operation, result: await wallet.getOperationStatus(operation) }); }
+      catch { signal.throwIfAborted(); incomplete = true; results.push({ operation, result: { status: 'unknown' } }); }
     }
-    const result = results.find(item => item.status === 'confirmed' && item.receipt.txId) ??
-      results.find(item => item.status === 'confirmed') ?? results.find(item => item.status === 'pending') ??
-      results.find(item => item.status === 'unknown') ?? results.find(item => item.status === 'replaced') ?? results[0];
-    rows.push({ id, result });
+    rows.push(results.find(({ result }) => result.status === 'confirmed' && result.receipt.txId) ??
+      results.find(({ result }) => result.status === 'confirmed') ?? results.find(({ result }) => result.status === 'pending') ??
+      results.find(({ result }) => result.status === 'unknown') ?? results.find(({ result }) => result.status === 'replaced') ?? results[0]);
   }
   return { rows, incomplete };
 }
 
-export function SavedOperations({ wallet, busy }: { wallet: MidenSession; busy: boolean }) {
+export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
+  wallet: MidenSession; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<OperationHandle>();
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -74,13 +77,17 @@ export function SavedOperations({ wallet, busy }: { wallet: MidenSession; busy: 
     window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(prefix(wallet.id))) void check(); }, { signal });
     return () => life.abort();
   }, [wallet, busy]);
-  if (!rows.length && !error) return null;
-  return <section className="panel diagnostics"><h2>Saved operations on this device</h2>
+  return <>
+    {(rows.length > 0 || error) && <section className="panel diagnostics"><h2>Saved operations on this device</h2>
     {error && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
-    <ul className="list-plain">{rows.map(({ id, result }) => <li key={id} className="activity-row">
+    <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
-        <code title={id}>{id.slice(0, 12)}…{id.slice(-8)}</code></div>
+        <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
+      {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}
+        onClick={() => setSelected(operation)}>Select for candidate recovery</button>}
       {result.status === 'confirmed' && result.receipt.txId && <a href={`${explorerUrl}/tx/${result.receipt.txId}`} rel="noreferrer" target="_blank">View transaction</a>}
     </li>)}</ul>
-  </section>;
+    </section>}
+    <CandidateRecovery wallet={evmAddress} session={wallet} operation={selected} disabled={busy} runOwnerAction={runOwnerAction} />
+  </>;
 }
