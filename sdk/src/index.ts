@@ -16,6 +16,10 @@ export type {
   RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles,
   SwapOfferOptions, SwapOfferReview,
 } from './miden/types.ts';
+export type {
+  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
+  ExpiredCandidateInspection, ExpiredCandidateReview,
+} from './miden/candidate-types.ts';
 export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swap-return-types.ts';
 
 export const midenTestnet = Object.freeze({
@@ -29,7 +33,7 @@ export const midenTestnet = Object.freeze({
 export type MidenSession = Pick<MidenPilotWallet,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' |
   'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
-  'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput' | 'close'
+  'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput' | 'close'
 >;
 
 export interface ConnectMidenOptions extends AccountSelection {

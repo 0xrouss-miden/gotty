@@ -10,6 +10,13 @@ import {
   AccountInspector, buildConsumeNotesTransactionRequestFromNotes, executeForSummaryAtTip, MultisigClient,
   summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt, type Multisig, type Proposal,
 } from '@openzeppelin/miden-multisig-client';
+import { inspectCandidateEvidence, sameCandidate } from './candidate-evidence.ts';
+import { readCandidateCheckpoint, candidateOperation } from './candidate-checkpoint.ts';
+import { requestCandidateAbandonment } from './candidate-request.ts';
+import type {
+  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
+  CandidateIdentity, ExpiredCandidateInspection, ExpiredCandidateReview,
+} from './candidate-types.ts';
 import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
@@ -50,6 +57,10 @@ import type {
 } from './types.ts';
 
 export type { AccountAsset, OperationHandle, OperationStatus, OperationUpdate, Receipt } from './types.ts';
+export type {
+  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
+  ExpiredCandidateInspection, ExpiredCandidateReview,
+} from './candidate-types.ts';
 export type { AccountSelection } from './accounts.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
@@ -277,6 +288,8 @@ export class MidenPilotWallet {
   readonly address: string;
   readonly tokenId: string;
   #review?: PendingReview;
+  #candidateReview?: ExpiredCandidateReview;
+  #acknowledgedCandidate?: Extract<CandidateAbandonmentCheckpoint, { phase: 'acknowledged' }>;
   #attempt?: Attempt;
   #receipt?: Receipt;
   #expired = false;
@@ -432,6 +445,8 @@ export class MidenPilotWallet {
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
     this.#review = undefined;
+    this.#candidateReview = undefined;
+    this.#acknowledgedCandidate = undefined;
     this.#attempt = undefined;
     this.#receipt = undefined;
     this.signal.removeEventListener('abort', this.#onAbort);
@@ -457,6 +472,14 @@ export class MidenPilotWallet {
       const guardian = this.multisigs.guardianClient;
       return guardGuardianRead(guardian, check, () => this.#readFungibleBalances(check));
     }));
+  }
+
+  #matchesSigningPolicy(account: Account): boolean {
+    // The pinned inspector checks the guarded-multisig auth_tx procedure before reading its policy.
+    const policy = AccountInspector.fromAccount(account);
+    return policy.numSigners === 1 && policy.signerCommitments.length === 1 &&
+      supportsSigner(policy, this.authority.signer) && policy.guardianScheme === this.#guardianScheme &&
+      !!policy.guardianCommitment && canonicalWord(policy.guardianCommitment) === this.#guardianCommitment;
   }
 
   async #readFungibleBalances(check: () => void): Promise<{ faucetId: string; amount: string }[]> {
@@ -485,10 +508,7 @@ export class MidenPilotWallet {
         if (own(account.id()).toString() !== this.id || own(account.nonce()).asInt() !== nonce ||
             own(account.to_commitment()).toHex() !== commitment) throw changed();
       }
-      const policy = AccountInspector.fromAccount(account);
-      if (policy.numSigners !== 1 || policy.signerCommitments.length !== 1 ||
-          !supportsSigner(policy, this.authority.signer) || policy.guardianScheme !== this.#guardianScheme ||
-          !policy.guardianCommitment || canonicalWord(policy.guardianCommitment) !== this.#guardianCommitment) throw changed();
+      if (!this.#matchesSigningPolicy(account)) throw changed();
       const vault = own(account.vault());
       if (nonce === 0n && (commitment !== this.#openingCommitment || vault.assets().map(own).length)) throw changed();
       const proof = own(await this.#rpc.getAccountProof(own(account.id())));
@@ -559,6 +579,72 @@ export class MidenPilotWallet {
       if (result.status === 'confirmed') this.#recordConfirmation(attempt, operation, result.receipt);
       return result;
     });
+  }
+
+  /** Inspect the original proposal, including from a handle saved on an earlier device. */
+  inspectExpiredCandidate(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const operation = readOperationHandle(saved, this.id, this.#guardianCommitment);
+    return whileActive(signal, () => this.#observer.read(async () => {
+      const result = await this.#inspectCandidate(operation, signal);
+      this.#active(signal);
+      this.#candidateReview = result.status === 'eligible' ? Object.freeze(result.review) : undefined;
+      return result;
+    }));
+  }
+
+  /** The wallet owner can request quarantine once for a review issued by this session. */
+  async requestCandidateAbandonment(review: ExpiredCandidateReview, options: CandidateAbandonmentOptions): Promise<CandidateAbandonmentRequest> {
+    const { signal: caller, saveCheckpoint } = options;
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    this.#active(signal);
+    if (!review || review !== this.#candidateReview) throw new PilotError('Inspect the current candidate before requesting its abandonment.');
+    if (options.acceptDependentOperationRisk !== true) {
+      throw new PilotError('Confirm that a dependent operation added by another device could lose its previous account state.');
+    }
+    if (typeof saveCheckpoint !== 'function') throw new TypeError('Supply a durable checkpoint writer for this request.');
+    this.#candidateReview = undefined;
+    const operation = candidateOperation(review);
+    return this.#exclusive(async () => {
+      const check = () => this.#active(signal);
+      const revalidate = async () => {
+        check();
+        const current = await this.authority.readOnly(() => this.#inspectCandidate(operation, signal, review));
+        check();
+        if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
+      };
+      const result = await requestCandidateAbandonment({
+        guardianUrl: this.config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check,
+      });
+      if (result.status === 'acknowledged') this.#acknowledgedCandidate = result.checkpoint;
+      return result;
+    });
+  }
+
+  /** Check a portable request without obtaining another owner signature. */
+  getCandidateAbandonment(saved: CandidateAbandonmentCheckpoint, { signal: caller }: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const checkpoint = readCandidateCheckpoint(saved, this.id, this.#guardianCommitment);
+    const operation = candidateOperation(checkpoint);
+    return whileActive(signal, () => this.#observer.read(async () => {
+      const result = await this.#inspectCandidate(operation, signal, checkpoint);
+      this.#active(signal);
+      if (result.status === 'notExpired') return { status: 'inconclusive', reason: 'The chain tip has not passed the signed expiry.' };
+      if (result.status !== 'eligible') return result;
+      const acknowledged = this.#acknowledgedCandidate;
+      if (!acknowledged || !sameCandidate(acknowledged, result.review)) return { status: 'requestUnconfirmed' };
+      if (acknowledged.guardianState !== 'pending') return { status: 'inconclusive', reason: 'Guardian returned a resolved request but still lists its candidate.' };
+      return { status: 'waiting' };
+    }));
+  }
+
+  #inspectCandidate(operation: OperationHandle, signal: AbortSignal, expected?: CandidateIdentity): Promise<ExpiredCandidateInspection> {
+    const check = () => this.#active(signal);
+    check();
+    const guardian = this.multisigs.guardianClient;
+    const checkAccount = (account: Account) => account.isPrivate() && this.#matchesSigningPolicy(account) &&
+      withNoteHandles(own => own(account.nonce()).asInt() !== 0n || own(account.to_commitment()).toHex() === this.#openingCommitment);
+    return guardGuardianRead(guardian, check, () => inspectCandidateEvidence({ guardian, rpc: this.#rpc, checkAccount, check }, operation, expected));
   }
 
   /** Return the public P2ID from this payer's exact included transaction, including after its recipient claims it. */
