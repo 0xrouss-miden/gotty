@@ -290,6 +290,8 @@ In the Reown or Privy wallet, open **Recover an expired Guardian candidate** and
 
 Before asking Guardian to discard the candidate, review what can happen to a dependent operation created on another device. Confirm the consequence and select **Request abandonment with owner wallet**. The browser stores a checkpoint before opening the signing prompt. Download the checkpoint and open it in another browser with the same wallet. **Check candidate status** reads the outcome. Choose **Download original operation handle** to keep the selected handle for a fresh review if the request remains unconfirmed. [SDK states and integration code](../sdk/README.md#resolve-an-expired-guardian-candidate)
 
+If you switch wallets while the browser records Guardian’s acknowledgement, reconnect the original wallet in the same browser and select its saved checkpoint to download the acknowledgement.
+
 ### If a submitted fill stays pending
 
 Keep the operation handle and select **Check status**. A failed RPC response can follow an approval that Guardian has already recorded. A second profile with the same EVM wallet can check that handle after opening its own session. The offer's return ID becomes claimable only when the fill lands. [Operation status and receipts](../sdk/README.md#recover-an-operation-after-a-reload)
