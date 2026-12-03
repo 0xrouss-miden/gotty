@@ -24,6 +24,14 @@ async function inspect(page) {
   await owner(page).waitFor();
 }
 
+async function acceptRisk(page) {
+  const consent = page.getByRole('checkbox', { name: /retain or discard dependent operations/ });
+  assert.equal(await consent.isChecked(), false);
+  assert.equal(await owner(page).isDisabled(), true);
+  await consent.check();
+  assert.equal(await owner(page).isEnabled(), true);
+}
+
 async function download(page) {
   const next = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download candidate checkpoint' }).click();
@@ -62,7 +70,12 @@ test('owner candidate recovery in Chromium', async t => {
   await t.test('commits before the owner prompt, fences simultaneous reviews, and follows a portable checkpoint', async test => {
     const context = await profile(test);
     const [first, second] = await Promise.all([openPage(context), openPage(context)]);
+    await second.evaluate(() => { window.candidate.acceptsSubmissions = false; });
     await Promise.all([inspect(first), inspect(second)]);
+    await first.getByText('One candidate. Guardian was accepting additional submissions.').waitFor();
+    await second.getByText('One candidate. Guardian was closed to additional submissions.').waitFor();
+    await first.getByText(/Another device could add a dependent operation/).waitFor();
+    await Promise.all([acceptRisk(first), acceptRisk(second)]);
     assert.equal(await first.evaluate(() => window.candidate.requests), 0);
     await first.evaluate(() => Object.assign(window.candidate, { hold: 'owner', reply: 'unknown' }));
     await owner(first).evaluate(button => { button.click(); button.click(); });
@@ -85,6 +98,7 @@ test('owner candidate recovery in Chromium', async t => {
     assert.equal(await first.evaluate(() => window.candidate.requests), 1);
     await first.getByRole('button', { name: 'Review candidate for a new request' }).click();
     await owner(first).waitFor();
+    await acceptRisk(first);
     await first.evaluate(() => Object.assign(window.candidate, { hold: undefined, reply: 'acknowledged' }));
     await owner(first).click();
     await status(first, /acknowledged the request/);
@@ -94,9 +108,11 @@ test('owner candidate recovery in Chromium', async t => {
 
     const portable = await download(first);
     assert.equal(portable.phase, 'acknowledged');
+    assert.equal('acceptDependentOperationRisk' in portable || 'acceptsSubmissions' in portable, false);
     const remote = await openPage(await profile(test));
     await openFile(remote, portable);
     await check(remote).waitFor();
+    assert.equal(await remote.getByRole('checkbox').count(), 0);
     assert.equal(await remote.getByRole('status').filter({ hasText: /acknowledged|quarantine/ }).count(), 0);
     assert.equal(await owner(remote).count(), 0);
     await check(remote).click();
@@ -125,6 +141,7 @@ test('owner candidate recovery in Chromium', async t => {
   await t.test('storage failures before and after acknowledgement preserve the available recovery path', async test => {
     const before = await openPage(await profile(test));
     await inspect(before);
+    await acceptRisk(before);
     await upgradeDatabases(before);
     await owner(before).click();
     await before.getByRole('alert').waitFor();
@@ -133,6 +150,7 @@ test('owner candidate recovery in Chromium', async t => {
 
     const after = await openPage(await profile(test));
     await inspect(after);
+    await acceptRisk(after);
     await after.evaluate(() => { window.candidate.hold = 'owner'; });
     await owner(after).click();
     await after.waitForFunction(() => window.candidate.ownerPrompts === 1);

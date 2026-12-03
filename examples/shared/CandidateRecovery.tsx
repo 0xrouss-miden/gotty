@@ -2,11 +2,13 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { CandidateAbandonmentCheckpoint, CandidateAbandonmentStatus, ExpiredCandidateInspection, ExpiredCandidateReview, MidenSession, OperationHandle } from '@gotty/miden';
 import { candidateKey, parseCandidateCheckpoint, savedCandidates, saveCandidateCheckpoint, type SavedCandidate } from './candidateCheckpoint';
 import { parseOperationHandle } from './operationHandle';
+import './candidateRecovery.css';
 
 type Recovery = {
   operation?: OperationHandle;
   checkpoint?: CandidateAbandonmentCheckpoint;
   inspection?: ExpiredCandidateInspection;
+  acceptsDependentRisk?: boolean;
   status?: CandidateAbandonmentStatus;
   message?: string;
   unsavedAcknowledgement?: boolean;
@@ -35,9 +37,12 @@ function Evidence({ review }: { review: ExpiredCandidateReview }) {
       <dt>Bound block</dt><dd>{review.boundBlock} · <code>{review.boundBlockCommitment}</code></dd>
       <dt>Approval expiry block</dt><dd>{review.approvalExpiresAt}</dd>
       <dt>Candidate recorded by Guardian</dt><dd>{review.candidateTimestamp}</dd>
+      <dt>Queue at inspection</dt><dd>{review.acceptsSubmissions
+        ? 'One candidate. Guardian was accepting additional submissions.'
+        : 'One candidate. Guardian was closed to additional submissions.'}</dd>
     </dl>
-    <p>Your owner signature asks Guardian to discard this candidate. The account stays locked during quarantine.
-      Guardian can release the account after its checks or confirm inclusion if the transaction landed.</p>
+    <p>Your owner signature asks Guardian to discard this candidate after quarantine. Another device could add a dependent operation
+      before quarantine ends. Abandoning the candidate removes the state that operation was built on.</p>
   </>;
 }
 
@@ -57,9 +62,9 @@ function Outcome({ result, target }: {
     case 'notExpired': return <p role="status">The approval expires at block {result.approvalExpiresAt}. The observed chain tip is {result.observedTip}.</p>;
     case 'waiting': return <p role="status">Guardian acknowledged the request and is checking the candidate during quarantine.</p>;
     case 'requestUnconfirmed': return <p role="status">Guardian’s receipt of the request is unconfirmed. The candidate is still present.</p>;
-    case 'abandoned': return <p role="status">Guardian confirmed abandonment of this exact candidate and released the account.</p>;
+    case 'abandoned': return <p role="status">Guardian confirmed abandonment of this exact candidate.</p>;
     case 'replaced': return <p role="status">A different transaction landed at this nonce and replaced the selected proposal.</p>;
-    case 'retained': return <p role="status">Guardian retained the candidate and released the account. Inclusion on Miden remains uncertain. Check again before replacing the operation.</p>;
+    case 'retained': return <p role="status">Guardian retained the candidate for reconciliation. Inclusion on Miden remains uncertain. Check again before replacing the operation.</p>;
     case 'inconclusive': return <p role="status">The candidate’s outcome is inconclusive. {result.reason}</p>;
   }
 }
@@ -155,13 +160,13 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
 
   async function request(operation: OperationHandle, review: ExpiredCandidateReview) {
     const approved = authorization.current;
-    if (!approved || approved.review !== review || disabled || session.signal.aborted) return;
+    if (!approved || approved.review !== review || !view.acceptsDependentRisk || disabled || session.signal.aborted) return;
     const signal = begin(requestStage);
     setView({ operation });
     try {
       await runOwnerAction(async () => {
         signal.throwIfAborted();
-        const result = await session.requestCandidateAbandonment(review, { signal, saveCheckpoint: async (checkpoint, sdkSignal) => {
+        const result = await session.requestCandidateAbandonment(review, { acceptDependentOperationRisk: true, signal, saveCheckpoint: async (checkpoint, sdkSignal) => {
           const saving = AbortSignal.any([signal, sdkSignal]);
           if (candidateKey(checkpoint) !== candidateKey(review)) throw new Error('The checkpoint belongs to a different candidate.');
           const entry = await saveCandidateCheckpoint(wallet, checkpoint, approved.attempt, saving);
@@ -217,7 +222,10 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
     {operation && inspection?.status === 'eligible' && <>
       <Evidence review={inspection.review} />
       {!storageError
-        ? <button disabled={locked} onClick={() => void request(operation, inspection.review)}>Request abandonment with owner wallet</button>
+        ? <><label className="candidate-consent"><input type="checkbox" disabled={locked} checked={view.acceptsDependentRisk === true}
+          onChange={event => setView({ ...view, acceptsDependentRisk: event.currentTarget.checked })} />
+          I accept that Guardian may retain or discard dependent operations.</label>
+          <button disabled={locked || !view.acceptsDependentRisk} onClick={() => void request(operation, inspection.review)}>Request abandonment with owner wallet</button></>
         : <button className="secondary" disabled={locked} onClick={() => void inspect(operation)}>Inspect candidate again</button>}
     </>}
     {inspection && inspection.status !== 'eligible' && operation && <Outcome result={inspection} target={operation} />}

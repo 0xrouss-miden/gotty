@@ -1,0 +1,2 @@
+.candidate-consent { display: flex; gap: .5rem; align-items: baseline; }
+.candidate-consent input { width: auto; }

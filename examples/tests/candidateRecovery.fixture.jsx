@@ -20,10 +20,11 @@ window.mountCandidate = ({ wallet, accountId, identity }) => {
     async inspectExpiredCandidate() {
       control.inspections++;
       await pause('inspection');
-      return control.inspection ?? { status: 'eligible', review: { ...identity, observedTip: 161 } };
+      return control.inspection ?? { status: 'eligible', review: { ...identity, observedTip: 161, acceptsSubmissions: control.acceptsSubmissions ?? true } };
     },
-    async requestCandidateAbandonment(_review, { saveCheckpoint, signal }) {
+    async requestCandidateAbandonment(_review, { acceptDependentOperationRisk, saveCheckpoint, signal }) {
       control.requests++;
+      if (acceptDependentOperationRisk !== true) throw new Error('The owner must accept the risk to dependent operations.');
       const checkpoint = { ...identity, phase: 'prepared' };
       await saveCheckpoint(checkpoint, signal);
       signal.throwIfAborted();
