@@ -4,7 +4,7 @@ import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-ada
 import { WalletConnectionError, WalletError, WalletNotConnectedError, WalletNotReadyError, WalletPrivateDataPermissionError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { accountIdHex } from './dapp/account-id.ts';
-import { connectPaymentHost, type ConnectedPaymentHost, type PersistPrivatePayment, type PrivateClaimHostConnection, type PrivateSendHostConnection, type PublicPaymentOutputHostConnection } from './dapp/client.ts';
+import { connectPaymentHost, type ConnectedPaymentHost, type FungibleAssetHostConnection, type PersistPrivatePayment, type PrivateClaimHostConnection, type PrivateSendHostConnection, type PublicPaymentOutputHostConnection } from './dapp/client.ts';
 import { copyPrivatePayment, copyPublicPayment } from './dapp/payment.ts';
 import { canonicalFeatures, isPaymentRequestId, isWordId, paymentOrigin, PaymentHostError, type PaymentFeature, type PaymentRequestStatus, type RequestedFeatures } from './dapp/protocol.ts';
 import { copyPrivateConsume } from './dapp/swap.ts';
@@ -28,7 +28,8 @@ type ReserveClaim = (claim: GottyPrivateClaim, signal: AbortSignal) => string | 
 type ReservePrivatePayment = (transaction: GottyPrivatePaymentTransaction, signal: AbortSignal) => string | Promise<string>;
 type AdapterConnection = ConnectedPaymentHost & Partial<Pick<PublicPaymentOutputHostConnection, 'getPublicPaymentOutput'>> &
   Partial<Pick<PrivateClaimHostConnection, 'requestPrivateClaim'>> &
-  Partial<Pick<PrivateSendHostConnection, 'requestPrivatePayment' | 'receivePrivatePayment'>>;
+  Partial<Pick<PrivateSendHostConnection, 'requestPrivatePayment' | 'receivePrivatePayment'>> &
+  Partial<Pick<FungibleAssetHostConnection, 'requestAssets'>>;
 export type GottyWalletAdapterOptions = {
   hostOrigin: string;
   /** Persist or recover this invoice's ID before returning it. Distinct purchases can have identical terms. */
@@ -39,7 +40,21 @@ export type GottyWalletAdapterOptions = {
   privateP2idClaim?: { getRequestId: ReserveClaim };
   /** Fund a private P2ID for this merchant's pinned recipient. Reserve a separate ID for each purchase. */
   privateP2idSend?: { recipientId: string; getRequestId: ReservePrivatePayment };
+  /** Offer a fresh, host-approved read of all fungible vault balances when the dapp requests Assets. */
+  fungibleAssets?: boolean;
 };
+/** Select just the official requestAssets method, without enabling payment or invoice methods. */
+export type GottyAssetAdapterOptions = {
+  hostOrigin: string;
+  fungibleAssets: true;
+  getRequestId?: never;
+  publicPaymentOutput?: never;
+  privateP2idClaim?: never;
+  privateP2idSend?: never;
+};
+type AdapterOptions = GottyWalletAdapterOptions | GottyAssetAdapterOptions;
+type PaymentMethod<Options, Method> = Options extends GottyAssetAdapterOptions ? undefined : Method;
+type ReadAssets = FungibleAssetHostConnection['requestAssets'];
 
 type PaymentStatus = Exclude<PaymentRequestStatus['status'], 'included'>;
 const statusMessage: Record<PaymentStatus, string> = {
@@ -102,33 +117,47 @@ function asWalletError(error: unknown, Type: typeof WalletError) {
   return error instanceof WalletError ? error : new Type(error instanceof Error ? error.message : 'The wallet request failed.', error);
 }
 
-/** Payment and payout requests for a Miden dapp embedded in its configured EVM wallet host. */
-export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
+/** Miden dapp permissions for the selected account in its configured EVM wallet host. */
+export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdapterOptions> extends BaseWalletAdapter<'Gotty'> {
   readonly name = 'Gotty' as WalletName<'Gotty'>;
   readonly icon: string = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"%3E%3Crect width="32" height="32" rx="6" fill="%23171919"/%3E%3Cpath d="M22 10a9 9 0 1 0 1 11v-6h-8v4h4v1a5 5 0 1 1 0-7z" fill="white"/%3E%3C/svg%3E';
   readonly publicKey = null;
   readonly supportedTransactionVersions = null;
   // The official WalletProvider discovers optional operations using the `in` operator.
+  declare readonly requestSend: PaymentMethod<Options, (transaction: MidenSendTransaction) => Promise<string>>;
+  declare readonly requestTransaction: PaymentMethod<Options, (transaction: MidenTransaction) => Promise<string>>;
+  declare readonly getPaymentStatus: PaymentMethod<Options, (requestId: string) => Promise<PaymentRequestStatus>>;
+  declare readonly requestAssets: Options extends { fungibleAssets: true } ? ReadAssets : ReadAssets | undefined;
   declare readonly waitForTransaction?: (txHash: string, timeout?: number) => Promise<TransactionOutput>;
   declare readonly requestConsume?: (transaction: MidenConsumeTransaction) => Promise<string>;
   /** Request a funded purchase's original file. Call from an explicit delivery action and save it before acknowledging. */
   declare readonly receivePrivatePayment?: PrivateSendHostConnection['receivePrivatePayment'];
   readonly #hostOrigin: string;
-  #getRequestId: GottyWalletAdapterOptions['getRequestId'];
+  readonly #getRequestId?: GottyWalletAdapterOptions['getRequestId'];
   readonly #findInvoice?: FindInvoice;
   readonly #reserveClaim?: ReserveClaim;
   readonly #privateSend?: { recipientId: string; reserve: ReservePrivatePayment };
   readonly #requiredFeatures?: RequestedFeatures;
+  readonly #assetFeatures?: RequestedFeatures;
   readonly #includedInvoices = new Map<string, GottyPaymentInvoice>();
-  #opening?: { controller: AbortController; result: Promise<void> };
+  #opening?: { controller: AbortController; allowed: AllowedPrivateData; result: Promise<void> };
   #connection?: AdapterConnection;
   #restore?: AbortController;
 
-  constructor({ hostOrigin, getRequestId, publicPaymentOutput, privateP2idClaim, privateP2idSend }: GottyWalletAdapterOptions) {
+  constructor({ hostOrigin, getRequestId, publicPaymentOutput, privateP2idClaim, privateP2idSend, fungibleAssets }: Options) {
     super();
     this.#hostOrigin = paymentOrigin(hostOrigin);
-    if (typeof getRequestId !== 'function') throw new TypeError('Provide a durable invoice request ID callback.');
-    this.#getRequestId = getRequestId;
+    if (fungibleAssets !== undefined && typeof fungibleAssets !== 'boolean') throw new TypeError('Set fungibleAssets to true to offer balance reads.');
+    if (typeof getRequestId === 'function') {
+      this.#getRequestId = getRequestId;
+      Object.assign(this, {
+        requestSend: (transaction: MidenSendTransaction) => this.#transact({ type: 'send', payload: transaction }),
+        requestTransaction: (transaction: MidenTransaction) => this.#transact(transaction),
+        getPaymentStatus: (id: string) => this.#getPaymentStatus(id),
+      });
+    } else if (getRequestId !== undefined || !fungibleAssets || publicPaymentOutput || privateP2idClaim || privateP2idSend) {
+      throw new TypeError('Provide a durable invoice request ID callback.');
+    }
     const features: PaymentFeature[] = [];
     if (publicPaymentOutput !== undefined) {
       if (typeof publicPaymentOutput?.findInvoice !== 'function') throw new TypeError('Provide a lookup for the original public invoice.');
@@ -149,6 +178,10 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
       this.receivePrivatePayment = (id, persistOriginal) => this.#receivePrivatePayment(id, persistOriginal);
     }
     this.#requiredFeatures = canonicalFeatures(features);
+    if (fungibleAssets) {
+      this.#assetFeatures = canonicalFeatures([...features, 'fungibleAssets']);
+      Object.assign(this, { requestAssets: () => this.#readAssets() });
+    }
   }
 
   get url() { return this.#hostOrigin; }
@@ -166,20 +199,25 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
   async connect(permission: PrivateDataPermission, network: WalletAdapterNetwork, allowed = AllowedPrivateData.None): Promise<void> {
     if (this.readyState !== WalletReadyState.Loadable) throw this.#report(new WalletNotReadyError('Open this dApp inside its configured payment host.'));
     if (network !== WalletAdapterNetwork.Testnet) throw this.#report(new WalletConnectionError('Select Miden Testnet.'));
-    if (permission !== PrivateDataPermission.UponRequest || allowed !== AllowedPrivateData.None) {
-      throw this.#report(new WalletPrivateDataPermissionError('Use UponRequest and AllowedPrivateData.None to share the selected address.'));
+    if (permission !== PrivateDataPermission.UponRequest ||
+        (allowed !== AllowedPrivateData.None && !(this.#assetFeatures && allowed === AllowedPrivateData.Assets))) {
+      throw this.#report(new WalletPrivateDataPermissionError(this.#assetFeatures
+        ? 'Select UponRequest with None for the address or Assets for on-demand fungible balances.'
+        : 'Use UponRequest and AllowedPrivateData.None to share the selected address.'));
     }
+    const activeAllowed = this.#connection ? (this.#connection.requestAssets ? AllowedPrivateData.Assets : AllowedPrivateData.None) : this.#opening?.allowed;
+    if (activeAllowed !== undefined && activeAllowed !== allowed) throw this.#report(new WalletPrivateDataPermissionError('Disconnect before changing the requested permissions.'));
     if (this.#connection) return;
     if (!this.#opening) {
       this.#restore?.abort();
       this.#restore = undefined;
       const controller = new AbortController();
-      this.#opening = { controller, result: this.#open(controller) };
+      this.#opening = { controller, allowed, result: this.#open(controller, allowed) };
     }
     await this.#opening.result;
   }
 
-  async #open(controller: AbortController): Promise<void> {
+  async #open(controller: AbortController, allowed: AllowedPrivateData): Promise<void> {
     let opened: ConnectedPaymentHost | undefined;
     const hide = (event: PageTransitionEvent) => {
       if (event.persisted && opened && this.#connection === opened) this.#notifyOnRestore();
@@ -188,8 +226,9 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     window.addEventListener('pagehide', hide);
     try {
       const options = { hostOrigin: this.#hostOrigin, signal: controller.signal };
-      const connection = this.#requiredFeatures
-        ? await connectPaymentHost({ ...options, requiredFeatures: this.#requiredFeatures, expectedRecipientId: this.#privateSend?.recipientId })
+      const features = allowed === AllowedPrivateData.Assets ? this.#assetFeatures : this.#requiredFeatures;
+      const connection = features
+        ? await connectPaymentHost({ ...options, requiredFeatures: features, expectedRecipientId: this.#privateSend?.recipientId })
         : await connectPaymentHost(options);
       opened = connection;
       controller.signal.throwIfAborted();
@@ -204,7 +243,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
           this.emit('disconnect');
         }
       }, { once: true });
-      this.emit('connect', connection.address, AllowedPrivateData.None);
+      this.emit('connect', connection.address, allowed);
     } catch (reason) {
       window.removeEventListener('pagehide', hide);
       opened?.close();
@@ -236,11 +275,19 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
     this.#connection?.close();
   }
 
-  requestSend(transaction: MidenSendTransaction): Promise<string> {
-    return this.#transact({ type: 'send', payload: transaction });
-  }
-  requestTransaction(transaction: MidenTransaction): Promise<string> {
-    return this.#transact(transaction);
+  async #readAssets() {
+    const connection = this.#requireConnection();
+    try {
+      if (!connection.requestAssets) throw new WalletPrivateDataPermissionError('Connect with UponRequest and Assets to request fungible balances.');
+      const assets = await connection.requestAssets();
+      connection.signal.throwIfAborted();
+      return assets;
+    } catch (reason) {
+      const denied = reason instanceof PaymentHostError && reason.code === 'denied';
+      const error = asWalletError(reason, denied ? WalletPrivateDataPermissionError : WalletError);
+      if (this.#connection === connection) this.#report(error);
+      throw error;
+    }
   }
 
   #order(connection: AdapterConnection, transaction: unknown) {
@@ -263,8 +310,10 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
       if (accountIdHex(invoice.payload.recipientAddress) !== send.recipientId) throw new PaymentHostError('invalid_request');
       return { reserve: () => send.reserve(invoice, connection.signal), submit: (id: string) => request(id, invoice) };
     }
+    const reserve = this.#getRequestId;
+    if (!reserve) throw new PaymentHostError('unsupported_feature');
     const invoice = invoiceTransaction(copyPublicPayment(transaction), connection.address);
-    return { invoice, reserve: () => this.#getRequestId(invoice, connection.signal),
+    return { invoice, reserve: () => reserve.call(this, invoice, connection.signal),
       submit: (id: string) => connection.requestPayment(id, invoice) };
   }
 
@@ -306,7 +355,7 @@ export class GottyWalletAdapter extends BaseWalletAdapter<'Gotty'> {
   }
 
   /** Read the original invoice under the connected account and host grant. This method never requests payment. */
-  async getPaymentStatus(requestId: string): Promise<PaymentRequestStatus> {
+  async #getPaymentStatus(requestId: string): Promise<PaymentRequestStatus> {
     const connection = this.#requireConnection();
     const status = await connection.getPaymentStatus(requestId);
     connection.signal.throwIfAborted();

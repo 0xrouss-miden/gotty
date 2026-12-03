@@ -69,6 +69,46 @@ test('official selection requires a supported public grant, reflects its address
   assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
 
+test('WalletProvider asset discovery honors the selected scope without spending methods or an implicit upgrade', async t => {
+  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, fungibleAssets: true });
+  t.after(() => adapter.disconnect());
+  const frame = merchantFrame(t);
+  assert.equal(typeof adapter.requestAssets, 'function');
+  for (const method of ['requestSend', 'requestTransaction', 'getPaymentStatus', 'requestConsume']) assert.equal(method in adapter, false);
+  for (const mask of [AllowedPrivateData.Notes, AllowedPrivateData.Assets | AllowedPrivateData.Storage, AllowedPrivateData.All]) {
+    await assert.rejects(adapter.connect(scope[0], scope[1], mask), { name: 'WalletPrivateDataPermissionError' });
+  }
+  await assert.rejects(adapter.connect(PrivateDataPermission.Auto, scope[1], AllowedPrivateData.Assets), { name: 'WalletPrivateDataPermissionError' });
+  assert.equal(frame.sent.length, 0);
+
+  const granted: (AllowedPrivateData | undefined)[] = [];
+  adapter.on('connect', (_address, allowed) => granted.push(allowed));
+  const addressOnly = adapter.connect(...scope);
+  const first = frame.sent[0];
+  assert.equal(first.version, 1);
+  frame.receive(paymentReply(first, { address: payer.address, network: 'testnet' }));
+  await addressOnly;
+  await assert.rejects(adapter.requestAssets(), { name: 'WalletPrivateDataPermissionError' });
+  await assert.rejects(adapter.connect(scope[0], scope[1], AllowedPrivateData.Assets), { name: 'WalletPrivateDataPermissionError' });
+  assert.deepEqual(frame.sent.map(m => m.method), ['connect']);
+  await adapter.disconnect();
+
+  const forAssets = adapter.connect(scope[0], scope[1], AllowedPrivateData.Assets);
+  await assert.rejects(adapter.connect(...scope), { name: 'WalletPrivateDataPermissionError' });
+  const hello = frame.sent.at(-1)!;
+  assert.ok(hello.version === 2 && hello.method === 'connect');
+  assert.deepEqual(hello.requiredFeatures, ['fungibleAssets']);
+  frame.receive(paymentReply(hello, { address: payer.address, network: 'testnet', features: ['fungibleAssets'] }));
+  await forAssets;
+  assert.deepEqual(granted, [AllowedPrivateData.None, AllowedPrivateData.Assets]);
+  assert.deepEqual(frame.sent.map(m => m.method), ['connect', 'disconnect', 'connect']);
+  const denied = adapter.requestAssets();
+  const request = frame.sent.at(-1)!;
+  assert.equal(request.method, 'requestAssets');
+  frame.ports.get(request.messageId)!.postMessage({ ...request, type: 'error', code: 'denied' });
+  await assert.rejects(denied, { name: 'WalletPrivateDataPermissionError' });
+});
+
 test('a failed merchant save cannot report a financial denial or acknowledge the private file', async t => {
   const adapter = new GottyWalletAdapter({
     hostOrigin: wallet, getRequestId: () => assert.fail('Delivery cannot reserve a public purchase.'),

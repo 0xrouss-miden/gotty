@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { MidenSession, PrivateNoteDisclosure, PrivateClaimDisclosure, PrivateClaimReview, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
-import { attachPaymentFrame, createPrivatePaymentOutbox, type RequestedPrivateDelivery, type PrivateSendApproval, type PaymentApproval, type PaymentJournal, type PrivateClaimApproval, type RequestedPayment } from '@gotty/miden/dapp';
+import { attachPaymentFrame, createPrivatePaymentOutbox, type RequestedAssetDisclosure, type RequestedPrivateDelivery, type PrivateSendApproval, type PaymentApproval, type PaymentJournal, type PrivateClaimApproval, type RequestedPayment } from '@gotty/miden/dapp';
 import { formatAmount } from '@gotty/miden/miden/amount';
 import { focusHeading, SwapAssetTerms, SwapProviders, SwapSettlement } from './SwapFill';
 
@@ -24,7 +24,20 @@ type Props = {
   onClose(): void;
 };
 
+const checkouts = [
+  { id: 'payment', label: 'Public payments', path: '/checkout/' },
+  { id: 'adapter', label: 'Public payments with Miden WalletProvider', path: '/adapter-checkout/' },
+  { id: 'adapterDelivery', label: 'Pay a merchant privately with Miden WalletProvider', path: '/adapter-checkout/?mode=delivery' },
+  { id: 'adapterPayout', label: 'Claim a private payout with Miden WalletProvider', path: '/adapter-checkout/?mode=payout' },
+  { id: 'outputs', label: 'Public payments and output notes with Miden WalletProvider', path: '/adapter-checkout/?mode=outputs' },
+  { id: 'assets', label: 'Read fungible balances with Miden WalletProvider', path: '/adapter-checkout/?mode=assets' },
+  { id: 'delivery', label: 'Pay a merchant privately', path: '/checkout/?mode=delivery' },
+  { id: 'swap', label: 'Allow private SWAP offers', path: '/checkout/?mode=swap' },
+  { id: 'payout', label: 'Claim a private payout', path: '/checkout/?mode=payout' },
+] as const;
+
 const prompts = {
+  assets: { title: 'Share all fungible balances?', accept: 'Share balances once', decline: 'Decline balance request' },
   request: { title: 'Merchant payment request', accept: 'Review checkout request', decline: 'Decline request' },
   payment: { title: 'Review checkout payment', accept: 'Approve checkout payment', decline: 'Deny payment' },
   retry: { title: 'Signed checkout approval', accept: 'Resume signed approval', decline: 'Check status only' },
@@ -40,7 +53,8 @@ const prompts = {
   claimRetry: { title: 'Signed payout approval', accept: 'Resume signed approval', decline: 'Check status only' },
 } as const;
 type PrivateContext = Pick<RequestedPayment, 'origin' | 'requestId' | 'sender'>;
-type Prompt = { step: 'request'; terms: RequestedPayment; review?: undefined } |
+type Prompt = { step: 'assets'; terms: RequestedAssetDisclosure; review?: undefined } |
+  { step: 'request'; terms: RequestedPayment; review?: undefined } |
   { step: 'payment' | 'retry'; terms: RequestedPayment; review: PaymentApproval['review'] } |
   { step: 'sendDisclosure'; terms: PrivateContext; disclosure: PrivateNoteDisclosure; review?: undefined } |
   { step: 'send' | 'sendRetry'; terms: PrivateContext; review: PrivateSendApproval['review'] } |
@@ -56,6 +70,8 @@ function ApprovalTerms({ approval, tokenId }: { approval: Approval; tokenId: str
   const amount = (value: bigint, faucet: string) => <>{value.toString()} base units{faucet === tokenId &&
     <> ({value < 0n ? '−' : ''}{formatAmount(value < 0n ? -value : value)} USDCx)</>}</>;
   switch (approval.step) {
+    case 'assets':
+      return <><dt>Network</dt><dd>{approval.terms.network}</dd></>;
     case 'sendDisclosure': {
       const d = approval.disclosure;
       return <>
@@ -147,7 +163,8 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   const frame = useRef<HTMLIFrameElement>(null);
   const grant = useRef<FrameGrant>(undefined);
   const [loadedFrame, setLoadedFrame] = useState<HTMLIFrameElement | null>(null);
-  const [permission, setPermission] = useState<'payment' | 'adapter' | 'outputs' | 'adapterPayout' | 'adapterDelivery' | 'swap' | 'payout' | 'delivery'>('payment');
+  const [checkout, setCheckout] = useState<(typeof checkouts)[number]>(checkouts[0]);
+  const permission = checkout.id;
   const privateSend = permission === 'delivery' || permission === 'adapterDelivery';
   const [grantState, setGrantState] = useState<'ready' | 'shared' | 'closed'>('ready');
   const shared = grantState === 'shared';
@@ -163,7 +180,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
   }
   useLayoutEffect(() => () => {
     revoke();
-    setPermission('payment');
+    setCheckout(checkouts[0]);
   }, [session, ethereumAddress]);
 
   function share() {
@@ -200,15 +217,20 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
       return ask({ step, terms: { origin, requestId, sender: review.recipientId }, review }, signal);
     }
     try {
-      active.dispose = attachPaymentFrame({
-        frame: frame.current, expectedOrigin: origin, session, journal, signal: session.signal,
-        publicPaymentOutput: permission === 'outputs' ? true : undefined,
+      const binding = {
+        frame: frame.current, expectedOrigin: origin, session, signal: session.signal,
         onClose() {
           if (grant.current !== active) return;
           grant.current = undefined;
           setGrantState('closed');
           setApproval(undefined);
         },
+      };
+      active.dispose = permission === 'assets' ? attachPaymentFrame({
+        ...binding, fungibleAssets: { confirmDisclosure: (terms, signal) => ask({ step: 'assets', terms }, signal) },
+      }) : attachPaymentFrame({
+        ...binding, journal,
+        publicPaymentOutput: permission === 'outputs' ? true : undefined,
         reviewRequest: (terms, signal) => ask({ step: 'request', terms }, signal),
         confirmPayment: (payment, signal) => askPayment('payment', payment, signal),
         confirmApprovalRetry: (payment, signal) => askPayment('retry', payment, signal),
@@ -244,9 +266,6 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     }
   }
 
-  const checkoutPath = permission === 'adapterDelivery' ? '/adapter-checkout/?mode=delivery'
-    : permission === 'adapterPayout' ? '/adapter-checkout/?mode=payout' : permission === 'outputs' ? '/adapter-checkout/?mode=outputs' : permission === 'adapter' ? '/adapter-checkout/'
-    : permission === 'payment' ? '/checkout/' : `/checkout/?mode=${permission}`;
   return <section aria-labelledby="merchant-checkout-title">
     <h2 id="merchant-checkout-title">Merchant checkout</h2>
     {!origin ? <p role="alert">Set VITE_CHECKOUT_ORIGIN to a separate HTTPS origin or a local development origin.</p> : <>
@@ -255,20 +274,13 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         <select value={permission} onChange={event => {
           revoke();
           setLoadedFrame(null);
-          const value = event.target.value;
-          setPermission(value === 'adapter' || value === 'adapterPayout' || value === 'adapterDelivery' || value === 'outputs' || value === 'swap' || value === 'payout' || value === 'delivery' ? value : 'payment');
+          setCheckout(checkouts.find(item => item.id === event.target.value) ?? checkouts[0]);
         }}>
-          <option value="payment">Public payments</option>
-          <option value="adapter">Public payments with Miden WalletProvider</option>
-          <option value="adapterDelivery">Pay a merchant privately with Miden WalletProvider</option>
-          <option value="adapterPayout">Claim a private payout with Miden WalletProvider</option>
-          <option value="outputs">Public payments and output notes with Miden WalletProvider</option>
-          <option value="delivery">Pay a merchant privately</option>
-          <option value="swap">Allow private SWAP offers</option>
-          <option value="payout">Claim a private payout</option>
+          {checkouts.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
       </label>}
       {!shared && permission === 'outputs' && <p>This merchant can read the public payment note from each of its included invoices.</p>}
+      {!shared && permission === 'assets' && <p>The merchant can ask to see all fungible balances. You decide each time.</p>}
       {!shared && privateSend && (merchantRecipient
         ? <p>Approved merchant recipient <code>{merchantRecipient}</code></p>
         : <p role="alert">Set VITE_CHECKOUT_RECIPIENT in the wallet host to enable private merchant payments.</p>)}
@@ -285,6 +297,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
           {prompts[approval.step].title}
         </h3>
         {approval.step === 'request' && <p>Continue to prepare the public payment and calculate its network fee.</p>}
+        {approval.step === 'assets' && <p>Guardian and the Miden RPC receive the selected account ID to check its vault. The requesting site receives every fungible asset’s faucet ID and balance in base units and can keep a copy.</p>}
         {(approval.step === 'retry' || approval.step === 'sendRetry' || approval.step === 'swapRetry' || approval.step === 'claimRetry') && <p>Guardian could not confirm receipt of your signature. Resume with the same signature.</p>}
         {approval.step === 'send' && <p>The wallet host saves the note before signing. After inclusion you can share it with this merchant.</p>}
         {approval.step === 'delivery' && <p>This gives the merchant the private note file and ID for its recipient account to claim.</p>}
@@ -292,11 +305,14 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         {approval.step === 'claimDisclosure' && <p>These terms come from the payout file. Continue to check the note on Miden and calculate the claim fee.</p>}
         <dl>
           <dt>Requesting origin</dt><dd><code>{approval.terms.origin}</code></dd>
-          <dt>Payment request ID</dt><dd><code>{approval.terms.requestId}</code></dd>
+          {approval.step !== 'assets' && <><dt>Payment request ID</dt><dd><code>{approval.terms.requestId}</code></dd></>}
           {approval.review && <><dt>Proposal ID</dt><dd><code>{approval.review.id}</code></dd></>}
           <dt>Selected Ethereum wallet</dt><dd><code>{ethereumAddress}</code></dd>
-          <dt>{approval.step === 'claimDisclosure' || approval.step === 'claim' || approval.step === 'claimRetry' ? 'Receiving Miden account' : 'Paying Miden account'}</dt>
-          <dd><code>{session.address}</code>{approval.terms.sender !== session.address && <><br /><code>{approval.terms.sender}</code></>}</dd>
+          {approval.step === 'assets' ? <><dt>Selected Miden account</dt><dd><code>{approval.terms.address}</code>
+            {approval.terms.address !== approval.terms.accountId && <><br /><code>{approval.terms.accountId}</code></>}</dd></> : <>
+            <dt>{approval.step === 'claimDisclosure' || approval.step === 'claim' || approval.step === 'claimRetry' ? 'Receiving Miden account' : 'Paying Miden account'}</dt>
+            <dd><code>{session.address}</code>{approval.terms.sender !== session.address && <><br /><code>{approval.terms.sender}</code></>}</dd>
+          </>}
           <ApprovalTerms approval={approval} tokenId={session.tokenId} />
         </dl>
         <div className="actions">
@@ -305,7 +321,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         </div>
       </div>}
       <div hidden={!shared || Boolean(approval)}>
-        <iframe key={permission} ref={frame} title="Merchant checkout" src={origin + checkoutPath} width="100%" height="640"
+        <iframe key={permission} ref={frame} title="Merchant checkout" src={origin + checkout.path} width="100%" height="640"
           sandbox={privateSend ? 'allow-scripts allow-same-origin allow-forms allow-downloads' : 'allow-scripts allow-same-origin allow-forms'} referrerPolicy="no-referrer" onLoad={event => {
             if (event.currentTarget !== frame.current) return;
             revoke();

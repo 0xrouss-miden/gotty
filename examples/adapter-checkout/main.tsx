@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AllowedPrivateData, PrivateDataPermission, SendTransaction, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { WalletProvider, useWallet } from '@miden-sdk/miden-wallet-adapter-react';
@@ -7,6 +7,7 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { invoiceSelection, privateDeliveryKey, privatePayments, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import { readDelivery } from '../checkout/delivery';
 import { InvoiceDelivery } from './InvoiceDelivery';
+import { FungibleBalances } from './FungibleBalances';
 import { PayoutCheckout, type PayoutReservation } from './PayoutCheckout';
 import '../shared/styles.css';
 
@@ -16,12 +17,13 @@ const recipient = import.meta.env.VITE_CHECKOUT_RECIPIENT?.trim();
 const faucetId = import.meta.env.VITE_CHECKOUT_FAUCET_ID?.trim() || '0x4cbdcaffe75f0a317482224dae6436';
 const mode = new URLSearchParams(location.search).get('mode');
 const readOutputs = mode === 'outputs';
+const readAssets = mode === 'assets';
 const privateSend = mode === 'delivery';
 const privateRecipient = privateSend ? recipient : undefined;
 const invoiceDatabase = privateSend ? privatePayments : undefined;
 const title = 'Day pass';
 const amount = 1_000;
-const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
+const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, readAssets ? AllowedPrivateData.Assets : AllowedPrivateData.None] as const;
 type Props = { adapter: GottyWalletAdapter; current: RefObject<Invoice | undefined> };
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request could not be completed.';
 const sameAddress = (a: string, b: string) => privateSend ? toTestnetAccountId(a) === toTestnetAccountId(b) : a === b;
@@ -178,21 +180,20 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   </section>;
 }
 
-function Checkout({ adapter, current, reservation }: Props & { reservation: RefObject<PayoutReservation | undefined> }) {
+function Checkout({ name, children }: { name: GottyWalletAdapter['name']; children(address: string): ReactNode }) {
   const { wallet, address, connected, connecting, disconnecting, select, connect, disconnect } = useWallet();
   const [error, setError] = useState('');
   // Selecting the sole configured adapter does not connect or request an address.
-  useEffect(() => { if (!wallet) select(adapter.name); }, [adapter, select, wallet]);
+  useEffect(() => { if (!wallet) select(name); }, [name, select, wallet]);
   return <>
     {connected && address ? <>
       <button className="secondary" disabled={disconnecting} onClick={() => void disconnect().catch(e => setError(message(e)))}>Disconnect payment host</button>
-      {mode === 'payout' ? <PayoutCheckout key={address} host={hostOrigin} address={address} adapter={adapter} reservation={reservation} /> :
-        <Store key={address} adapter={adapter} current={current} payer={address} />}
+      {children(address)}
     </> : <button disabled={!wallet || connecting} onClick={() => {
       setError('');
       void connect(...permissions).catch(failure => setError(privateRecipient
         ? `${message(failure)} Use Gotty 0.15 or later on the wallet host and configure its merchant recipient as ${privateRecipient}.`
-        : message(failure)));
+        : readAssets ? `${message(failure)} Use a wallet host that supports on-demand fungible balances and share the address again.` : message(failure)));
     }}>Connect payment host</button>}
     {error && <p role="alert">{error}</p>}
   </>;
@@ -235,7 +236,8 @@ function App() {
   }
   const [setup] = useState(() => {
     try {
-      return { adapters: [new GottyWalletAdapter({
+      if (readAssets) return { view: 'assets' as const, adapters: [new GottyWalletAdapter({ hostOrigin, fungibleAssets: true })] };
+      return { view: 'payment' as const, adapters: [new GottyWalletAdapter({
         hostOrigin,
         privateP2idSend: privateRecipient ? { recipientId: privateRecipient, getRequestId: reserveInvoice } : undefined,
         privateP2idClaim: mode === 'payout' ? {
@@ -253,7 +255,9 @@ function App() {
   const { adapters } = setup;
   return <WalletProvider wallets={adapters} autoConnect={false} privateDataPermission={permissions[0]}
     network={permissions[1]} allowedPrivateData={permissions[2]} localStorageKey="gotty-adapter-selection">
-    <Checkout adapter={adapters[0]} current={current} reservation={reservation} />
+    <Checkout name={adapters[0].name}>{address => setup.view === 'assets' ? <FungibleBalances key={address} account={address} /> :
+      mode === 'payout' ? <PayoutCheckout key={address} host={hostOrigin} address={address} adapter={setup.adapters[0]} reservation={reservation} /> :
+      <Store key={address} adapter={setup.adapters[0]} current={current} payer={address} />}</Checkout>
   </WalletProvider>;
 }
 
