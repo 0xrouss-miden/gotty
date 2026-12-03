@@ -167,7 +167,7 @@ export async function readMakerApproval(draft: ReviewedProposal, delta: DeltaObj
   if (!entry || extra || entry.signerId.toLowerCase() !== signer.commitment.toLowerCase() ||
       signed?.scheme !== 'ecdsa' || !signed.publicKey || !signer.publicKey ||
       signed.messageFormat !== signer.proposalMessageFormat) {
-    throw new PilotError('Guardian does not hold this wallet’s approval for the saved offer.');
+    throw new PilotError('Guardian does not hold this wallet’s approval for the saved transaction.');
   }
   const hash = draft.proposal.id as Hex;
   const signature = EcdsaFormat.normalizeRecoveryByte(signed.signature) as Hex;
@@ -179,7 +179,7 @@ export async function readMakerApproval(draft: ReviewedProposal, delta: DeltaObj
     : EcdsaFormat.recoverCompressedPublicKeyHex(hexToBytes(hash), hexToBytes(signature));
   const key = EcdsaFormat.compressPublicKey(signer.publicKey).toLowerCase();
   if (EcdsaFormat.compressPublicKey(recovered).toLowerCase() !== key || EcdsaFormat.compressPublicKey(signed.publicKey).toLowerCase() !== key) {
-    throw new PilotError('The saved approval does not verify for this wallet and offer.');
+    throw new PilotError('The saved approval does not verify for this wallet and transaction.');
   }
   return { ...draft.proposal, status: 'ready', signatures: [entry] };
 }

@@ -101,7 +101,7 @@ export type PrivateFungibleSendOptions = {
   saveNoteFile: (file: PrivateFungibleNoteFile, signal: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
 };
-export type PrivateFungibleSendReview = Omit<PrivateFungibleClaimReview, 'kind' | 'expiresAt'> & Readonly<{
+export type PrivateFungibleSendReview = Omit<PrivateFungibleClaimReview, 'kind' | 'assets' | 'expiresAt'> & Readonly<{
   kind: 'send';
   /** Gross debits in note order. The sender also pays the quoted fee in feeFaucetId. */
   assets: readonly FungibleAmount[];
