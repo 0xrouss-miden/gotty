@@ -535,6 +535,7 @@ Use `session.preparePrivateNonFungibleClaim` to receive one piece from a standar
 ```ts
 import { toTestnetAccountId } from '@gotty/miden/dapp'
 
+const expectedSender = toTestnetAccountId(order.sellerMidenAddress)
 const review = await session.preparePrivateNonFungibleClaim({
   noteId: delivery.noteId,
   noteBytes: originalFile,
@@ -546,19 +547,21 @@ const review = await session.preparePrivateNonFungibleClaim({
   confirmDisclosure: (details, signal) => ui.confirmPrivateNoteLookup(details, signal),
   signal: screenLifetime.signal,
 })
-if (review.senderId === toTestnetAccountId(order.sellerMidenAddress) &&
-    await ui.confirmPieceAndFee(review, screenLifetime.signal)) {
-  await session.authorize(review.id, screenLifetime.signal)
-} else {
-  session.cancelReview(review.id)
+let approved = false
+try {
+  approved = review.senderId === expectedSender &&
+    await ui.confirmPieceAndFee(review, screenLifetime.signal)
+} finally {
+  if (!approved) session.cancelReview(review.id)
 }
+if (approved) await session.authorize(review.id, screenLifetime.signal)
 ```
 
 The example order identifies the seller as the account creating the note. For an order fulfilled by a marketplace, use the expected fulfillment account. `review.senderId` identifies the authenticated note creator. `review.asset.issuerId` identifies the collection. Show the recipient, complete asset and native fee (`fee` in base units of `feeFaucetId`) before approval. The receiving account needs enough native balance for the fee.
 
 The host first matches the account, P2ID script and asset on the device. With permission it looks up the note ID on the RPC, verifies the inclusion proof and checks whether the note is spent. The review reproduces the vault credit and fee debit. Guardian receives the full note when the approval is published, the prover receives the witness and validators receive the transaction inputs. This method supports standard assets from issuers with transfer callbacks disabled. [Account ID callback flag](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/account/account_id/v1/mod.rs#L455-L456) · [Guardian claim reconstruction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2126-L2190)
 
-Save the operation handle with the order through `onOperationUpdate`, retaining the transaction ID as soon as the SDK supplies it. Another device can open the same account and query `getOperationStatus(handle)` for that claim. Keep the original file and order if you need to prepare again. An explicit `reusePendingProposal: true` only reopens a matching Guardian v2 proposal that embeds the original note. If publication of a signed approval is interrupted in this session, `resumeSignedApproval(review.id, signal)` uses its retained signature. [Recover a saved operation](#recover-an-operation-after-a-reload) · [Concurrent sessions](#use-the-same-account-on-two-devices)
+Save the operation handle with the order through `onOperationUpdate`, retaining the transaction ID as soon as the SDK supplies it. Another device can open the same account and query `getOperationStatus(handle)` for that claim. Keep the original file and order if you need to prepare again. With `reusePendingProposal: true`, the SDK looks for a matching Guardian v2 proposal containing the original note. An empty listing can produce a fresh local review. When resuming a saved order, compare `review.id` with `handle.proposalId` and cancel a different review. An incompatible stored recipe for this exact input can reject. If the saved handle already includes a transaction ID, track it with `getOperationStatus`. If publication of a signed approval is interrupted in this session, `resumeSignedApproval(review.id, signal)` uses its retained signature. [Recover a saved operation](#recover-an-operation-after-a-reload) · [Concurrent sessions](#use-the-same-account-on-two-devices)
 
 ## Use Miden's React WalletProvider in a checkout
 

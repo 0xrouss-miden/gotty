@@ -7,7 +7,7 @@ import { whileActive } from '../lifetime.ts';
 import { accountId, isMidenDecodeError } from './address.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from './errors.ts';
-import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
+import { matchesNoteFileEncoding, noteAssetCount, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
 import type {
   FungibleAmount, NonFungibleAsset, PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
 } from './types.ts';
@@ -86,7 +86,7 @@ function readPayment(bytes: Uint8Array, noteId: string, recipientId: string, exp
       ? assets.length === 1 && assets[0].faucetId === expected
       : assets.length === expected.size && new Set(assets.map(asset => asset.faucetId)).size === assets.length &&
         assets.every(asset => expected.get(asset.faucetId) === asset.amount);
-    if (!matches || noteAssets.nonFungibleAssets().map(own).length || assets.some(asset => asset.amount <= 0n)) {
+    if (!matches || noteAssetCount(noteAssets) !== assets.length || assets.some(asset => asset.amount <= 0n)) {
       throw new InvalidPrivatePaymentInput('The private payment must contain exactly the expected fungible assets and amounts.');
     }
     return { assets };
@@ -151,9 +151,9 @@ export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string
   }
   const issuerId = accountId(suppliedIssuer);
   return readPrivateP2id(bytes, noteId, accountId(recipientId), true, (assets, own) => {
-    const [item, extra] = assets.assets().map(own);
-    if (!item || extra || item.kind() !== 'nonFungible') {
-      throw new InvalidPrivatePaymentInput('The private note must contain exactly one non-fungible asset.');
+    const [item] = assets.nonFungibleAssets().map(own);
+    if (!item || noteAssetCount(assets) !== 1) {
+      throw new InvalidPrivatePaymentInput('The private note must contain exactly one standard non-fungible asset.');
     }
     const issuer = own(item.faucetId());
     const asset = Object.freeze({ issuerId: issuer.toString(), vaultKey: own(item.vaultKey()).toHex(), value: own(item.intoWord()).toHex() });

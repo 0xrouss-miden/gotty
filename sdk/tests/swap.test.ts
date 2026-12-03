@@ -432,6 +432,13 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, expectedAsset: changed }), /differs/);
       const mixed = supplied([original, VaultAsset.fungible(offeredToken.id(), 1n)]);
       await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...mixed }), /exactly one/);
+      // The protocol can transport an opaque asset under a key whose class differs from the value.
+      const opaque = VaultAsset.fromVaultEntry(original.vaultKey(), new Word(BigUint64Array.of(43n, 0n, 1n, 7n)));
+      await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...supplied([opaque]), expectedAsset: terms(opaque) }),
+        /one standard non-fungible asset/);
+      const mixedOpaque = supplied([VaultAsset.fungible(offeredToken.id(), 1n), opaque]);
+      const credits = [{ faucetId: offeredToken.id().toString(), amount: 1n }];
+      await assert.rejects(session.preparePrivateFungibleClaim({ ...options, ...mixedOpaque, expectedAssets: credits }), /fungible assets/);
       const callback = piece('0x3817b63f2cbdd571387e905c7b1a86');
       await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...supplied([callback]), expectedAsset: terms(callback) }), /callback/);
       // A caller can pass a JS object with fields for two different methods.

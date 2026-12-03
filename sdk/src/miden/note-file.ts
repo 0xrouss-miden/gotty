@@ -1,4 +1,4 @@
-import type { NoteFile } from '@miden-sdk/miden-sdk';
+import type { NoteAssets, NoteFile } from '@miden-sdk/miden-sdk';
 
 export type OwnNoteHandle = <T extends { free(): void }>(handle: T) => T;
 
@@ -17,4 +17,9 @@ export function withNoteHandles<T>(action: (own: OwnNoteHandle) => T): T {
 export function matchesNoteFileEncoding(source: Pick<NoteFile, 'serialize'>, bytes: Uint8Array): boolean {
   const encoded = source.serialize();
   return encoded.length === bytes.length && encoded.every((byte, index) => byte === bytes[index]);
+}
+
+/** The typed projections omit assets that do not fit their standard layout. */
+export function noteAssetCount(assets: NoteAssets): number {
+  return withNoteHandles(own => assets.assets().map(own).length);
 }

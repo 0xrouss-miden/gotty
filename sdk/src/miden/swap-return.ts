@@ -4,6 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../lifetime.ts';
 import { PilotError } from './errors.ts';
+import { noteAssetCount } from './note-file.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 import { matchesNoteFileEncoding, readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
@@ -47,8 +48,8 @@ function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 
     throw new PilotError('The saved return does not match the private P2ID for this offer and maker.');
   }
   const assets = saved.assets();
-  const [asset, extra] = assets.fungibleAssets();
-  if (!asset || extra || assets.nonFungibleAssets().length || asset.faucetId().toString() !== terms.pay.faucetId ||
+  const [asset] = assets.fungibleAssets();
+  if (!asset || noteAssetCount(assets) !== 1 || asset.faucetId().toString() !== terms.pay.faucetId ||
       asset.amount() !== terms.pay.amount) throw new PilotError('The return file does not match the requested swap asset.');
   return { offer, noteId, accountId: maker.toString(), offeredAsset: terms.receive, expectedAsset: terms.pay, recipient, assets, tag, boundBlock };
 }

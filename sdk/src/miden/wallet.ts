@@ -20,7 +20,7 @@ import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClai
 import {
   buildPrivateFungibleSendProposal, copyPrivateFungibleSendFile, normalizeFungibleSendAssets, restorePrivateFungibleSendProposal,
 } from './fungible-send.ts';
-import { noteHandleScope, withNoteHandles } from './note-file.ts';
+import { noteAssetCount, noteHandleScope, withNoteHandles } from './note-file.ts';
 import { AccountObserver } from './observer.ts';
 import { approvalReadError, buildLocalProposal, pendingPrivateP2idFile, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { inspectOperation, readOperationDelta, readOperationHandle } from './operations.ts';
@@ -1257,8 +1257,9 @@ export class MidenPilotWallet {
       const storage = recipient.storage().items();
       if (storage[targetIndex]?.asInt() !== targetSuffix || storage[targetIndex + 1]?.asInt() !== targetPrefix) return [];
       const assets = details.assets();
-      const [asset, extra] = assets.fungibleAssets();
-      if (!asset || extra || assets.nonFungibleAssets().length) return [];
+      if (noteAssetCount(assets) !== 1) return [];
+      const [asset] = assets.fungibleAssets();
+      if (!asset) return [];
       const visibility = metadata.noteType() === NoteType.Private ? 'private' as const : 'public' as const;
       return [{ id, sender: metadata.sender().toString(), faucetId: asset.faucetId().toString(), amount: asset.amount(), visibility }];
     });

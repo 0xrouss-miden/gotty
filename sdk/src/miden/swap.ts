@@ -3,7 +3,7 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { withNoteHandles as withSwapHandles, type OwnNoteHandle as Own } from './note-file.ts';
+import { noteAssetCount, withNoteHandles as withSwapHandles, type OwnNoteHandle as Own } from './note-file.ts';
 import { whileActive } from '../lifetime.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError } from './errors.ts';
@@ -32,8 +32,8 @@ export function readTerms(details: Note | NoteDetails) {
       throw new PilotError('Choose a standard SWAP offer with a private return note.');
     }
     const assets = own(details.assets());
-    const [offered, extra] = assets.fungibleAssets().map(own);
-    if (!offered || extra || assets.nonFungibleAssets().map(own).length) throw new PilotError('The swap must offer exactly one fungible asset.');
+    const [offered] = assets.fungibleAssets().map(own);
+    if (!offered || noteAssetCount(assets) !== 1) throw new PilotError('The swap must offer exactly one fungible asset.');
     // The standard SWAP script encodes the requested asset as its vault key and value.
     const word = (offset: number) => own(new Word(new BigUint64Array(slots.slice(offset, offset + 4))));
     const key = word(0), value = word(4);
