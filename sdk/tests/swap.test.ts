@@ -1573,6 +1573,21 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         if (localOnly) {
           await assert.rejects(session.authorize(review.id), /local proving failed/i);
           assert.equal((await session.refresh()).retryProof, true);
+          const syncChain = local.syncChain.bind(local);
+          const sync = t.mock.method(local, 'syncChain');
+          const progress = t.mock.fn();
+          await assert.rejects(session.retryProof(AbortSignal.abort(), progress), { name: 'AbortError' });
+          assert.equal(sync.mock.callCount(), 0);
+          assert.equal(progress.mock.callCount(), 0);
+          const stop = new AbortController();
+          sync.mock.mockImplementationOnce(async () => { stop.abort(); return syncChain(); });
+          requestAuth = true;
+          const authBefore = walletAuth.mock.callCount();
+          await assert.rejects(session.retryProof(stop.signal, progress), { name: 'AbortError' });
+          await assert.rejects(session.retryProof(undefined, progress), /fresh Guardian authorization/);
+          assert.equal(walletAuth.mock.callCount(), authBefore);
+          assert.equal(progress.mock.callCount(), 0);
+          requestAuth = false;
           await assert.rejects(session.retryProof(), /local proving failed/i);
           assert.deepEqual(checkpoints, [review.operation]);
           assert.equal(post.mock.callCount(), priorCreates + 1);

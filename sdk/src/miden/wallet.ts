@@ -1344,12 +1344,17 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   retryProof(signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+    const active = AbortSignal.any([this.signal, signal]);
+    const check = () => this.#active(active);
     return this.#exclusive(async () => {
-      await this.#sync();
+      check();
+      await this.authority.readOnly(() => guardGuardianRead(this.multisigs.guardianClient, check, () => this.#sync({ signal: active })));
+      check();
       const attempt = this.#attempt;
       if (!attempt?.canRetryProof) throw new PilotError('This proof is no longer eligible for retry. Refresh the transaction status.');
       progress('proving');
-      await this.#proveAndSubmit(attempt, AbortSignal.any([this.signal, signal]), progress);
+      check();
+      await this.#proveAndSubmit(attempt, active, progress);
     });
   }
 

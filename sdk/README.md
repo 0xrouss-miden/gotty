@@ -102,7 +102,7 @@ const session = await connectMiden({
 
 In local mode a dedicated browser worker generates the proof. The transaction witness, including the private inputs used in the proof, stays on the device during this step. With the default `'remote'` mode, the configured prover receives the witness. Your host can use the disclosure for each private operation to tell the user which services receive its data.
 
-Serve the bundled worker and Miden’s single-threaded WebAssembly with the app. A host with a Content Security Policy must allow that worker to load. If the browser lacks Web Worker support, `connectMiden` rejects local mode before requesting a wallet signature. [Miden Web SDK build options](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#threading-model--when-to-pick-mt)
+Serve the bundled worker and Miden’s single-threaded WebAssembly with the app. The page passes the execution to the worker, so the user still trusts the scripts your app serves. A host with a Content Security Policy must allow that worker to load. If the browser lacks Web Worker support, `connectMiden` rejects local mode before requesting a wallet signature. [Miden Web SDK build options](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#threading-model--when-to-pick-mt)
 
 ```ts
 const prover = disclosure.prover
@@ -113,7 +113,7 @@ const provingMessage = prover.mode === 'local'
 
 Guardian receives the signed summary and the note data required by that operation. Miden RPC receives sync queries and the completed transaction. Validators can decrypt its submitted inputs. To claim an incoming private note on another device, that device needs the original note data from the sender, the host’s backup or its delivery service. [Private payment delivery](#deliver-a-private-payment) · [Miden transaction execution](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/js/resources/transactions.js)
 
-Keep the session open while the worker generates the proof. Closing the session stops the worker. If local proving fails, check `(await session.refresh()).retryProof`. When it is true, the app can offer `session.retryProof()` for the same execution. The session keeps its selected prover. Keep the original operation handle so the app can look up the receipt after a reload. [Retry an operation](#resend-a-transaction-from-the-same-session) · [Recover an operation](#recover-an-operation-after-a-reload)
+Keep the session open while the worker generates the proof. Closing the session stops the worker. If local proving fails, check `(await session.refresh()).retryProof`. When it is true, the app can offer `session.retryProof()` for the same execution and prover. The retry checks the original candidate using the session’s existing Guardian grant. If the grant has ended or the page has reloaded, reconnect and look up the original operation with its saved handle. [Retry an operation](#resend-a-transaction-from-the-same-session) · [Recover an operation](#recover-an-operation-after-a-reload)
 
 ### Next.js App Router
 
