@@ -1,10 +1,13 @@
 import { connectEvmSigner, type EvmWallet } from './evm.ts';
 import { whileActive } from './lifetime.ts';
+import { PilotError } from './miden/errors.ts';
+import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
 export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
 export { AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
+export type { ProvingMode, ProverDisclosure } from './miden/proving.ts';
 export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
 export type {
   ConfirmPrivateDisclosure, FungibleAmount, PrivateClaimDisclosure, PrivateClaimOptions, PrivateClaimReview,
@@ -31,13 +34,13 @@ export const midenTestnet = Object.freeze({
   noteTransportUrl: 'https://transport.testnet.miden.io',
 });
 
-export type MidenSession = Pick<MidenPilotWallet,
+export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotWallet<Mode>,
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' |
   'prepareRecallableSend' | 'prepareRecall' | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
   'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput' | 'close'
 >;
 
-export interface ConnectMidenOptions extends AccountSelection {
+interface MidenConnectionOptions extends AccountSelection {
   wallet: EvmWallet;
   signal: AbortSignal;
   network?: MidenNetwork;
@@ -45,10 +48,18 @@ export interface ConnectMidenOptions extends AccountSelection {
   onOperationUpdate?: OperationUpdate;
   noteFaucets?: NoteFaucets;
 }
+/** Omitting the option uses the configured remote prover. A local-only session requires an explicit selection. */
+export type ConnectMidenOptions<Mode extends ProvingMode = 'remote'> = MidenConnectionOptions &
+  ('remote' extends Mode ? { proving?: Mode } : { proving: Mode });
 
-export async function connectMiden({
-  wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets,
-}: ConnectMidenOptions): Promise<MidenSession> {
+export function connectMiden(options: ConnectMidenOptions): Promise<MidenSession>;
+export function connectMiden<Mode extends ProvingMode>(options: ConnectMidenOptions<Mode> & { proving: Mode }): Promise<MidenSession<Mode>>;
+export function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<MidenSession<ProvingMode>>;
+export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<MidenSession<ProvingMode>> {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new PilotError('Supply the Miden connection options.');
+  const proving = readProvingMode(options.proving);
+  if (proving === 'local') assertLocalProvingAvailable();
+  const { wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
   const config = { ...network };
   const selectedFaucets = typeof noteFaucets === 'string' || noteFaucets === undefined ? noteFaucets : [...noteFaucets];
   const binding = await connectEvmSigner({ wallet, signal });
@@ -56,7 +67,7 @@ export async function connectMiden({
     return await whileActive(binding.signal, async () => {
       const { MidenPilotWallet } = await import('./miden/wallet.ts');
       return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
-        accountId, selectAccount, signal: binding.signal, onClose: binding.close, onOperationUpdate, noteFaucets: selectedFaucets,
+        accountId, selectAccount, signal: binding.signal, onClose: binding.close, onOperationUpdate, noteFaucets: selectedFaucets, proving,
       });
     });
   } catch (error) {

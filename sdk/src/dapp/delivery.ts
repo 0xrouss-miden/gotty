@@ -1,4 +1,4 @@
-import type { MidenSession, OperationHandle, PrivateNoteDisclosure, Review } from '../index.ts';
+import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure, Review } from '../index.ts';
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import { sameReviewedOperation, type PaymentJournal, type PaymentRequestKey } from './journal.ts';
@@ -8,17 +8,17 @@ import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 
 export type PrivateSendReview = Extract<Review, { kind: 'send'; visibility: 'private' }>;
 export type PrivateSendApproval = Readonly<{ origin: string; requestId: string; review: PrivateSendReview }>;
-export type RequestedSendDisclosure = Readonly<{ origin: string; requestId: string; disclosure: PrivateNoteDisclosure }>;
+export type RequestedSendDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{ origin: string; requestId: string; disclosure: PrivateNoteDisclosure<Mode> }>;
 export type RequestedPrivateDelivery = Readonly<{
   origin: string; requestId: string; senderId: string; recipientId: string; faucetId: string; amount: bigint;
   noteId: string; txId: string; block: number;
 }>;
 type Confirm<T> = (request: T, signal: AbortSignal) => boolean | Promise<boolean>;
-export type PrivateSendPermission = {
+export type PrivateSendPermission<Mode extends ProvingMode = 'remote'> = {
   /** Recipient chosen by the wallet host for this merchant origin. */
   recipientId: string;
   outbox: PrivatePaymentOutbox;
-  confirmDisclosure: Confirm<RequestedSendDisclosure>;
+  confirmDisclosure: Confirm<RequestedSendDisclosure<Mode>>;
   confirmPayment: Confirm<PrivateSendApproval>;
   confirmDelivery: Confirm<RequestedPrivateDelivery>;
   confirmApprovalRetry?: Confirm<PrivateSendApproval>;
@@ -69,7 +69,7 @@ function matchesFunding(handle: OperationHandle, txId: string, block: number): b
     (handle.approvalExpiresAt === undefined || block <= handle.approvalExpiresAt);
 }
 
-export function privateDelivery(permission: PrivateSendPermission | undefined, session: DeliverySession, journal: PaymentJournal,
+export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipientId' | 'outbox' | 'confirmDelivery'> | undefined, session: DeliverySession, journal: PaymentJournal,
   signal: AbortSignal, check: () => void) {
   const sessionLifetime = session.signal;
   // Only an explicit release of the original file on this grant can be acknowledged.

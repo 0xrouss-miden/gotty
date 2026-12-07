@@ -11,7 +11,7 @@ import { matchesNoteFileEncoding, noteAssetCount, noteHandleScope, withNoteHandl
 import type {
   FungibleAmount, NonFungibleAsset, PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
 } from './types.ts';
-import type { MidenNetwork } from './wallet.ts';
+import type { ProvingMode, ProvingServices } from './proving.ts';
 export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from './types.ts';
 
 /** The payment bytes or requested terms are demonstrably invalid without consulting a service. */
@@ -237,30 +237,30 @@ export async function checkClaimUnspent(rpc: Pick<RpcClient, 'getNullifierCommit
   } finally { nullifier.free?.(); }
 }
 
-export function authenticatePrivateClaim(client: MidenClient, rpc: ClaimRpc, network: MidenNetwork,
+export function authenticatePrivateClaim<Mode extends ProvingMode>(client: MidenClient, rpc: ClaimRpc, network: ProvingServices<Mode>,
   noteBytes: Uint8Array, payment: ReturnType<typeof inspectPrivateFungibleClaim>,
-  confirmDisclosure: PrivateFungibleClaimOptions['confirmDisclosure'], signal: AbortSignal) {
+  confirmDisclosure: PrivateFungibleClaimOptions<Mode>['confirmDisclosure'], signal: AbortSignal) {
   return authenticateInput(client, rpc, network, noteBytes, payment, { assets: payment.assets }, confirmDisclosure, signal);
 }
 
-export function authenticatePrivateNonFungibleClaim(client: MidenClient, rpc: ClaimRpc, network: MidenNetwork,
+export function authenticatePrivateNonFungibleClaim<Mode extends ProvingMode>(client: MidenClient, rpc: ClaimRpc, network: ProvingServices<Mode>,
   noteBytes: Uint8Array, payment: ReturnType<typeof inspectPrivateNonFungibleClaim>,
-  confirmDisclosure: PrivateNonFungibleClaimOptions['confirmDisclosure'], signal: AbortSignal) {
+  confirmDisclosure: PrivateNonFungibleClaimOptions<Mode>['confirmDisclosure'], signal: AbortSignal) {
   return authenticateInput(client, rpc, network, noteBytes, payment, { asset: payment.asset }, confirmDisclosure, signal);
 }
 
-async function authenticateInput<T extends { assets: readonly FungibleAmount[] } | { asset: NonFungibleAsset }>(
-  client: MidenClient, rpc: ClaimRpc, network: MidenNetwork, noteBytes: Uint8Array,
+async function authenticateInput<Mode extends ProvingMode, T extends { assets: readonly FungibleAmount[] } | { asset: NonFungibleAsset }>(
+  client: MidenClient, rpc: ClaimRpc, network: ProvingServices<Mode>, noteBytes: Uint8Array,
   { noteId, recipientId }: { noteId: string; recipientId: string }, terms: T,
-  confirmDisclosure: (details: Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
+  confirmDisclosure: (details: Omit<PrivateClaimDisclosure<Mode>, 'faucetId' | 'amount'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
   signal: AbortSignal,
 ): Promise<VerifiedClaimInput> {
   signal.throwIfAborted();
-  const disclosure: Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> = {
+  const disclosure: Omit<PrivateClaimDisclosure<Mode>, 'faucetId' | 'amount'> = {
     action: 'claim', accountId: recipientId, recipientId, noteId,
     guardian: { url: network.guardianUrl, receives: 'full-input-note' },
     rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
-    prover: { url: network.proverUrl, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+    prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
   };
   if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure({ ...disclosure, ...terms }, signal)) !== true) {
     throw new PilotError('Permission is required before looking up this private note.');

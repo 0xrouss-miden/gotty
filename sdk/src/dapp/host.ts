@@ -1,3 +1,4 @@
+import type { ProvingMode } from '../miden/proving.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
 import { AccountConflictError } from '../miden/errors.ts';
@@ -15,8 +16,8 @@ type FrameOptions = {
   onClose?: () => void;
 };
 
-export type PaymentFrameOptions = FrameOptions & CheckoutOptions & {
-  session: CheckoutOptions['session'] & { getFungibleBalances?: AssetReader };
+export type PaymentFrameOptions<Mode extends ProvingMode = 'remote'> = FrameOptions & CheckoutOptions<Mode> & {
+  session: CheckoutOptions<Mode>['session'] & { getFungibleBalances?: AssetReader };
   fungibleAssets?: FungibleAssetsPermission;
 };
 /** Authorize only consented fungible reads without granting access to any checkout orders. */
@@ -31,7 +32,7 @@ export type FungibleAssetsFrameOptions = FrameOptions & {
 const frameGrants = new WeakMap<HTMLIFrameElement, () => void>();
 
 /** Call from the wallet host after the user chooses to share this address with this loaded frame. */
-export function attachPaymentFrame(options: PaymentFrameOptions | FungibleAssetsFrameOptions): () => void {
+export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode> | FungibleAssetsFrameOptions): () => void {
   const { frame, expectedOrigin, session, signal: hostSignal, onClose } = options;
   const origin = paymentOrigin(expectedOrigin);
   const peer = frame.contentWindow;

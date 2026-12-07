@@ -10,7 +10,7 @@ import { PilotError } from './errors.ts';
 import { reviewFungibleEffects } from './payment.ts';
 import { storeAuthenticatedNote } from './private-notes.ts';
 import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from './types.ts';
-import type { MidenNetwork } from './wallet.ts';
+import type { ProvingMode, ProvingServices } from './proving.ts';
 
 export { withNoteHandles as withSwapHandles, matchesNoteFileEncoding } from './note-file.ts';
 
@@ -83,9 +83,9 @@ export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: Acco
 }
 
 /** Decode locally. Look up only the selected ID after consent and authenticate the offer before sharing it with Guardian. */
-export async function prepareSwapOffer(
-  client: MidenClient, rpc: Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber'>, network: MidenNetwork,
-  accountId: string, { noteBytes, noteId: originalId, confirmDisclosure }: SwapFillOptions, signal: AbortSignal,
+export async function prepareSwapOffer<Mode extends ProvingMode>(
+  client: MidenClient, rpc: Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber'>, network: ProvingServices<Mode>,
+  accountId: string, { noteBytes, noteId: originalId, confirmDisclosure }: SwapFillOptions<Mode>, signal: AbortSignal,
 ): Promise<VerifiedSwapOffer> {
   signal.throwIfAborted();
   let file: NoteFile, id: NoteId;
@@ -113,11 +113,11 @@ export async function prepareSwapOffer(
     if (hint && hint !== terms.tag) throw new PilotError('The file tag differs from the swap asset pair.');
   }
   const { pay, receive } = terms;
-  const disclosure: SwapFillDisclosure = {
+  const disclosure: SwapFillDisclosure<Mode> = {
     action: 'swap-fill', accountId, noteId, pay, receive,
     guardian: { url: network.guardianUrl, receives: 'full-input-note' },
     rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
-    prover: { url: network.proverUrl, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+    prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
   };
   if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure(disclosure, signal)) !== true) {
     throw new PilotError('Permission is required before sharing the private swap offer.');

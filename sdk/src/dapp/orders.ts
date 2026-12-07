@@ -1,5 +1,5 @@
 import { accountIdHex } from './account-id.ts';
-import type { MidenSession, OperationHandle, OperationUpdate, PrivateClaimDisclosure, PrivateClaimReview,
+import type { MidenSession, OperationHandle, OperationUpdate, ProvingMode, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { withHostDecision } from './decision.ts';
@@ -11,8 +11,8 @@ import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFin
 import { isWordId, PaymentHostError, type PaymentRequestStatus, type PublicOutputResult } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
 
-type CheckoutSession = Pick<MidenSession, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
-  & Partial<Pick<MidenSession, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'>>;
+type CheckoutSession<Mode extends ProvingMode = 'remote'> = Pick<MidenSession<Mode>, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
+  & Partial<Pick<MidenSession<Mode>, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'>>;
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
 type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview | PrivateSendReview;
 type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;
@@ -20,21 +20,21 @@ type Confirm<T> = (request: T, signal: AbortSignal) => boolean | Promise<boolean
 export type PaymentApproval = Approval<PublicReview>;
 export type RequestedPayment = Readonly<{ origin: string; requestId: string; sender: string; recipient: string; faucetId: string; amount: bigint }>;
 export type SwapFillApproval = Approval<SwapFillReview>;
-export type RequestedSwapDisclosure = Readonly<{ origin: string; requestId: string; disclosure: SwapFillDisclosure }>;
-export type PrivateSwapFillPermission = {
-  confirmDisclosure: Confirm<RequestedSwapDisclosure>;
+export type RequestedSwapDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{ origin: string; requestId: string; disclosure: SwapFillDisclosure<Mode> }>;
+export type PrivateSwapFillPermission<Mode extends ProvingMode = 'remote'> = {
+  confirmDisclosure: Confirm<RequestedSwapDisclosure<Mode>>;
   confirmSwapFill: Confirm<SwapFillApproval>;
   confirmApprovalRetry?: Confirm<SwapFillApproval>;
 };
 export type PrivateClaimApproval = Approval<PrivateClaimReview>;
-export type RequestedClaimDisclosure = Readonly<{ origin: string; requestId: string; disclosure: PrivateClaimDisclosure }>;
-export type PrivateClaimPermission = {
-  confirmDisclosure: Confirm<RequestedClaimDisclosure>;
+export type RequestedClaimDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{ origin: string; requestId: string; disclosure: PrivateClaimDisclosure<Mode> }>;
+export type PrivateClaimPermission<Mode extends ProvingMode = 'remote'> = {
+  confirmDisclosure: Confirm<RequestedClaimDisclosure<Mode>>;
   confirmClaim: Confirm<PrivateClaimApproval>;
   confirmApprovalRetry?: Confirm<PrivateClaimApproval>;
 };
-export type CheckoutOptions = {
-  session: CheckoutSession;
+export type CheckoutOptions<Mode extends ProvingMode = 'remote'> = {
+  session: CheckoutSession<Mode>;
   journal: PaymentJournal;
   reviewRequest: Confirm<RequestedPayment>;
   confirmPayment: Confirm<PaymentApproval>;
@@ -42,9 +42,9 @@ export type CheckoutOptions = {
   confirmApprovalRetry?: Confirm<PaymentApproval>;
   /** Allow this frame to read the verified public output of its own saved checkout payments. */
   publicPaymentOutput?: boolean;
-  privateSwapFill?: PrivateSwapFillPermission;
-  privateP2idClaim?: PrivateClaimPermission;
-  privateP2idSend?: PrivateSendPermission;
+  privateSwapFill?: PrivateSwapFillPermission<Mode>;
+  privateP2idClaim?: PrivateClaimPermission<Mode>;
+  privateP2idSend?: PrivateSendPermission<Mode>;
 };
 
 const privateIntents = { privateSwapFill: 'miden:testnet:swap:private', privateP2idClaim: 'miden:testnet:claim:p2id:private' } as const;
@@ -71,7 +71,7 @@ function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate 
 }
 
 /** Storage and authorization for the orders placed under one host grant. */
-export function checkoutOrders(options: CheckoutOptions, origin: string, signal: AbortSignal, check: () => void) {
+export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOptions<Mode>, origin: string, signal: AbortSignal, check: () => void) {
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
   const sessionLifetime = session.signal;
   const outputReader = options.publicPaymentOutput === true && typeof session.getPublicPaymentOutput === 'function'
@@ -461,7 +461,7 @@ export function checkoutOrders(options: CheckoutOptions, origin: string, signal:
       const previous = await delivery.existing(key, order.fingerprint);
       check();
       if (previous) return previous;
-      const consent = disclosure<PrivateNoteDisclosure>(requestId, send.confirmDisclosure, info =>
+      const consent = disclosure<PrivateNoteDisclosure<Mode>>(requestId, send.confirmDisclosure, info =>
         info.action === 'send' && info.accountId === session.id && info.recipientId === recipient && info.faucetId === issuer &&
         info.amount === amount && info.guardian.receives === 'payment-details-and-salt' && info.rpc.noteLookup === 'output-note-id');
       let review: PrivateSendReview | undefined, saved: SavedPrivatePayment | undefined;

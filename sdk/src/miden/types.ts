@@ -1,3 +1,5 @@
+import type { ProverDisclosure, ProvingMode } from './proving.ts';
+
 export type AccountAsset =
   | { kind: 'fungible'; issuerId: string; amount: bigint }
   | { kind: 'nonFungible'; issuerId: string; vaultKey: string; value: string };
@@ -25,7 +27,7 @@ export type OperationStatus =
   | { status: 'pending' | 'unknown' | 'replaced' | 'expired' };
 export type OperationUpdate = (handle: OperationHandle, signal: AbortSignal) => void | Promise<void>;
 
-export type PrivateNoteDisclosure = Readonly<{
+export type PrivateNoteDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{
   action: 'send' | 'claim';
   accountId: string;
   recipientId: string;
@@ -33,24 +35,24 @@ export type PrivateNoteDisclosure = Readonly<{
   amount: bigint;
   noteId?: string;
   guardian: { url: string; receives: 'payment-details-and-salt' | 'full-input-note' };
-  prover: { url: string; receives: 'transaction-witness' };
+  prover: ProverDisclosure<Mode>;
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'output-note-id' | 'input-note-id-if-needed' };
   validators: { receives: 'transaction-inputs' };
 }>;
-export type ConfirmPrivateDisclosure = (disclosure: PrivateNoteDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+export type ConfirmPrivateDisclosure<Mode extends ProvingMode = 'remote'> = (disclosure: PrivateNoteDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
 
-export type PrivateClaimDisclosure = Omit<PrivateNoteDisclosure, 'action' | 'noteId' | 'guardian' | 'rpc'> & Readonly<{
+export type PrivateClaimDisclosure<Mode extends ProvingMode = 'remote'> = Omit<PrivateNoteDisclosure<Mode>, 'action' | 'noteId' | 'guardian' | 'rpc'> & Readonly<{
   action: 'claim';
   noteId: string;
   guardian: { url: string; receives: 'full-input-note' };
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'input-note-id' };
 }>;
-export type PrivateClaimOptions = {
+export type PrivateClaimOptions<Mode extends ProvingMode = 'remote'> = {
   noteId: string;
   noteBytes: Uint8Array;
   faucetId: string;
   amount: bigint;
-  confirmDisclosure: (details: PrivateClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: PrivateClaimDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
   signal?: AbortSignal;
   /** Only request true when recovering an earlier matching approval for this exact input. */
   reusePendingProposal?: boolean;
@@ -72,33 +74,33 @@ export type PrivateClaimReview = Readonly<{
 
 /** One fungible issuer and its gross amount in integer base units. */
 export type FungibleAmount = Readonly<{ faucetId: string; amount: bigint }>;
-export type PrivateFungibleClaimDisclosure = Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> & Readonly<{
+export type PrivateFungibleClaimDisclosure<Mode extends ProvingMode = 'remote'> = Omit<PrivateClaimDisclosure<Mode>, 'faucetId' | 'amount'> & Readonly<{
   assets: readonly FungibleAmount[];
 }>;
-export type PrivateFungibleClaimOptions = Omit<PrivateClaimOptions, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
+export type PrivateFungibleClaimOptions<Mode extends ProvingMode = 'remote'> = Omit<PrivateClaimOptions<Mode>, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
   /** One to sixteen distinct issuers. Every asset in the original P2ID must match. */
   expectedAssets: readonly FungibleAmount[];
-  confirmDisclosure: (details: PrivateFungibleClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: PrivateFungibleClaimDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
 };
 export type PrivateFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | 'amount'> & Readonly<{
   /** Gross credits in note order. The network fee is charged once in feeFaucetId. */
   assets: readonly FungibleAmount[];
 }>;
 
-export type PrivateNonFungibleClaimDisclosure = Omit<PrivateClaimDisclosure, 'faucetId' | 'amount'> & Readonly<{
+export type PrivateNonFungibleClaimDisclosure<Mode extends ProvingMode = 'remote'> = Omit<PrivateClaimDisclosure<Mode>, 'faucetId' | 'amount'> & Readonly<{
   asset: NonFungibleAsset;
 }>;
-export type PrivateNonFungibleClaimOptions = Omit<PrivateClaimOptions, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
+export type PrivateNonFungibleClaimOptions<Mode extends ProvingMode = 'remote'> = Omit<PrivateClaimOptions<Mode>, 'amount' | 'faucetId' | 'confirmDisclosure'> & {
   /** Expect exactly this piece in a standard private P2ID from an issuer without transfer callbacks. */
   expectedAsset: NonFungibleAsset;
-  confirmDisclosure: (details: PrivateNonFungibleClaimDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: PrivateNonFungibleClaimDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
 };
 export type PrivateNonFungibleClaimReview = Omit<PrivateClaimReview, 'faucetId' | 'amount'> & Readonly<{
   asset: NonFungibleAsset;
 }>;
 
 /** One recipient and one standard private P2ID, with each amount in the issuer's base units. */
-export type PrivateFungibleSendDisclosure = Pick<PrivateNoteDisclosure, 'accountId' | 'recipientId' | 'prover' | 'validators'> & Readonly<{
+export type PrivateFungibleSendDisclosure<Mode extends ProvingMode = 'remote'> = Pick<PrivateNoteDisclosure<Mode>, 'accountId' | 'recipientId' | 'prover' | 'validators'> & Readonly<{
   action: 'send';
   assets: readonly FungibleAmount[];
   guardian: { url: string; receives: 'full-private-note-and-signed-summary' };
@@ -108,10 +110,10 @@ export type PrivateFungibleSendDisclosure = Pick<PrivateNoteDisclosure, 'account
 export type PrivateFungibleNoteFile = Omit<PrivateNoteFile, 'amount' | 'faucetId'> & Readonly<{
   assets: readonly FungibleAmount[];
 }>;
-export type PrivateFungibleSendOptions = {
+export type PrivateFungibleSendOptions<Mode extends ProvingMode = 'remote'> = {
   to: string;
   assets: readonly FungibleAmount[];
-  confirmDisclosure: (details: PrivateFungibleSendDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: PrivateFungibleSendDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
   /** Persist the original private note before the wallet is asked to approve funding it. */
   saveNoteFile: (file: PrivateFungibleNoteFile, signal: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
@@ -122,38 +124,38 @@ export type PrivateFungibleSendReview = Omit<PrivateFungibleClaimReview, 'kind' 
   assets: readonly FungibleAmount[];
   expiresAt: number;
 }>;
-export type RestoreSignedPrivateFungibleSendOptions = {
+export type RestoreSignedPrivateFungibleSendOptions<Mode extends ProvingMode = 'remote'> = {
   operation: OperationHandle;
   file: PrivateFungibleNoteFile;
-  confirmDisclosure: PrivateFungibleSendOptions['confirmDisclosure'];
+  confirmDisclosure: PrivateFungibleSendOptions<Mode>['confirmDisclosure'];
   signal?: AbortSignal;
 };
 
 /** The exact piece leaving the connected account and the services involved in funding its note. */
-export type PrivateNonFungibleSendDisclosure = Omit<PrivateFungibleSendDisclosure, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
+export type PrivateNonFungibleSendDisclosure<Mode extends ProvingMode = 'remote'> = Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
 export type PrivateNonFungibleNoteFile = Omit<PrivateFungibleNoteFile, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
-export type PrivateNonFungibleSendOptions = Pick<PrivateFungibleSendOptions, 'to' | 'signal'> & {
+export type PrivateNonFungibleSendOptions<Mode extends ProvingMode = 'remote'> = Pick<PrivateFungibleSendOptions<Mode>, 'to' | 'signal'> & {
   /** Match this issuer, vault key and value in the current sender vault. */
   asset: NonFungibleAsset;
-  confirmDisclosure: (details: PrivateNonFungibleSendDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: PrivateNonFungibleSendDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
   /** Persist the original file before approving the transfer. */
   saveNoteFile: (file: PrivateNonFungibleNoteFile, signal: AbortSignal) => Promise<void>;
 };
 export type PrivateNonFungibleSendReview = Omit<PrivateFungibleSendReview, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
-export type RestoreSignedPrivateNonFungibleSendOptions = Pick<RestoreSignedPrivateFungibleSendOptions, 'operation' | 'signal'> & {
+export type RestoreSignedPrivateNonFungibleSendOptions<Mode extends ProvingMode = 'remote'> = Pick<RestoreSignedPrivateFungibleSendOptions<Mode>, 'operation' | 'signal'> & {
   file: PrivateNonFungibleNoteFile;
-  confirmDisclosure: PrivateNonFungibleSendOptions['confirmDisclosure'];
+  confirmDisclosure: PrivateNonFungibleSendOptions<Mode>['confirmDisclosure'];
 };
 
 export type SwapAsset = FungibleAmount;
-export type SwapOfferDisclosure = Readonly<{
+export type SwapOfferDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{
   action: 'swap-offer';
   accountId: string;
   offer: SwapAsset;
   request: SwapAsset;
   guardian: { url: string; receives: 'full-private-offer-and-signed-summary' };
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction' };
-}> & Pick<PrivateNoteDisclosure, 'prover' | 'validators'>;
+}> & Pick<PrivateNoteDisclosure<Mode>, 'prover' | 'validators'>;
 
 /** Save both files before signing. Share the offer with the taker once creation is confirmed. */
 export type SwapOfferFiles = Readonly<{
@@ -167,10 +169,10 @@ export type SwapOfferFiles = Readonly<{
   returnFile: Uint8Array;
 }>;
 
-export type SwapOfferOptions = {
+export type SwapOfferOptions<Mode extends ProvingMode = 'remote'> = {
   offer: SwapAsset;
   request: SwapAsset;
-  confirmDisclosure: (details: SwapOfferDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: SwapOfferDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
   saveOfferFiles: (files: SwapOfferFiles, signal: AbortSignal) => Promise<void>;
 };
 
@@ -188,13 +190,13 @@ export type SwapOfferReview = Readonly<{
   expiresAt: number;
 }>;
 
-export type RestoreSwapOfferOptions = {
+export type RestoreSwapOfferOptions<Mode extends ProvingMode = 'remote'> = {
   operation: OperationHandle;
   files: SwapOfferFiles;
-  confirmDisclosure: SwapOfferOptions['confirmDisclosure'];
+  confirmDisclosure: SwapOfferOptions<Mode>['confirmDisclosure'];
 };
 
-export type SwapFillDisclosure = Readonly<{
+export type SwapFillDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{
   action: 'swap-fill';
   accountId: string;
   noteId: string;
@@ -202,12 +204,12 @@ export type SwapFillDisclosure = Readonly<{
   receive: SwapAsset;
   guardian: { url: string; receives: 'full-input-note' };
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'input-note-id' };
-}> & Pick<PrivateNoteDisclosure, 'prover' | 'validators'>;
-export type SwapFillOptions = {
+}> & Pick<PrivateNoteDisclosure<Mode>, 'prover' | 'validators'>;
+export type SwapFillOptions<Mode extends ProvingMode = 'remote'> = {
   /** The original offer ID supplied by the maker or the host's order. */
   noteId: string;
   noteBytes: Uint8Array;
-  confirmDisclosure: (details: SwapFillDisclosure, signal: AbortSignal) => boolean | Promise<boolean>;
+  confirmDisclosure: (details: SwapFillDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
   /** End this preparation and its review when the host withdraws the order's permission. */
   signal?: AbortSignal;
   /** Set to false for a new order. By default an existing matching proposal can be recovered. */

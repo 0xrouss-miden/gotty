@@ -1,10 +1,9 @@
 import { TransactionProver, type TransactionExecution, type TransactionProof } from '@miden-sdk/miden-sdk';
 import { PilotError } from './errors.ts';
 import { withNoteHandles } from './note-file.ts';
+import { assertLocalProvingAvailable } from './proving.ts';
 
-export function assertLocalProvingAvailable(): void {
-  if (typeof Worker !== 'function') throw new PilotError('Local proving requires a browser with Web Worker support.');
-}
+export { assertLocalProvingAvailable };
 
 async function proveInWorker(execution: TransactionExecution, txId: string, signal: AbortSignal): Promise<Uint8Array> {
   signal.throwIfAborted();

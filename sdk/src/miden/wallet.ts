@@ -40,6 +40,8 @@ import {
   authenticatePrivateClaim, authenticatePrivateNonFungibleClaim, checkClaimUnspent, checkPrivateClaimFileSize, importPrivateP2id,
   inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim, type VerifiedClaimInput,
 } from './private-notes.ts';
+import { proveLocally } from './local-prover.ts';
+import { assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices } from './proving.ts';
 import { privateSendReceipt, readPrivateSendFile } from './private-send.ts';
 import { publicPaymentOutput } from './public-output.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './recallable-note.ts';
@@ -82,7 +84,7 @@ type Visibility = 'public' | 'private';
 export type NoteToClaim = { id: string; sender: string; amount: bigint; visibility: Visibility };
 export type FungibleNoteToClaim = NoteToClaim & { faucetId: string };
 export type NoteFaucets = 'all' | readonly string[];
-export type SendOptions = {
+export type SendOptions<Mode extends ProvingMode = 'remote'> = {
   to: string;
   amount: bigint;
   faucetId?: string;
@@ -93,7 +95,7 @@ export type SendOptions = {
   reusePendingProposal?: boolean;
 } & (
   { visibility?: 'public' } |
-  { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure; saveNoteFile: SavePrivateNoteFile }
+  { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure<Mode>; saveNoteFile: SavePrivateNoteFile }
 );
 type AuthenticatedClaim = { kind: 'claim'; note: { id: string }; authenticated: VerifiedClaimInput };
 type PrivateClaimIntent = AuthenticatedClaim & { assets: readonly FungibleAmount[]; requireV2: boolean };
@@ -298,7 +300,10 @@ type PendingReview = {
 };
 
 /** A single authenticated, disposable account client. The caller owns the session lifetime. */
-export class MidenPilotWallet {
+type OpenPreferences = AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
+
+export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
+  readonly #config: MidenPilotConfig & ProvingServices<Mode>;
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
@@ -320,7 +325,7 @@ export class MidenPilotWallet {
     private readonly client: MidenClient,
     private readonly multisigs: MultisigClient,
     private readonly account: Multisig,
-    private readonly config: MidenPilotConfig,
+    config: MidenPilotConfig & ProvingServices<Mode>,
     private readonly store: string,
     private readonly authority: ReturnType<typeof createAccountAuthority>,
     readonly recovered: boolean,
@@ -329,6 +334,7 @@ export class MidenPilotWallet {
     private readonly onOperationUpdate?: OperationUpdate,
     private readonly noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
+    this.#config = config;
     this.id = account.accountId;
     this.#openingCommitment = withNoteHandles(own => own(account.account.to_commitment()).toHex());
     this.#guardianCommitment = canonicalWord(account.guardianCommitment);
@@ -341,12 +347,21 @@ export class MidenPilotWallet {
 
   get signal(): AbortSignal { return this.authority.signal; }
 
+  static open(network: MidenPilotConfig, source: Signer, assertHost: () => void, progress?: Progress,
+    preferences?: OpenPreferences & { proving?: 'remote' }): Promise<MidenPilotWallet>;
+  static open<Mode extends ProvingMode>(network: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress | undefined,
+    preferences: OpenPreferences & { proving: Mode }): Promise<MidenPilotWallet<Mode>>;
+  static open(network: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress | undefined,
+    preferences: OpenPreferences & { proving?: ProvingMode }): Promise<MidenPilotWallet<ProvingMode>>;
   static async open(
     network: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
-    preferences: AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets } = {},
+    preferences: OpenPreferences & { proving?: ProvingMode } = {},
   ) {
-    const config = Object.freeze({ ...network });
+    if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) throw new PilotError('Supply the Miden session options.');
     const options = { ...preferences };
+    const mode = readProvingMode(options.proving);
+    if (mode === 'local') assertLocalProvingAvailable();
+    const config = Object.freeze({ ...network, prover: proverDisclosure(mode, network.proverUrl) });
     const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
       ? options.noteFaucets : new Set(options.noteFaucets.map(accountId));
     const authority = createAccountAuthority(source, assertHost, options.signal);
@@ -360,7 +375,7 @@ export class MidenPilotWallet {
     try {
       client = await MidenClient.create({
         rpcUrl: config.rpcUrl,
-        proverUrl: config.proverUrl,
+        proverUrl: mode === 'local' ? 'local' : config.proverUrl,
         feeFaucetId: config.tokenId,
         noteTransportUrl: config.noteTransportUrl ?? 'https://transport.testnet.miden.io',
         storeName: store,
@@ -371,7 +386,7 @@ export class MidenPilotWallet {
       multisigs = new MultisigClient(client, {
         guardianEndpoint: config.guardianUrl,
         midenRpcEndpoint: config.rpcUrl,
-        prover: { url: config.proverUrl },
+        prover: mode === 'local' ? undefined : { url: config.proverUrl },
         executionMode: 'self_executed',
       });
       progress('guardian');
@@ -629,7 +644,7 @@ export class MidenPilotWallet {
         if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
       };
       const result = await requestCandidateAbandonment({
-        guardianUrl: this.config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check, onDispatch,
+        guardianUrl: this.#config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check, onDispatch,
       });
       if (result.status === 'acknowledged' && !this.signal.aborted) this.#acknowledgedCandidate = result.checkpoint;
       return result;
@@ -708,9 +723,9 @@ export class MidenPilotWallet {
       isSwapCreation(summary, this.id, noteId.toLowerCase(), this.tokenId))) === true);
   }
 
-  prepareSend(input: SendOptions): Promise<Review>;
+  prepareSend(input: SendOptions<Mode>): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
-  async prepareSend(value: string | SendOptions, amount?: string): Promise<Review> {
+  async prepareSend(value: string | SendOptions<Mode>, amount?: string): Promise<Review> {
     if (value && typeof value === 'object' && 'reclaimAtBlock' in value) {
       throw new PilotError('Use prepareRecallableSend with an absolute recovery block for this payment.');
     }
@@ -823,7 +838,7 @@ export class MidenPilotWallet {
   }
 
   /** Inspect a supplied P2ID, ask before an account or note lookup, then review its authenticated credit and fee. */
-  async preparePrivateClaim({ faucetId, amount, confirmDisclosure, ...options }: PrivateClaimOptions): Promise<PrivateClaimReview> {
+  async preparePrivateClaim({ faucetId, amount, confirmDisclosure, ...options }: PrivateClaimOptions<Mode>): Promise<PrivateClaimReview> {
     const review = await this.#prepareSuppliedClaim('legacy', {
       ...options, expectedAssets: [{ faucetId, amount }],
       confirmDisclosure: ({ assets, ...details }, signal) =>
@@ -834,19 +849,19 @@ export class MidenPilotWallet {
   }
 
   /** Claim every fungible asset in one original private P2ID with one approval. */
-  preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview> {
+  preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions<Mode>): Promise<PrivateFungibleClaimReview> {
     return this.#prepareSuppliedClaim('fungible', options);
   }
 
   /** Claim one exact non-fungible asset from an authenticated private P2ID. */
-  preparePrivateNonFungibleClaim(options: PrivateNonFungibleClaimOptions): Promise<PrivateNonFungibleClaimReview> {
+  preparePrivateNonFungibleClaim(options: PrivateNonFungibleClaimOptions<Mode>): Promise<PrivateNonFungibleClaimReview> {
     return this.#prepareSuppliedClaim('nonFungible', options);
   }
 
-  #prepareSuppliedClaim(kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions): Promise<PrivateFungibleClaimReview>;
-  #prepareSuppliedClaim(kind: 'nonFungible', options: PrivateNonFungibleClaimOptions): Promise<PrivateNonFungibleClaimReview>;
-  async #prepareSuppliedClaim(...args: [kind: 'nonFungible', options: PrivateNonFungibleClaimOptions] |
-    [kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions]) {
+  #prepareSuppliedClaim(kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions<Mode>): Promise<PrivateFungibleClaimReview>;
+  #prepareSuppliedClaim(kind: 'nonFungible', options: PrivateNonFungibleClaimOptions<Mode>): Promise<PrivateNonFungibleClaimReview>;
+  async #prepareSuppliedClaim(...args: [kind: 'nonFungible', options: PrivateNonFungibleClaimOptions<Mode>] |
+    [kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions<Mode>]) {
     const [kind, options] = args;
     const caller = options.signal;
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
@@ -868,12 +883,12 @@ export class MidenPilotWallet {
         check();
         if (this.#attempt || this.#review) throw new AccountConflictError('account_busy');
         if (request.kind === 'nonFungible') {
-          const authenticated = await authenticatePrivateNonFungibleClaim(this.client, this.#rpc, this.config, noteBytes, request.payment, request.confirm, signal);
+          const authenticated = await authenticatePrivateNonFungibleClaim(this.client, this.#rpc, this.#config, noteBytes, request.payment, request.confirm, signal);
           check();
           return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, asset: request.payment.asset, requireV2: true },
             reusePendingProposal, caller);
         }
-        const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.config, noteBytes, request.payment, request.confirm, signal);
+        const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.#config, noteBytes, request.payment, request.confirm, signal);
         check();
         return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: request.payment.assets, requireV2: kind !== 'legacy' },
           reusePendingProposal, caller);
@@ -884,10 +899,10 @@ export class MidenPilotWallet {
   async importSwapReturn({ noteId, offerFile, returnFile, confirmDisclosure }: SwapReturnOptions): Promise<SwapReturnImport> {
     const options = { noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile), confirmDisclosure };
     return this.#exclusive(() => this.authority.readOnly(() =>
-      importSwapReturn(this.client, this.#rpc, this.config, this.id, options, this.signal)));
+      importSwapReturn(this.client, this.#rpc, this.#config, this.id, options, this.signal)));
   }
 
-  prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure } = {}): Promise<Review> {
+  prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
     return this.#prepareReview(async () => {
       const faucetId = requested === undefined ? this.tokenId : accountId(requested);
       await this.client.syncChain();
@@ -899,28 +914,28 @@ export class MidenPilotWallet {
   }
 
   /** Fund one standard private P2ID for a single recipient. Each new preparation creates a distinct note. */
-  async preparePrivateFungibleSend({ to, assets, saveNoteFile, confirmDisclosure, signal }: PrivateFungibleSendOptions): Promise<PrivateFungibleSendReview> {
+  async preparePrivateFungibleSend({ to, assets, saveNoteFile, confirmDisclosure, signal }: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
     const recipient = accountId(to), terms = { assets: normalizeFungibleSendAssets(assets) };
     return this.#openPrivateSend(recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateFungibleSendFile,
       build: (local, nonce) => buildPrivateFungibleSendProposal(this.client, this.account, local, nonce, recipient, terms.assets, this.tokenId) });
   }
 
   /** Fund one private P2ID with exactly the selected piece from the current sender vault. */
-  async preparePrivateNonFungibleSend({ to, asset, saveNoteFile, confirmDisclosure, signal }: PrivateNonFungibleSendOptions): Promise<PrivateNonFungibleSendReview> {
+  async preparePrivateNonFungibleSend({ to, asset, saveNoteFile, confirmDisclosure, signal }: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
     const recipient = accountId(to), terms = { asset: normalizeNonFungibleSendAsset(asset) };
     return this.#openPrivateSend(recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateNonFungibleSendFile,
       build: (local, nonce) => buildPrivateNonFungibleSendProposal(this.client, this.account, local, nonce, recipient, terms.asset, this.tokenId) });
   }
 
   /** Reopen a signed payment using the original note backup and its approval-only handle. */
-  async restoreSignedPrivateFungibleSend(options: RestoreSignedPrivateFungibleSendOptions): Promise<PrivateFungibleSendReview> {
+  async restoreSignedPrivateFungibleSend(options: RestoreSignedPrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
     const { operation, file } = this.#readPrivateSendBackup(options.operation, options.file, copyPrivateFungibleSendFile);
     return this.#openPrivateSend(file.recipientId, { assets: file.assets }, options.confirmDisclosure, options.signal, { operation,
       restore: (local, nonce, summary) => restorePrivateFungibleSendProposal(this.client, this.account, local, nonce, file, summary, this.tokenId) });
   }
 
   /** Reopen the original signed payment of an indivisible piece on a fresh device. */
-  async restoreSignedPrivateNonFungibleSend(options: RestoreSignedPrivateNonFungibleSendOptions): Promise<PrivateNonFungibleSendReview> {
+  async restoreSignedPrivateNonFungibleSend(options: RestoreSignedPrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
     const { operation, file } = this.#readPrivateSendBackup(options.operation, options.file, copyPrivateNonFungibleSendFile);
     return this.#openPrivateSend(file.recipientId, { asset: file.asset }, options.confirmDisclosure, options.signal, { operation,
       restore: (local, nonce, summary) => restorePrivateNonFungibleSendProposal(this.client, this.account, local, nonce, file, summary, this.tokenId) });
@@ -936,7 +951,7 @@ export class MidenPilotWallet {
   }
 
   #openPrivateSend<T extends SendTerms, F extends SendFile>(recipientId: string, terms: T,
-    confirm: (details: Omit<PrivateFungibleSendDisclosure, 'assets'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
+    confirm: (details: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
     caller: AbortSignal | undefined, source: PrivateSendSource<F>): Promise<SendReview<T>> {
     if ('build' in source && typeof source.saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
@@ -947,11 +962,11 @@ export class MidenPilotWallet {
       guardNotePreparation(this.client, this.multisigs.guardianClient, check, async () => {
         check();
         if (this.#review || this.#attempt) throw new AccountConflictError('account_busy');
-        const disclosure: Omit<PrivateFungibleSendDisclosure, 'assets'> = {
+        const disclosure: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> = {
           action: 'send', accountId: this.id, recipientId,
-          guardian: { url: this.config.guardianUrl, receives: 'full-private-note-and-signed-summary' },
-          prover: { url: this.config.proverUrl, receives: 'transaction-witness' },
-          rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
+          guardian: { url: this.#config.guardianUrl, receives: 'full-private-note-and-signed-summary' },
+          prover: { ...this.#config.prover },
+          rpc: { url: this.#config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
           validators: { receives: 'transaction-inputs' },
         };
         if (typeof confirm !== 'function' || await whileActive(signal, () => confirm({ ...disclosure, ...terms }, signal)) !== true) {
@@ -992,7 +1007,7 @@ export class MidenPilotWallet {
   }
 
   /** Fund a new standard private SWAP. Identical prices can describe different offers. */
-  async prepareSwapOffer(options: SwapOfferOptions): Promise<SwapOfferReview> {
+  async prepareSwapOffer(options: SwapOfferOptions<Mode>): Promise<SwapOfferReview> {
     const offer = swapAsset(options.offer), request = swapAsset(options.request);
     const { saveOfferFiles, confirmDisclosure } = options;
     return this.#prepareReview(() => this.authority.readOnly(async () => {
@@ -1005,7 +1020,7 @@ export class MidenPilotWallet {
   }
 
   /** Review the exact creation approval already held by Guardian, before any candidate or submission. */
-  async restoreSwapOffer(options: RestoreSwapOfferOptions): Promise<SwapOfferReview> {
+  async restoreSwapOffer(options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
     const operation = readOperationHandle(options.operation, this.id, this.account.guardianCommitment);
     const files = copyOfferFiles(options.files);
     const { confirmDisclosure } = options;
@@ -1050,13 +1065,13 @@ export class MidenPilotWallet {
     if (delta) throw new PilotError('Guardian has already recorded a delta at this nonce. Check the original operation.');
   }
 
-  async #confirmOffer(offer: SwapAsset, request: SwapAsset, confirm: SwapOfferOptions['confirmDisclosure']) {
+  async #confirmOffer(offer: SwapAsset, request: SwapAsset, confirm: SwapOfferOptions<Mode>['confirmDisclosure']) {
     if (offer.faucetId === request.faucetId) throw new PilotError('Choose two different fungible assets for the swap.');
     if (typeof confirm !== 'function' || await whileActive(this.signal, () => confirm({
       action: 'swap-offer', accountId: this.id, offer, request,
-      guardian: { url: this.config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
-      rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
-      prover: { url: this.config.proverUrl, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+      guardian: { url: this.#config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
+      rpc: { url: this.#config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
+      prover: { ...this.#config.prover }, validators: { receives: 'transaction-inputs' },
     }, this.signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
     this.#active();
   }
@@ -1080,7 +1095,7 @@ export class MidenPilotWallet {
   }
 
   /** Fill a standard private two-fungible SWAP. The caller reviews both sides before authorizing. */
-  async prepareSwapFill({ noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true }: SwapFillOptions): Promise<SwapFillReview> {
+  async prepareSwapFill({ noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true }: SwapFillOptions<Mode>): Promise<SwapFillReview> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const scoped = caller !== undefined || !reusePendingProposal;
     const check = () => this.#active(signal);
@@ -1090,7 +1105,7 @@ export class MidenPilotWallet {
       check();
       // Reconcile an earlier attempt with its own handle, outside a new order's disclosure.
       if (scoped && (this.#attempt || this.#review?.draft.publicationUnknown)) throw new AccountConflictError('account_busy');
-      const offer = await prepareSwapOffer(this.client, this.#rpc, this.config, this.id, options, signal);
+      const offer = await prepareSwapOffer(this.client, this.#rpc, this.#config, this.id, options, signal);
       check();
       const intent = { kind: 'swap-fill', offer } as const;
       const { pending, nonce, local, localCommitment } = await this.#sync({ signal });
@@ -1431,7 +1446,10 @@ export class MidenPilotWallet {
     if (!execution) throw new Error('Execute the transaction locally before proving it.');
     if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
-    const proof = await execution.prove({ prover: TransactionProver.newRemoteProver(this.config.proverUrl, 35_000n) });
+    const prover = this.#config.prover;
+    const proof = prover.mode === 'local'
+      ? await proveLocally(execution, signal)
+      : await execution.prove({ prover: TransactionProver.newRemoteProver(prover.url, 35_000n) });
     check();
     const expiration = proof.proof.expirationBlockNumber();
     const txId = execution.id.toHex();
@@ -1526,13 +1544,13 @@ export class MidenPilotWallet {
     });
   }
 
-  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure,
+  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure<Mode>,
     noteId?: string, signal = this.signal) {
-    const disclosure: PrivateNoteDisclosure = {
+    const disclosure: PrivateNoteDisclosure<Mode> = {
       action, accountId: this.id, recipientId, faucetId, amount, noteId,
-      guardian: { url: this.config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
-      prover: { url: this.config.proverUrl, receives: 'transaction-witness' },
-      rpc: { url: this.config.rpcUrl, receives: 'sync-queries-and-proven-transaction',
+      guardian: { url: this.#config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
+      prover: { ...this.#config.prover },
+      rpc: { url: this.#config.rpcUrl, receives: 'sync-queries-and-proven-transaction',
         noteLookup: action === 'send' ? 'output-note-id' : 'input-note-id-if-needed' },
       validators: { receives: 'transaction-inputs' },
     };
