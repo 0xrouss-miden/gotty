@@ -313,6 +313,19 @@ If the signed approval has expired and the original proposal still holds the non
 
 ## Verification
 
+### Two recoverable USDCx notes on testnet in 0.22.0
+
+The Reown example funded two public P2IDE notes using an existing account. The recipient claimed A after its recovery block 1778760. The recipient remains eligible after that height until one account consumes the note. The sender opened a fresh Privy profile with the original external EVM wallet and imported the funding record for B. The RPC showed that B was unspent at block 1778821, before its recovery height of 1778871. A separate Miden MockChain test exercised the refusal to recover early. [Send and recover a payment](../sdk/README.md#send-a-public-payment-the-sender-can-recover)
+
+| Action | Amount in USDCx | Fee in USDCx | Acting account nonce | Balance after the action | Testnet receipt |
+| --- | ---: | ---: | --- | ---: | --- |
+| Reown sender funds A | 0.001400 | 0.000126 | 3 → 4 | 0.248096 | [Block 1778520](https://testnet.midenscan.com/tx/0x22bad2cf52dd70fd8afc24f1d75f70aa8cf3af131abe6b5eed635b8dff46b747) |
+| Reown recipient claims A | 0.001400 | 0.000126 | 2 → 3 | 0.251022 | [Block 1778798](https://testnet.midenscan.com/tx/0xa3acb750182d1f7a0c9333faa1976e243574e572dfdfecdac2155d1e0fc0a260) |
+| Reown sender funds B | 0.001700 | 0.000126 | 4 → 5 | 0.246270 | [Block 1778819](https://testnet.midenscan.com/tx/0xb29842af15e0490b4603c90c270b17ed62a25f55cfb1758fbb13ea366c587b1b) |
+| Privy sender recovers B | 0.001700 | 0.000126 | 5 → 6 | 0.247844 | [Block 1779000](https://testnet.midenscan.com/tx/0x6d7c68c406dc4a88d653c0537dd5636e384e93c54e574be762c78352468e4119) |
+
+For both notes, independent RPC reads matched the funding transaction, Merkle inclusion path, spending transaction and nullifier height. The accounts paid 0.000504 USDCx in combined fees. The recovered profile matched the original funding and recovery receipts for B, and recognized both notes as spent, with zero further spending signatures. Four earlier signed funding attempts during test setup expired or were discarded. Reconciliation found zero on-chain transactions and fees for those attempts. [Look up an operation](../sdk/README.md#recover-an-operation-after-a-reload)
+
 ### Recovering an expired operation from Reown and Privy in 0.21.0
 
 Two funded accounts each authorized a small testnet payment and deliberately stopped before proving. This left a Guardian candidate with an expiring approval. A Reown host inspected each original operation. The first resolved through Guardian's retry policy. For the second, the owner reviewed the active queue and authorized one abandonment request after the approval expired. [Run the owner recovery](../sdk/README.md#resolve-an-expired-guardian-candidate)
