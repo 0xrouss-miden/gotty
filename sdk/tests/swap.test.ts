@@ -1880,7 +1880,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         prompts.push(data.primaryType);
         return signer.signTypedData(data);
       } } });
-      const open = () => connectMiden({ wallet, signal: new AbortController().signal, network: { ...network, tokenId: issuer.toString() },
+      const open = (source = wallet) => connectMiden({ wallet: source, signal: new AbortController().signal, network: { ...network, tokenId: issuer.toString() },
         onOperationUpdate: handle => { handles.push(handle); } });
       const first = await open();
       t.after(() => first.close());
@@ -1962,6 +1962,126 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       }
       await t.test('a funding review reserves the session until canceled', () =>
         checkReservation(first, () => first.prepareRecallableSend({ to, amount, reclaimAtBlock: height })));
+
+      await t.test('a delayed connector respects the selected review and its approval expiry', async t => {
+        const opening = await ledger.accounts.export(taker.id());
+        const clock = await openDevice(ledger, opening);
+        await advance(clock);
+        const nextBlock = (await clock.transactions.captureAnchor(request)).blockHeader();
+        function gate<T = void>() {
+          let resolve!: (value: T) => void;
+          const promise = new Promise<T>(done => { resolve = done; });
+          return { promise, resolve };
+        }
+        for (const ending of ['cancellation', 'signature return'] as const) {
+          await t.test(`a retained or in-flight connector check expires on ${ending} and preserves the next review`, async sub => {
+            const local = await openDevice(ledger, opening);
+            sub.mock.method(local, 'feeFaucetId', async () => issuer);
+            sub.mock.method(MidenClient, 'create', async () => local);
+            const connected = gate<() => Promise<void>>(), finishSign = gate();
+            let spendPrompts = 0;
+            const host = fromTypedDataSigner({ address: signer.address, async signTypedData(data, active, beforePrompt) {
+              if (data.primaryType === 'MidenTransaction') {
+                assert.ok(beforePrompt);
+                connected.resolve(beforePrompt);
+                await finishSign.promise;
+                active.throwIfAborted();
+                spendPrompts++;
+              }
+              return signer.signTypedData(data);
+            } });
+            const payer = await open(host);
+            sub.after(() => payer.close());
+            const firstReview = await payer.prepareRecallableSend({ to, amount, reclaimAtBlock: nextBlock.blockNum() });
+            const signed = payer.authorize(firstReview.id);
+            const check = await Promise.race([connected.promise, signed.then(() => assert.fail('The connector did not receive a preflight'))]);
+            const reading = gate(), finishRead = gate();
+            let stallNextTip = true;
+            const reads = sub.mock.method(rpc, 'getBlockHeaderByNumber', async (block?: number) => {
+              if (stallNextTip && block === undefined) {
+                stallNextTip = false;
+                reading.resolve();
+                await finishRead.promise;
+                return nextBlock;
+              }
+              return blockReads(block);
+            });
+            const probe = () => Promise.resolve().then(check).then(() => 'accepted', (error: Error) => error.name);
+            const pending = probe();
+            await Promise.race([reading.promise, pending.then(result => assert.fail(`The active preflight ended before its RPC read: ${result}`))]);
+            try {
+              if (ending === 'signature return') {
+                // Guardian retains the real signature, leaving A available for reconciliation in this session.
+                loseWriteAndRead = true;
+                finishSign.resolve();
+                await assert.rejects(signed, { code: 'approval_publication_unknown', proposalId: firstReview.id });
+              } else {
+                payer.cancelReview(firstReview.id);
+                await assert.rejects(signed, { name: 'AbortError' });
+              }
+              const atEnd = reads.mock.callCount();
+              const ended = await probe(); // In the successful connector case A is still the selected review.
+              const readsAfterEnd = reads.mock.callCount() - atEnd;
+              payer.cancelReview(firstReview.id);
+              const next = await payer.prepareRecallableSend({ to, amount, reclaimAtBlock: height });
+              const observed = () => [reads.mock.callCount(), preflight.mock.callCount(), listings.mock.callCount(),
+                spendPrompts, post.mock.callCount(), put.mock.callCount()];
+              const beforeLate = observed();
+              const afterReplacement = await probe();
+              finishRead.resolve(); // A's outstanding RPC returns a real block at its recovery height.
+              const outstanding = await pending;
+              await new Promise<void>(resolve => setImmediate(resolve));
+              const afterLate = observed();
+              const verified = new Error('Review B has reached its checkpoint');
+              const selected = await payer.authorize(next.id, undefined, undefined, operation => {
+                assert.equal(operation.proposalId, next.id);
+                throw verified;
+              }).then(() => false, (error: unknown) => error === verified);
+              payer.cancelReview(next.id);
+              assert.deepEqual({ ended, readsAfterEnd, afterReplacement, outstanding, afterLate, selected, spendPrompts },
+                { ended: 'AbortError', readsAfterEnd: 0, afterReplacement: 'AbortError', outstanding: 'AbortError',
+                  afterLate: beforeLate, selected: true, spendPrompts: ending === 'signature return' ? 1 : 0 });
+            } finally { finishRead.resolve(); finishSign.resolve(); }
+          });
+        }
+        // The payer still sees the reviewed anchor locally while the RPC can report the actual expiry header.
+        const longHeight = anchor.blockNum() + 64;
+        const initial = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: longHeight });
+        first.cancelReview(initial.id);
+        for (let block = nextBlock.blockNum(); block < initial.expiresAt; block++) await clock.proveBlock();
+        await clock.syncChain();
+        const expiry = (await clock.transactions.captureAnchor(request)).blockHeader();
+        assert.equal(expiry.blockNum(), initial.expiresAt);
+        assert.ok(expiry.blockNum() < longHeight);
+        for (const boundary of ['eth_accounts', 'final host checkpoint'] as const) {
+          await t.test(`the review expires during ${boundary} while the recovery height is still in the future`, async sub => {
+            const review = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: longHeight });
+            assert.equal(review.expiresAt, expiry.blockNum());
+            const spendPrompts = () => prompts.filter(kind => kind === 'MidenTransaction').length;
+            const signed = spendPrompts(), relayed = put.mock.callCount();
+            let observed = anchor, refreshedAfterSignature = false;
+            sub.mock.method(rpc, 'getBlockHeaderByNumber', async (block?: number) => {
+              if (block !== undefined) return blockReads(block);
+              if (spendPrompts() > signed) refreshedAfterSignature = true;
+              return observed;
+            });
+            const publication = sub.mock.method(guardianApi, 'pushDeltaProposal', async () => {
+              throw new Error('An expired approval reached Guardian');
+            });
+            const reachExpiry = async () => { observed = expiry; };
+            if (boundary === 'eth_accounts') duringAccountRead = reachExpiry;
+            try {
+              const checkpoint = async () => { if (refreshedAfterSignature) await reachExpiry(); };
+              const outcome = await first.authorize(review.id, undefined, undefined,
+                boundary === 'final host checkpoint' ? checkpoint : undefined).then(() => '', (error: Error) => error.message);
+              assert.equal(observed.blockNum(), review.expiresAt);
+              assert.deepEqual({ expired: /review expired/i.test(outcome), prompts: spendPrompts() - signed,
+                published: publication.mock.callCount(), relayed: put.mock.callCount() - relayed },
+                { expired: true, prompts: boundary === 'eth_accounts' ? 0 : 1, published: 0, relayed: 0 });
+            } finally { duringAccountRead = undefined; first.cancelReview(review.id); }
+          });
+        }
+      });
 
       for (const boundary of ['host checkpoint', 'eth_accounts'] as const) {
         await t.test(`funding reaches the reclaim height during ${boundary} before the wallet prompt`, async () => {
