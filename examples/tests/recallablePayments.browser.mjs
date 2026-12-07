@@ -30,6 +30,16 @@ async function prepareSend(page) {
   await button(page, 'Review recallable payment').click();
 }
 
+async function authorizeWithProverFailure(page) {
+  await page.evaluate(() => { window.payments.failNextProof = true; });
+  await button(page, 'Authorize with wallet').click();
+  await panel(page).getByRole('alert').filter({ hasText: 'Proving failed after approval.' }).waitFor();
+  await page.getByRole('button', { name: 'Check status', exact: true }).click();
+  const retry = page.getByRole('button', { name: 'Retry proof', exact: true });
+  await retry.waitFor();
+  return retry;
+}
+
 async function makeJournalUnavailable(page) {
   await page.evaluate(async () => {
     const name = 'gotty-recallable-payments-testnet';
@@ -184,13 +194,8 @@ test('recallable USDCx payments in the wallet host', async t => {
     await t.test(`retrying proof updates the original journal while a different ${kind} and receipt stay selected`, async test => {
       const context = await profile(test), page = await open(context);
       await prepareSend(page);
-      await page.evaluate(() => { window.payments.failNextProof = true; });
-      await button(page, 'Authorize with wallet').click();
-      await panel(page).getByRole('alert').filter({ hasText: 'Proving failed after approval.' }).waitFor();
+      const retry = await authorizeWithProverFailure(page);
       assert.deepEqual(await saved(context), record);
-      await page.getByRole('button', { name: 'Check status', exact: true }).click();
-      const retry = page.getByRole('button', { name: 'Retry proof', exact: true });
-      await retry.waitFor();
 
       const other = { ...handle(11), txId: word(12), txExpiresAt: 142 };
       const otherRecord = { ...record, operation: other, noteId: word(13) };
@@ -216,6 +221,31 @@ test('recallable USDCx payments in the wallet host', async t => {
       assert.deepEqual(await page.evaluate(() => [window.payments.approvals, window.payments.signatures]), [1, 1]);
     });
   }
+
+  await t.test('retrying a sender recovery keeps the funding transaction imported after approval', async test => {
+    const page = await open(await profile(test));
+    await upload(page, record);
+    await button(page, 'Review sender recovery').click();
+    assert.deepEqual(await read(page, 'Download funding record'), record);
+    const retry = await authorizeWithProverFailure(page);
+
+    await upload(page, funded);
+    await button(page, 'Check operation status').click();
+    const receipt = panel(page).getByRole('status').getByText(fundingTx, { exact: true });
+    await receipt.waitFor();
+    assert.deepEqual(await read(page, 'Download funding record'), funded);
+    await retry.click();
+    await page.waitForFunction(() => window.payments.broadcasts === 1);
+    assert.deepEqual(await read(page, 'Download funding record'), funded, 'retry must preserve the imported funding transaction');
+    assert.deepEqual(await read(page, 'Download selected operation handle'), funded.operation);
+    await receipt.waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.payments.recoveries, window.payments.approvals, window.payments.signatures]), [1, 1, 1]);
+
+    await page.reload();
+    await connect(page, config);
+    await panel(page).getByLabel('Saved funding record').selectOption(creation.proposalId);
+    assert.deepEqual(await read(page, 'Download recovery operation handle'), { ...recall, txId: recoveryTx, txExpiresAt: 142 });
+  });
 
   await t.test('Privy checks the recovery block again after its account lookup and before the wallet prompt', async test => {
     for (const tip of [149, 150]) {
