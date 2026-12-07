@@ -4,18 +4,18 @@ Gotty lets a web app use its connected Ethereum wallet to open a Miden account o
 
 ## Install the testnet SDK
 
-With read access to this repository, download the verified 0.22.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+With read access to this repository, download the verified 0.23.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
 
 ```sh
 mkdir -p vendor &&
-  gh release download sdk-v0.22.0 --repo 0xrouss-miden/gotty \
-    --pattern gotty-miden-0.22.0.tgz --dir vendor &&
-  printf '%s\n' 'fc95c21bcf926f06b3b857cca9d832a5378c3d0cbe253d4e3365ab2333f70899  vendor/gotty-miden-0.22.0.tgz' \
+  gh release download sdk-v0.23.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.23.0.tgz --dir vendor &&
+  printf '%s\n' 'b85a86af64fa3eb48771c78d2659b52ce8a267911abbc6ca5ac40f44d966041b  vendor/gotty-miden-0.23.0.tgz' \
     | shasum -a 256 -c - &&
-  npm install ./vendor/gotty-miden-0.22.0.tgz
+  npm install ./vendor/gotty-miden-0.23.0.tgz
 ```
 
-Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.22.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Use the wallet already connected to your app
 
@@ -57,7 +57,7 @@ npm run dev -- --host localhost --port 5173
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
 
-The 0.22 release archive was built from a fresh checkout with a POSIX umask of `022`. To reproduce the checksum, set the umask before checking out the files, then run `npm ci` and `npm run pack:sdk`.
+The 0.23 release archive was built from a fresh checkout with a POSIX umask of `022`. To reproduce the checksum, set the umask before checking out the files, then run `npm ci` and `npm run pack:sdk`.
 
 ### Browser regression on testnet
 
