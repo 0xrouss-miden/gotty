@@ -204,9 +204,13 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
       if (!saved) throw new Error('The reviewed operation has no funding record.');
       current.latest = saved.attempt ?? saved.funding.operation;
       current.funding = saved.funding;
-      // Retrying a proof can update this journal after the user has selected another operation.
-      setSelected(previous => previous?.operation.proposalId === saved.funding.operation.proposalId &&
-        previous.noteId === saved.funding.noteId ? saved.funding : previous);
+      setSelected(previous => {
+        if (!previous || previous.noteId !== saved.funding.noteId ||
+            previous.operation.proposalId !== saved.funding.operation.proposalId) return previous;
+        // A proof retry may finish after a new import. Keep the selected record's evidence.
+        try { return mergeFunding(previous, saved.funding); }
+        catch { return previous; }
+      });
       if (held.current === current) setSavedChoice(saved.funding.operation.proposalId);
       setReadFailed(false);
       setRows(previous => [saved.funding, ...previous.filter(row => row.operation.proposalId !== saved.funding.operation.proposalId)]);
