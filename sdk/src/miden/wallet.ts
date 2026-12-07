@@ -1206,18 +1206,27 @@ export class MidenPilotWallet {
       throw error;
     }));
     const reclaim = intent.kind === 'send' ? intent.reclaimAtBlock : undefined;
-    const requireFundingWindow = (height: number) => {
-      if (reclaim !== undefined && height >= reclaim) {
-        this.#review = undefined;
-        throw new PilotError('The payment has reached its recovery block. Choose a later block and review it again.');
-      }
+    const requireReviewWindow = (height: number, funding: boolean) => {
+      const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
+      if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
+      if (this.#review === current) this.#review = undefined;
+      throw new PilotError(pastRecovery
+        ? 'The payment has reached its recovery block. Choose a later block and review it again.'
+        : 'The review expired. Prepare the transaction again.');
     };
-    const verify = async (newApproval = false) => {
-      if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
+    const needsPreflight = Boolean(verifyCheckpoint || verifyInput || reclaim !== undefined);
+    const verify = async (newApproval = false, active = signal) => {
+      this.#active(active);
+      if (verifyCheckpoint) await whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed);
       // The host can wait for storage or consent while the recipient spends the note or the chain reaches H.
-      if (verifyInput) await verifyInput(signal).catch(readFailed);
-      if (newApproval && reclaim !== undefined) requireFundingWindow(await this.#rpcTip().catch(readFailed));
-      check();
+      this.#active(active);
+      if (verifyInput) await verifyInput(active).catch(readFailed);
+      this.#active(active);
+      if (newApproval && needsPreflight && (reclaim !== undefined || review.expiresAt !== undefined)) {
+        const tip = await this.#rpcTip().catch(readFailed);
+        this.#active(active);
+        requireReviewWindow(tip, true);
+      }
     };
     const validateState = async (beforeWrite = false) => {
       const { pending, nonce, localCommitment, syncHeight } = await this.#sync({ signal }).catch(readFailed);
@@ -1242,12 +1251,8 @@ export class MidenPilotWallet {
       const limit = enforceFundingWindow ? Math.min(reclaim, review.expiresAt ?? reclaim) : review.expiresAt;
       const tip = beforeWrite && limit !== undefined && syncHeight < limit
         ? await this.#rpcTip().catch(readFailed) : syncHeight;
-      if (enforceFundingWindow) requireFundingWindow(Math.max(syncHeight, tip));
-      if (review.expiresAt !== undefined && (syncHeight >= review.expiresAt || tip >= review.expiresAt)) {
-        this.#review = undefined;
-        throw new PilotError('The review expired. Prepare the transaction again.');
-      }
       check();
+      requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
     await validateState();
     let approved: Proposal;
@@ -1271,7 +1276,7 @@ export class MidenPilotWallet {
         approved = await publish();
       } else {
         progress('signing');
-        const beforePrompt = verifyCheckpoint || verifyInput || reclaim !== undefined ? () => verify(true) : undefined;
+        const beforePrompt = needsPreflight ? (active: AbortSignal) => verify(true, active) : undefined;
         approved = await this.authority.approve(proposal.id, signal, publish, beforePrompt);
       }
     }

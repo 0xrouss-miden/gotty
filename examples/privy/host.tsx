@@ -32,8 +32,10 @@ async function getSelectedSigner(wallet: ConnectedWallet, lifetime: AbortControl
     signingSignal.throwIfAborted();
   }
 
-  return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal) => {
+  return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal, beforePrompt) => {
     await checkSelected(signingSignal);
+    await beforePrompt?.();
+    signingSignal.throwIfAborted();
     const signature = await client.signTypedData({ ...data, account: address });
     signingSignal.throwIfAborted();
     await checkSelected(signingSignal);
