@@ -56,7 +56,7 @@ export function guardNotePreparation<T>(client: MidenClient, guardian: GuardianH
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
-  let approval: { id: string; signal: AbortSignal; beforeSign?: () => Promise<void> } | undefined;
+  let approval: { id: string; signal: AbortSignal; beforeSign?: (active: AbortSignal) => Promise<void> } | undefined;
   let executing: AbortSignal | undefined;
   let reading = 0;
 
@@ -95,9 +95,16 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
       if (!approval || approval.id !== id.toLowerCase()) throw new PilotError('Review the transaction before signing.');
       // Guardian uploads the approval as soon as the signer returns it.
       const { signal: operation, beforeSign } = approval;
-      if (beforeSign) await beforeSign();
       operation.throwIfAborted();
-      return whileActive(operation, () => signReviewed(id, operation, beforeSign));
+      if (!beforeSign) return whileActive(operation, () => signReviewed(id, operation));
+      // A connector may finish a device check after cancel, or retain the callback after returning a signature.
+      const prompt = new AbortController();
+      const active = AbortSignal.any([operation, prompt.signal]);
+      const recheck = () => whileActive(active, () => beforeSign(active));
+      try {
+        await recheck();
+        return await whileActive(operation, () => signReviewed(id, operation, recheck));
+      } finally { prompt.abort(); }
     },
   };
   return {
@@ -120,7 +127,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));
     },
-    async approve<T>(id: string, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: () => Promise<void>): Promise<T> {
+    async approve<T>(id: string, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: (active: AbortSignal) => Promise<void>): Promise<T> {
       assertActive();
       operation.throwIfAborted();
       approval = { id: id.toLowerCase(), signal: operation, beforeSign };
