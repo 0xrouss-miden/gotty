@@ -12,6 +12,7 @@ import { build } from 'vite';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
+import { testLocalProver } from './local-prover.mjs';
 import { testPublicOutput } from './public-output.mjs';
 import { testMerchantInbox } from './merchant-inbox.mjs';
 import { testPrivateSendAdapter } from './adapter-private-send.mjs';
@@ -42,12 +43,13 @@ async function bundle(dir, signal) {
   await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
     archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8', '@miden-sdk/miden-wallet-adapter-react@0.17.8',
     '@miden-sdk/react@0.17.8', 'react@19.2.7', 'react-dom@19.2.7'], { cwd: dir, signal });
-  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js', 'local-prover.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
+  await writeFile(join(dir, 'local-prover.html'), '<!doctype html><body><script type="module" src="/local-prover.js"></script>');
   await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
-    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
+    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html'), join(dir, 'local-prover.html')] } } });
   await cp(new URL('./dapp/react-wallet.jsx', import.meta.url), join(dir, 'react-wallet.jsx'));
   await writeFile(join(dir, 'wallet.html'), '<!doctype html><main></main><script type="module" src="/react-wallet.jsx"></script>');
   for (const name of ['adapter-checkout', 'checkout', 'shared/styles.css']) {
@@ -222,6 +224,8 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
+    await t.test('the installed on-device prover allows cancellation and retries the same execution without calling a service', () =>
+      fresh(page => testLocalProver(page, host.origin), { allowMerchantWasm: true }));
     await t.test('WalletProvider clears the former payer when its document resumes from a persisted lifecycle', () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.evaluate(() => {
