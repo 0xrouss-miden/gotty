@@ -360,8 +360,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     preferences: OpenPreferences & { proving?: ProvingMode } = {},
   ) {
     if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) throw new PilotError('Supply the Miden session options.');
-    const options = { ...preferences };
-    const mode = readProvingMode(options.proving);
+    const { proving, ...options } = preferences;
+    const mode = readProvingMode(proving);
     if (mode === 'local') assertLocalProvingAvailable();
     const config = Object.freeze({ ...network, proving: mode, prover: proverDisclosure(mode, network.proverUrl) });
     const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'

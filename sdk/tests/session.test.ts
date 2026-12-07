@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MidenPilotWallet } from '@gotty/miden/miden';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
+import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError, midenTestnet } from '../src/index.ts';
 import { createAccountAuthority, guardGuardianExecution } from '../src/miden/authority.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
@@ -31,6 +32,26 @@ test('invalid or unavailable proving stops before the host wallet is contacted',
   const options = { wallet, signal, hostPreference: 'existing option' };
   await assert.rejects(connectMiden(options), /Wallet contacted/);
   assert.ok(request.mock.callCount() > 0);
+});
+
+test('opening a wallet directly preserves its local proving preference on class and non-enumerable options', async t => {
+  const { binding } = await connectedSigner();
+  t.after(() => binding.close());
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: undefined });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  });
+  class LocalOptions {
+    get proving() { return 'local' as const; }
+  }
+  const own = { proving: 'local' as const };
+  Object.defineProperty(own, 'proving', { enumerable: false });
+  const assertHost = () => { throw new Error('Host contacted before checking the local prover'); };
+  for (const options of [new LocalOptions(), own]) {
+    await assert.rejects(MidenPilotWallet.open(midenTestnet, binding.signer, assertHost, undefined, options), /Web Worker/);
+  }
 });
 
 test('a late provider response from a canceled approval cannot close a re-used wallet binding', async () => {
