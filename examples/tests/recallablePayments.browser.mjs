@@ -19,7 +19,7 @@ const read = async (page, name) => {
   await panel(page).getByRole('link', { name, exact: true }).click();
   return JSON.parse(await readFile(await (await download).path(), 'utf8'));
 };
-const upload = (page, value) => panel(page).getByLabel('Import funding record').setInputFiles({
+const upload = (page, value, label = 'Import funding record') => panel(page).getByLabel(label).setInputFiles({
   name: 'payment.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
 });
 async function prepareSend(page) {
@@ -43,8 +43,11 @@ async function makeJournalUnavailable(page) {
 }
 
 test('recallable USDCx payments in the wallet host', async t => {
-  const sdk = fileURLToPath(new URL('./operationSelection.sdk.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'recallablePayments.fixture.jsx', [{ find: /^@gotty\/miden$/, replacement: sdk }]);
+  const { browser, origin } = await browserFixture(t, 'recallablePayments.fixture.jsx', [
+    { find: /^@gotty\/miden$/, replacement: fileURLToPath(new URL('./recallablePayments.sdk.mjs', import.meta.url)) },
+    { find: 'installed-miden-sdk', replacement: fileURLToPath(import.meta.resolve('@gotty/miden')) },
+    { find: '@privy-io/react-auth', replacement: fileURLToPath(new URL('./privyWallet.fixture.mjs', import.meta.url)) },
+  ]);
   async function profile(test) {
     const context = await browser.newContext();
     test.after(() => context.close());
@@ -177,6 +180,59 @@ test('recallable USDCx payments in the wallet host', async t => {
     assert.deepEqual(await read(page, 'Download funding record'), funded);
   });
 
+  for (const kind of ['funding record', 'operation handle']) {
+    await t.test(`retrying proof updates the original journal while a different ${kind} and receipt stay selected`, async test => {
+      const context = await profile(test), page = await open(context);
+      await prepareSend(page);
+      await page.evaluate(() => { window.payments.failNextProof = true; });
+      await button(page, 'Authorize with wallet').click();
+      await panel(page).getByRole('alert').filter({ hasText: 'Proving failed after approval.' }).waitFor();
+      assert.deepEqual(await saved(context), record);
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      const retry = page.getByRole('button', { name: 'Retry proof', exact: true });
+      await retry.waitFor();
+
+      const other = { ...handle(11), txId: word(12), txExpiresAt: 142 };
+      const otherRecord = { ...record, operation: other, noteId: word(13) };
+      await upload(page, kind === 'funding record' ? otherRecord : other, `Import ${kind}`);
+      await panel(page).getByText(other.proposalId, { exact: true }).waitFor();
+      await button(page, 'Check operation status').click();
+      const receipt = panel(page).getByRole('status').filter({ hasText: /included.*block 140/ });
+      await receipt.getByText(other.txId, { exact: true }).waitFor();
+
+      await retry.click();
+      await page.waitForFunction(() => window.payments.broadcasts === 1);
+      assert.deepEqual(await saved(context), funded, 'retry persisted the transaction under the original funding proposal');
+      await receipt.getByText(other.proposalId, { exact: true }).waitFor();
+      await receipt.getByText(other.txId, { exact: true }).waitFor();
+      if (kind === 'funding record') {
+        assert.deepEqual(await read(page, 'Download funding record'), otherRecord);
+      } else {
+        assert.equal(await panel(page).getByRole('link', { name: 'Download funding record' }).count(), 0, 'a standalone handle must not acquire the retried funding note');
+        assert.equal(await button(page, 'Review sender recovery').count(), 0);
+      }
+      assert.deepEqual(await read(page, 'Download selected operation handle'), other);
+      assert.equal(await panel(page).getByLabel('Saved funding record').inputValue(), '');
+      assert.deepEqual(await page.evaluate(() => [window.payments.approvals, window.payments.signatures]), [1, 1]);
+    });
+  }
+
+  await t.test('Privy checks the recovery block again after its account lookup and before the wallet prompt', async test => {
+    for (const tip of [149, 150]) {
+      const page = await open(await profile(test), { ...config, privy: true });
+      await prepareSend(page);
+      await page.evaluate(() => { window.payments.tip = 149; window.payments.holdAccounts = true; });
+      await button(page, 'Authorize with wallet').click();
+      await page.waitForFunction(() => typeof window.payments.releaseAccounts === 'function');
+      assert.equal(await page.evaluate(() => window.payments.prompts), 0);
+      await page.evaluate(height => { window.payments.tip = height; window.payments.releaseAccounts(); }, tip);
+      const error = panel(page).getByRole('alert');
+      await error.waitFor();
+      assert.equal(await page.evaluate(() => window.payments.prompts), tip < 150 ? 1 : 0, `wallet prompts at block ${tip}`);
+      assert.match(await error.textContent(), tip < 150 ? /Local wallet declined/ : /reached its recovery block/);
+    }
+  });
+
   await t.test('a funding locator checks the selected operation and distinguishes Guardian from Miden inclusion', async test => {
     const page = await open(await profile(test));
     await upload(page, { ...funded, noteId: word(33) });
@@ -253,9 +309,7 @@ test('recallable USDCx payments in the wallet host', async t => {
     assert.equal(await panel(legacy).getByRole('list', { name: 'Sender recovery attempts' }).count(), 0);
 
     const remote = await open(await profile(test)), original = { ...recall, txId: recoveryTx, txExpiresAt: 142 };
-    await panel(remote).getByLabel('Import operation handle').setInputFiles({
-      name: 'operation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)),
-    });
+    await upload(remote, original, 'Import operation handle');
     await button(remote, 'Check operation status').click();
     await panel(remote).getByRole('status').filter({ hasText: /included.*block 140/ }).waitFor();
     assert.deepEqual(await remote.evaluate(() => window.payments.lookup), original);
