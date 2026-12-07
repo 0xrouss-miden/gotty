@@ -28,7 +28,6 @@ export function buildRecallablePublicNote(summary: TransactionSummary, terms: Re
     const sender = own(AccountId.fromHex(terms.senderId)), recipient = own(AccountId.fromHex(terms.recipientId));
     if (sender.toString() === recipient.toString()) throw new PilotError('Choose a different recipient for the recallable payment.');
     const faucet = own(AccountId.fromHex(terms.faucetId));
-    if ((own(faucet.prefix()).asInt() & (1n << 5n)) !== 0n) throw new PilotError('The recallable payment requires an asset without transfer callbacks.');
     const asset = own(new FungibleAsset(faucet, validateAmount(terms.amount)));
     // Guardian derives both P2ID and P2IDE serials with Poseidon2 over the signed salt followed by a zero word.
     const params = summary.userParams();

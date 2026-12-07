@@ -1,5 +1,5 @@
 import {
-  AccountId, AssetCallbackFlag, InputNote, NoteFile, NoteId, NoteScript, NoteTag, NoteType, TransactionSummary,
+  AccountId, InputNote, NoteFile, NoteId, NoteScript, NoteTag, NoteType, TransactionSummary,
   type Note, type NoteAssets, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
@@ -26,15 +26,16 @@ function requireMatch(condition: unknown): asserts condition {
   if (!condition) throw new Error('Inconsistent recallable payment evidence.');
 }
 
-function paymentAsset(assets: NoteAssets, own: OwnNoteHandle) {
+function paymentAsset(assets: NoteAssets, feeFaucetId: string, own: OwnNoteHandle) {
   const entries = assets.assets().map(own);
   requireMatch(entries.length === 1 && entries[0].kind() === 'fungible');
-  const asset = own(entries[0].asFungible()), faucet = own(asset.faucetId());
-  requireMatch(asset.callbacks() === AssetCallbackFlag.Disabled && (own(faucet.prefix()).asInt() & 32n) === 0n && asset.amount() > 0n);
-  return { faucetId: faucet.toString(), amount: asset.amount() };
+  const asset = own(entries[0].asFungible()), faucetId = own(asset.faucetId()).toString(), amount = asset.amount();
+  // Testnet USDCx has its callback flag set. The issuer ID binds that flag in both forms of the note.
+  requireMatch(faucetId === feeFaucetId && amount > 0n);
+  return { faucetId, amount };
 }
 
-function paymentTerms(note: Note, operation: OperationHandle, own: OwnNoteHandle): RecallableNoteTerms {
+function paymentTerms(note: Note, operation: OperationHandle, feeFaucetId: string, own: OwnNoteHandle): RecallableNoteTerms {
   const recipient = own(note.recipient()), metadata = own(note.metadata());
   requireMatch(own(own(recipient.script()).root()).toHex() === own(own(NoteScript.p2ide()).root()).toHex() &&
     metadata.noteType() === NoteType.Public && own(metadata.sender()).toString() === operation.accountId && !note.attachments().map(own).length);
@@ -47,7 +48,7 @@ function paymentTerms(note: Note, operation: OperationHandle, own: OwnNoteHandle
   const reclaimAtBlock = Number(storage[4].asInt());
   validateReclaimAtBlock(reclaimAtBlock, operation.scanFrom);
 
-  return { senderId, recipientId, ...paymentAsset(own(note.assets()), own), reclaimAtBlock };
+  return { senderId, recipientId, ...paymentAsset(own(note.assets()), feeFaucetId, own), reclaimAtBlock };
 }
 
 /** Read one public output signed by this payer. Only a proven funding can lead to a nullifier lookup. */
@@ -74,12 +75,10 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
           keep(metadata.tag()).asU32() !== 0xfee);
         const assets = matching[0].assets();
         requireMatch(assets);
-        const asset = paymentAsset(keep(assets), keep);
-        // This funding recipe is limited to the configured USDCx issuer, including on a fee-free chain.
-        requireMatch(asset.faucetId === feeFaucetId);
+        const asset = paymentAsset(keep(assets), feeFaucetId, keep);
         reviewPayment(summary, { kind: 'send', accountId: operation.accountId, noteId, feeFaucetId, ...asset });
         const full = matching[0].intoFull();
-        if (full) paymentTerms(keep(full), operation, keep);
+        if (full) paymentTerms(keep(full), operation, feeFaucetId, keep);
         const expiry = Number(summary.userParams().map(keep)[0].asInt());
         const approvalExpiresAt = expiry || undefined;
         requireMatch(isBlock(expiry) && (!approvalExpiresAt || approvalExpiresAt > operation.scanFrom) &&
@@ -102,7 +101,7 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
     requireMatch(body);
     const note = own(body);
     requireMatch(own(note.id()).toString() === noteId);
-    const terms = paymentTerms(note, operation, own);
+    const terms = paymentTerms(note, operation, feeFaucetId, own);
     requireMatch(own(rpcMetadata.tag()).asU32() === own(own(note.metadata()).tag()).asU32());
     const summary = own(TransactionSummary.deserialize(signed.bytes));
     requireMatch(verifyRecallableFundingOutput(summary, terms) === noteId);
