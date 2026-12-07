@@ -1214,10 +1214,11 @@ export class MidenPilotWallet {
         ? 'The payment has reached its recovery block. Choose a later block and review it again.'
         : 'The review expired. Prepare the transaction again.');
     };
-    const needsPreflight = Boolean(verifyCheckpoint || verifyInput || reclaim !== undefined);
+    const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
+    const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
     const checkConditions = async (active: AbortSignal, kind?: 'approval' | 'execution') => {
       this.#active(active);
-      if (kind && needsPreflight && (reclaim !== undefined || review.expiresAt !== undefined)) {
+      if (kind && hasHeightLimit) {
         const tip = await this.#rpcTip().catch(readFailed);
         this.#active(active);
         requireReviewWindow(tip, kind === 'approval');
