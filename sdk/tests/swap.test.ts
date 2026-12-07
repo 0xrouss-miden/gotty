@@ -15,7 +15,7 @@ import {
   GuardianHttpClient, GuardianHttpError, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
   type ExecutionDelta, type Signer, type SignProposalRequest,
 } from '@openzeppelin/guardian-client';
-import { ApprovalPublicationError, PrivateClaimUnavailableError, connectMiden, fromTypedDataSigner, type MidenSession, type NonFungibleAsset, type PrivateFungibleNoteFile, type PrivateNonFungibleNoteFile, type PrivateNoteFile, type SwapOfferFiles } from '@gotty/miden';
+import { ApprovalPublicationError, PrivateClaimUnavailableError, connectMiden, fromEip1193, fromTypedDataSigner, type MidenSession, type NonFungibleAsset, type PrivateFungibleNoteFile, type PrivateNonFungibleNoteFile, type PrivateNoteFile, type SwapOfferFiles } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
@@ -1866,17 +1866,27 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const create = t.mock.method(MidenClient, 'create', async () => ledger);
       const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
       const prompts: string[] = [], handles: OperationHandle[] = [];
-      const wallet = fromTypedDataSigner({ address: signer.address, signTypedData: async data => {
+      let duringAccountRead: (() => Promise<void>) | undefined;
+      const wallet = fromEip1193({ address: signer.address, provider: { async request(request) {
+        if (request.method === 'eth_accounts') {
+          const hook = duringAccountRead;
+          duringAccountRead = undefined;
+          await hook?.();
+          return [signer.address];
+        }
+        const [address, payload] = request.params;
+        assert.equal(address.toLowerCase(), signer.address.toLowerCase());
+        const data = JSON.parse(payload);
         prompts.push(data.primaryType);
         return signer.signTypedData(data);
-      } });
+      } } });
       const open = () => connectMiden({ wallet, signal: new AbortController().signal, network: { ...network, tokenId: issuer.toString() },
         onOperationUpdate: handle => { handles.push(handle); } });
       const first = await open();
       t.after(() => first.close());
       const recipient = (await ledger.accounts.create()).id(), amount = 5n;
       const anchor = (await ledger.transactions.captureAnchor(request)).blockHeader();
-      const height = anchor.blockNum() + 3, to = recipient.toString();
+      const height = anchor.blockNum() + 6, to = recipient.toString();
       const rpc = RpcClient.prototype;
       const headers = new Map([[anchor.blockNum(), anchor]]);
       let tip = anchor;
@@ -1913,6 +1923,112 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       }
       assert.deepEqual(invalidResults, [true, true], 'Both incompatible payment option shapes must be rejected at entry.');
       assert.deepEqual(reviewIO(), before);
+
+      await t.test('a getter, non-enumerable property or symbol cannot change the stated payment terms', async () => {
+        let getterReads = 0;
+        const start = reviewIO();
+        const terms = { to, amount, reclaimAtBlock: height };
+        const inputs: object[] = [];
+        for (const [key, value] of [['visibility', 'private'], ['faucetId', otherToken.id().toString()]] as const) {
+          const descriptor = { get() { getterReads++; return value; } };
+          inputs.push(Object.assign(Object.create(Object.defineProperty({}, key, descriptor)), terms));
+          inputs.push(Object.defineProperty({ ...terms }, key, descriptor));
+        }
+        inputs.push(Object.defineProperty({ ...terms }, Symbol('visibility'), { value: 'private' }));
+        const accepted: number[] = [];
+        for (const [index, options] of inputs.entries()) {
+          try {
+            const review = await Reflect.apply(first.prepareRecallableSend, first, [options]);
+            accepted.push(index);
+            first.cancelReview(review.id);
+          } catch (error) { assert.match((error as Error).message, /options|terms|accepts only/i); }
+        }
+        assert.deepEqual(accepted, []);
+        assert.equal(getterReads, 0);
+        assert.deepEqual(reviewIO(), start);
+      });
+
+      const ordinary = { to, amount, reusePendingProposal: false } as const;
+      async function checkReservation(session: MidenSession, prepare: () => Promise<{ id: string }>) {
+        const reserved = await prepare();
+        let unexpected: { id: string } | undefined, outcome: unknown;
+        try { unexpected = await session.prepareSend(ordinary); } catch (error) { outcome = error; }
+        try { await assert.rejects(prepare, { code: 'account_busy' }); }
+        finally { session.cancelReview(unexpected?.id ?? reserved.id); }
+        const released = await session.prepareSend(ordinary);
+        session.cancelReview(released.id);
+        assert.notEqual(released.id, reserved.id);
+        assert.equal((outcome as { code?: string } | undefined)?.code, 'account_busy', 'An ordinary send replaced the live review');
+      }
+      await t.test('a funding review reserves the session until canceled', () =>
+        checkReservation(first, () => first.prepareRecallableSend({ to, amount, reclaimAtBlock: height })));
+
+      for (const boundary of ['host checkpoint', 'eth_accounts'] as const) {
+        await t.test(`funding reaches the reclaim height during ${boundary} before the wallet prompt`, async () => {
+          const deadline = tip.blockNum() + 1;
+          const review = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: deadline });
+          const writes = () => [prompts.filter(kind => kind === 'MidenTransaction').length, post.mock.callCount(), put.mock.callCount()];
+          const previous = writes();
+          const reachDeadline = async () => { if (tip.blockNum() < deadline) await mine(); };
+          if (boundary === 'eth_accounts') duringAccountRead = reachDeadline;
+          try {
+            await assert.rejects(first.authorize(review.id, undefined, undefined, boundary === 'host checkpoint' ? reachDeadline : undefined), /recovery block|reclaim height/i);
+            assert.equal(tip.blockNum(), deadline);
+            assert.deepEqual(writes(), previous, 'No spend prompt or signed publication may be dispatched from H onward');
+          } finally {
+            duringAccountRead = undefined;
+            first.cancelReview(review.id);
+          }
+        });
+      }
+      await t.test('a funding signature collected before H cannot be published after its host check reaches H', async () => {
+        const deadline = tip.blockNum() + 1;
+        const review = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: deadline });
+        const spendPrompts = () => prompts.filter(kind => kind === 'MidenTransaction').length;
+        const signed = spendPrompts(), published = post.mock.callCount(), relayed = put.mock.callCount();
+        try {
+          await assert.rejects(first.authorize(review.id, undefined, undefined, async () => {
+            if (spendPrompts() > signed && tip.blockNum() < deadline) await mine();
+          }), /recovery block|reclaim height/i);
+          assert.equal(tip.blockNum(), deadline);
+          assert.deepEqual([spendPrompts(), post.mock.callCount(), put.mock.callCount()], [signed + 1, published, relayed]);
+        } finally { first.cancelReview(review.id); }
+      });
+      const ack = new EcdsaSigner(guardian);
+      const acknowledgements = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+        const summary = TransactionSummary.deserialize(Buffer.from(delta.deltaPayload.data, 'base64'));
+        return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey,
+          ackSig: await ack.signCommitment(summary.toCommitment().toHex()) };
+      });
+      await t.test('an approval already stored by Guardian can fund the original note after H without another signature', async sub => {
+        const fork = await openDevice(ledger, await ledger.accounts.export(taker.id()));
+        sub.mock.method(fork, 'feeFaucetId', async () => issuer);
+        create.mock.mockImplementation(async () => fork);
+        sub.after(() => { create.mock.mockImplementation(async () => ledger); });
+        const payer = await open();
+        sub.after(() => payer.close());
+        useLocalProver(sub, fork);
+        const deadline = tip.blockNum() + 1;
+        const original = await payer.prepareRecallableSend({ to, amount, reclaimAtBlock: deadline });
+        loseWriteAndRead = true;
+        await assert.rejects(payer.authorize(original.id), { code: 'approval_publication_unknown', proposalId: original.id });
+        const originalApproval = drafts.get(original.id)!.status;
+        assert.ok(originalApproval.status === 'pending' && originalApproval.cosignerSigs.length === 1);
+        const writes = () => [prompts.length, post.mock.callCount(), put.mock.callCount()];
+        const delivered = writes();
+        await mine();
+        await advance(fork);
+        assert.equal(await fork.getSyncHeight(), deadline);
+        await payer.resumeSignedApproval(original.id);
+        await advance(fork);
+        const saved = handles.at(-1)!;
+        const included = (await fork.transactions.list()).find(row => row.id().toHex() === saved.txId)!;
+        assert.equal(saved.proposalId, original.id);
+        assert.ok(included.transactionStatus().getBlockNum()! > deadline);
+        assert.ok(included.outputNotes().notes().some(output => output.id().toString() === original.noteId));
+        assert.deepEqual(writes(), delivered);
+      });
+      const priorFundingPrompts = prompts.filter(kind => kind === 'MidenTransaction').length;
       const funding = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: height });
       const common = { senderId: accountId, recipientId: to, amount, faucetId: issuer.toString(), reclaimAtBlock: height,
         visibility: 'public', feeFaucetId: issuer.toString(), fee: 0n };
@@ -1924,11 +2040,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(funding.kind, 'send');
       assert.equal(AccountId.fromBech32(funding.recipient).toString(), to);
       assert.equal(funding.id, funding.operation.proposalId);
-      assert.equal(funding.expiresAt, anchor.blockNum() + 32);
-      const ack = new EcdsaSigner(guardian);
-      const acknowledgements = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({
-        accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(funding.id),
-      }));
+      assert.equal(funding.expiresAt, tip.blockNum() + 32);
       useLocalProver(t, ledger);
       await first.authorize(funding.id);
       await mine();
@@ -1939,7 +2051,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const record = (await ledger.notes.get(funding.noteId))!, note = record.toNote(), proof = record.inclusionProof()!;
       assert.equal(proof.location().blockNum(), included);
       assert.equal(await ledger.accounts.getBalance(taker.id(), issuer), 100n - amount);
-      assert.equal(prompts.filter(kind => kind === 'MidenTransaction').length, 1);
+      assert.equal(prompts.filter(kind => kind === 'MidenTransaction').length, priorFundingPrompts + 1);
       while (tip.blockNum() < height) await mine();
 
       const latest = (await ledger.accounts.get(accountId))!;
@@ -1965,21 +2077,48 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const second = await open();
       t.after(() => second.close());
       const broadcast = t.mock.method(device.transactions, 'executeRequest');
+      await t.test('a recovery review reserves the session until canceled', () =>
+        checkReservation(second, () => second.prepareRecall({ operation, noteId: funding.noteId })));
       const recall = await second.prepareRecall({ operation: structuredClone(operation), noteId: funding.noteId });
       assert.deepEqual(payment(recall), common);
       assert.deepEqual([recall.kind, recall.noteId, recall.funding, recall.expiresAt, recall.operation.nonce],
         ['recall', funding.noteId, { txId: funded.id().toHex(), block: included }, height + 32, operation.nonce + 1]);
       assert.equal(recall.id, recall.operation.proposalId);
 
+      const otherDevice = await openDevice(ledger, await ledger.accounts.export(taker.id()));
+      t.mock.method(otherDevice, 'feeFaucetId', async () => issuer);
+      create.mock.mockImplementation(async () => otherDevice);
+      const publisher = await open();
+      t.after(() => publisher.close());
+      const signed = await publisher.prepareRecall({ operation, noteId: funding.noteId });
+      useLocalProver(t, otherDevice);
+      const executed = t.mock.method(otherDevice.transactions, 'executeRequest');
+      loseWriteAndRead = true; // The Guardian fixture stores the real approval, then loses both responses.
+      await assert.rejects(publisher.authorize(signed.id), { code: 'approval_publication_unknown', proposalId: signed.id });
+      const recorded = drafts.get(signed.id)!;
+      assert.ok(recorded.status.status === 'pending' && recorded.status.cosignerSigs.length === 1);
+      assert.equal(TransactionSummary.deserialize(Buffer.from(recorded.deltaPayload.txSummary.data, 'base64')).toCommitment().toHex(), signed.id);
+
       const rival = await ledger.transactions.consume({ account: recipient, notes: [funding.noteId] });
       await mine();
       spentAt = (await ledger.transactions.list()).find(tx => tx.id().toHex() === rival.txId.toHex())!.transactionStatus().getBlockNum()!;
       assert.equal(await ledger.accounts.getBalance(recipient, issuer), amount);
       assert.equal((await device.notes.get(funding.noteId))!.isConsumed(), false); // The second device still holds its unspent snapshot.
-      const writes = () => [prompts.length, post.mock.callCount(), put.mock.callCount(), acknowledgements.mock.callCount(), broadcast.mock.callCount()];
+      const writes = () => ({ walletPrompts: prompts.length, publications: post.mock.callCount(), relays: put.mock.callCount(),
+        acknowledgements: acknowledgements.mock.callCount(), executions: broadcast.mock.callCount() });
       const beforeAuthorization = writes();
       await assert.rejects(second.authorize(recall.id), { code: 'recall_unavailable', reason: 'spent', noteId: funding.noteId });
       assert.deepEqual(writes(), beforeAuthorization);
+      await t.test('resuming a recorded recovery approval observes the winning spend before Guardian ACK or proving', async () => {
+        assert.equal((await otherDevice.notes.get(funding.noteId))!.isConsumed(), false);
+        const writesBefore = writes(), executionBefore = executed.mock.callCount(), stages: string[] = [];
+        const result = await publisher.resumeSignedApproval(signed.id, undefined, stage => {
+          if (stage === 'proving' || stage === 'submitting') stages.push(stage);
+        })
+          .then(() => undefined, (error: unknown) => error as { code?: string; reason?: string; noteId?: string });
+        assert.deepEqual({ code: result?.code, reason: result?.reason, noteId: result?.noteId, stages, writes: writes(), executions: executed.mock.callCount() },
+          { code: 'recall_unavailable', reason: 'spent', noteId: funding.noteId, stages: [], writes: writesBefore, executions: executionBefore });
+      });
       assert.equal(transport.mock.callCount(), 0);
     });
 
