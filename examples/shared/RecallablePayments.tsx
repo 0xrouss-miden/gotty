@@ -4,7 +4,7 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
-import { parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, savedRecoveryAttempts, type FundingRecord, type RecallJournal } from './recallablePaymentRecord';
 
 type Review = RecallableSendReview | RecallReview;
@@ -198,7 +198,8 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
     const persist = async (handle: OperationHandle, sdkSignal: AbortSignal) => {
       const saving = AbortSignal.any([signal, sdkSignal]);
       saving.throwIfAborted();
-      const saved = await journal.update(handle, saving);
+      const expected = mergeOperationHandle(current.latest, parseOperationHandle(handle, session.id));
+      const saved = await journal.update(expected, saving);
       saving.throwIfAborted();
       if (!saved) throw new Error('The reviewed operation has no funding record.');
       current.latest = saved.attempt ?? saved.funding.operation;
