@@ -10,6 +10,7 @@ import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@go
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
+import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
@@ -54,7 +55,7 @@ function Diagnostics({ metrics }: { metrics: Metrics }) {
 }
 
 type EvmIdentity = { id: string; address: string };
-type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession; detach?: () => void };
+type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession; recallJournal?: RecallJournal; detach?: () => void };
 type Reconnect = { identity: EvmIdentity; accountId: string };
 
 function sameWallet(left: EvmIdentity, right: EvmIdentity) {
@@ -275,8 +276,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         onSignature: () => { if (binding.current === current && !operation.current?.signal.aborted) metrics.signatures += 1; },
       });
       let recoveryStarted = performance.now();
+      const recallJournal = createRecallJournal(selected.address);
+      current.recallJournal = recallJournal;
       const connected = await connectMiden({
-        wallet: evmWallet, network: midenConfig, signal, accountId: target?.accountId, onOperationUpdate: saveOperation, noteFaucets: 'all',
+        wallet: evmWallet, network: midenConfig, signal, accountId: target?.accountId, noteFaucets: 'all',
+        async onOperationUpdate(handle, operationSignal) {
+          await recallJournal.update(handle, operationSignal);
+          saveOperation(handle, operationSignal);
+        },
         selectAccount: (ids, lifetime) => requestInput<string>(AbortSignal.any([signal, lifetime]),
           (choose, cancel) => ({ kind: 'accounts', ids, choose, cancel })),
         onProgress: next => {
@@ -477,9 +484,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
-      <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} observedBlock={snapshot?.syncHeight}
-        disabled={Boolean((stage && stage !== 'recallable') || panel || review)}
-        onActiveChange={trackRecallablePayment} />
+      {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
+        observedBlock={snapshot?.syncHeight} disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
       <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={Boolean(stage || panel || review)}
         runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} />

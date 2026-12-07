@@ -12,6 +12,7 @@ import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { CandidateRecovery } from './CandidateRecovery';
 import { RecallablePayments } from './RecallablePayments';
+import { createRecallJournal, type RecallJournal } from './recallablePaymentRecord';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { AssetAmount, SwapConsent, SwapOfferForm, SwapReviewTerms } from './SwapFill';
 import { MakerConsent, MakerForm, MakerRecovery, MakerReview, VerifyMakerBackup, type BackupPrompt, type CheckedReturn, type ReturnDisclosure } from './SwapMaker';
@@ -30,6 +31,7 @@ type TrackedOperation = { handle: OperationHandle; receipt?: Receipt };
 
 type Binding = {
   lifetime: AbortController;
+  recallJournal?: RecallJournal;
   session?: MidenSession;
   busy: boolean;
   recoveryFile?: File;
@@ -196,7 +198,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
 
   async function connect() {
     if (binding.current) return;
-    const current: Binding = { lifetime: new AbortController(), busy: true };
+    const recallJournal = createRecallJournal(address);
+    const current: Binding = { lifetime: new AbortController(), busy: true, recallJournal };
     const checkoutJournal = createPaymentJournal();
     const { signal } = current.lifetime;
     binding.current = current;
@@ -214,6 +217,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       const session = await connectMiden({
         wallet, signal, accountId: chosenId.current,
         async onOperationUpdate(handle, operationSignal) {
+          operationSignal.throwIfAborted();
+          await recallJournal.update(handle, operationSignal);
           operationSignal.throwIfAborted();
           if (current.checkoutProposals?.get(handle.proposalId) === handle.nonce) {
             rememberOperation(current, handle);
@@ -820,8 +825,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
         </section>
       </>}
-      <RecallablePayments key={address + session.id} wallet={address} session={session} observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)}
-        onActiveChange={setRecallActive} />
+      {binding.current?.recallJournal && <RecallablePayments key={address + session.id} wallet={address} session={session} journal={binding.current.recallJournal}
+        observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)} onActiveChange={setRecallActive} />}
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
       <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}

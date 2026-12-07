@@ -4,12 +4,12 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
-import { mergeOperationHandle } from './operationHandle';
-import { fundingRecord, importFundingRecord, savedFundingRecords, saveFundingRecord, type FundingRecord } from './recallablePaymentRecord';
+import { parseOperationHandle } from './operationHandle';
+import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, savedRecoveryAttempts, type FundingRecord, type RecallJournal } from './recallablePaymentRecord';
 
 type Review = RecallableSendReview | RecallReview;
 type Held = { review: Review; funding: FundingRecord; latest: OperationHandle; signed: boolean };
-type Props = { wallet: string; session: MidenSession; observedBlock?: number; disabled: boolean; onActiveChange(active: boolean): void };
+type Props = { wallet: string; session: MidenSession; journal: RecallJournal; observedBlock?: number; disabled: boolean; onActiveChange(active: boolean): void };
 const usdcx = (amount: bigint) => formatAmount(amount) + ' USDCx';
 const progressText = { guardian: 'Checking Guardian…', recovery: 'Checking account…', signing: 'Waiting for your wallet…',
   proving: 'Proving the transaction…', submitting: 'Submitting to Miden…', confirming: 'Checking confirmation…' };
@@ -34,7 +34,21 @@ function Terms({ review }: { review: Review }) {
   </>;
 }
 
-export function RecallablePayments({ wallet, session, observedBlock, disabled, onActiveChange }: Props) {
+type Checked = { operation: OperationHandle; status: OperationStatus };
+function OperationResult({ operation, status }: Checked) {
+  const proposal = <code>{operation.proposalId}</code>;
+  if (status.status !== 'confirmed') return <p role="status">The selected proposal {proposal} is {status.status}.</p>;
+  const { txId, block } = status.receipt;
+  if (txId === undefined && block === undefined) {
+    return <p role="status">Guardian confirms the selected proposal {proposal} is canonical. Miden inclusion remains unverified.</p>;
+  }
+  if (txId === undefined || block === undefined) {
+    return <p role="status">The transaction receipt for proposal {proposal} is incomplete. Miden inclusion remains unverified.</p>;
+  }
+  return <p role="status">Miden included the selected transaction <code>{txId}</code> in block {block}. Proposal {proposal}.</p>;
+}
+
+export function RecallablePayments({ wallet, session, journal, observedBlock, disabled, onActiveChange }: Props) {
   const lifetime = useRef<AbortController | undefined>(undefined);
   const held = useRef<Held | undefined>(undefined);
   const running = useRef(false);
@@ -45,8 +59,11 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
   const [readFailed, setReadFailed] = useState(false);
   const [rows, setRows] = useState<FundingRecord[]>([]);
   const [selected, setSelected] = useState<FundingRecord>();
-  const [latest, setLatest] = useState<OperationHandle>();
-  const [result, setResult] = useState<OperationStatus>();
+  const [savedChoice, setSavedChoice] = useState('');
+  const [standalone, setStandalone] = useState<OperationHandle>();
+  const [attempts, setAttempts] = useState<OperationHandle[]>([]);
+  const [attemptReadFailed, setAttemptReadFailed] = useState(false);
+  const [result, setResult] = useState<Checked>();
   const [submitted, setSubmitted] = useState(false);
 
   useLayoutEffect(() => {
@@ -57,7 +74,7 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
       if (held.current) session.cancelReview(held.current.review.id);
       held.current = undefined; running.current = false; onActiveChange(false);
       setReview(undefined); setSigned(false); setActivity(''); setError(''); setReadFailed(false);
-      setRows([]); setSelected(undefined); setLatest(undefined); setResult(undefined); setSubmitted(false);
+      setRows([]); setSelected(undefined); setSavedChoice(''); setStandalone(undefined); setAttempts([]); setAttemptReadFailed(false); setResult(undefined); setSubmitted(false);
     };
     if (session.signal.aborted) { reset(); return; }
     session.signal.addEventListener('abort', reset, { once: true });
@@ -65,6 +82,16 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
       () => { if (!controller.signal.aborted) setReadFailed(true); });
     return () => { session.signal.removeEventListener('abort', reset); reset(); };
   }, [wallet, session, onActiveChange]);
+
+  useLayoutEffect(() => {
+    let active = true;
+    setAttempts([]); setAttemptReadFailed(false);
+    if (selected && !session.signal.aborted) {
+      void savedRecoveryAttempts(wallet, selected).then(handles => { if (active && !session.signal.aborted) setAttempts(handles); },
+        () => { if (active && !session.signal.aborted) setAttemptReadFailed(true); });
+    }
+    return () => { active = false; };
+  }, [selected, session, wallet]);
 
   function begin(message: string) {
     const signal = lifetime.current?.signal;
@@ -79,22 +106,45 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
   function report(signal: AbortSignal, cause: unknown) {
     if (!signal.aborted) setError(cause instanceof Error ? cause.message : 'The payment could not be verified.');
   }
-  function choose(record?: FundingRecord) {
-    setSelected(record); setLatest(undefined); setResult(undefined); setSubmitted(false); setError('');
+  function choose(record?: FundingRecord, handle?: OperationHandle) {
+    setSelected(record); setSavedChoice(''); setStandalone(handle); setResult(undefined); setSubmitted(false); setError('');
+  }
+  async function selectSaved(proposalId: string) {
+    if (held.current) return;
+    const previous = rows.find(row => row.operation.proposalId === proposalId);
+    if (!previous) { choose(); return; }
+    const signal = begin('Reading the saved funding record…');
+    if (!signal) return;
+    choose();
+    try {
+      const current = await savedFundingRecords(wallet, session.id);
+      signal.throwIfAborted();
+      const match = current.find(row => row.operation.proposalId === proposalId);
+      setRows(current); setReadFailed(false);
+      if (!match) throw new Error('The selected funding record is no longer saved in this browser.');
+      choose(mergeFunding(previous, match)); setSavedChoice(proposalId);
+    } catch (cause) { report(signal, cause); }
+    finally { finish(signal); }
   }
   function cancel() {
     if (held.current) session.cancelReview(held.current.review.id);
     held.current = undefined; setReview(undefined); setSigned(false); onActiveChange(false);
   }
 
-  async function importFile(file: File) {
+  async function importFile(file: File, kind: 'funding' | 'operation') {
     if (held.current) return;
-    const signal = begin('Opening funding record…');
+    const signal = begin('Opening recovery file…');
     if (!signal) return;
     choose();
     try {
-      const record = await importFundingRecord(file, session.id);
-      if (!signal.aborted) choose(record);
+      if (kind === 'operation') {
+        if (!file.size || file.size > 4096) throw new Error('Choose an operation handle of up to 4 KiB.');
+        const handle = parseOperationHandle(JSON.parse(await file.text()), session.id);
+        if (!signal.aborted) choose(undefined, handle);
+      } else {
+        const record = await importFundingRecord(file, session.id);
+        if (!signal.aborted) choose(record);
+      }
     } catch (cause) { report(signal, cause); }
     finally { finish(signal); }
   }
@@ -106,11 +156,11 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
     const signal = begin('Checking the public payment…');
     if (!signal) return;
     let prepared: Review | undefined;
-    setResult(undefined); setLatest(undefined); setSubmitted(false);
+    setResult(undefined); setStandalone(undefined); setSubmitted(false);
     try {
       let original: FundingRecord;
       if (form) {
-        setSelected(undefined);
+        setSelected(undefined); setSavedChoice('');
         const to = String(form.get('recipient')).trim(), amount = parseAmount(String(form.get('amount')));
         const height = String(form.get('height'));
         if (!/^[1-9]\d*$/.test(height) || Number(height) > 0xffffffff) throw new Error('Enter an absolute Miden block number.');
@@ -148,25 +198,26 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
     const persist = async (handle: OperationHandle, sdkSignal: AbortSignal) => {
       const saving = AbortSignal.any([signal, sdkSignal]);
       saving.throwIfAborted();
-      current.latest = mergeOperationHandle(current.latest, handle);
-      const original = current.review.kind === 'send' ? fundingRecord(current.latest, current.funding.noteId, session.id) : current.funding;
-      const saved = await saveFundingRecord(wallet, original, saving);
+      const saved = await journal.update(handle, saving);
       saving.throwIfAborted();
-      current.funding = saved; setSelected(saved); setReadFailed(false);
-      setRows(previous => [saved, ...previous.filter(row => row.operation.proposalId !== saved.operation.proposalId)]);
+      if (!saved) throw new Error('The reviewed operation has no funding record.');
+      current.latest = saved.attempt ?? saved.funding.operation;
+      current.funding = saved.funding; setSelected(saved.funding); setSavedChoice(saved.funding.operation.proposalId); setReadFailed(false);
+      setRows(previous => [saved.funding, ...previous.filter(row => row.operation.proposalId !== saved.funding.operation.proposalId)]);
     };
     try {
+      journal.track(current.funding, current.review);
       await persist(current.latest, signal);
       signal.throwIfAborted();
       authorizing = true;
       if (current.signed) await session.resumeSignedApproval(current.review.id, signal, progress, persist);
       else await session.authorize(current.review.id, signal, progress, persist);
       signal.throwIfAborted();
-      setLatest(current.latest); setSubmitted(true); cancel();
+      setSubmitted(true); cancel();
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof ApprovalPublicationError && cause.proposalId === current.review.id) { current.signed = true; setSigned(true); return; }
-      if (authorizing) { setLatest(current.latest); cancel(); report(signal, cause); }
+      if (authorizing) { cancel(); report(signal, cause); }
       else setError('The browser could not save the funding record. Download it and try again when storage is available.');
     } finally { finish(signal); }
   }
@@ -178,16 +229,20 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
     try {
       const status = await session.getOperationStatus(handle);
       signal.throwIfAborted();
-      if (status.status === 'confirmed' && (status.receipt.proposalId !== handle.proposalId ||
-          (handle.txId && handle.txId !== status.receipt.txId))) throw new Error('The receipt does not match this operation.');
-      setResult(status);
+      if (status.status === 'confirmed') {
+        const { proposalId, txId, block } = status.receipt;
+        if (proposalId !== handle.proposalId || (txId !== undefined && (!/^0x[0-9a-f]{64}$/.test(txId) || (handle.txId && handle.txId !== txId))) ||
+            (block !== undefined && (!Number.isSafeInteger(block) || block < 0 || block > 0xffffffff))) {
+          throw new Error('The receipt does not match this operation.');
+        }
+      }
+      setResult({ operation: handle, status });
     } catch (cause) { report(signal, cause); }
     finally { finish(signal); }
   }
 
   const locked = disabled || Boolean(activity) || session.signal.aborted;
-  const tracked = latest ?? selected?.operation;
-  const trackingRecovery = Boolean(latest && selected && latest.proposalId !== selected.operation.proposalId);
+  const tracked = standalone ?? selected?.operation;
   return <section><details><summary>Recallable USDCx payments</summary>
     {review ? <><Terms review={review} />
       {signed && <p role="status">Guardian has not confirmed this approval. Resume with the signature held in this tab. Closing the review releases it.</p>}
@@ -202,25 +257,34 @@ export function RecallablePayments({ wallet, session, observedBlock, disabled, o
         <button disabled={locked}>Review recallable payment</button>
       </form>
       <h3>Recover a sent payment</h3>
-      {rows.length > 0 && <label>Saved funding record<select disabled={locked} value={rows.some(row => row.operation.proposalId === selected?.operation.proposalId) ? selected?.operation.proposalId : ''}
-        onChange={event => choose(rows.find(row => row.operation.proposalId === event.currentTarget.value))}>
+      {rows.length > 0 && <label>Saved funding record<select disabled={locked} value={savedChoice} onChange={event => void selectSaved(event.currentTarget.value)}>
         <option value="">Choose a payment</option>{rows.map(row => <option key={row.operation.proposalId} value={row.operation.proposalId}>{row.noteId}</option>)}
       </select></label>}
       {readFailed && <p role="status">The browser could not read saved payments. You can import the original funding record.</p>}
       <label>Import funding record<input type="file" accept=".json,application/json" disabled={locked} onChange={event => {
-        const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importFile(file);
+        const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importFile(file, 'funding');
       }} /></label>
-      {selected && <><p>Funding record note ID <code>{selected.noteId}</code></p>
+      {selected && <><p>Funding record note ID <code>{selected.noteId}</code>. Review sender recovery to verify its funding. A payment credit requires the receipt of the operation that consumed the note.</p>
         <button type="button" disabled={locked} onClick={() => void prepare()}>Review sender recovery</button></>}
     </>}
     {selected && <p><a href={`data:application/json,${encodeURIComponent(JSON.stringify(selected))}`} download={`miden-funding-${selected.noteId}.json`}>Download funding record</a></p>}
     {review?.kind === 'recall' && <DownloadOperationHandle handle={review.operation} accountId={session.id}>Download recovery operation handle</DownloadOperationHandle>}
-    {!review && tracked && <div className="actions"><button type="button" className="secondary" disabled={locked} onClick={() => void check(tracked)}>
-      {trackingRecovery ? 'Check sender recovery status' : 'Check funding status'}</button>
-      {latest && <DownloadOperationHandle handle={latest} accountId={session.id}>{trackingRecovery ? 'Download recovery operation handle' : 'Download creation operation handle'}</DownloadOperationHandle>}</div>}
+    {!review && <>
+      <label>Import operation handle<input type="file" accept=".json,application/json" disabled={locked} onChange={event => {
+        const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importFile(file, 'operation');
+      }} /></label>
+      {tracked && <><p>Selected operation <code>{tracked.proposalId}</code>.</p>
+        <div className="actions"><button type="button" className="secondary" disabled={locked} onClick={() => void check(tracked)}>Check operation status</button>
+          <DownloadOperationHandle handle={tracked} accountId={session.id}>Download selected operation handle</DownloadOperationHandle></div></>}
+      {attemptReadFailed && <p role="alert">The browser could not read the recovery attempts for this funding record.</p>}
+      {attempts.length > 0 && <><h3>Sender recovery attempts</h3><ul aria-label="Sender recovery attempts">{attempts.map(handle => <li key={handle.proposalId}>
+        <p>Recovery proposal <code>{handle.proposalId}</code>{handle.txId && <> · Expected transaction <code>{handle.txId}</code></>}</p>
+        <div className="actions"><button type="button" className="secondary" disabled={locked} onClick={() => void check(handle)}>Check sender recovery status</button>
+          <DownloadOperationHandle handle={handle} accountId={session.id}>Download recovery operation handle</DownloadOperationHandle></div>
+      </li>)}</ul></>}
+    </>}
     {submitted && !result && <p role="status">Transaction submitted. Check the operation status for its receipt.</p>}
-    {result && <p role="status">{result.status === 'confirmed' ? <>Confirmed{result.receipt.block !== undefined && <> in block {result.receipt.block}</>}.
-      {result.receipt.txId && <> Transaction <code>{result.receipt.txId}</code>.</>}</> : `The operation status is ${result.status}.`}</p>}
+    {result && <OperationResult {...result} />}
     {activity && <p role="status">{activity}</p>}
     {error && <p role="alert">{error}</p>}
   </details></section>;

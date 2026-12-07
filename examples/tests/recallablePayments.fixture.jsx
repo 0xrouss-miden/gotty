@@ -12,11 +12,13 @@ window.openRecallHost = ({ wallet, accountId, recipient, issuer, creation, recal
   };
   window.connectFixtureSession = async ({ signal, onOperationUpdate }) => {
     let active, retained, verifyCheckpoint;
+    state.updateOperation = handle => onOperationUpdate(handle, signal);
     const submitted = async (id, progress, verify) => {
       if (!active || id !== active.id) throw new Error('Wrong reviewed operation');
       const txId = id === creation.proposalId ? fundingTx : recoveryTx;
       const handle = { ...active.operation, txId, txExpiresAt: 142 };
       await onOperationUpdate(handle, signal);
+      await pause('after-operation-update');
       await verify(handle, signal);
       await pause('before-broadcast');
       signal.throwIfAborted();
@@ -61,7 +63,8 @@ window.openRecallHost = ({ wallet, accountId, recipient, issuer, creation, recal
         await submitted(id, progress, verifyCheckpoint);
       },
       async getOperationStatus(handle) {
-        return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 140 } };
+        state.lookup = handle;
+        return state.status ?? { status: 'confirmed', receipt: { proposalId: handle.proposalId, ...(handle.txId && { txId: handle.txId, block: 140 }) } };
       },
       cancelReview(id) { if (active?.id === id) active = undefined; },
     };
