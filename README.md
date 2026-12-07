@@ -10,7 +10,7 @@ With read access to this repository, download the verified 0.23.0 package into y
 mkdir -p vendor &&
   gh release download sdk-v0.23.0 --repo 0xrouss-miden/gotty \
     --pattern gotty-miden-0.23.0.tgz --dir vendor &&
-  printf '%s\n' 'b85a86af64fa3eb48771c78d2659b52ce8a267911abbc6ca5ac40f44d966041b  vendor/gotty-miden-0.23.0.tgz' \
+  printf '%s\n' '24f62d6d6acc1379214a3f0931a33ec8b93e794bbb5c170fd699bd6b5b040948  vendor/gotty-miden-0.23.0.tgz' \
     | shasum -a 256 -c - &&
   npm install ./vendor/gotty-miden-0.23.0.tgz
 ```
