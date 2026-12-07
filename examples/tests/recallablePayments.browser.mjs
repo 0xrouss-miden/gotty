@@ -30,6 +30,18 @@ async function prepareSend(page) {
   await button(page, 'Review recallable payment').click();
 }
 
+async function makeJournalUnavailable(page) {
+  await page.evaluate(async () => {
+    const name = 'gotty-recallable-payments-testnet';
+    const current = (await indexedDB.databases()).find(database => database.name === name);
+    await new Promise((resolve, reject) => {
+      const upgrade = indexedDB.open(name, current.version + 1);
+      upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
+      upgrade.onerror = () => reject(upgrade.error);
+    });
+  });
+}
+
 test('recallable USDCx payments in the wallet host', async t => {
   const sdk = fileURLToPath(new URL('./operationSelection.sdk.mjs', import.meta.url));
   const { browser, origin } = await browserFixture(t, 'recallablePayments.fixture.jsx', [{ find: /^@gotty\/miden$/, replacement: sdk }]);
@@ -43,12 +55,13 @@ test('recallable USDCx payments in the wallet host', async t => {
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
     await page.getByText('Recallable USDCx payments', { exact: true }).click();
   }
-  async function open(context, selected = config) {
+  async function open(context, selected = config, beforeConnect) {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.route('**/*', route => new URL(route.request().url()).origin === new URL(origin).origin ? route.continue() : route.abort());
     await page.goto(origin);
     await page.waitForFunction(() => typeof window.openRecallHost === 'function');
+    if (beforeConnect) await beforeConnect(page);
     await connect(page, selected);
     return page;
   }
@@ -72,11 +85,16 @@ test('recallable USDCx payments in the wallet host', async t => {
     await button(page, 'Authorize with wallet').click();
     await page.waitForFunction(() => typeof window.payments.release === 'function');
     assert.equal(await page.evaluate(() => window.payments.signatures), 0);
-    assert.deepEqual(await saved(context), record);
+    const reader = await open(context), list = panel(reader).getByLabel('Saved funding record');
+    await list.selectOption(creation.proposalId);
+    assert.deepEqual(await read(reader, 'Download funding record'), record);
     await page.evaluate(() => { window.payments.release(); delete window.payments.release; window.payments.hold = 'before-broadcast'; });
     await button(page, 'Resume signed approval').click();
     await page.waitForFunction(() => typeof window.payments.release === 'function');
     assert.deepEqual(await saved(context), funded);
+    await list.selectOption('');
+    await list.selectOption(creation.proposalId);
+    assert.deepEqual(await read(reader, 'Download funding record'), funded);
     assert.deepEqual(await page.evaluate(() => [window.payments.created, window.payments.approvals, window.payments.resumes,
       window.payments.signatures, window.payments.broadcasts]), [1, 1, 1, 1, 0]);
     await page.evaluate(() => window.payments.release());
@@ -121,18 +139,14 @@ test('recallable USDCx payments in the wallet host', async t => {
     assert.deepEqual(await read(page, 'Download funding record'), funded);
     assert.deepEqual(await read(page, 'Download recovery operation handle'), { ...recall, txId: recoveryTx, txExpiresAt: 142 });
     await button(page, 'Check sender recovery status').click();
-    await panel(page).getByText(recoveryTx, { exact: true }).waitFor();
+    await panel(page).getByRole('status').getByText(recoveryTx, { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => [window.payments.created, window.payments.approvals, window.payments.signatures]), [0, 1, 1]);
   });
 
   await t.test('storage failure prevents the wallet prompt and a late preparation cannot reach another wallet', async test => {
     const context = await profile(test), page = await open(context);
     await prepareSend(page);
-    await page.evaluate(() => new Promise((resolve, reject) => {
-      const upgrade = indexedDB.open('gotty-recallable-payments-testnet', 2);
-      upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
-      upgrade.onerror = () => reject(upgrade.error);
-    }));
+    await makeJournalUnavailable(page);
     await button(page, 'Authorize with wallet').click();
     await panel(page).getByRole('alert').filter({ hasText: /could not save/ }).waitFor();
     assert.deepEqual(await read(page, 'Download funding record'), record);
@@ -147,5 +161,106 @@ test('recallable USDCx payments in the wallet host', async t => {
     assert.equal(await panel(page).getByRole('link', { name: 'Download funding record' }).count(), 0);
     assert.equal(await button(page, 'Authorize with wallet').count(), 0);
     assert.equal(await page.evaluate(() => window.payments.approvals + window.prior.approvals), 0);
+  });
+
+  await t.test('failure to checkpoint a signed recovery stops before broadcast', async test => {
+    const page = await open(await profile(test));
+    await upload(page, funded);
+    await button(page, 'Review sender recovery').click();
+    await page.evaluate(() => { window.payments.hold = 'before-signature'; });
+    await button(page, 'Authorize with wallet').click();
+    await page.waitForFunction(() => typeof window.payments.release === 'function');
+    await makeJournalUnavailable(page);
+    await page.evaluate(() => window.payments.release());
+    await panel(page).getByRole('alert').first().waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.payments.signatures, window.payments.broadcasts]), [1, 0]);
+    assert.deepEqual(await read(page, 'Download funding record'), funded);
+  });
+
+  await t.test('a funding locator checks the selected operation and distinguishes Guardian from Miden inclusion', async test => {
+    const page = await open(await profile(test));
+    await upload(page, { ...funded, noteId: word(33) });
+    const check = panel(page).getByRole('button', { name: /^Check (funding|operation) status$/ });
+    await page.evaluate(proposalId => { window.payments.status = { status: 'confirmed', receipt: { proposalId } }; }, creation.proposalId);
+    await check.click();
+    await page.waitForFunction(() => Boolean(window.payments.lookup));
+    assert.equal(await panel(page).getByRole('alert').count(), 0, 'a canonical-only receipt can accompany an expected transaction ID');
+    await panel(page).getByRole('status').filter({ hasText: /canonical.*inclusion remains unverified/i }).waitFor();
+    assert.equal(await check.textContent(), 'Check operation status');
+    await page.evaluate(() => { delete window.payments.status; });
+    await check.click();
+    await panel(page).getByRole('status').filter({ hasText: /included.*block 140/ }).waitFor();
+    for (const partial of [{ txId: fundingTx }, { block: 140 }]) {
+      await page.evaluate(receipt => { window.payments.status = { status: 'confirmed', receipt }; }, { proposalId: creation.proposalId, ...partial });
+      await check.click();
+      await panel(page).getByRole('status').filter({ hasText: /incomplete.*inclusion remains unverified/i }).waitFor();
+    }
+    await page.evaluate(proposalId => { window.payments.status = { status: 'confirmed', receipt: { proposalId, txId: '0x' + '9'.repeat(64), block: 140 } }; }, creation.proposalId);
+    await check.click();
+    await panel(page).getByRole('alert').filter({ hasText: 'receipt does not match' }).waitFor();
+    assert.equal(await page.evaluate(() => window.payments.recoveries + window.payments.approvals), 0);
+  });
+
+  await t.test('each sender recovery attempt survives reload at the original and transaction checkpoints', async test => {
+    const context = await profile(test), first = await open(context);
+    const secondHandle = handle(7), secondTx = word(8);
+    await upload(first, funded);
+    await button(first, 'Review sender recovery').click();
+    await first.evaluate(() => { window.payments.hold = 'before-signature'; });
+    await button(first, 'Authorize with wallet').click();
+    await first.waitForFunction(() => typeof window.payments.release === 'function');
+    const reader = await open(context);
+    const select = panel(reader).getByLabel('Saved funding record');
+    await select.selectOption(creation.proposalId);
+    assert.deepEqual(await read(reader, 'Download recovery operation handle'), recall);
+    assert.equal(await first.evaluate(() => window.payments.signatures), 0);
+
+    const second = await open(context, { ...config, recall: secondHandle, recoveryTx: secondTx });
+    await panel(second).getByLabel('Saved funding record').selectOption(creation.proposalId);
+    await button(second, 'Review sender recovery').click();
+    await second.evaluate(() => { window.payments.hold = 'after-operation-update'; });
+    await button(second, 'Authorize with wallet').click();
+    await second.waitForFunction(() => typeof window.payments.release === 'function');
+    await second.evaluate(handle => window.payments.updateOperation(handle), secondHandle);
+    await assert.rejects(second.evaluate(handle => window.payments.updateOperation(handle),
+      { ...secondHandle, txId: word(99), txExpiresAt: 142 }), /conflicts with the saved proposal/);
+    await reader.reload();
+    await connect(reader, config);
+    await panel(reader).getByLabel('Saved funding record').selectOption(creation.proposalId);
+    const attempt = item => panel(reader).getByRole('listitem').filter({ hasText: item.proposalId });
+    await attempt(secondHandle).getByText(secondTx, { exact: true }).waitFor();
+    await attempt(recall).getByRole('button', { name: 'Check sender recovery status' }).waitFor();
+    assert.deepEqual(await read(reader, 'Download funding record'), funded);
+    assert.equal(await second.evaluate(() => window.payments.broadcasts), 0);
+    await Promise.all([first.evaluate(() => window.payments.release()), second.evaluate(() => window.payments.release())]);
+    await attempt(secondHandle).getByRole('button', { name: 'Check sender recovery status' }).click();
+    assert.deepEqual(await reader.evaluate(() => window.payments.lookup), { ...secondHandle, txId: secondTx, txExpiresAt: 142 });
+  });
+
+  await t.test('opens earlier funding rows and checks a standalone handle in a new profile without attaching a note', async test => {
+    const legacy = await open(await profile(test), config, page => page.evaluate(({ wallet, funded }) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('gotty-recallable-payments-testnet', 1);
+      open.onupgradeneeded = () => {
+        const payments = open.result.createObjectStore('payments', { keyPath: ['wallet', 'operation.accountId', 'operation.proposalId'] });
+        payments.createIndex('byAccount', ['wallet', 'operation.accountId']);
+        payments.put({ wallet, ...funded });
+      };
+      open.onsuccess = () => { open.result.close(); resolve(); };
+      open.onerror = () => reject(open.error);
+    }), { wallet: config.wallet, funded }));
+    await panel(legacy).getByLabel('Saved funding record').selectOption(creation.proposalId);
+    assert.deepEqual(await read(legacy, 'Download funding record'), funded);
+    assert.equal(await panel(legacy).getByRole('list', { name: 'Sender recovery attempts' }).count(), 0);
+
+    const remote = await open(await profile(test)), original = { ...recall, txId: recoveryTx, txExpiresAt: 142 };
+    await panel(remote).getByLabel('Import operation handle').setInputFiles({
+      name: 'operation.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)),
+    });
+    await button(remote, 'Check operation status').click();
+    await panel(remote).getByRole('status').filter({ hasText: /included.*block 140/ }).waitFor();
+    assert.deepEqual(await remote.evaluate(() => window.payments.lookup), original);
+    assert.equal(await button(remote, 'Review sender recovery').count(), 0);
+    assert.equal(await panel(remote).getByRole('link', { name: 'Download funding record' }).count(), 0);
+    assert.deepEqual(await remote.evaluate(() => [window.payments.recoveries, window.payments.approvals, window.payments.broadcasts]), [0, 0, 0]);
   });
 });
