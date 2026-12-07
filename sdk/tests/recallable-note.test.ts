@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AdviceMap, AuthSecretKey, Endpoint, FaucetType, FeltArray, MidenClient, Note, NoteAndArgs, NoteAndArgsArray, NoteAttachment,
+  Address, AdviceMap, AssetCallbackFlag, AuthSecretKey, Endpoint, FeltArray, MidenClient, Note, NoteAndArgs, NoteAndArgsArray, NoteAttachment,
   NoteMetadata, NoteTag, NoteType, Poseidon2, RpcClient, TransactionSummary, Word, type AccountId, type TransactionRequest,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
@@ -9,11 +9,13 @@ import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount,
   EcdsaSigner, executeForSummaryAtTip, MultisigClient,
 } from '@openzeppelin/miden-multisig-client';
+import { midenTestnet } from '../src/index.ts';
 import { buildLocalProposal } from '../src/miden/local-proposal.ts';
 import { reviewFungibleEffects } from '../src/miden/payment.ts';
 import { buildRecallablePublicNote, verifyRecallableFundingOutput } from '../src/miden/recallable-note.ts';
+import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 
-test('Guardian rebuilds a public P2IDE and the first eligible account can consume it once', async t => {
+test('Guardian rebuilds a callback-enabled public P2IDE and the first eligible account can consume it once', async t => {
   const chain = await MidenClient.createMock();
   t.after(() => chain[Symbol.asyncDispose]());
   await chain.syncChain();
@@ -23,7 +25,7 @@ test('Guardian rebuilds a public P2IDE and the first eligible account can consum
     guardianCommitment: guardian.publicKey().toCommitment().toHex(), signatureScheme: 'ecdsa', storageMode: 'private' });
   const sender = account.id(), recipient = (await chain.accounts.create()).id(), outsider = (await chain.accounts.create()).id();
   const senderId = sender.toString(), recipientId = recipient.toString(), ownerSigner = new EcdsaSigner(owner);
-  const faucet = (await chain.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 6, maxSupply: 1_000n })).id();
+  const faucet = await mintCallbackFungible(chain, sender, 100n);
   const faucetId = faucet.toString(), amount = 17n;
 
   async function submitAsSender(request: TransactionRequest, summary: TransactionSummary) {
@@ -38,7 +40,6 @@ test('Guardian rebuilds a public P2IDE and the first eligible account can consum
     const { request } = await buildConsumeNotesTransactionRequestFromNotes(chain, [note], { accountId: senderId, approvalExpirationDelta: 32 });
     return { request, summary: await executeForSummaryAtTip(chain, senderId, request) };
   }
-  await chain.transactions.mint({ account: faucet, to: sender, amount: 100n, type: 'private' });
   await mine();
   const [deposit] = await chain.notes.listAvailable({ account: sender });
   const funds = await consumeAsSender(deposit.toNote());
@@ -110,6 +111,17 @@ test('Guardian rebuilds a public P2IDE and the first eligible account can consum
   const first = await fund(true), second = await fund();
   assert.notEqual(first.note.id().toString(), second.note.id().toString());
   assert.equal(await chain.accounts.getBalance(sender, faucet), 100n - 2n * amount);
+
+  await t.test('the testnet USDCx issuer produces the same P2IDE bytes as Guardian', async () => {
+    const native = Address.fromBech32(midenTestnet.tokenId).accountId().toString();
+    assert.equal(native, '0x4cbdcaffe75f0a317482224dae6436');
+    const { request } = await buildP2idTransactionRequest(chain, senderId, recipientId, native, amount, {
+      noteType: NoteType.Public, salt: Word.newFromFelts(first.summary.userParams().slice(2)), reclaimHeight: height,
+    });
+    const [official] = request.expectedOutputOwnNotes();
+    assert.equal(official.assets().fungibleAssets()[0].callbacks(), AssetCallbackFlag.Enabled);
+    assert.deepEqual(buildRecallablePublicNote(first.summary, { ...terms, faucetId: native }).serialize(), official.serialize());
+  });
 
   await t.test('reduced funding retains the same commitment and different funding terms or note bytes are refused', async () => {
     for (const other of [{ recipientId: outsider.toString() }, { senderId: outsider.toString() }, { faucetId: (await chain.feeFaucetId()).toString() },

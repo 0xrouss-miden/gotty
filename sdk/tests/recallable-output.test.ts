@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AdviceMap, AuthSecretKey, Endpoint, FaucetType, FeltArray, FetchedNote, FungibleAsset, MidenClient, NoteFile,
+  Address, AdviceMap, AuthSecretKey, Endpoint, FeltArray, FetchedNote, FungibleAsset, MidenClient, NoteFile,
   NoteInclusionProof, NoteType, Poseidon2, RpcClient, TransactionSummary, Word, type AccountId, type NoteId, type TransactionRequest,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-client';
 import { buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount,
   executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
+import { midenTestnet } from '../src/index.ts';
 import { readRecallableFunding } from '../src/miden/recallable-output.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
+import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 
 test('a fresh payer recovers one publicly funded P2IDE and its authenticated input from the original handle', async t => {
   const chain = await MidenClient.createMock();
@@ -20,7 +22,7 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
   const { account } = await createMultisigAccount(chain, { threshold: 1, signerCommitments: [owner.publicKey().toCommitment().toHex()],
     guardianCommitment, signatureScheme: 'ecdsa', storageMode: 'private' });
   const payer = account.id(), senderId = payer.toString(), target = (await chain.accounts.create()).id();
-  const faucet = (await chain.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'RCL', decimals: 0, maxSupply: 1_000n })).id();
+  const faucet = await mintCallbackFungible(chain, payer, 99n);
   async function submit(request: TransactionRequest) {
     const summary = await executeForSummaryAtTip(chain, senderId, request), commitment = summary.toCommitment();
     const advice = new AdviceMap();
@@ -30,7 +32,6 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
     }
     return { summary, ...await chain.transactions.submit(payer, request.extendAdviceMap(advice)) };
   }
-  await chain.transactions.mint({ account: faucet, to: payer, amount: 99n, type: 'public' });
   await mine();
   const [deposit] = await chain.notes.listAvailable({ account: payer });
   await submit((await buildConsumeNotesTransactionRequestFromNotes(chain, [deposit.toNote()], { accountId: senderId })).request);
@@ -83,11 +84,6 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
   assert.equal(imported.inclusionProof()!.location().blockNum(), block);
   assert.deepEqual(ready.input.inclusion, { block, index: proof.location().blockNoteTreeIndex() });
   assert.equal(ready.input.serializedNote, Buffer.from(note.serialize()).toString('base64'));
-  spent = reclaimAtBlock;
-  assert.deepEqual(await read(), { status: 'spent', ...funding, spentAtBlock: reclaimAtBlock });
-  spent = tip + 1;
-  assert.deepEqual(await read(), { status: 'unavailable' });
-  spent = undefined;
 
   await t.test('the same canonical funding remains recoverable when Guardian stores a partial output', async () => {
     // The 0.17 binding reads Partial but does not construct it. Keep its header, digest and assets in the protocol wire format.
@@ -109,8 +105,9 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
 
   await t.test('unbound identities and replacing proposals never trigger a note or nullifier lookup', async () => {
     const previous = fetch.mock.callCount(), previousSpent = nullifiers.mock.callCount();
-    const otherIssuer = (await chain.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'ALT', decimals: 0, maxSupply: 1_000n })).id();
-    assert.deepEqual(await readRecallableFunding(guardian, rpc, handle, noteId, otherIssuer.toString(), () => {}), { status: 'unavailable' });
+    const native = Address.fromBech32(midenTestnet.tokenId).accountId().toString();
+    assert.notEqual(faucetId, native);
+    assert.deepEqual(await readRecallableFunding(guardian, rpc, handle, noteId, native, () => {}), { status: 'unavailable' });
     assert.deepEqual(await read(handle, deposit.id()!.toString()), { status: 'unavailable' });
     assert.deepEqual(await read({ ...handle, proposalId: noteId }), { status: 'unavailable' });
     assert.deepEqual(await read({ ...handle, txId: noteId, txExpiresAt: bound + 32 }), { status: 'unavailable' });
@@ -149,4 +146,16 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
     await assert.rejects(read(handle, noteId, () => controller.signal.throwIfAborted()), /owner session ended/);
     assert.equal(nullifiers.mock.callCount(), previous);
   });
+
+  while (await chain.getSyncHeight() < reclaimAtBlock) await mine();
+  const reclaim = await buildConsumeNotesTransactionRequestFromNotes(chain, [imported.note()!], { accountId: senderId });
+  await submit(reclaim.request);
+  await mine();
+  assert.equal((await chain.notes.get(noteId))!.isConsumed(), true);
+  assert.equal(await chain.accounts.getBalance(payer, faucet), 99n);
+  tip = Number(await chain.getSyncHeight());
+  spent = tip;
+  assert.deepEqual(await read(), { status: 'spent', ...funding, spentAtBlock: tip });
+  spent = tip + 1;
+  assert.deepEqual(await read(), { status: 'unavailable' });
 });
