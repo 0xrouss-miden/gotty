@@ -21,7 +21,7 @@ import { chooseAccount, type AccountSelection } from './accounts.ts';
 import { accountId } from './address.ts';
 import { parseAmount, validateAmount } from './amount.ts';
 import { describeAsset } from './assets.ts';
-import { createAccountAuthority, guardGuardianRead, guardGuardianExecution, guardNotePreparation } from './authority.ts';
+import { createAccountAuthority, guardGuardianRead, guardGuardianExecution, guardGuardianDispatch, guardNotePreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError } from './errors.ts';
 import {
@@ -1215,19 +1215,25 @@ export class MidenPilotWallet {
         : 'The review expired. Prepare the transaction again.');
     };
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || reclaim !== undefined);
+    const checkConditions = async (active: AbortSignal, kind?: 'approval' | 'execution') => {
+      this.#active(active);
+      if (kind && needsPreflight && (reclaim !== undefined || review.expiresAt !== undefined)) {
+        const tip = await this.#rpcTip().catch(readFailed);
+        this.#active(active);
+        requireReviewWindow(tip, kind === 'approval');
+      }
+      if (verifyInput) await verifyInput(active).catch(readFailed);
+      this.#active(active);
+    };
     const verify = async (newApproval = false, active = signal) => {
       this.#active(active);
       if (verifyCheckpoint) await whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed);
-      // The host can wait for storage or consent while the recipient spends the note or the chain reaches H.
-      this.#active(active);
-      if (verifyInput) await verifyInput(active).catch(readFailed);
-      this.#active(active);
-      if (newApproval && needsPreflight && (reclaim !== undefined || review.expiresAt !== undefined)) {
-        const tip = await this.#rpcTip().catch(readFailed);
-        this.#active(active);
-        requireReviewWindow(tip, true);
-      }
+      await checkConditions(active, newApproval ? 'approval' : undefined);
     };
+    // At HTTP dispatch only read Miden. A new authenticated Guardian read could supersede the
+    // timestamp of the request that is about to be sent.
+    const beforeDispatch = needsPreflight ? (kind: 'approval' | 'execution') => checkConditions(signal, kind) : undefined;
+    const guardian = this.multisigs.guardianClient;
     const validateState = async (beforeWrite = false) => {
       const { pending, nonce, localCommitment, syncHeight } = await this.#sync({ signal }).catch(readFailed);
       if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
@@ -1266,12 +1272,12 @@ export class MidenPilotWallet {
         return approval;
       });
     } else {
-      const publish = () => publishApproval(draft, this.account, this.multisigs.guardianClient, this.authority.signer.commitment, check,
-        async () => {
+      const publish = () => guardGuardianDispatch(guardian, check, beforeDispatch, () =>
+        publishApproval(draft, this.account, guardian, this.authority.signer.commitment, check, async () => {
           if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
           await validateState(true);
           await verify(true);
-        });
+        }));
       if (resuming) {
         approved = await publish();
       } else {
@@ -1298,10 +1304,10 @@ export class MidenPilotWallet {
     this.#attempt = attempt;
     this.#receipt = undefined;
     this.#expired = false;
-    const request = 'requestBytes' in intent
-      ? await this.#signedCreationRequest(proposal.id, intent.requestBytes, check)
-      : await this.authority.withExecutionSignal(signal, () => guardGuardianExecution(this.multisigs.guardianClient, check,
-        () => this.account.createTransactionProposalRequest(proposal.id), isRecall ? verify : undefined));
+    const request = await guardGuardianDispatch(guardian, check, beforeDispatch, () => 'requestBytes' in intent
+      ? this.#signedCreationRequest(proposal.id, intent.requestBytes, check)
+      : this.authority.withExecutionSignal(signal, () => guardGuardianExecution(guardian, check,
+        () => this.account.createTransactionProposalRequest(proposal.id), isRecall ? verify : undefined)));
     if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
     attempt.execution = await this.client.transactions.executeRequest(this.id, request);
