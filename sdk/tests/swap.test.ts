@@ -1886,7 +1886,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       t.after(() => first.close());
       const recipient = (await ledger.accounts.create()).id(), amount = 5n;
       const anchor = (await ledger.transactions.captureAnchor(request)).blockHeader();
-      const height = anchor.blockNum() + 6, to = recipient.toString();
+      const height = anchor.blockNum() + 8, to = recipient.toString();
       const rpc = RpcClient.prototype;
       const headers = new Map([[anchor.blockNum(), anchor]]);
       let tip = anchor;
@@ -1994,6 +1994,63 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.deepEqual([spendPrompts(), post.mock.callCount(), put.mock.callCount()], [signed + 1, published, relayed]);
         } finally { first.cancelReview(review.id); }
       });
+      async function useFundingTransport(sub: TestContext, receive: (body: string) => Response | Promise<Response>,
+        afterSign?: () => void | Promise<void>) {
+        const client = preflight.mock.calls.at(-1)?.this;
+        assert.ok(client instanceof GuardianHttpClient);
+        const prior = client.getSession();
+        const grant = new GuardianSession(await WebCryptoSessionKey.generate(), new EcdsaSigner(owner).commitment,
+          Math.floor(Date.now() / 1000) + 3600, 'funding');
+        client.setSession(grant);
+        sub.after(() => client.setSession(prior));
+        const sign = grant.signRequest.bind(grant);
+        const signing = sub.mock.method(grant, 'signRequest', async (...args: Parameters<typeof sign>) => {
+          const signature = await sign(...args);
+          await afterSign?.();
+          return signature;
+        });
+        sub.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+          assert.equal(new URL(String(url)).pathname, '/delta/proposal');
+          assert.equal(init?.method, 'POST');
+          assert.equal(new Headers(init?.headers).get('x-pubkey'), grant.publicKey);
+          assert.ok(typeof init?.body === 'string');
+          return receive(init.body);
+        });
+        sub.mock.method(client, 'pushDeltaProposal', async (request: DeltaProposalRequest) => {
+          const saved = await publishOverHttp.call(client, request);
+          drafts.set(saved.commitment, saved.delta);
+          return saved;
+        });
+        return signing;
+      }
+      const authenticationReplay = () => Response.json({
+        code: 'authentication_replay', message: 'Use a fresh timestamp', meta: { retryable: false },
+      }, { status: 401 });
+      for (const boundary of ['authorization is canceled during signing', 'H is reached during signing', 'H is reached before a retry'] as const) {
+        await t.test(`Guardian withholds funding when ${boundary}`, async sub => {
+          const deadline = tip.blockNum() + 1, operation = new AbortController();
+          const review = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: deadline });
+          sub.after(() => first.cancelReview(review.id));
+          const deliveries: number[] = [];
+          const signing = await useFundingTransport(sub, async () => {
+            deliveries.push(tip.blockNum());
+            if (boundary === 'H is reached before a retry' && deliveries.length === 1) {
+              await mine();
+              return authenticationReplay();
+            }
+            return Response.json({ code: 'invalid_request', message: 'Unexpected delivery', meta: { retryable: false } }, { status: 400 });
+          }, async () => {
+            if (boundary === 'authorization is canceled during signing') operation.abort();
+            if (boundary === 'H is reached during signing') await mine();
+          });
+          const error = await first.authorize(review.id, operation.signal).then(() => undefined, error => error);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          assert.ok(signing.mock.callCount() > 0, 'The official client started request authentication');
+          assert.deepEqual(deliveries, boundary === 'H is reached before a retry' ? [deadline - 1] : []);
+          if (boundary === 'authorization is canceled during signing') assert.equal(error?.name, 'AbortError');
+          else assert.match(error?.message ?? '', /recovery block|reclaim height/i);
+        });
+      }
       const ack = new EcdsaSigner(guardian);
       const acknowledgements = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
         const summary = TransactionSummary.deserialize(Buffer.from(delta.deltaPayload.data, 'base64'));
@@ -2042,7 +2099,21 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(funding.id, funding.operation.proposalId);
       assert.equal(funding.expiresAt, tip.blockNum() + 32);
       useLocalProver(t, ledger);
-      await first.authorize(funding.id);
+      await t.test('a current approval funds the note after Guardian retries authentication', async sub => {
+        const received: string[] = [];
+        const signing = await useFundingTransport(sub, rawBody => {
+          const body = JSON.parse(rawBody), payload = body.delta_payload;
+          const summary = TransactionSummary.deserialize(Buffer.from(payload.tx_summary.data, 'base64'));
+          received.push(summary.toCommitment().toHex());
+          if (received.length === 1) return authenticationReplay();
+          const [approval] = payload.signatures;
+          return Response.json({ commitment: funding.id, delta: { ...body, prev_commitment: payload.base_commitment,
+            status: { status: 'pending', timestamp: now, proposer_id: approval.signer_id, cosigner_sigs: [{ ...approval, timestamp: now }] } } });
+        });
+        await first.authorize(funding.id);
+        assert.deepEqual(received, [funding.id, funding.id]);
+        assert.equal(signing.mock.callCount(), 2);
+      });
       await mine();
       const operation = handles.at(-1)!;
       assert.equal(operation.proposalId, funding.id);
