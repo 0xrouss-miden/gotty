@@ -66,6 +66,8 @@ Set the public ID for the example you want to run in `examples/.env.local`. Vite
 
 The development origin is normally `http://localhost:5173`. To test WalletConnect on another device, use your HTTPS test origin. Start Vite again after changing a public ID.
 
+After selecting the EVM wallet, choose **Transaction proving** before connecting to Miden. **Remote prover** sends the witness to the displayed service. **This browser** generates the proof in a worker on the device. Private reviews also show what Guardian receives, what the RPC looks up and what validators can read. The selection applies to this Miden session. [Proving options and disclosures](../sdk/README.md#generate-the-transaction-proof-on-the-users-device)
+
 ### Request a payment from a separate checkout
 
 Start Reown or Privy on `http://localhost:5173` and run `npm run dev:checkout` in a second terminal in `examples/`. The host embeds `http://localhost:5174/checkout/`. For a deployment, set `VITE_CHECKOUT_ORIGIN` to the merchant's HTTPS origin and `VITE_CHECKOUT_HOST_ORIGIN` to the separate wallet origin when building. Set `VITE_CHECKOUT_RECIPIENT` and `VITE_CHECKOUT_FAUCET_ID` to fix the recipient and asset. Without those settings the demo accepts both in the checkout, with the testnet USDCx issuer prefilled.
