@@ -2046,16 +2046,21 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         }
         // The payer still sees the reviewed anchor locally while the RPC can report the actual expiry header.
         const longHeight = anchor.blockNum() + 64;
-        const initial = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: longHeight });
+        const recallable = () => first.prepareRecallableSend({ to, amount, reclaimAtBlock: longHeight });
+        const initial = await recallable();
         first.cancelReview(initial.id);
         for (let block = nextBlock.blockNum(); block < initial.expiresAt; block++) await clock.proveBlock();
         await clock.syncChain();
         const expiry = (await clock.transactions.captureAnchor(request)).blockHeader();
         assert.equal(expiry.blockNum(), initial.expiresAt);
         assert.ok(expiry.blockNum() < longHeight);
-        for (const boundary of ['eth_accounts', 'final host checkpoint'] as const) {
-          await t.test(`the review expires during ${boundary} while the recovery height is still in the future`, async sub => {
-            const review = await first.prepareRecallableSend({ to, amount, reclaimAtBlock: longHeight });
+        for (const [payment, boundary, prepare] of [
+          ['ordinary', 'eth_accounts', () => first.prepareSend(ordinary)],
+          ['recallable', 'eth_accounts', recallable],
+          ['recallable', 'final host checkpoint', recallable],
+        ] as const) {
+          await t.test(`the ${payment} payment review expires during ${boundary}`, async sub => {
+            const review = await prepare();
             assert.equal(review.expiresAt, expiry.blockNum());
             const spendPrompts = () => prompts.filter(kind => kind === 'MidenTransaction').length;
             const signed = spendPrompts(), relayed = put.mock.callCount();
@@ -2072,8 +2077,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             if (boundary === 'eth_accounts') duringAccountRead = reachExpiry;
             try {
               const checkpoint = async () => { if (refreshedAfterSignature) await reachExpiry(); };
-              const outcome = await first.authorize(review.id, undefined, undefined,
-                boundary === 'final host checkpoint' ? checkpoint : undefined).then(() => '', (error: Error) => error.message);
+              const approval = boundary === 'final host checkpoint'
+                ? first.authorize(review.id, undefined, undefined, checkpoint) : first.authorize(review.id);
+              const outcome = await approval.then(() => '', (error: Error) => error.message);
               assert.equal(observed.blockNum(), review.expiresAt);
               assert.deepEqual({ expired: /review expired/i.test(outcome), prompts: spendPrompts() - signed,
                 published: publication.mock.callCount(), relayed: put.mock.callCount() - relayed },
