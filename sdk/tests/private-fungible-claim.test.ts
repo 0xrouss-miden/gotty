@@ -67,6 +67,7 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   assert.equal(await device.notes.get(id), null);
   const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
     proverUrl: 'https://prover.invalid', tokenId: (await chain.feeFaucetId()).toString() };
+  const services = { ...network, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
   // The native MockChain has no public RpcClient handle. Serve its mined proof/header and its committed transaction index.
   const rpc = {
     async getNotesById(ids: NoteId[]) {
@@ -84,7 +85,7 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   };
   const signal = new AbortController().signal;
   const inspect = (bytes: Uint8Array) => inspectPrivateFungibleClaim(bytes, id, recipientId, [...terms].reverse());
-  const authenticate = (bytes: Uint8Array) => authenticatePrivateClaim(device, rpc, network, bytes, inspect(bytes),
+  const authenticate = (bytes: Uint8Array) => authenticatePrivateClaim(device, rpc, services, bytes, inspect(bytes),
     disclosure => { assert.deepEqual(disclosure.assets, terms); return true; }, signal);
 
   for (const bytes of [raw, expected, committed]) {
@@ -98,7 +99,7 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   assert.throws(() => inspect(Uint8Array.from(reversed.serialize())));
   // Expected files carry no sender or NoteId; their original asset order is bound by the on-chain commitment.
   const reordered = expectedFile(reversed);
-  await assert.rejects(authenticatePrivateClaim(device, rpc, network, reordered, inspect(reordered), () => true, signal), /commitment/);
+  await assert.rejects(authenticatePrivateClaim(device, rpc, services, reordered, inspect(reordered), () => true, signal), /commitment/);
   const wrongProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(note, deposits[0].inclusionProof()!)).serialize());
   await assert.rejects(authenticate(wrongProof), /inclusion proof/);
   assert.equal(await device.notes.get(id), null);

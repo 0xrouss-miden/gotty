@@ -301,9 +301,10 @@ type PendingReview = {
 
 /** A single authenticated, disposable account client. The caller owns the session lifetime. */
 type OpenPreferences = AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
+type SessionConfig<Mode extends ProvingMode> = MidenPilotConfig & ProvingServices<Mode> & { readonly proving: Mode };
 
 export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
-  readonly #config: MidenPilotConfig & ProvingServices<Mode>;
+  readonly #config: SessionConfig<Mode>;
   readonly id: string;
   readonly address: string;
   readonly tokenId: string;
@@ -325,7 +326,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     private readonly client: MidenClient,
     private readonly multisigs: MultisigClient,
     private readonly account: Multisig,
-    config: MidenPilotConfig & ProvingServices<Mode>,
+    config: SessionConfig<Mode>,
     private readonly store: string,
     private readonly authority: ReturnType<typeof createAccountAuthority>,
     readonly recovered: boolean,
@@ -346,6 +347,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   get signal(): AbortSignal { return this.authority.signal; }
+  get proving(): Mode { return this.#config.proving; }
 
   static open(network: MidenPilotConfig, source: Signer, assertHost: () => void, progress?: Progress,
     preferences?: OpenPreferences & { proving?: 'remote' }): Promise<MidenPilotWallet>;
@@ -361,7 +363,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const options = { ...preferences };
     const mode = readProvingMode(options.proving);
     if (mode === 'local') assertLocalProvingAvailable();
-    const config = Object.freeze({ ...network, prover: proverDisclosure(mode, network.proverUrl) });
+    const config = Object.freeze({ ...network, proving: mode, prover: proverDisclosure(mode, network.proverUrl) });
     const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
       ? options.noteFaucets : new Set(options.noteFaucets.map(accountId));
     const authority = createAccountAuthority(source, assertHost, options.signal);

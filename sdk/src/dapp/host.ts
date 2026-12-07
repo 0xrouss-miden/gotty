@@ -32,6 +32,9 @@ export type FungibleAssetsFrameOptions = FrameOptions & {
 const frameGrants = new WeakMap<HTMLIFrameElement, () => void>();
 
 /** Call from the wallet host after the user chooses to share this address with this loaded frame. */
+export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode>): () => void;
+export function attachPaymentFrame(options: FungibleAssetsFrameOptions): () => void;
+export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode> | FungibleAssetsFrameOptions): () => void;
 export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode> | FungibleAssetsFrameOptions): () => void {
   const { frame, expectedOrigin, session, signal: hostSignal, onClose } = options;
   const origin = paymentOrigin(expectedOrigin);

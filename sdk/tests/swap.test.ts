@@ -36,6 +36,17 @@ function useLocalProver(t: TestContext, device: MidenClient, expectedEndpoint?: 
   });
 }
 
+function unavailableWorker(t: TestContext) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
+    constructor() { throw new Error('Proof worker unavailable on this device'); }
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  });
+}
+
 test('a fresh Guardian account reviews and fills a private standard SWAP', async t => {
   const chain = await MidenClient.createMock();
   t.after(() => chain[Symbol.asyncDispose]());
@@ -108,6 +119,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
   const rpcNote = new FetchedNote(note.id(), note.metadata(), proof);
   const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
     proverUrl: 'https://prover.invalid', tokenId: pay.faucetId };
+  const services = { ...network, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
   async function openDevice(source: MidenClient, file: AccountFile) {
     const client = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await source.serializeMockChain()) });
     t.after(() => client[Symbol.asyncDispose]());
@@ -138,7 +150,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     },
   };
   function prepare(bytes: Uint8Array, confirmDisclosure: SwapFillOptions['confirmDisclosure'], id = noteId, device = fresh) {
-    return prepareSwapOffer(device, rpc, network, accountId,
+    return prepareSwapOffer(device, rpc, services, accountId,
       { noteBytes: Uint8Array.from(bytes), noteId: id, confirmDisclosure }, new AbortController().signal);
   }
   const full = NoteFile.fromInputNote(record.toInputNote()).serialize();
@@ -907,13 +919,18 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const secondDevice = await openDevice(chain, accountFile);
       const factory = t.mock.method(MidenClient, 'create', async () => firstDevice);
       const handles: OperationHandle[] = [];
-      const open = () => connectMiden({ wallet, signal: new AbortController().signal, network: { ...network, tokenId: session.tokenId },
+      unavailableWorker(t);
+      const open = (proving: 'local' | 'remote') => connectMiden({ wallet, proving, signal: new AbortController().signal, network: { ...network, tokenId: session.tokenId },
         onOperationUpdate: handle => { handles.push(handle); } });
-      const first = await open();
+      const first = await open('local');
+      assert.equal(first.proving, 'local');
       t.after(() => first.close());
       const initialPosts = post.mock.callCount(), initialPuts = put.mock.callCount();
       let backup: SwapOfferFiles | undefined, canSave = false;
-      const prepare = () => first.prepareSwapOffer({ offer: pay, request: receive, confirmDisclosure: () => true,
+      const prepare = () => first.prepareSwapOffer({ offer: pay, request: receive, confirmDisclosure(details) {
+        assert.deepEqual(details.prover, { mode: 'local' });
+        return true;
+      },
         saveOfferFiles: async files => {
           if (!canSave) { files.offerFile.fill(0); throw new Error('Backup unavailable'); }
           backup = files;
@@ -933,12 +950,16 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.deepEqual([handles[0], spendPrompts, post.mock.callCount()], [review.operation, 1, initialPosts + 1]);
       await first.close();
       factory.mock.mockImplementation(async () => secondDevice);
-      const second = await open();
+      const second = await open('remote');
+      assert.equal(second.proving, 'remote');
       t.after(() => second.close());
-      const resume = () => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure(details) {
+      const resume = (accept = true) => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure(details) {
         assert.deepEqual([details.offer, details.request], [pay, receive]);
-        return true;
+        assert.deepEqual(details.prover, { url: network.proverUrl, receives: 'transaction-witness' });
+        return accept;
       } });
+      await assert.rejects(resume(false), /permission/i);
+      assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [1, initialPosts + 1, 1]);
       const previous = creation.status;
       assert.equal(previous.status, 'pending');
       t.mock.method(guardianApi, 'getDelta', async () => {
@@ -1421,13 +1442,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     for (const mode of [
       'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
       'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'missing transaction reservation', 'rejected',
-      'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read',
+      'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read', 'local prover unavailable',
     ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
         drafts.clear();
         drafts.set(otherDraft.id, unrelatedDraft);
         const priorCreates = post.mock.callCount(), priorApprovals = put.mock.callCount();
         const local = await openDevice(chain, accountFile);
+        const localOnly = mode === 'local prover unavailable';
+        if (localOnly) unavailableWorker(t);
         const signingWallet = new EcdsaSigner(owner), ack = new EcdsaSigner(guardian);
         const signatures = t.mock.method(signingWallet, 'signCommitment');
         const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
@@ -1484,10 +1507,20 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
             accountId: () => taker.id(), blockNum: () => found.block }] : [];
         });
         const execute = local.transactions.executeRequest.bind(local.transactions);
-        let proofs = 0, submissions = 0, applies = 0;
+        let proofs = 0, remoteProofs = 0, submissions = 0, applies = 0;
         t.mock.method(local.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
           const executed = await execute(...args);
           const prove = executed.prove.bind(executed);
+          if (localOnly) {
+            t.mock.method(executed, 'prove', (options?: Parameters<typeof prove>[0]) => {
+              if (options?.prover?.endpoint()) {
+                remoteProofs++;
+                throw new Error('A local session contacted the remote prover');
+              }
+              return prove(options);
+            });
+            return executed;
+          }
           t.mock.method(executed, 'prove', async () => {
             proofs++;
             const proven = await prove(); // MockChain's prover, with no remote connection.
@@ -1521,15 +1554,32 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           return executed;
         });
         const sessionNetwork = { ...network, tokenId: (await local.feeFaucetId()).toString() };
-        const session: MidenSession = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {}, undefined,
-          { signal: lifetime.signal, onOperationUpdate: handle => {
+        const session = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {}, undefined,
+          { signal: lifetime.signal, proving: localOnly ? 'local' : 'remote', onOperationUpdate: handle => {
             checkpoints.push(structuredClone(handle));
             if (mode === 'checkpoint failure' && handle.txId) throw new Error('Could not save transaction');
           } });
         t.after(() => session.close());
-        const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true });
+        const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure(details) {
+          if (localOnly) {
+            assert.deepEqual(details.prover, { mode: 'local' });
+            // Host code can edit its copy of the disclosure without changing the session's policy.
+            Object.assign(details.prover, { mode: 'remote', url: network.proverUrl });
+          }
+          return true;
+        } });
         assert.equal(drafts.has(review.id), false);
         assert.equal(post.mock.callCount(), priorCreates);
+        if (localOnly) {
+          await assert.rejects(session.authorize(review.id), /local proving failed/i);
+          assert.equal((await session.refresh()).retryProof, true);
+          await assert.rejects(session.retryProof(), /local proving failed/i);
+          assert.deepEqual(checkpoints, [review.operation]);
+          assert.equal(post.mock.callCount(), priorCreates + 1);
+          assert.equal(signatures.mock.callCount(), 1);
+          assert.equal(remoteProofs, 0);
+          return;
+        }
         const verify = (handle: OperationHandle) => {
           if (!handle.txId || handle.txExpiresAt === undefined) return;
           if (!reservationAvailable || mode === 'missing transaction reservation') throw new Error('Order lost its transaction');

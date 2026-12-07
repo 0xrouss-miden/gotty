@@ -3,11 +3,35 @@ import { test } from 'node:test';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { connectEvmSigner, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
+import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError } from '../src/index.ts';
 import { createAccountAuthority, guardGuardianExecution } from '../src/miden/authority.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
+
+test('invalid or unavailable proving stops before the host wallet is contacted', async t => {
+  const request = t.mock.fn(async () => { throw new Error('Wallet contacted'); });
+  const wallet = fromEip1193({ address: '0x0000000000000000000000000000000000000001', provider: { request } });
+  const signal = new AbortController().signal;
+  for (const proving of [null, 'LOCAL', false, {}, 'automatic']) {
+    await assert.rejects(connectMiden({ wallet, signal, proving: proving as 'local' }), /proving option/);
+  }
+  for (const invalid of [null, [], 'local']) {
+    await assert.rejects(connectMiden(invalid as never), /connection options/);
+  }
+  const worker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: undefined });
+  try {
+    await assert.rejects(connectMiden({ wallet, signal, proving: 'local' }), /Web Worker/);
+  } finally {
+    if (worker) Object.defineProperty(globalThis, 'Worker', worker);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  }
+  assert.equal(request.mock.callCount(), 0);
+  const options = { wallet, signal, hostPreference: 'existing option' };
+  await assert.rejects(connectMiden(options), /Wallet contacted/);
+  assert.ok(request.mock.callCount() > 0);
+});
 
 test('a late provider response from a canceled approval cannot close a re-used wallet binding', async () => {
   const account = privateKeyToAccount(generatePrivateKey());

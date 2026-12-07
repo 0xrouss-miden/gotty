@@ -12,7 +12,7 @@ import { isWordId, PaymentHostError, type PaymentRequestStatus, type PublicOutpu
 import { copyPrivateConsume } from './swap.ts';
 
 type CheckoutSession<Mode extends ProvingMode = 'remote'> = Pick<MidenSession<Mode>, 'address' | 'id' | 'tokenId' | 'signal' | 'prepareSend' | 'cancelReview' | 'authorize' | 'getOperationStatus'>
-  & Partial<Pick<MidenSession<Mode>, 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'>>;
+  & Partial<Pick<MidenSession<Mode>, 'proving' | 'resumeSignedApproval' | 'prepareSwapFill' | 'preparePrivateClaim' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'>>;
 type PublicReview = Extract<Review, { kind: 'send'; visibility: 'public' }>;
 type CheckoutReview = PublicReview | SwapFillReview | PrivateClaimReview | PrivateSendReview;
 type Approval<R extends CheckoutReview> = Readonly<{ origin: string; requestId: string; review: R }>;

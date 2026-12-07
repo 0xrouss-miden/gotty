@@ -38,7 +38,13 @@ export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotW
   'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' |
   'prepareRecallableSend' | 'prepareRecall' | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
   'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput' | 'close'
->;
+> & {
+  /** Sessions predating explicit policy selection use the remote default. */
+  readonly proving?: Mode;
+};
+
+/** Every session opened by this version exposes its selected policy. */
+type ConnectedSession<Mode extends ProvingMode = 'remote'> = MidenSession<Mode> & Pick<MidenPilotWallet<Mode>, 'proving'>;
 
 interface MidenConnectionOptions extends AccountSelection {
   wallet: EvmWallet;
@@ -52,10 +58,10 @@ interface MidenConnectionOptions extends AccountSelection {
 export type ConnectMidenOptions<Mode extends ProvingMode = 'remote'> = MidenConnectionOptions &
   ('remote' extends Mode ? { proving?: Mode } : { proving: Mode });
 
-export function connectMiden(options: ConnectMidenOptions): Promise<MidenSession>;
-export function connectMiden<Mode extends ProvingMode>(options: ConnectMidenOptions<Mode> & { proving: Mode }): Promise<MidenSession<Mode>>;
-export function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<MidenSession<ProvingMode>>;
-export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<MidenSession<ProvingMode>> {
+export function connectMiden(options: ConnectMidenOptions): Promise<ConnectedSession>;
+export function connectMiden<Mode extends ProvingMode>(options: ConnectMidenOptions<Mode> & { proving: Mode }): Promise<ConnectedSession<Mode>>;
+export function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<ConnectedSession<ProvingMode>>;
+export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<ConnectedSession<ProvingMode>> {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new PilotError('Supply the Miden connection options.');
   const proving = readProvingMode(options.proving);
   if (proving === 'local') assertLocalProvingAvailable();
