@@ -315,6 +315,14 @@ If the signed approval has expired and the original proposal still holds the non
 
 ## Verification
 
+### A faucet claim proved on the device in 0.23.0
+
+A fresh test wallet connected through EIP-1193 and opened a Miden account with `proving: 'local'`. The official testnet faucet funded a public P2ID note of 0.000201 USDCx in block 1778448. The wallet reviewed a fee of 0.000126 USDCx and signed the claim once. Its browser worker generated the proof with access to same-origin assets. The browser blocked access to remote proving services. [Choose the prover](../sdk/README.md#generate-the-transaction-proof-on-the-users-device)
+
+Miden included the claim in block **1778467**. The RPC confirmed the original note’s inclusion, its nullifier at the claim block and the account commitment. The account nonce advanced from 0 to 1 and its vault held **0.000075 USDCx**. A second browser profile recovered the account and matched the original receipt and balance. The two profiles together submitted the transaction once. [Claim on Miden testnet](https://testnet.midenscan.com/tx/0xaf598239f13188d732051820f04d38890e859146ed3b9b280a2dfc72d1172cad) · [Recover an operation after a reload](../sdk/README.md#recover-an-operation-after-a-reload)
+
+The live claim used a dedicated test EOA through the provider API. The Dynamic, Privy and Reown examples expose the same choice when opening a session. Production builds of Next.js 16.4.6 with webpack and Turbopack each generated a synthetic proof in Chromium while the page remained responsive. [Set up the wallet connectors](#run-a-connector) · [Use the SDK with Next.js](../sdk/README.md#nextjs-app-router)
+
 ### Recovering an expired operation from Reown and Privy in 0.21.0
 
 Two funded accounts each authorized a small testnet payment and deliberately stopped before proving. This left a Guardian candidate with an expiring approval. A Reown host inspected each original operation. The first resolved through Guardian's retry policy. For the second, the owner reviewed the active queue and authorized one abandonment request after the approval expired. [Run the owner recovery](../sdk/README.md#resolve-an-expired-guardian-candidate)
