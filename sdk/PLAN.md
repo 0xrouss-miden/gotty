@@ -210,4 +210,12 @@ La cuenta distingue entre una respuesta perdida al publicar la aprobación y otr
 
 En un recorrido del piloto se registraron cinco firmas hasta la primera confirmación. Durante la beta mediremos por conector cuántas firmas requiere abrir, recuperar y usar una cuenta y cuánto tarda cada paso. [Medición del piloto](../demo/README.md#testnet-evidence)
 
+### Elegir dónde se genera la prueba
+
+El consejo de protocolo, estados y experiencia de desarrollo acordó que la app elija el probador al abrir la sesión Miden. Los integradores actuales conservan el probador remoto. Con `proving: 'local'`, un worker del navegador recibe la ejecución revisada y devuelve su prueba. Cancelar termina ese worker. Una interrupción permite reintentar la operación original mientras siga vigente la aprobación. Bread ofrece prueba local en el dispositivo y delegación opcional. Aztec también separa la generación de pruebas en el cliente de las consultas que ve el nodo. [Selección de probador en Bread](https://github.com/0xMiden/wallet/blob/0f31719d46378caae0b9743668cff18d49dd848d/src/lib/miden/sdk/miden-client-interface.ts#L972-L1043) · [Entorno privado de Aztec](https://docs.aztec.network/developers/docs/foundational-topics/pxe) · [API de sesión](./README.md#generate-the-transaction-proof-on-the-users-device)
+
+La app muestra el destino de los datos antes de aprobar una operación privada. Elegir el dispositivo evita enviar el testigo de la prueba a un servicio remoto. Guardian sigue recibiendo los datos de la propuesta, el RPC observa las consultas y los validadores pueden descifrar las entradas de la transacción enviada. Otra sesión del mismo titular puede elegir su propio probador. La elección pertenece al dispositivo y conserva el conjunto de firmantes de la cuenta. [Modelo del cliente web 0.17.8](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#entry-points-eager--lazy--st--mt) · [Sesiones en varios dispositivos](./README.md#use-the-same-account-on-two-devices)
+
+### Preparación de mainnet
+
 La decisión de pasar a mainnet dependerá de verificar allí la compatibilidad del protocolo y los servicios, asignar responsables de Guardian, RPC, transporte de notas y prover, y ensayar la recuperación ante una caída o rotación de Guardian. Antes de usar fondos reales, revisar de forma independiente la autorización, el aislamiento de sesiones y los datos que ve cada servicio. Quedan por diseñar la revisión de operaciones de contratos Miden y las transferencias de piezas cuyo emisor requiere callbacks.
