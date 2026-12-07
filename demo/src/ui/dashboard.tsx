@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
-import type { AccountSnapshot, MidenSession, Review } from '@gotty/miden';
+import type { AccountSnapshot, MidenSession, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
 import { ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
@@ -19,7 +19,7 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
 }
 
 type DashboardProps = {
-  wallet: MidenSession;
+  wallet: MidenSession<ProvingMode>;
   evmAddress: string;
   snapshot?: AccountSnapshot;
   busy: boolean;

@@ -5,11 +5,12 @@ import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../dynamic.ts';
-import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type Review } from '@gotty/miden';
+import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
+import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
@@ -55,7 +56,7 @@ function Diagnostics({ metrics }: { metrics: Metrics }) {
 }
 
 type EvmIdentity = { id: string; address: string };
-type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession; recallJournal?: RecallJournal; detach?: () => void };
+type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession<ProvingMode>; recallJournal?: RecallJournal; detach?: () => void };
 type Reconnect = { identity: EvmIdentity; accountId: string };
 
 function sameWallet(left: EvmIdentity, right: EvmIdentity) {
@@ -64,7 +65,7 @@ function sameWallet(left: EvmIdentity, right: EvmIdentity) {
 
 type WalletPrompt =
   | { kind: 'verification'; id: number; challenge: StepUpChallenge; finish: () => void; cancel: () => void }
-  | { kind: 'disclosure'; data: PrivateNoteDisclosure; accept: () => void; cancel: () => void }
+  | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void }
   | { kind: 'download'; document: Blob; noteId: string; finish: () => void; cancel: () => void }
   | { kind: 'wallets'; wallets: readonly EvmIdentity[]; choose: (wallet: EvmIdentity) => void; cancel: () => void }
   | { kind: 'accounts'; ids: readonly string[]; choose: (id: string) => void; cancel: () => void };
@@ -88,7 +89,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const saving = useRef<{ id: string; noteId: string; handle?: Awaited<ReturnType<typeof chooseNoteFile>>; saved: boolean }>(undefined);
   const challengeId = useRef(0);
   const activeStage = useRef<Stage | undefined>(undefined);
-  const [wallet, setWallet] = useState<MidenSession>();
+  const [wallet, setWallet] = useState<MidenSession<ProvingMode>>();
+  const [proving, setProving] = useState<ProvingMode>('remote');
   const [evmAddress, setEvmAddress] = useState('');
   const [snapshot, setSnapshot] = useState<AccountSnapshot>();
   const [stage, setStage] = useState<Stage>();
@@ -169,7 +171,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
   }
 
-  const readSnapshot = useCallback(async (connected: MidenSession) => {
+  const readSnapshot = useCallback(async (connected: MidenSession<ProvingMode>) => {
     const next = await connected.refresh();
     if (binding.current?.wallet !== connected) return;
     if (next.receipt) metrics.firstOperationMs ??= performance.now() - metrics.startedAt;
@@ -201,7 +203,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
   }, [wallet, metrics, report]);
 
-  const confirmDisclosure = (data: PrivateNoteDisclosure, signal: AbortSignal) =>
+  const confirmDisclosure = (data: PrivateNoteDisclosure<ProvingMode>, signal: AbortSignal) =>
     requestInput<boolean>(signal, (finish, cancel) => ({ kind: 'disclosure', data, accept: () => finish(true), cancel }));
 
   async function saveNoteFile(file: PrivateNoteFile, signal: AbortSignal) {
@@ -279,7 +281,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       const recallJournal = createRecallJournal(selected.address);
       current.recallJournal = recallJournal;
       const connected = await connectMiden({
-        wallet: evmWallet, network: midenConfig, signal, accountId: target?.accountId, noteFaucets: 'all',
+        wallet: evmWallet, network: midenConfig, signal, proving, accountId: target?.accountId, noteFaucets: 'all',
         async onOperationUpdate(handle, operationSignal) {
           await recallJournal.update(handle, operationSignal);
           saveOperation(handle, operationSignal);
@@ -337,7 +339,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     }
   }
 
-  async function prepare(action: (connected: MidenSession) => Promise<Review>) {
+  async function prepare(action: (connected: MidenSession<ProvingMode>) => Promise<Review>) {
     const current = binding.current;
     if (!wallet || current?.wallet !== wallet || activeStage.current) return;
     changeStage('prepare');
@@ -470,6 +472,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         reconnect ? 'Recover your Miden account with the same EVM wallet.' : 'Use your wallet to create or recover your Miden account.'}</p>
       {reconnect && <div className="address-group"><span>EVM wallet</span><code>{reconnect.identity.address}</code>
         <span>Miden account</span><code>{reconnect.accountId}</code></div>}
+      {!deviceRequired && <ProvingChoice mode={proving} remoteUrl={midenConfig.proverUrl} disabled={Boolean(stage)} onChange={setProving} />}
       {stage && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{labels[stage]}</div>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
       <button className="button primary connect" disabled={Boolean(stage)} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>

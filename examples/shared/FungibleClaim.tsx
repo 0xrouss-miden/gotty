@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
-import type { FungibleAmount, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview } from '@gotty/miden';
+import type { FungibleAmount, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview, ProvingMode } from '@gotty/miden';
+import { ProverDetails } from './Proving';
 import { displayAsset as amount, FungibleAssetForm, FungibleChanges } from './FungibleAssetForm';
 import { focusHeading } from './SwapFill';
 import { DownloadClaimHandle } from './FungibleClaimStatus';
@@ -25,7 +26,7 @@ export function FungibleClaimForm({ disabled, prepare }: { disabled: boolean; pr
 }
 
 export function PrivateAssetClaimConsent({ disclosure, tokenId, decide }: {
-  disclosure: PrivateFungibleClaimDisclosure | PrivateNonFungibleClaimDisclosure; tokenId: string; decide(accept: boolean): void;
+  disclosure: PrivateFungibleClaimDisclosure<ProvingMode> | PrivateNonFungibleClaimDisclosure<ProvingMode>; tokenId: string; decide(accept: boolean): void;
 }) {
   return <section aria-labelledby="asset-claim-consent">
     <h2 id="asset-claim-consent" tabIndex={-1} ref={focusHeading}>Share private claim details</h2>
@@ -37,7 +38,7 @@ export function PrivateAssetClaimConsent({ disclosure, tokenId, decide }: {
       </Fragment>)}
       <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> receives the input note ID, a 16-bit nullifier prefix for the spent check, sync queries and the proven transaction on submission.</dd>
       <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full input note when you authorize a new proposal.</dd>
-      <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize.</dd>
+      <ProverDetails prover={disclosure.prover} />
       <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd></dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel claim lookup</button>
       <button onClick={() => decide(true)}>Verify note and review claim</button></div>

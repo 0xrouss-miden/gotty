@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PilotError, type MidenSession, type OperationHandle, type OperationStatus } from '@gotty/miden';
+import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode } from '@gotty/miden';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
 import { parseOperationHandle } from '../../../examples/shared/operationHandle.ts';
@@ -18,7 +18,7 @@ export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
 
 type Row = { operation: OperationHandle; result: OperationStatus };
 
-async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
+async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal) {
   const proposals = new Map<string, OperationHandle[]>();
   let incomplete = false;
   for (const key of Object.keys(localStorage)) {
@@ -50,7 +50,7 @@ async function checkSaved(wallet: MidenSession, signal: AbortSignal) {
 }
 
 export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
-  wallet: MidenSession; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
+  wallet: MidenSession<ProvingMode>; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
 }) {
   const [selected, setSelected] = useState<{ operation: OperationHandle; revision: number }>();
   const [rows, setRows] = useState<Row[]>([]);

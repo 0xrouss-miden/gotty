@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { CandidateAbandonmentCheckpoint, CandidateAbandonmentStatus, ExpiredCandidateInspection, ExpiredCandidateReview, MidenSession, OperationHandle } from '@gotty/miden';
+import type { CandidateAbandonmentCheckpoint, CandidateAbandonmentStatus, ExpiredCandidateInspection, ExpiredCandidateReview, MidenSession, OperationHandle, ProvingMode } from '@gotty/miden';
 import { candidateKey, parseCandidateCheckpoint, savedCandidates, saveCandidateCheckpoint, type SavedCandidate } from './candidateCheckpoint';
 import { parseOperationHandle } from './operationHandle';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
@@ -17,7 +17,7 @@ type Recovery = {
 
 type Props = {
   wallet: string;
-  session: MidenSession;
+  session: MidenSession<ProvingMode>;
   operation?: OperationHandle;
   disabled?: boolean;
   savedOperations?: readonly OperationHandle[];

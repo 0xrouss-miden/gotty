@@ -1,6 +1,7 @@
 import type { FormEvent } from 'react';
-import type { SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
+import type { ProvingMode, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
 import { formatAmount } from '@gotty/miden/miden/amount';
+import { ProverDetails } from './Proving';
 
 type Asset = SwapFillReview['pay'];
 export const focusHeading = (heading: HTMLHeadingElement | null) => { heading?.focus(); };
@@ -10,7 +11,7 @@ export function AssetAmount({ asset, tokenId }: { asset: Asset; tokenId: string 
     <br /><code>{asset.faucetId}</code></>;
 }
 
-type TermsProps = { terms: SwapFillDisclosure | SwapFillReview; tokenId: string };
+type TermsProps = { terms: SwapFillDisclosure<ProvingMode> | SwapFillReview; tokenId: string };
 
 export function SwapAssetTerms({ terms, tokenId }: TermsProps) {
   return <>
@@ -45,16 +46,16 @@ export function SwapOfferForm({ disabled, prepare }: { disabled: boolean; prepar
   </section>;
 }
 
-export function SwapProviders({ disclosure }: { disclosure: SwapFillDisclosure }) {
+export function SwapProviders({ disclosure }: { disclosure: SwapFillDisclosure<ProvingMode> }) {
   return <>
     <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> receives the full private SWAP input note when you approve a new proposal.</dd>
-    <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness if you authorize the fill.</dd>
+    <ProverDetails prover={disclosure.prover} />
     <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> looks up the input note ID, receives sync queries, and receives the proven transaction on submission.</dd>
     <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
   </>;
 }
 
-export function SwapConsent({ disclosure, tokenId, decide }: { disclosure: SwapFillDisclosure; tokenId: string; decide(accept: boolean): void }) {
+export function SwapConsent({ disclosure, tokenId, decide }: { disclosure: SwapFillDisclosure<ProvingMode>; tokenId: string; decide(accept: boolean): void }) {
   return <section aria-labelledby="swap-consent-title">
     <h2 id="swap-consent-title" tabIndex={-1} ref={focusHeading}>Share private swap details</h2>
     <p>These terms come from the selected file. The next review shows the verified offer and its network fee.</p>

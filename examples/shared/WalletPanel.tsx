@@ -1,8 +1,10 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { AccountSnapshot, EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateNoteDisclosure, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import { connectMiden, midenTestnet } from '@gotty/miden';
+import type { AccountSnapshot, EvmWallet, FungibleAmount, MidenSession, OperationHandle, OperationStatus, PrivateFungibleClaimDisclosure, PrivateFungibleClaimReview, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimReview, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateNoteDisclosure, ProvingMode, Receipt, Review, Snapshot, SwapAsset, SwapFillDisclosure, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError, GuardianSessionEndedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createPaymentJournal } from '@gotty/miden/dapp';
+import { ProverDetails, ProvingChoice } from './Proving';
 import { PaymentCheckout } from './PaymentCheckout';
 import { FungibleSendForm, PrivateSendConsent, PrivateSendRecovery, PrivateSendTerms } from './FungibleSend';
 import { sameSendAssets, saveSendBackup, type SendAssets, type SendBackup, type SendFile } from './fungibleSendBackup';
@@ -25,14 +27,16 @@ type PrivateSendReview = PrivateFungibleSendReview | PrivateNonFungibleSendRevie
 type PanelReview = Review | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview | PrivateSendReview | SwapFillReview | SwapOfferReview;
 type SwapKind = SwapFillReview['kind'] | SwapOfferReview['kind'];
 const isSwap = (review: PanelReview): review is SwapFillReview | SwapOfferReview => review.kind === 'swap-fill' || review.kind === 'swap-offer';
-type Disclosure = PrivateNoteDisclosure | PrivateFungibleClaimDisclosure | PrivateNonFungibleClaimDisclosure | PrivateFungibleSendDisclosure | PrivateNonFungibleSendDisclosure | SwapFillDisclosure | SwapOfferDisclosure | ReturnDisclosure;
+type Disclosure = PrivateNoteDisclosure<ProvingMode> | PrivateFungibleClaimDisclosure<ProvingMode>
+  | PrivateNonFungibleClaimDisclosure<ProvingMode> | PrivateFungibleSendDisclosure<ProvingMode>
+  | PrivateNonFungibleSendDisclosure<ProvingMode> | SwapFillDisclosure<ProvingMode> | SwapOfferDisclosure<ProvingMode> | ReturnDisclosure;
 type ConfirmDisclosure = (disclosure: Disclosure, signal: AbortSignal) => Promise<boolean>;
 type TrackedOperation = { handle: OperationHandle; receipt?: Receipt };
 
 type Binding = {
   lifetime: AbortController;
   recallJournal?: RecallJournal;
-  session?: MidenSession;
+  session?: MidenSession<ProvingMode>;
   busy: boolean;
   recoveryFile?: File;
   payment?: TrackedOperation;
@@ -53,7 +57,7 @@ type View = {
   makerOperation?: OperationHandle;
   checkoutOpen?: boolean;
   checkoutJournal?: ReturnType<typeof createPaymentJournal>;
-  session?: MidenSession;
+  session?: MidenSession<ProvingMode>;
   snapshot?: AccountSnapshot;
   review?: PanelReview;
   signedReviewId?: string;
@@ -161,6 +165,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   const retainedHost = useRef<AbortController>(undefined);
   const chosenId = useRef<string>(undefined);
   const [view, setView] = useState<View>({});
+  const [proving, setProving] = useState<ProvingMode>('remote');
   const [recallActive, setRecallActive] = useState(false);
 
   function releaseRetainedHost() {
@@ -212,10 +217,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     signal.addEventListener('abort', hostLost, { once: true });
     setView(previous => ({ ...previous, error: undefined, stage: 'Connecting to Miden…' }));
     try {
-      const [{ connectMiden }, wallet] = await Promise.all([import('@gotty/miden'), getWallet(current.lifetime)]);
+      const wallet = await getWallet(current.lifetime);
       signal.throwIfAborted();
       const session = await connectMiden({
-        wallet, signal, accountId: chosenId.current,
+        wallet, signal, proving, accountId: chosenId.current,
         async onOperationUpdate(handle, operationSignal) {
           operationSignal.throwIfAborted();
           await recallJournal.update(handle, operationSignal);
@@ -318,7 +323,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     }
   }
 
-  async function run(stage: string, action: (session: MidenSession, current: Binding) => Promise<void>) {
+  async function run(stage: string, action: (session: MidenSession<ProvingMode>, current: Binding) => Promise<void>) {
     const current = binding.current;
     if (!current?.session || current.busy) return;
     current.busy = true;
@@ -327,7 +332,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     catch (error) { update(current, { error: message(error) }); }
     finally { current.busy = false; update(current, { stage: undefined }); }
   }
-  async function checkSwap(session: MidenSession, current: Binding, payment: TrackedOperation) {
+  async function checkSwap(session: MidenSession<ProvingMode>, current: Binding, payment: TrackedOperation) {
     const { handle } = payment;
     const [account, lookup] = await Promise.allSettled([
       session.refresh(),
@@ -701,6 +706,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     <section>
       <h2>Connected Ethereum wallet</h2>
       <p><code>{address}</code></p>
+      {!session && !view.leaving && <ProvingChoice mode={proving} remoteUrl={midenTestnet.proverUrl} disabled={busy} onChange={setProving} />}
       <div className="actions">
         {!session && !busy && <button onClick={() => void connect()}>{chosenId.current ? 'Reconnect to Miden' : 'Connect to Miden'}</button>}
         {!session && busy && !view.leaving && <button className="secondary" onClick={() => {
@@ -726,7 +732,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       <dl>
         <dt>Asset issuer</dt><dd><code>{consent.disclosure.faucetId}</code></dd>
         <dt>Guardian</dt><dd><code>{consent.disclosure.guardian.url}</code> receives {consent.disclosure.guardian.receives === 'full-input-note' ? 'the full input note' : 'payment details and note salt'} when you approve a new proposal.</dd>
-        <dt>Remote prover</dt><dd><code>{consent.disclosure.prover.url}</code> receives the transaction witness.</dd>
+        <ProverDetails prover={consent.disclosure.prover} />
         <dt>Miden RPC</dt><dd><code>{consent.disclosure.rpc.url}</code> receives sync queries containing tracked account IDs, note tags and nullifier prefixes. It can look up {consent.disclosure.rpc.noteLookup === 'input-note-id-if-needed' ? 'the input note ID if needed' : 'the output note ID'} and receives the proven transaction on submission.</dd>
         <dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd>
       </dl>

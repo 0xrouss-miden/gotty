@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import type { FungibleAmount, MidenSession, OperationStatus, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateSendReceipt } from '@gotty/miden';
+import type { FungibleAmount, MidenSession, OperationStatus, PrivateFungibleSendDisclosure, PrivateFungibleSendReview, PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendReview, PrivateSendReceipt, ProvingMode } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
+import { ProverDetails } from './Proving';
 import { displayAsset, FungibleAssetForm, FungibleChanges } from './FungibleAssetForm';
 import { PieceFields } from './NonFungibleClaim';
 import { Download } from './SwapMaker';
@@ -18,7 +19,7 @@ export function FungibleSendForm({ disabled, prepare }: { disabled: boolean; pre
 }
 
 export function PrivateSendConsent({ disclosure, tokenId, restoring, decide }: {
-  disclosure: PrivateFungibleSendDisclosure | PrivateNonFungibleSendDisclosure; tokenId: string; restoring?: boolean; decide(accept: boolean): void;
+  disclosure: PrivateFungibleSendDisclosure<ProvingMode> | PrivateNonFungibleSendDisclosure<ProvingMode>; tokenId: string; restoring?: boolean; decide(accept: boolean): void;
 }) {
   return <section aria-labelledby="private-send-consent">
     <h2 id="private-send-consent" tabIndex={-1} ref={focusHeading}>{restoring ? 'Recover a signed private transfer' : 'Share private transfer details'}</h2>
@@ -28,7 +29,7 @@ export function PrivateSendConsent({ disclosure, tokenId, restoring, decide }: {
         <dt>Asset to send</dt><dd>{displayAsset(asset.amount, asset.faucetId, tokenId)}<br /><code>{asset.faucetId}</code></dd>
       </Fragment>)}
       <dt>Guardian</dt><dd><code>{disclosure.guardian.url}</code> {restoring ? 'supplies the recorded signed proposal for verification.' : 'receives the full private note and signed transaction summary when you approve.'}</dd>
-      <dt>Remote prover</dt><dd><code>{disclosure.prover.url}</code> receives the transaction witness during proving.</dd>
+      <ProverDetails prover={disclosure.prover} />
       <dt>Miden RPC</dt><dd><code>{disclosure.rpc.url}</code> receives account and note queries and the proven transaction on submission.</dd>
       <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd></dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel</button>
@@ -64,7 +65,7 @@ function NonFungibleDeliveryOrder({ file }: { file: PrivateNonFungibleNoteFile }
 }
 
 function VerifySend({ session, backup, disabled, restore }: {
-  session: MidenSession; backup: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
+  session: MidenSession<ProvingMode>; backup: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
 }) {
   const [result, setResult] = useState<ReadResult>();
   const [recipient, setRecipient] = useState('');
@@ -116,7 +117,7 @@ function VerifySend({ session, backup, disabled, restore }: {
 }
 
 export function PrivateSendRecovery({ wallet, session, latest, disabled, restore }: {
-  wallet: string; session: MidenSession; latest?: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
+  wallet: string; session: MidenSession<ProvingMode>; latest?: SendBackup; disabled: boolean; restore(backup: SendBackup): void;
 }) {
   const [{ rows: sends, unavailable }, setSends] = useState<SavedSends>({ rows: [], unavailable: [] });
   const [retry, setRetry] = useState(0);

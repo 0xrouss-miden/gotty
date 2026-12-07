@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { MidenSession, OperationHandle, OperationStatus } from '@gotty/miden';
+import type { MidenSession, OperationHandle, OperationStatus, ProvingMode } from '@gotty/miden';
 import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
 
 const key = (wallet: string, accountId: string) => `gotty.example.fungible-claims.testnet.v1.${wallet.toLowerCase()}.${accountId}`;
@@ -23,7 +23,7 @@ export function DownloadClaimHandle({ handle, children }: { handle: OperationHan
   return <a href={`data:application/json,${encodeURIComponent(JSON.stringify(handle))}`} download={`miden-operation-${handle.proposalId}.json`}>{children}</a>;
 }
 
-export function FungibleClaimStatus({ session, handles }: { session: MidenSession; handles: readonly OperationHandle[] }) {
+export function FungibleClaimStatus({ session, handles }: { session: MidenSession<ProvingMode>; handles: readonly OperationHandle[] }) {
   const [choice, setChoice] = useState('');
   const [file, setFile] = useState<File>();
   const [result, setResult] = useState<{ handle: OperationHandle; status: OperationStatus }>();

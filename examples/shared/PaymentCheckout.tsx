@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { MidenSession, PrivateNoteDisclosure, PrivateClaimDisclosure, PrivateClaimReview, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
+import type { MidenSession, PrivateNoteDisclosure, PrivateClaimDisclosure, PrivateClaimReview, ProvingMode, SwapFillDisclosure, SwapFillReview } from '@gotty/miden';
 import { attachPaymentFrame, createPrivatePaymentOutbox, type RequestedAssetDisclosure, type RequestedPrivateDelivery, type PrivateSendApproval, type PaymentApproval, type PaymentJournal, type PrivateClaimApproval, type RequestedPayment } from '@gotty/miden/dapp';
 import { formatAmount } from '@gotty/miden/miden/amount';
+import { ProverDetails } from './Proving';
 import { focusHeading, SwapAssetTerms, SwapProviders, SwapSettlement } from './SwapFill';
 
 const isLoopback = (hostname: string) => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
@@ -17,7 +18,7 @@ function checkoutOrigin(): string | undefined {
 }
 
 type Props = {
-  session: MidenSession;
+  session: MidenSession<ProvingMode>;
   ethereumAddress: string;
   journal: PaymentJournal;
   onApprove(operation: PaymentApproval['review']['operation']): void;
@@ -56,12 +57,12 @@ type PrivateContext = Pick<RequestedPayment, 'origin' | 'requestId' | 'sender'>;
 type Prompt = { step: 'assets'; terms: RequestedAssetDisclosure; review?: undefined } |
   { step: 'request'; terms: RequestedPayment; review?: undefined } |
   { step: 'payment' | 'retry'; terms: RequestedPayment; review: PaymentApproval['review'] } |
-  { step: 'sendDisclosure'; terms: PrivateContext; disclosure: PrivateNoteDisclosure; review?: undefined } |
+  { step: 'sendDisclosure'; terms: PrivateContext; disclosure: PrivateNoteDisclosure<ProvingMode>; review?: undefined } |
   { step: 'send' | 'sendRetry'; terms: PrivateContext; review: PrivateSendApproval['review'] } |
   { step: 'delivery'; terms: PrivateContext; delivery: RequestedPrivateDelivery; review?: undefined } |
-  { step: 'swapDisclosure'; terms: PrivateContext; disclosure: SwapFillDisclosure; review?: undefined } |
+  { step: 'swapDisclosure'; terms: PrivateContext; disclosure: SwapFillDisclosure<ProvingMode>; review?: undefined } |
   { step: 'swapFill' | 'swapRetry'; terms: PrivateContext; review: SwapFillReview } |
-  { step: 'claimDisclosure'; terms: PrivateContext; disclosure: PrivateClaimDisclosure; review?: undefined } |
+  { step: 'claimDisclosure'; terms: PrivateContext; disclosure: PrivateClaimDisclosure<ProvingMode>; review?: undefined } |
   { step: 'claim' | 'claimRetry'; terms: PrivateContext; review: PrivateClaimReview };
 type Approval = Prompt & { decide(accept: boolean): void };
 type FrameGrant = { dispose?: () => void };
@@ -80,7 +81,7 @@ function ApprovalTerms({ approval, tokenId }: { approval: Approval; tokenId: str
         <dt>Asset issuer</dt><dd><code>{d.faucetId}</code></dd>
         <dt>Guardian</dt><dd><code>{d.guardian.url}</code> receives the payment details and salt when the signed proposal is published.</dd>
         <dt>Miden RPC</dt><dd><code>{d.rpc.url}</code> receives sync queries and the proven transaction.</dd>
-        <dt>Remote prover</dt><dd><code>{d.prover.url}</code> receives the transaction witness when you authorize payment.</dd>
+        <ProverDetails prover={d.prover} />
         <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
       </>;
     }
@@ -119,7 +120,7 @@ function ApprovalTerms({ approval, tokenId }: { approval: Approval; tokenId: str
         {approval.step === 'claimDisclosure' && <>
           <dt>Miden RPC</dt><dd><code>{approval.disclosure.rpc.url}</code> receives the note ID to check inclusion and a 16-bit nullifier prefix to check whether it was spent. Submission sends the proven transaction.</dd>
           <dt>Guardian</dt><dd><code>{approval.disclosure.guardian.url}</code> receives the full private input note when you approve a new claim.</dd>
-          <dt>Remote prover</dt><dd><code>{approval.disclosure.prover.url}</code> receives the transaction witness if you authorize the claim.</dd>
+          <ProverDetails prover={approval.disclosure.prover} />
           <dt>Validators</dt><dd>The validator set can decrypt the submitted transaction inputs.</dd>
         </>}
         {review && <>

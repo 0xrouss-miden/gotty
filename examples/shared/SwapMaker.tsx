@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { MidenSession, OperationStatus, SwapAsset, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import type { MidenSession, OperationStatus, ProvingMode, SwapAsset, SwapOfferDisclosure, SwapOfferFiles, SwapOfferReview } from '@gotty/miden';
+import { ProverDetails } from './Proving';
 import { AssetAmount, focusHeading } from './SwapFill';
 import { sameBytes, type MakerBackup } from './swapBackup';
 
-type ReturnOptions = Parameters<MidenSession['importSwapReturn']>[0];
+type ReturnOptions = Parameters<MidenSession<ProvingMode>['importSwapReturn']>[0];
 export type ReturnDisclosure = Parameters<ReturnOptions['confirmDisclosure']>[0];
 export type CheckedReturn = MakerBackup & {
   source: File;
   terms: ReturnDisclosure;
-  result: Awaited<ReturnType<MidenSession['importSwapReturn']>>;
+  result: Awaited<ReturnType<MidenSession<ProvingMode>['importSwapReturn']>>;
   verifiedCreation?: boolean;
 };
 export type BackupPrompt = { blob: Blob; noteId: string; decide(verified: boolean): void };
@@ -41,7 +42,7 @@ function MakerTerms({ account, offer, request, tokenId }: { account: string; off
 }
 
 export function MakerConsent({ disclosure: d, tokenId, decide, restoring }: {
-  disclosure: SwapOfferDisclosure | ReturnDisclosure; restoring?: boolean; tokenId: string; decide(allow: boolean): void;
+  disclosure: SwapOfferDisclosure<ProvingMode> | ReturnDisclosure; restoring?: boolean; tokenId: string; decide(allow: boolean): void;
 }) {
   if (d.action === 'swap-return') return <section aria-labelledby="return-consent">
     <h2 id="return-consent" tabIndex={-1} ref={focusHeading}>Check this private return with Miden RPC?</h2>
@@ -58,7 +59,7 @@ export function MakerConsent({ disclosure: d, tokenId, decide, restoring }: {
     {restoring && <p>Check the terms from this backup against Guardian’s signed creation. You can review the verified offer before continuing.</p>}
     <dl><MakerTerms account={d.accountId} offer={d.offer} request={d.request} tokenId={tokenId} />
       <dt>Guardian</dt><dd><code>{d.guardian.url}</code> receives the full private offer and signed summary when you publish the approval.</dd>
-      <dt>Remote prover</dt><dd><code>{d.prover.url}</code> receives the transaction witness.</dd>
+      <ProverDetails prover={d.prover} />
       <dt>Miden RPC</dt><dd><code>{d.rpc.url}</code> receives account sync queries and the proven transaction.</dd>
       <dt>Validators</dt><dd>The validator set can decrypt submitted transaction inputs.</dd></dl>
     <div className="actions"><button className="secondary" onClick={() => decide(false)}>Cancel offer review</button>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { MidenSession, OperationHandle, OperationStatus, Progress, RecallableSendReview, RecallReview } from '@gotty/miden';
+import type { MidenSession, OperationHandle, OperationStatus, Progress, ProvingMode, RecallableSendReview, RecallReview } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
@@ -9,7 +9,7 @@ import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, 
 
 type Review = RecallableSendReview | RecallReview;
 type Held = { review: Review; funding: FundingRecord; latest: OperationHandle; signed: boolean };
-type Props = { wallet: string; session: MidenSession; journal: RecallJournal; observedBlock?: number; disabled: boolean; onActiveChange(active: boolean): void };
+type Props = { wallet: string; session: MidenSession<ProvingMode>; journal: RecallJournal; observedBlock?: number; disabled: boolean; onActiveChange(active: boolean): void };
 const usdcx = (amount: bigint) => formatAmount(amount) + ' USDCx';
 const progressText = { guardian: 'Checking Guardian…', recovery: 'Checking account…', signing: 'Waiting for your wallet…',
   proving: 'Proving the transaction…', submitting: 'Submitting to Miden…', confirming: 'Checking confirmation…' };
