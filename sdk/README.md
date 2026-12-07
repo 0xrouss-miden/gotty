@@ -235,6 +235,8 @@ When another operation occupies the account, `AccountConflictError` carries the 
 
 Use `prepareRecallableSend` when the recipient may need time to collect USDCx and the sender wants a way to recover an unclaimed payment. The recipient can claim the public note as soon as funding is included. From the absolute Miden block `reclaimAtBlock`, both accounts can consume it. The first consumption included on chain wins. Reaching that block alone leaves both balances unchanged. [Miden P2IDE script](https://github.com/0xMiden/protocol/blob/673ed0c7d080d82dfdaed3d36d69ce33c894fbbb/crates/miden-standards/asm/standards/notes/p2ide.masm#L57-L124)
 
+The session checks the USDCx issuer against the fee asset reported by Miden. Its transfer policy applies when funding the note and when either account claims it. [Testnet issuer](https://status.testnet.miden.io/) · [Miden asset callbacks](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/asm/kernels/transaction-core/src/callbacks.masm)
+
 The example uses an app-owned journal scoped to the selected EVM wallet and Miden account. Its `updateOperation` merges the SDK's checkpoints into the existing record for that proposal. Await the IndexedDB transaction so a reload can recover the handle written before signing or its transaction ID written before broadcast. [Connector example journal](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.22.0/examples/shared/recallablePaymentRecord.ts)
 
 ```ts

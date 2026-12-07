@@ -24,7 +24,7 @@ The demo runs at `http://localhost:5173`. `npm run build` generates `demo/dist/`
 
 The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian 0.20.0 compatibility](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0) · [Miden Testnet services](https://status.testnet.miden.io/)
 
-To test an embedded wallet's extra verification, enable the signing action in the sandbox's MFA policy. The sandbox checked on 3 December 2026 reported MFA enabled and `wallet.waas.sign.required` set to `false`. An embedded-wallet signing challenge with that rule set to `true` is still pending. [Dynamic step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)
+To test an embedded wallet's extra verification, enable the signing action in the sandbox's MFA policy. On 7 December 2026, the pilot sandbox reported `mfa.enabled: true` and `wallet.waas.sign.required: false`. Verification of a mandatory challenge during signing remains pending. [Dynamic step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)
 
 ## Acceptance walkthrough
 
