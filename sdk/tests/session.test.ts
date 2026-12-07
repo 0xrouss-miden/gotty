@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { MidenClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -52,6 +53,40 @@ test('opening a wallet directly preserves its local proving preference on class 
   for (const options of [new LocalOptions(), own]) {
     await assert.rejects(MidenPilotWallet.open(midenTestnet, binding.signer, assertHost, undefined, options), /Web Worker/);
   }
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {} });
+  const canceled = AbortSignal.abort();
+  class ClosedDevice extends LocalOptions { get signal() { return canceled; } }
+  Object.defineProperty(own, 'signal', { value: canceled, enumerable: false });
+  for (const options of [new ClosedDevice(), own]) {
+    await assert.rejects(MidenPilotWallet.open(midenTestnet, binding.signer, assertHost, undefined, options), { name: 'AbortError' });
+  }
+});
+
+test('connecting preserves the selected network while the EVM wallet signs', async t => {
+  const { connectMiden, fromTypedDataSigner } = await import('@gotty/miden');
+  let transport = 'https://selected.example';
+  class Network {
+    guardianUrl = midenTestnet.guardianUrl;
+    tokenId = midenTestnet.tokenId;
+    get rpcUrl() { return 'https://rpc.example'; }
+    get proverUrl() { return 'https://prover.example'; }
+    get noteTransportUrl() { return transport; }
+  }
+  const confirmedTransport = transport;
+  const account = privateKeyToAccount(generatePrivateKey());
+  const wallet = fromTypedDataSigner({ address: account.address, signTypedData(data) {
+    transport = 'https://changed.example';
+    return account.signTypedData(data);
+  } });
+  const observed = new Error('Opened the selected network');
+  const create = t.mock.method(MidenClient, 'create', async (options: Parameters<typeof MidenClient.create>[0]) => {
+    assert.equal(options?.noteTransportUrl, confirmedTransport);
+    assert.equal(options?.rpcUrl, 'https://rpc.example');
+    assert.equal(options?.proverUrl, 'https://prover.example');
+    throw observed;
+  });
+  await assert.rejects(connectMiden({ wallet, signal: new AbortController().signal, network: new Network() }), error => error === observed);
+  assert.equal(create.mock.callCount(), 1);
 });
 
 test('a late provider response from a canceled approval cannot close a re-used wallet binding', async () => {

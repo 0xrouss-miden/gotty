@@ -1554,11 +1554,17 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           return executed;
         });
         const sessionNetwork = { ...network, tokenId: (await local.feeFaucetId()).toString() };
-        const session = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {}, undefined,
-          { signal: lifetime.signal, proving: localOnly ? 'local' : 'remote', onOperationUpdate: handle => {
-            checkpoints.push(structuredClone(handle));
+        class DeviceOptions {
+          readonly journal = checkpoints;
+          get signal() { return lifetime.signal; }
+          get proving() { return localOnly ? 'local' as const : 'remote' as const; }
+          onOperationUpdate(handle: OperationHandle) {
+            this.journal.push(structuredClone(handle));
             if (mode === 'checkpoint failure' && handle.txId) throw new Error('Could not save transaction');
-          } });
+          }
+        }
+        const session = await MidenPilotWallet.open(localOnly ? Object.create(sessionNetwork) : sessionNetwork, signingWallet, () => {}, undefined,
+          new DeviceOptions());
         t.after(() => session.close());
         const review = await session.prepareSwapFill({ noteId, noteBytes: Uint8Array.from(full), confirmDisclosure(details) {
           if (localOnly) {
@@ -1579,6 +1585,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           await assert.rejects(session.retryProof(AbortSignal.abort(), progress), { name: 'AbortError' });
           assert.equal(sync.mock.callCount(), 0);
           assert.equal(progress.mock.callCount(), 0);
+          const canceled = session.retryProof(AbortSignal.abort(), progress);
+          const snapshot = session.refresh();
+          await assert.rejects(canceled, { name: 'AbortError' });
+          assert.equal((await snapshot).retryProof, true);
           const stop = new AbortController();
           sync.mock.mockImplementationOnce(async () => { stop.abort(); return syncChain(); });
           requestAuth = true;
@@ -1593,6 +1603,8 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.equal(post.mock.callCount(), priorCreates + 1);
           assert.equal(signatures.mock.callCount(), 1);
           assert.equal(remoteProofs, 0);
+          lifetime.abort();
+          assert.equal(session.signal.aborted, true);
           return;
         }
         const verify = (handle: OperationHandle) => {

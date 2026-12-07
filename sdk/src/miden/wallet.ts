@@ -42,6 +42,7 @@ import {
 } from './private-notes.ts';
 import { proveLocally } from './local-prover.ts';
 import { assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices } from './proving.ts';
+import { snapshotNetwork, type MidenNetwork } from './network.ts';
 import { privateSendReceipt, readPrivateSendFile } from './private-send.ts';
 import { publicPaymentOutput } from './public-output.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './recallable-note.ts';
@@ -71,13 +72,7 @@ export type { AccountSelection } from './accounts.ts';
 export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './recall-types.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
-export interface MidenNetwork {
-  guardianUrl: string;
-  rpcUrl: string;
-  proverUrl: string;
-  tokenId: string;
-  noteTransportUrl?: string;
-}
+export type { MidenNetwork } from './network.ts';
 export type MidenPilotConfig = MidenNetwork;
 
 type Visibility = 'public' | 'private';
@@ -360,13 +355,14 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     preferences: OpenPreferences & { proving?: ProvingMode } = {},
   ) {
     if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) throw new PilotError('Supply the Miden session options.');
-    const { proving, ...options } = preferences;
+    const { proving, signal: hostSignal, accountId: selectedId, selectAccount, onClose, onOperationUpdate, noteFaucets: issuers } = preferences;
     const mode = readProvingMode(proving);
     if (mode === 'local') assertLocalProvingAvailable();
-    const config = Object.freeze({ ...network, proving: mode, prover: proverDisclosure(mode, network.proverUrl) });
-    const noteFaucets = options.noteFaucets === undefined || options.noteFaucets === 'all'
-      ? options.noteFaucets : new Set(options.noteFaucets.map(accountId));
-    const authority = createAccountAuthority(source, assertHost, options.signal);
+    const endpoints = snapshotNetwork(network);
+    const config = Object.freeze({ ...endpoints, proving: mode, prover: proverDisclosure(mode, endpoints.proverUrl) });
+    const selection = { accountId: selectedId, selectAccount: selectAccount?.bind(preferences) };
+    const noteFaucets = issuers === undefined || issuers === 'all' ? issuers : new Set(issuers.map(accountId));
+    const authority = createAccountAuthority(source, assertHost, hostSignal);
     const { signer, signal, assertActive: assertSession } = authority;
     const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
     assertSession();
@@ -418,7 +414,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       let account: Multisig;
       let recovered = found.length > 0;
       const ids = [...new Set(found.map(match => match.accountId))];
-      const requested = options.accountId?.toLowerCase();
+      const requested = selectedId?.toLowerCase();
       if (requested !== undefined && !ids.some(id => id.toLowerCase() === requested)) {
         throw new PilotError('The selected Miden account is unavailable for this wallet.');
       }
@@ -426,7 +422,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         progress('recovery');
         await multisigs.startSession(signer, grantOptions);
         assertSession();
-        account = await recoverAccount(multisigs, signer, ids, options, signal);
+        account = await recoverAccount(multisigs, signer, ids, selection, signal);
       } else {
         const { commitment } = await guardian.getPubkey(signer.scheme);
         // The seed builds a reproducible account ID. Authorization still requires the private signer.
@@ -458,7 +454,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       if (!supportsSigner(account, signer)) {
         throw new PilotError('The selected account requires a different signing policy.');
       }
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress, options.onClose, options.onOperationUpdate, noteFaucets);
+      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress,
+        onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
       if (wallet.recovered) await wallet.#recoverPublicNotes();
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
@@ -1343,9 +1340,10 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     } finally { advice.free?.(); }
   }
 
-  retryProof(signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+  async retryProof(signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     const active = AbortSignal.any([this.signal, signal]);
     const check = () => this.#active(active);
+    active.throwIfAborted();
     return this.#exclusive(async () => {
       check();
       await this.authority.readOnly(() => guardGuardianRead(this.multisigs.guardianClient, check, () => this.#sync({ signal: active })));

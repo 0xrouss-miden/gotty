@@ -1,6 +1,7 @@
 import { connectEvmSigner, type EvmWallet } from './evm.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
+import { snapshotNetwork } from './miden/network.ts';
 import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
@@ -66,14 +67,15 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
   const proving = readProvingMode(options.proving);
   if (proving === 'local') assertLocalProvingAvailable();
   const { wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
-  const config = { ...network };
+  const config = snapshotNetwork(network);
   const selectedFaucets = typeof noteFaucets === 'string' || noteFaucets === undefined ? noteFaucets : [...noteFaucets];
   const binding = await connectEvmSigner({ wallet, signal });
   try {
     return await whileActive(binding.signal, async () => {
       const { MidenPilotWallet } = await import('./miden/wallet.ts');
-      return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress, {
-        accountId, selectAccount, signal: binding.signal, onClose: binding.close, onOperationUpdate, noteFaucets: selectedFaucets, proving,
+      return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress?.bind(options), {
+        accountId, selectAccount: selectAccount?.bind(options), signal: binding.signal, onClose: binding.close,
+        onOperationUpdate: onOperationUpdate?.bind(options), noteFaucets: selectedFaucets, proving,
       });
     });
   } catch (error) {
