@@ -38,6 +38,11 @@ export async function readOperationDelta<T>(guardian: GuardianHttpClient, operat
   }
 }
 
+export async function rpcTip(rpc: Pick<RpcClient, 'getBlockHeaderByNumber'>): Promise<number> {
+  const tip = await rpc.getBlockHeaderByNumber();
+  try { return tip.blockNum(); } finally { tip.free?.(); }
+}
+
 export async function scanOperation(
   rpc: RpcClient, operation: OperationHandle, from: number, tip: number,
 ): Promise<ChainEvidence> {
@@ -71,34 +76,31 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
     check();
     if (anchor.blockNum() !== operation.scanFrom || withNoteHandles(own => own(anchor.commitment()).toHex()) !== funding.boundBlock) return null;
   } finally { anchor.free?.(); }
-  const header = await rpc.getBlockHeaderByNumber();
-  try {
+  const tip = await rpcTip(rpc);
+  check();
+  // Guarded multisig applies its signed positive approval expiry to the kernel after signature verification.
+  const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
+  if (proof) {
+    const { block: height, root } = proof;
+    if (height < operation.scanFrom || height > end) return null;
+    const { block } = await scanOperation(rpc, operation, height, height);
     check();
-    const tip = header.blockNum();
-    // Guarded multisig applies its signed positive approval expiry to the kernel after signature verification.
-    const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
-    if (proof) {
-      const { block: height, root } = proof;
-      if (height < operation.scanFrom || height > end) return null;
-      const { block } = await scanOperation(rpc, operation, height, height);
+    if (block === undefined) return null;
+    const inclusion = await rpc.getBlockHeaderByNumber(block);
+    try {
       check();
-      if (block === undefined) return null;
-      const inclusion = await rpc.getBlockHeaderByNumber(block);
-      try {
-        check();
-        if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
-      } finally { inclusion.free?.(); }
-      return block;
-    }
-    // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
-    const pageSize = 128;
-    for (let from = operation.scanFrom; from <= end; from += pageSize) {
-      const { block } = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
-      check();
-      if (block !== undefined) return block;
-    }
-    return null;
-  } finally { header.free?.(); }
+      if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
+    } finally { inclusion.free?.(); }
+    return block;
+  }
+  // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
+  const pageSize = 128;
+  for (let from = operation.scanFrom; from <= end; from += pageSize) {
+    const { block } = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
+    check();
+    if (block !== undefined) return block;
+  }
+  return null;
 }
 
 function proofMissedWindow(handle: OperationHandle, chain?: ChainEvidence): boolean {
@@ -142,9 +144,7 @@ export async function inspectOperation(
   async function readChain() {
     if (!handle.txId) return undefined;
     if (activeAttempt) return scanOperation(rpc, handle, from, activeAttempt.tip);
-    const header = await rpc.getBlockHeaderByNumber();
-    try { return await scanOperation(rpc, handle, from, header.blockNum()); }
-    finally { header.free?.(); }
+    return scanOperation(rpc, handle, from, await rpcTip(rpc));
   }
   const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle, (stored, summary, proposalId) => {
     const evidence: DeltaEvidence = { proposalId, status: stored.status.status };
