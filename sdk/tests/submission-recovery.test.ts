@@ -353,6 +353,10 @@ test('a proof can only be resent under the original reservation', async t => {
       } else if (mode === 'session ended' || mode === 'second failure' || mode === 'missing transaction reservation') {
         // A saved transaction may precede a failed reservation check or a lost submission reply.
         // A fresh session cannot distinguish them from the version 1 handle or recreate the proof.
+        if (mode === 'missing transaction reservation') {
+          await assert.rejects(session.retrySubmission(txId), /No matching transaction/);
+          assert.equal((await session.refresh()).retrySubmission, undefined);
+        }
         if (mode === 'second failure') {
           await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
           await assert.rejects(session.retrySubmission(txId));
