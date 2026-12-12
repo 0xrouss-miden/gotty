@@ -61,17 +61,22 @@ export class AccountObserver<T> {
     this.#authority.assertActive();
     if (!this.#reading) {
       this.#assertAvailable();
-      this.#reading = this.#queueRead(this.#load).then(snapshot => {
+      // A reservation may displace the request before it ever samples the account.
+      let started = false;
+      this.#reading = this.#queueRead(() => {
+        started = true;
+        return this.#load();
+      }).then(snapshot => {
         this.#notify(listener => listener.onSnapshot(snapshot));
         return snapshot;
       }, error => {
-        if (!this.#authority.signal.aborted && !(error instanceof AccountConflictError && error.code === 'account_busy')) {
+        if (started && !this.#authority.signal.aborted) {
           this.#notify(listener => listener.onError?.(error));
         }
         throw error;
       }).finally(() => {
         this.#reading = undefined;
-        this.#lastRead = this.#listeners.size ? Date.now() : undefined;
+        if (started) this.#lastRead = this.#listeners.size ? Date.now() : undefined;
         this.#schedule();
       });
     }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { AccountConflictError } from '../src/miden/errors.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
 function deferred<T>() {
@@ -133,6 +134,34 @@ test('a reservation cannot await a read it overtook, even a shared refresh', asy
   active.resolve();
   await first;
   assert.equal(await Promise.race([outcome, setImmediate('blocked')]), 'saved');
+});
+
+test('a displaced refresh neither delays the first sample nor notifies watchers of a failed read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const active = deferred<void>();
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => 42);
+  const events: unknown[] = [];
+  const stop = observer.watch({ onSnapshot: sample => events.push(sample), onError: error => events.push(error) });
+  const first = observer.read(() => active.promise);
+  const refresh = observer.refresh();
+  const write = observer.exclusive(async () => {});
+  await assert.rejects(refresh, { code: 'account_busy' });
+  active.resolve();
+  await Promise.all([first, write]);
+  t.mock.timers.tick(0);
+  await setImmediate();
+  stop();
+  assert.deepEqual(events, [42]);
+});
+
+test('a conflict from a running snapshot is still delivered to watchers', async () => {
+  const failure = new AccountConflictError('account_busy');
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => { throw failure; });
+  const errors: unknown[] = [];
+  const stop = observer.watch({ onSnapshot: () => {}, onError: error => errors.push(error) });
+  await assert.rejects(observer.refresh(), error => error === failure);
+  stop();
+  assert.deepEqual(errors, [failure]);
 });
 
 test('a read after scoped cancellation still waits for native cleanup', async () => {
