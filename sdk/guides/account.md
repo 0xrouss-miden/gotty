@@ -50,6 +50,8 @@ stop()
 
 Listeners on one session share a single sync. The default `intervalMs` is 10,000. The shortest active interval determines the delay between reads, and each listener receives every completed sample. Calling `session.refresh()` also publishes its sample and resets that delay. A foreground transaction takes priority after the account read already in progress. Polling resumes when the transaction releases the account.
 
+The SDK delivers `onProgress`, `onSnapshot` and `onError` without waiting for them. If a listener throws or rejects, the SDK reports it to the host and preserves the operation result. Use an abort signal for cancellation and [`onOperationUpdate`](./recovery.md#recover-an-operation-after-a-reload) for required saves.
+
 The watcher uses the existing Guardian grant. A transient read failure reaches `onError` and the next interval retries. Grant loss reports `GuardianSessionEndedError` once and ends the watch. Reconnect from a user action. Unsubscribing, aborting the watch signal, closing the session or changing the host wallet stops delivery, including outstanding samples. Keep any last snapshot scoped to the selected wallet and Miden account.
 
 `refresh()` and `onSnapshot` return the same `AccountSnapshot` shape.

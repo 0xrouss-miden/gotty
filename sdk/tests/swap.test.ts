@@ -714,9 +714,12 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(storedPayment.status.status, 'pending');
       assert.equal(storedPayment.status.cosignerSigs.length, 1);
       const stopAfterApproval = new Error('Operation ended after approval');
-      const untilApproved = (id: string) => session.authorize(id, undefined, stage => {
-        if (stage === 'proving') throw stopAfterApproval;
-      });
+      const untilApproved = (id: string) => {
+        const operation = new AbortController();
+        return session.authorize(id, operation.signal, stage => {
+          if (stage === 'proving') operation.abort(stopAfterApproval);
+        });
+      };
       const afterWrite = post.mock.callCount();
       losePreflight = true;
       await assert.rejects(session.resumeSignedApproval(privateSend.id), unknownPublication);
@@ -1230,7 +1233,22 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({ accountId, nonce: delta.nonce,
         ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) }));
       useLocalProver(t, payerDevice);
-      await first.authorize(review.id);
+      // A rendering error after apply must never make the caller think the payment failed.
+      const stages: string[] = [];
+      const renderingError = new Error('Progress view unmounted');
+      const reports: unknown[] = [];
+      const previousReporter = Object.getOwnPropertyDescriptor(globalThis, 'reportError');
+      Object.defineProperty(globalThis, 'reportError', { configurable: true, value: (error: unknown) => reports.push(error) });
+      t.after(() => {
+        if (previousReporter) Object.defineProperty(globalThis, 'reportError', previousReporter);
+        else Reflect.deleteProperty(globalThis, 'reportError');
+      });
+      await first.authorize(review.id, undefined, stage => {
+        stages.push(stage);
+        if (stage === 'confirming') throw renderingError;
+      });
+      assert.deepEqual(stages, ['signing', 'proving', 'submitting', 'confirming']);
+      assert.deepEqual(reports, [renderingError]);
       await advance(payerDevice);
       assert.equal(tab.size, 1);
       assert.equal(checkpoints.length, 2);

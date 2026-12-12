@@ -25,6 +25,7 @@ import { listFungibleNotes, readBalance, readVault } from './assets.ts';
 import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, Review, WatchAccountOptions } from './session-types.ts';
 import { createAccountAuthority, guardGuardianRead, guardGuardianExecution, guardGuardianDispatch, guardNotePreparation } from './authority.ts';
 import { whileActive } from '../lifetime.ts';
+import { notify } from './notifications.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError } from './errors.ts';
 import {
   buildPrivateFungibleSendProposal, copyPrivateFungibleSendFile, normalizeFungibleSendAssets, restorePrivateFungibleSendProposal,
@@ -1069,7 +1070,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       if (resuming) {
         approved = await publish();
       } else {
-        progress('signing');
+        notify(() => progress('signing'));
         const beforePrompt = needsPreflight ? (active: AbortSignal) => verify(true, active) : undefined;
         approved = await this.authority.approve(proposal.id, signal, publish, beforePrompt);
       }
@@ -1080,7 +1081,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     // A previously delivered approval can be reconciled without signing or publishing it again.
     if (verifyCheckpoint || verifyInput) await verify();
     check();
-    progress('proving');
+    notify(() => progress('proving'));
     check();
     this.#review = undefined;
     const attempt: Attempt = {
@@ -1123,7 +1124,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       check();
       const attempt = this.#attempt;
       if (!attempt?.canRetryProof) throw new PilotError('This proof is no longer eligible for retry. Refresh the transaction status.');
-      progress('proving');
+      notify(() => progress('proving'));
       check();
       await this.#proveAndSubmit(attempt, active, progress);
     });
@@ -1192,7 +1193,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       check();
       if (needsCatchUp || attempt.inputNoteId || verify) await checkTip();
       check();
-      progress('submitting');
+      notify(() => progress('submitting'));
       if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
       if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
       check();
@@ -1204,7 +1205,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       this.#active();
       await accepted.apply();
       this.#active();
-      progress('confirming');
+      notify(() => progress('confirming'));
     });
   }
 
@@ -1240,7 +1241,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     check();
     if (await this.#rpcTip() >= expiration) throw new PilotError('The proof expired before submission.');
     check();
-    progress('submitting');
+    notify(() => progress('submitting'));
     if (verify) await whileActive(signal, () => verify(operation, signal));
     if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
@@ -1258,7 +1259,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     });
     await submission.apply();
     this.#active();
-    progress('confirming');
+    notify(() => progress('confirming'));
   }
 
   #active(signal?: AbortSignal): void {

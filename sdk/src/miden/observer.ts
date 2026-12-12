@@ -1,4 +1,5 @@
 import { whileActive } from '../lifetime.ts';
+import { notify } from './notifications.ts';
 import type { createAccountAuthority } from './authority.ts';
 import { AccountConflictError, GuardianSessionEndedError } from './errors.ts';
 
@@ -139,12 +140,7 @@ export class AccountObserver<T> {
   #notify(deliver: (listener: Listener<T>) => void): void {
     for (const listener of [...this.#listeners]) {
       if (!this.#listeners.has(listener)) continue;
-      try { deliver(listener); }
-      catch (error) {
-        // Isolate host callbacks just as EventTarget does.
-        if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
-        else queueMicrotask(() => { throw error; });
-      }
+      notify(() => deliver(listener));
     }
   }
 

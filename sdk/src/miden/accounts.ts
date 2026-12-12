@@ -6,6 +6,7 @@ import type { createAccountAuthority } from './authority.ts';
 import { withNoteHandles } from './note-file.ts';
 import { AccountSelectionRequiredError, PilotError } from './errors.ts';
 import { whileActive } from '../lifetime.ts';
+import { notify } from './notifications.ts';
 import type { AccountSelection, Progress } from './session-types.ts';
 export type { AccountSelection, Progress } from './session-types.ts';
 
@@ -81,7 +82,7 @@ export async function openAccount(
   const { signer, signal, assertActive: assertSession } = authority;
   const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
   const guardian = multisigs.guardianClient;
-  progress('guardian');
+  notify(() => progress('guardian'));
   // A failed Guardian request must not dispose the client while a native sync still uses its store.
   const [service, sync] = await Promise.allSettled([guardian.getStatus(), client.syncChain()]);
   if (sync.status === 'fulfilled') sync.value.free?.();
@@ -108,7 +109,7 @@ export async function openAccount(
     throw new PilotError('The selected Miden account is unavailable for this wallet.');
   }
   if (found.length) {
-    progress('recovery');
+    notify(() => progress('recovery'));
     await multisigs.startSession(signer, grantOptions);
     assertSession();
     account = await recoverAccount(multisigs, signer, ids, selection, signal);

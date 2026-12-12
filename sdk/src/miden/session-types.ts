@@ -7,6 +7,7 @@ export interface AccountSelection {
   selectAccount?: (accountIds: readonly string[], signal: AbortSignal) => string | Promise<string>;
 }
 
+/** Observer only. Exceptions or rejected promises cannot cancel a transaction. */
 export type Progress = (stage: 'guardian' | 'recovery' | 'signing' | 'proving' | 'submitting' | 'confirming') => void;
 
 type Visibility = 'public' | 'private';

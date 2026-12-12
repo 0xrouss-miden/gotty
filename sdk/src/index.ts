@@ -66,6 +66,7 @@ interface MidenConnectionOptions extends AccountSelection {
   /** Abort on sign-out, wallet switch or teardown. */
   signal: AbortSignal;
   network?: MidenNetwork;
+  /** UI notifications are never awaited. Use the signal to cancel or onOperationUpdate to require a save. */
   onProgress?: Progress;
   /** Persist each checkpoint before signing and again before broadcast. Throw to stop the next step. */
   onOperationUpdate?: OperationUpdate;
