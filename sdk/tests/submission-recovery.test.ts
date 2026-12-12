@@ -350,7 +350,9 @@ test('a proof can only be resent under the original reservation', async t => {
         await assert.rejects(session.retrySubmission(txId));
         afterRange = undefined;
         assert.deepEqual((await session.refresh()).receipt, mode === 'replaced' ? undefined : { proposalId: review.id });
-      } else if (mode === 'session ended' || mode === 'second failure') {
+      } else if (mode === 'session ended' || mode === 'second failure' || mode === 'missing transaction reservation') {
+        // A saved transaction may precede a failed reservation check or a lost submission reply.
+        // A fresh session cannot distinguish them from the version 1 handle or recreate the proof.
         if (mode === 'second failure') {
           await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
           await assert.rejects(session.retrySubmission(txId));
@@ -364,6 +366,8 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal(saved.version, 1);
         assert.equal((await reopened.getOperationStatus(saved)).status, 'pending');
         await assert.rejects(reopened.retrySubmission(txId));
+        await assert.rejects(reopened.retryProof(), /no longer eligible/);
+        assert.equal((await reopened.getOperationStatus(saved)).status, 'pending');
       } else if (mode === 'expired') {
         head = txExpiresAt;
       } else if (mode === 'expires checking checkout resend') {

@@ -196,7 +196,8 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
 
     // A fresh session can resolve a JSON checkpoint even after the recipient spends the note.
     await assert.rejects(reopened.check(noteId), /No checkpoint/);
-    assert.deepEqual(await reopened.check(review.id), { status: 'included', receipt: { proposalId: review.id, txId, block } });
+    const included = await reopened.check(review.id);
+    assert.deepEqual(included, { status: 'included', receipt: { proposalId: review.id, txId, block } });
     assert.equal(spendingSignatures, 1);
 
     // Protocol 0.19 serializes a Partial as metadata, recipient digest, assets and attachments.
@@ -250,5 +251,17 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     assert.equal(scans.mock.callCount(), priorScans);
     assert.equal(spendingSignatures, 1);
     assert.equal(await readerDevice.notes.get(noteId), null);
+
+    // The host closed before it could record the receipt. Only the pre-broadcast checkpoint survived.
+    await reader.close();
+    const recoveredDevice = await openDevice(chain, accountFile);
+    create.mock.mockImplementation(async () => recoveredDevice);
+    t.mock.method(recoveredDevice, 'feeFaucetId', async () => requestedToken.id());
+    const recovered = await openPayments(wallet, new AbortController().signal, first.id);
+    t.after(() => recovered.session.close());
+    assert.deepEqual(await recovered.check(review.id), included);
+    assert.equal(tab.size, 1);
+    assert.equal(checkpoints.length, 2);
+    assert.equal(spendingSignatures, 1);
   });
 });
