@@ -567,7 +567,14 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     if (!file || !session) return;
     const selected = () => current.recoveryFile === file && !session.signal.aborted;
     void readBackup(file, session.id).then(({ operation }) => {
-      if (selected()) update(current, { makerOperation: parseOperationHandle(operation, session.id) });
+      if (!selected()) return;
+      let makerOperation: OperationHandle;
+      try { makerOperation = parseOperationHandle(operation, session.id); }
+      catch {
+        update(current, { makerError: 'The creation record is invalid. Choose the original maker recovery file for this account.' });
+        return;
+      }
+      update(current, { makerOperation });
     }).catch(error => {
       if (selected()) update(current, { makerError: message(error) });
     });

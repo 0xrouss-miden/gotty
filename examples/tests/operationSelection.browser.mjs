@@ -112,7 +112,8 @@ test('operation selection and portable originals in Chromium', async t => {
     await alert.filter({ hasText: /different Miden account/i }).waitFor();
     assert.equal(await restore.count(), 0);
     await upload(page, 'Maker recovery file', makerBackup({ ...approval, nonce: 0 }));
-    await alert.filter({ hasText: /operation handle/i }).waitFor();
+    await alert.filter({ hasText: /creation record is invalid.*original maker recovery file/i }).waitFor();
+    assert.equal(await panel.getByRole('button', { name: 'Check creation status' }).count(), 0);
     assert.equal(await restore.count(), 0);
     await upload(page, 'Maker recovery file', makerBackup(approval));
     await restore.waitFor();
