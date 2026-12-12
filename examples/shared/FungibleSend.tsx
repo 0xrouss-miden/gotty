@@ -75,6 +75,7 @@ function VerifySend({ session, backup, disabled, restore }: {
   const { operation, file } = backup;
   const senderCopy = useMemo(() => senderBackupBlob(backup), [backup]);
   const verified = result?.backup === backup ? result : undefined;
+  const pendingApproval = !operation.txId && (!verified || verified.status === 'pending' || verified.status === 'unknown');
   async function check() {
     if (readingRef.current) return;
     readingRef.current = true;
@@ -101,8 +102,10 @@ function VerifySend({ session, backup, disabled, restore }: {
     <Download data={senderCopy} name={`private-sender-${operation.proposalId}.json`}>Download private sender backup</Download>
     <p><DownloadOperationHandle handle={operation} accountId={session.id}>Download private send operation handle</DownloadOperationHandle></p>
     <div className="actions"><button disabled={disabled || reading} onClick={() => void check()}>Check funding receipt</button>
-      {!operation.txId && (!verified || verified.status === 'pending' || verified.status === 'unknown') &&
+      {pendingApproval && operation.approvalExpiresAt !== undefined &&
         <button className="secondary" disabled={disabled || reading} onClick={() => restore(backup)}>Recover published approval</button>}</div>
+    {pendingApproval && operation.approvalExpiresAt === undefined &&
+      <p>This backup is missing the approval expiry. You can check funding here. To resume, load the original sender backup.</p>}
     {error && <p role="alert">{error}</p>}
     {verified && (verified.receipt ? <>
       <p role="status">Funding confirmed in block {verified.receipt.block}. <a href={`https://testnet.midenscan.com/tx/${verified.receipt.txId}`} target="_blank" rel="noreferrer">View funding transaction</a></p>

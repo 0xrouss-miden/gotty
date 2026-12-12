@@ -32,6 +32,9 @@ test('stored version 1 handles without an approval height survive a reload and a
   const early = parseOperationHandle({ version: 1, network: 'testnet', accountId, guardianCommitment, proposalId, nonce: 3, scanFrom: 100 }, accountId);
   assert.deepEqual(mergeOperationHandle(saved, early), stored);
   assert.deepEqual(mergeOperationHandle(early, saved), stored);
+  // A status-only record cannot supply or erase the window of a different checkpoint.
+  assert.throws(() => mergeOperationHandle(early, broadcast), /conflicts/);
+  assert.throws(() => mergeOperationHandle(broadcast, early), /conflicts/);
 });
 
 test('portable checkpoints keep only a complete transaction and cannot overwrite a different payment', () => {

@@ -119,6 +119,26 @@ test('private sender backup recovery in Chromium', async t => {
     });
   }
 
+  await t.test('status-only handles keep receipt lookup but cannot reopen an approval', async test => {
+    const page = await openRecovery(test, kinds);
+    const recover = page.getByRole('button', { name: 'Recover published approval' });
+    for (const kind of kinds) {
+      const original = backup(kind, 7);
+      delete original.operation.txId;
+      delete original.operation.txExpiresAt;
+      await openBackup(page, original);
+      await page.getByText(/missing the approval expiry/i).waitFor();
+      assert.equal(await recover.count(), 0);
+      await page.getByRole('button', { name: 'Check funding receipt' }).click();
+      await page.getByText(/Guardian confirmed the proposal/).waitFor();
+
+      original.operation.approvalExpiresAt = 132;
+      await openBackup(page, original);
+      await recover.waitFor();
+      await page.getByRole('button', { name: 'Close imported backup' }).click();
+    }
+  });
+
   await t.test('rejects scalar fields mixed into either portable format', async test => {
     const page = await openRecovery(test, []);
     for (const original of backups) {

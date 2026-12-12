@@ -39,6 +39,8 @@ If Guardian loses the reply to a signed approval, keep the matching review open 
 
 Each send, claim or swap review exposes a JSON-safe `review.operation`. Pass `onOperationUpdate` to `connectMiden` to save it before the wallet is asked to approve. The SDK calls the same hook with the exact transaction ID and proof expiry before broadcasting. It awaits each save. If storage rejects, authorization or submission stops at that checkpoint.
 
+A version 1 handle without `approvalExpiresAt` still supports a status lookup. To restore a signed [private transfer](./private-notes.md#send-one-private-note-with-several-fungible-assets) or [swap offer](./swaps.md#restore-a-signed-creation), use the original approval checkpoint with `approvalExpiresAt` and no `txId`. Keep every saved field. If the expiry is missing, check status and look for the original backup before continuing.
+
 Keep the writer limited to your host storage. The active operation reserves the account, so queries such as `getOperationStatus(handle)` from this callback reject with `account_busy`. Run status checks after the operation settles. The same rule applies to the disclosure, file save and verification callbacks.
 
 ```ts

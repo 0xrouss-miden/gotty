@@ -582,7 +582,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         update(current, { restoredCreation: { id: handle.proposalId, status: status.status } });
       };
       const terminal = current.swapProposalId === handle.proposalId && (view.restoredSwap === 'expired' || view.restoredSwap === 'replaced');
-      if (handle.txId || terminal || view.swapReceipt?.proposalId === handle.proposalId) { await showStatus(); return; }
+      if (handle.txId || handle.approvalExpiresAt === undefined || terminal || view.swapReceipt?.proposalId === handle.proposalId) {
+        await showStatus();
+        return;
+      }
       let consented = false;
       try {
         const review = await withDisclosure(current, confirm => session.restoreSwapOffer({ operation: handle, files,

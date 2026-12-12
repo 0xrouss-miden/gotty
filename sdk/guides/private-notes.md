@@ -80,7 +80,7 @@ The private sender backup holds the operation handle and original `{ proposalId,
 
 When the sender chooses to check the backup, reuse the matching open Miden session. On a new device, connect the selected EVM wallet with the host's original network and Guardian configuration and the backup's `operation.accountId`. This selects the sending account even when the wallet controls several. If a different account is open, let the user select the sender. [Account selection](./wallet.md#recover-or-choose-an-account)
 
-Check the original operation and its private funding receipt first. When the handle includes `txId`, retain that ID and `txExpiresAt` and check the same transaction again if inclusion is pending. A confirmed proposal can still be waiting for verified funding. Only an approval-only handle can reopen a published, unexecuted approval. The SDK verifies that approval against the original note. Continuing the restored review can prove and submit the original funding transaction with the recorded EVM signature.
+Check the original operation and its private funding receipt first. When the handle includes `txId`, retain that ID and `txExpiresAt` and check the same transaction again if inclusion is pending. A confirmed proposal can still be waiting for verified funding. To reopen a published, unexecuted approval, use its original handle with `approvalExpiresAt` and no `txId`. The SDK verifies that approval against the original note. Continuing the restored review can prove and submit the original funding transaction with the recorded EVM signature.
 
 ```ts
 import { connectMiden } from '@gotty/miden'
@@ -98,7 +98,8 @@ if (receipt) {
   ui.showFundingReceipt(receipt)
 } else {
   ui.showFundingStatus(status, operation.txId)
-  const canCheckApproval = !operation.txId && (status.status === 'pending' || status.status === 'unknown')
+  const canCheckApproval = !operation.txId && operation.approvalExpiresAt !== undefined &&
+    (status.status === 'pending' || status.status === 'unknown')
   if (canCheckApproval && await ui.chooseRecoverPublishedApproval(operation)) {
     const restored = await recovered.restoreSignedPrivateFungibleSend({
       operation, file, signal: screen.signal,
@@ -164,7 +165,7 @@ Show the sender, recipient, piece, fee and fee issuer before authorizing. Guardi
 
 On the original device or another device signed in with the same EVM account, load the sender's saved `{ operation, file }` and call `session.getPrivateSendReceipt({ operation, file, signal })`. A receipt links the exact piece and output to the sender's canonical transaction and block. Release the original note and its ID to the intended recipient after this succeeds. Give the recipient the expected issuer, vault key and value through their order so they can compare these terms during the claim. Keep the sender's portable backup private. [Recipient API](#claim-one-private-non-fungible-asset)
 
-If the receipt is pending, follow the saved operation. For a handle containing only an approval, the user can explicitly choose `session.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure, signal })`. Review it again before `authorize`. This path verifies the signature already recorded by Guardian and reconstructs the original note. A transaction ID belongs to the existing submission and should be tracked to confirmation. A fresh call to `preparePrivateNonFungibleSend` creates a new note. [Recover a private funding approval](#send-one-private-note-with-several-fungible-assets)
+If the receipt is pending, follow the saved operation. With the original approval expiry and no transaction ID, the user can choose `session.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure, signal })`. Review it again before `authorize`. This path verifies the signature already recorded by Guardian and reconstructs the original note. A transaction ID belongs to the existing submission and should be tracked to confirmation. A fresh call to `preparePrivateNonFungibleSend` creates a new note. [Recover a private funding approval](#send-one-private-note-with-several-fungible-assets)
 
 ## Claim one private note with several fungible assets
 

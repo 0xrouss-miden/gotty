@@ -13,6 +13,12 @@ import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
 import { createGuardianFixture, unavailableWorker, useLocalProver } from './helpers/swap-fixture.ts';
 
+function statusOnlyHandles(handle: OperationHandle) {
+  const missingExpiry = { ...handle };
+  delete missingExpiry.approvalExpiresAt;
+  return [missingExpiry, { ...handle, txId: '0x' + 'ab'.repeat(32), txExpiresAt: handle.scanFrom + 10 }];
+}
+
 test('a second device can finish only the original approved creation', async t => {
   const {
     accountFile, accountId, advance, chain, consume, controls, drafts, guardian, guardianApi, maker, network, now,
@@ -65,7 +71,7 @@ test('a second device can finish only the original approved creation', async t =
     const second = await open('remote');
     assert.equal(second.proving, 'remote');
     t.after(() => second.close());
-    const resume = (accept = true) => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure(details) {
+    const resume = (accept = true, operation = handles[0]) => second.restoreSwapOffer({ operation, files: backup!, confirmDisclosure(details) {
       assert.deepEqual([details.offer, details.request], [pay, receive]);
       assert.deepEqual(details.prover, { url: network.proverUrl, receives: 'transaction-witness' });
       return accept;
@@ -90,6 +96,9 @@ test('a second device can finish only the original approved creation', async t =
       const disclose = t.mock.fn(() => true);
       const sync = t.mock.method(secondDevice, 'syncChain');
       const lookup = t.mock.method(guardianApi, 'getDeltaProposal');
+      for (const operation of statusOnlyHandles(handles[0])) {
+        await assert.rejects(second.restoreSwapOffer({ operation, files, confirmDisclosure: disclose }), /approval expiry/i);
+      }
       const changeHint = (bytes: Uint8Array) => {
         const file = NoteFile.deserialize(bytes);
         return Uint8Array.from(NoteFile.fromExpectedNote(file.noteDetails()!, file.noteTag()!, handles[0].scanFrom + 1).serialize());
@@ -116,6 +125,7 @@ test('a second device can finish only the original approved creation', async t =
     creation.status = { ...previous, cosignerSigs: [] };
     await assert.rejects(resume(), /does not hold/i);
     creation.status = previous;
+    await assert.rejects(resume(true, { ...handles[0], approvalExpiresAt: review.expiresAt + 1 }), /approval window/i);
     const restored = await resume();
     assert.deepEqual(restored, review);
     acknowledged = true;
@@ -230,6 +240,7 @@ test('a second device can finish only the original approved creation', async t =
         ? second.restoreSignedPrivateNonFungibleSend({ operation, file: backup, confirmDisclosure: disclose })
         : second.restoreSignedPrivateFungibleSend({ operation, file: backup, confirmDisclosure: disclose });
       await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }));
+      for (const operation of statusOnlyHandles(handles[0])) await assert.rejects(restore(operation), /approval expiry/i);
       assert.equal(disclose.mock.callCount(), 0);
       t.mock.method(guardianApi, 'getDelta', async () => {
         throw new GuardianHttpError(404, 'Not found', JSON.stringify({ code: 'delta_not_found', message: 'No delta', meta: { retryable: false } }));
@@ -241,6 +252,7 @@ test('a second device can finish only the original approved creation', async t =
         return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) };
       });
       useLocalProver(t, secondDevice);
+      await assert.rejects(restore({ ...handles[0], approvalExpiresAt: review.expiresAt + 1 }), /approval window/i);
       const restored = await restore(handles[0]);
       assert.deepEqual(restored, review);
       await second.authorize(restored.id);

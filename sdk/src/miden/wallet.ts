@@ -599,9 +599,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   #readPrivateSendBackup<F extends SendFile>(saved: OperationHandle, original: F, copy: (file: F, bound: number) => F) {
-    const operation = this.#readOperation(saved);
+    const operation = this.#readCreationApproval(saved);
     const file = copy(original, operation.scanFrom);
-    if (file.senderId !== this.id || file.proposalId !== operation.proposalId || operation.txId !== undefined) {
+    if (file.senderId !== this.id || file.proposalId !== operation.proposalId) {
       throw new PilotError('Choose the original note backup and its approval-only handle for this sender.');
     }
     return { operation, file };
@@ -675,11 +675,11 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   /** Review the exact creation approval already held by Guardian, before any candidate or submission. */
   async restoreSwapOffer(options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
-    const operation = this.#readOperation(options.operation);
+    const operation = this.#readCreationApproval(options.operation);
     const files = copyOfferFiles(options.files);
     const { confirmDisclosure } = options;
     return this.#prepareReview(() => this.authority.readOnly(async () => {
-      if (files.makerId !== this.id || files.proposalId !== operation.proposalId || operation.txId) {
+      if (files.makerId !== this.id || files.proposalId !== operation.proposalId) {
         throw new PilotError('Use the backup for this account and an approval that has no transaction ID.');
       }
       const { offer, request } = readSwapBackupTerms(this.id, files, operation.scanFrom);
@@ -695,6 +695,15 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         return this.#stageOffer(built, { restored: true });
       });
     }));
+  }
+
+  #readCreationApproval(saved: OperationHandle): OperationHandle {
+    const operation = this.#readOperation(saved);
+    // Some status handles omit the height. A creation backup always captured it before the first signature.
+    if (operation.approvalExpiresAt === undefined || operation.txId !== undefined) {
+      throw new PilotError('Check the saved operation first. To restore a signature, use its original handle with the approval expiry and no transaction ID.');
+    }
+    return operation;
   }
 
   async #verifyRestoredCreation(operation: OperationHandle, built: { draft: ReviewedProposal; boundBlock: number; expiresAt: number },
