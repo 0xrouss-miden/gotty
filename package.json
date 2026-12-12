@@ -11,7 +11,7 @@
     "build": "npm run check && npm run build --workspace ./demo",
     "preview": "npm run preview --workspace ./demo --",
     "check": "tsc --noEmit",
-    "lint": "eslint . --max-warnings=0",
+    "lint": "eslint . --ext .jsx --max-warnings=0",
     "test": "npm test --workspace ./sdk",
     "verify": "node scripts/verify.mjs",
     "verify:package": "node scripts/verify.mjs --package-only",

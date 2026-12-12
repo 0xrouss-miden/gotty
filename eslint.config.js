@@ -7,9 +7,13 @@ export default defineConfig(
   globalIgnores(['**/dist/**']),
   js.configs.recommended,
   {
-    files: ['**/*.{js,mjs}'],
+    files: ['**/*.{js,mjs,jsx}'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
     rules: { 'no-unused-vars': ['error', { ignoreRestSiblings: true }] },
+  },
+  {
+    files: ['**/*.jsx'],
+    languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true }, jsxPragma: 'React' } },
   },
   {
     files: ['**/*.{ts,tsx}'],
