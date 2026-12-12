@@ -1,0 +1,80 @@
+# Balances, notes and history
+
+[SDK quickstart](../README.md)
+
+- [Read the account's fungible balances](#read-the-accounts-fungible-balances)
+- [Watch an account](#watch-an-account)
+- [Read account history](#read-account-history)
+
+## Read the account's fungible balances
+
+Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A payment received as a note enters the vault when the account claims it. [Account and note state](#watch-an-account)
+
+```ts
+import { formatAmount } from '@gotty/miden'
+import { toTestnetAccountId } from '@gotty/miden/dapp'
+
+const balances = await session.getFungibleBalances({ signal: panelLifetime.signal })
+for (const { faucetId, amount } of balances) {
+  const issuer = toTestnetAccountId(faucetId)
+  const units = BigInt(amount)
+  const display = issuer === session.tokenId ? formatAmount(units) + ' USDCx' : units + (units === 1n ? ' base unit' : ' base units')
+  showBalance(issuer, display)
+}
+```
+
+The official adapter uses a Bech32 address with the BasicWallet routing suffix for each faucet. The wallet session's `tokenId` is hex. Normalize IDs when matching your token registry and use each known token's own decimals.
+
+The read checks the selected account with Guardian and the testnet RPC. When another device has advanced the account, it verifies the newer state in memory. If the wallet and the services disagree, the promise rejects. A successful empty array means the account holds no fungibles. For a separate app, the wallet host can ask the user before sharing these balances. [Share balances with a Miden dapp](./react.md#share-fungible-balances-with-usewallet)
+
+## Watch an account
+
+`session.watchAccount()` keeps the account view current while the user is idle. The first active subscription schedules a read immediately. Subsequent listeners join the next completed sample. Each sample syncs the chain and Note Transport. An incoming payment can appear in `notes` while the recipient's account nonce and vault balance stay the same. Claiming the note changes the vault.
+
+```ts
+const stop = session.watchAccount({
+  onSnapshot(snapshot) {
+    showVault(snapshot.account.assets)
+    showClaimableNotes(snapshot.notes)
+    showLastSyncedBlock(snapshot.syncHeight)
+  },
+  onError(error) {
+    markAccountViewStale(error)
+  },
+  signal: panelLifetime.signal,
+})
+
+// When the panel closes, call stop() or abort panelLifetime.
+stop()
+```
+
+Listeners on one session share a single sync. The default `intervalMs` is 10,000. The shortest active interval determines the delay between reads, and each listener receives every completed sample. Calling `session.refresh()` also publishes its sample and resets that delay. A foreground transaction takes priority after the account read already in progress. Polling resumes when the transaction releases the account.
+
+The watcher uses the existing Guardian grant. A transient read failure reaches `onError` and the next interval retries. Grant loss reports `GuardianSessionEndedError` once and ends the watch. Reconnect from a user action. Unsubscribing, aborting the watch signal, closing the session or changing the host wallet stops delivery, including outstanding samples. Keep any last snapshot scoped to the selected wallet and Miden account.
+
+`refresh()` and `onSnapshot` return the same `AccountSnapshot` shape.
+
+| Field | Meaning |
+| --- | --- |
+| `account.id`, `account.address` | Account ID in hex and testnet address in Bech32. |
+| `account.nonce`, `account.commitment` | Nonce as a `bigint` and commitment of the synchronized local Miden account. |
+| `guardian.nonce`, `guardian.commitment` | Nonce as a `number` and commitment of Guardian's canonical state at the time of the read. |
+| `syncHeight` | Miden block height used by this chain and note sync. |
+| `account.assets` | Each fungible entry includes its `issuerId` and a `bigint` `amount` in that issuer's base units. Each non-fungible entry includes its `issuerId`, complete `vaultKey` and complete four-element `value` word, both encoded as hex. Use both words to identify an NFT. The vault supplies no ordering, symbols or decimal metadata. |
+| `balance`, `notes` | Configured native fee-asset balance and claimable native payment notes. With `midenTestnet`, amounts use USDCx base units. |
+| `fungibleNotes` | Present when the app supplies `noteFaucets` on connection. Each single-fungible payment includes the issuing `faucetId` and its `amount` in base units. |
+| `pending`, `history`, `receipt` | Account availability, recent Guardian history and the current session's latest confirmed transaction receipt, when present. |
+| `retryProof`, `retrySubmission` | Whether the open session can retry proving, or can resend a previously proven transaction once. When present, `retrySubmission` identifies the transaction and the block at which its proof expires. |
+
+## Read account history
+
+`session.getHistory()` returns canonical transactions from Guardian, newest first. The default page contains up to 50 entries. For a “Load more” button, keep the opaque cursor returned by the previous page. Page sizes range from 1 to 500. [Guardian history API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts)
+
+```ts
+const first = await session.getHistory({ limit: 20 })
+showHistory(first.entries)
+if (first.nextCursor) {
+  const next = await session.getHistory({ limit: 20, cursor: first.nextCursor })
+  appendHistory(next.entries)
+}
+```

@@ -4,7 +4,7 @@ A reference app for connecting an EVM wallet to a Miden account. Sign in with em
 
 Start Vite from the repository root. If upgrading an existing checkout, move the pilot's local environment file to `demo/.env.local`. [Run the demo](../README.md#run-the-demo)
 
-Once Dynamic has selected an EVM wallet, choose **This browser** under **Transaction proving** to generate proofs on the device, or use the default **Remote prover** to send the witness to the displayed service. Connect to Miden with that choice. [What each service receives](../sdk/README.md#generate-the-transaction-proof-on-the-users-device)
+Once Dynamic has selected an EVM wallet, choose **This browser** under **Transaction proving** to generate proofs on the device, or use the default **Remote prover** to send the witness to the displayed service. Connect to Miden with that choice. [What each service receives](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
 
 ## Dynamic setup
 
@@ -17,14 +17,14 @@ The demo runs at `http://localhost:5173`. `npm run build` generates `demo/dist/`
 | Dependency | Version or service |
 | --- | --- |
 | Dynamic JavaScript SDK | `@dynamic-labs-sdk/client`, `evm`, and `react-hooks` 1.53.0 |
-| Guardian SDK and server | SDK 0.20.0, stable 0.20.x server with v2 sessions at `https://guardian-testnet.openzeppelin.com` |
-| Miden SDK | `@miden-sdk/miden-sdk` 0.17.8 |
+| Guardian SDK and server | SDK 0.21.0, stable 0.20.x or 0.21.x server with v2 sessions at `https://guardian-testnet.openzeppelin.com` |
+| Miden SDK | `@miden-sdk/miden-sdk` 0.19.0 |
 | RPC and remote prover | `https://rpc.testnet.miden.io`, `https://tx-prover.testnet.miden.io` |
 | Note Transport | `https://transport.testnet.miden.io` |
 | Faucet and explorer | `https://faucet.testnet.miden.io`, `https://testnet.midenscan.com` |
 | Test USDCx | Issuer `0x4cbdcaffe75f0a317482224dae6436`, six decimal places |
 
-The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian 0.20.0 compatibility](https://github.com/OpenZeppelin/guardian/releases/tag/v0.20.0) · [Miden Testnet services](https://status.testnet.miden.io/)
+The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian compatibility and testnet sync](../sdk/guides/wallet.md#upgrade-from-0230) · [Miden Testnet services](https://status.testnet.miden.io/)
 
 To test an embedded wallet's extra verification, enable the signing action in the sandbox's MFA policy. On 7 December 2026, the pilot sandbox reported `mfa.enabled: true` and `wallet.waas.sign.required: false`. Verification of a mandatory challenge during signing remains pending. [Dynamic step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)
 
@@ -55,7 +55,7 @@ On December 2, 2026, a dedicated testnet faucet issued 1,500 base units to the f
 | Return 125 in a public note | Recipient | 250 | 0.874496 | [Block 1629181](https://testnet.midenscan.com/tx/0xdb9890a6e391c82eb679a40311e2778cdac240b93579ba1d64976edce84cadae) |
 | Discover and claim the public note | Sender | 1,250 | 9.124244 | [Block 1629198](https://testnet.midenscan.com/tx/0x6745a74a7a2a12b8a269d53203056cff3285e6c61f0cd1a9b5104bb4454ca953) |
 
-Each review showed the payment in the issued token and a fee of 0.000126 USDCx. Each account's subsequent balances matched those amounts. The default USDCx inbox omitted the new token. Enabling discovery for the faucet surfaced its note and canonical issuer ID. The recipient rejected the private file when expecting USDCx, imported it twice with the correct issuer and saw one claimable note. After the claim, importing the same file returned `consumed`. [SDK integration guide](../sdk/README.md#transfer-another-fungible-token)
+Each review showed the payment in the issued token and a fee of 0.000126 USDCx. Each account's subsequent balances matched those amounts. The default USDCx inbox omitted the new token. Enabling discovery for the faucet surfaced its note and canonical issuer ID. The recipient rejected the private file when expecting USDCx, imported it twice with the correct issuer and saw one claimable note. After the claim, importing the same file returned `consumed`. [SDK integration guide](../sdk/guides/payments.md#transfer-another-fungible-token)
 
 After installing the final archive in the host app, two fresh browser profiles recovered the same accounts. Across both profiles, the SDK read all five saved operation receipts and the final balances of 1,250 and 250 base units. Neither wallet received a transaction signature request during recovery.
 
@@ -70,13 +70,13 @@ Two test accounts using Guardian 0.20.0 exchanged private P2ID notes on December
 
 Each send saved the original private note file before requesting the EVM transaction signature. The recipient imported that file and its note ID in a fresh store, checked the amount, and claimed it. Reimporting the file returned `consumed`. The fee for each send and each claim was 0.000126 USDCx.
 
-For the return payment, the browser fixture forwarded the signed submission to the real node and discarded its successful HTTP response. The app saw a network failure. A new browser profile opened the same account, restored its saved operation and found the original transaction in block 1615453. Recovery requested zero transaction signatures. Two single-entry history pages contained consecutive nonces and exactly one output with the payment's note ID. The recipient then claimed that note in block 1615474. [Public SDK and recovery contract](../sdk/README.md#recover-an-operation-after-a-reload)
+For the return payment, the browser fixture forwarded the signed submission to the real node and discarded its successful HTTP response. The app saw a network failure. A new browser profile opened the same account, restored its saved operation and found the original transaction in block 1615453. Recovery requested zero transaction signatures. Two single-entry history pages contained consecutive nonces and exactly one output with the payment's note ID. The recipient then claimed that note in block 1615474. [Public SDK and recovery contract](../sdk/guides/recovery.md#recover-an-operation-after-a-reload)
 
 ### SDK 0.2.1 with two active sessions
 
 A standalone Vite app installed the private SDK archive. Two isolated Chrome profiles opened the milestone 1 sender simultaneously in this app. One used an EIP-1193 provider with the sender as its second exposed account. The other used a typed-data callback. Both recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242`, **8.999748 USDCx** and canonical nonce **2**. The EVM wallet signed two different delegated public keys. Guardian acknowledged logout for the first profile while a balance refresh was still blocked. The second refreshed again with the same balance and nonce and zero additional EVM prompts.
 
-The browser fixture held a testnet transaction signature until the app canceled the review. The previous pilot attempted an approval upload, which the fixture intercepted before transmission. Version 0.2.1 made zero upload attempts. Two separate fault-injection checks advanced the local clock into the grant expiry margin and supplied a Guardian `session_revoked` response. Both ended the Miden session with the corresponding typed reason, left the host login active, and requested zero additional wallet signatures. [Runnable cancellation check](../README.md#browser-regression-on-testnet) · [Session API](../sdk/README.md#use-the-same-account-on-two-devices)
+The browser fixture held a testnet transaction signature until the app canceled the review. The previous pilot attempted an approval upload, which the fixture intercepted before transmission. Version 0.2.1 made zero upload attempts. Two separate fault-injection checks advanced the local clock into the grant expiry margin and supplied a Guardian `session_revoked` response. Both ended the Miden session with the corresponding typed reason, left the host login active, and requested zero additional wallet signatures. [Runnable cancellation check](../README.md#browser-regression-on-testnet) · [Session API](../sdk/guides/wallet.md#use-the-same-account-on-two-devices)
 
 The production demo also signed in to the Dynamic sandbox with an injected EIP-6963 test wallet. After a controlled revocation response, it displayed a reconnect action without requesting a signature. Selecting **Reconnect to Miden** recovered the same account and balance. Sign-out then cleared the account and its local Miden database.
 

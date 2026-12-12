@@ -1,10 +1,21 @@
 # Gotty
 
-Gotty lets a web app use its connected Ethereum wallet to open a Miden account on testnet. The user signs with the wallet they already selected in Reown, Privy or Dynamic. Guardian co-signs account operations.
+Use an app's existing EVM wallet to open or recover a Miden Testnet account, review a payment and sign with EIP-712. Guardian holds the account state and co-signs. Reown, Privy and Dynamic are integrations of the same wallet interface.
+
+| Start here | What you get |
+| --- | --- |
+| [Try the current SDK](./sdk/README.md) | A private development package, a [TypeScript payment example](./sdk/guides/first-payment.ts) and an exact receipt check. |
+| [Upgrade from 0.23.0](./sdk/guides/wallet.md#upgrade-from-0230) | Current testnet compatibility and how to preserve account and payment records. |
+| [Check the candidate](./examples/README.md#development-build-0240-dev0) | Archive checksum, live network checks and [tested wallets](./examples/README.md#tested-wallets-and-environments). |
+| [Finish the browser beta](./sdk/PLAN.md) | Proposed release criteria, remaining tests and the next product decisions. |
 
 ## Install the testnet SDK
 
-With read access to this repository, download the verified 0.23.0 package into your EVM app. Run the following in the app directory with GitHub CLI signed in.
+Use the [development package](./sdk/README.md#install-in-another-app) for the current testnet. Miden 0.17.8 in the 0.23.0 archive fails to sync after the validator change. The new build uses Miden 0.19.0 and OpenZeppelin clients 0.21.0. [Miden release notes](https://github.com/0xMiden/web-sdk/releases/tag/v0.19.0) · [Guardian release notes](https://github.com/OpenZeppelin/guardian/releases/tag/v0.21.0)
+
+### Reproduce the historical 0.23.0 release
+
+For comparisons with the recorded pilot, use GitHub CLI with read access to this private repository from the app directory.
 
 ```sh
 mkdir -p vendor &&
@@ -15,21 +26,15 @@ mkdir -p vendor &&
   npm install ./vendor/gotty-miden-0.23.0.tgz
 ```
 
-Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) · [Connect an existing wallet](./sdk/README.md#connect-an-existing-wallet) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
+Commit the resulting lockfile in your app. For CI, make the verified archive available at the same path before running `npm ci`. A workflow in a different private repository needs a credential with `Contents: read` for Gotty to download the asset. [GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) · [0.23.0 integration guide](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/sdk/README.md) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Use the wallet already connected to your app
 
-Open Miden from a user action. Pass your selected EIP-1193 provider and address, or the `signTypedData` function bound to that address. The first call returns a Miden session. Use `session.address` and `session.refresh()` to show the address and confirmed USDCx balance. Abort the session when the app changes wallets or signs out. [First balance in TypeScript](./sdk/README.md#connect-an-existing-wallet) · [Tested wallets and environments](./examples/README.md#tested-wallets-and-environments)
+Pass the EIP-1193 provider and address your app already selected, or a `signTypedData` function for that address. Call `connectMiden` from a user action. Abort the session on logout or wallet change. [Connect and check the first payment](./sdk/README.md#connect-an-existing-wallet)
 
-| To integrate | Start here |
-| --- | --- |
-| Reown AppKit, Privy, or Dynamic | [Reown provider](./examples/reown/host.tsx) · [Privy typed-data signer](./examples/privy/host.tsx) · [Optional Dynamic adapter](./sdk/README.md#dynamic-adapter) |
-| Generate proofs on the user's device | [Choose local or remote proving and disclose who receives private data](./sdk/README.md#generate-the-transaction-proof-on-the-users-device) |
-| Transfers and account state | [Read fungible balances](./sdk/README.md#read-the-accounts-fungible-balances) · [Inspect non-fungible assets](./examples/README.md#read-non-fungible-assets-in-the-wallet) · [Send a private non-fungible asset](./sdk/README.md#send-one-private-non-fungible-asset) · [Claim it](./sdk/README.md#claim-one-private-non-fungible-asset) · [Send USDCx and claim notes](./sdk/README.md#send-usdcx-and-claim-notes) · [Other fungible assets](./sdk/README.md#transfer-another-fungible-token) · [Watch balances](./sdk/README.md#watch-an-account) · [History](./sdk/README.md#read-account-history) |
-| Private payments between users or apps | [Deliver a private payment](./sdk/README.md#deliver-a-private-payment) · [Claim an app payout](./sdk/README.md#claim-a-private-payout-supplied-by-an-app) · [Send several currencies in one note](./sdk/README.md#send-one-private-note-with-several-fungible-assets) · [Claim a note with several currencies](./sdk/README.md#claim-one-private-note-with-several-fungible-assets) · [Create a private swap](./sdk/README.md#create-a-private-swap-offer) |
-| A Miden dapp using React’s `WalletProvider` | [Request balances with consent](./sdk/README.md#share-fungible-balances-with-usewallet) · [Public purchase and output note](./sdk/README.md#read-the-public-note-for-a-purchase) · [Pay a merchant privately](./sdk/README.md#pay-a-merchant-privately-with-usewallet) · [Claim a private payout](./sdk/README.md#claim-a-private-payout-with-usewallet) |
-| Funding a public payment with a recovery block | [Send and recover USDCx](./sdk/README.md#send-a-public-payment-the-sender-can-recover) |
-| Recovery on another device | [Concurrent Guardian sessions](./sdk/README.md#use-the-same-account-on-two-devices) · [Recover an operation](./sdk/README.md#recover-an-operation-after-a-reload) · [Resolve an expired Guardian candidate](./sdk/README.md#resolve-an-expired-guardian-candidate) · [Redeliver a private payment](./sdk/README.md#recover-a-private-payment-on-another-device) |
+- [Reown provider](./examples/reown/host.tsx), [Privy typed-data signer](./examples/privy/host.tsx) and [Dynamic adapter](./sdk/guides/wallet.md#dynamic-adapter)
+- [Account reads](./sdk/guides/account.md), [payments](./sdk/guides/payments.md), [private notes and NFTs](./sdk/guides/private-notes.md) and [swaps](./sdk/guides/swaps.md)
+- [Checkout permissions](./sdk/guides/checkout.md), [React wallet integration](./sdk/guides/react.md) and [recovery](./sdk/guides/recovery.md)
 
 ## Run the demo
 
@@ -51,13 +56,25 @@ npm run dev -- --host localhost --port 5173
 | Command | Result |
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
+| `npm run check:testnet` | Opens the installed SDK in Chrome and checks live Guardian status, Miden sync, the fee asset and temporary store cleanup. Stops before account lookup. |
+| `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `node --test examples/tests/*.browser.mjs` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
 
-The 0.23 release archive was built from a fresh checkout with a POSIX umask of `022`. To reproduce the checksum, set the umask before checking out the files, then run `npm ci` and `npm run pack:sdk`.
+To check one archive end to end, run the following from a clean checkout. The browser checks use Chrome and accept `GOTTY_CHROME_PATH`. The last check needs public testnet access. None of these commands needs a funded wallet.
+
+```sh
+npm ci && npm run build && npm test && npm run pack:sdk
+export GOTTY_SDK_TARBALL="$PWD/sdk/gotty-miden-0.24.0-dev.0.tgz"
+export GOTTY_DAPP_TARBALL="$GOTTY_SDK_TARBALL"
+shasum -a 256 "$GOTTY_SDK_TARBALL"
+npm run test:package && npm run test:dapp && npm run check:testnet
+```
+
+Compare the checksum with the [development build results](./examples/README.md#development-build-0240-dev0). For the historical 0.23.0 checksum, set a POSIX umask of `022` before a fresh checkout of the `sdk-v0.23.0` tag, then run `npm ci` and `npm run pack:sdk`.
 
 ### Browser regression on testnet
 
