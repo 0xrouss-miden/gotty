@@ -99,9 +99,11 @@ test('a second device can finish only the original approved creation', async t =
       for (const operation of statusOnlyHandles(handles[0])) {
         await assert.rejects(second.restoreSwapOffer({ operation, files, confirmDisclosure: disclose }), /approval expiry/i);
       }
-      await assert.rejects(second.restoreSwapOffer({
-        operation: handles[0], files: { ...files, proposalId: canceled.id }, confirmDisclosure: disclose,
-      }), /maker account or proposal/i);
+      for (const change of [{ makerId: maker.id().toString() }, { proposalId: canceled.id }]) {
+        await assert.rejects(second.restoreSwapOffer({
+          operation: handles[0], files: { ...files, ...change }, confirmDisclosure: disclose,
+        }), /maker account or proposal/i);
+      }
       const changeHint = (bytes: Uint8Array) => {
         const file = NoteFile.deserialize(bytes);
         return Uint8Array.from(NoteFile.fromExpectedNote(file.noteDetails()!, file.noteTag()!, handles[0].scanFrom + 1).serialize());
@@ -239,9 +241,11 @@ test('a second device can finish only the original approved creation', async t =
       const second = await open();
       t.after(() => second.close());
       const disclose = t.mock.fn(() => true);
-      const restore = (operation: OperationHandle) => 'asset' in backup
-        ? second.restoreSignedPrivateNonFungibleSend({ operation, file: backup, confirmDisclosure: disclose })
-        : second.restoreSignedPrivateFungibleSend({ operation, file: backup, confirmDisclosure: disclose });
+      const restore = (operation: OperationHandle, file = backup) => 'asset' in file
+        ? second.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure: disclose })
+        : second.restoreSignedPrivateFungibleSend({ operation, file, confirmDisclosure: disclose });
+      // Changing the sender breaks the saved note before it can match the operation.
+      await assert.rejects(restore(handles[0], { ...backup, senderId: to }), /backup and signed proposal must match/i);
       await assert.rejects(restore({ ...handles[0], proposalId: '0x' + 'ab'.repeat(32) }), /sender account or proposal/i);
       await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }));
       for (const operation of statusOnlyHandles(handles[0])) await assert.rejects(restore(operation), /approval expiry/i);
