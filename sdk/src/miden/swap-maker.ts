@@ -7,6 +7,7 @@ import {
   executeForSummaryAtTip, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt,
   type Multisig,
 } from '@openzeppelin/miden-multisig-client';
+import { accountId } from './address.ts';
 import { validateAmount } from './amount.ts';
 import { PilotError } from './errors.ts';
 import { checkCustomSendPolicy, customSendDraft } from './custom-send.ts';
@@ -14,6 +15,15 @@ import { verifyPaymentAccount } from './payment-account.ts';
 import { reviewFungibleEffects } from './payment.ts';
 import { randomNoteWord, readTerms, swapPaybackRecipient } from './swap.ts';
 import type { SwapAsset, SwapOfferFiles } from './types.ts';
+
+export function swapAsset(input: SwapAsset): SwapAsset {
+  return Object.freeze({ faucetId: accountId(input.faucetId), amount: validateAmount(input.amount) });
+}
+
+export function copyOfferFiles(files: SwapOfferFiles): SwapOfferFiles {
+  return { ...files, offer: swapAsset(files.offer), request: swapAsset(files.request),
+    offerFile: Uint8Array.from(files.offerFile), returnFile: Uint8Array.from(files.returnFile) };
+}
 
 type OfferRecipe = { serial: BigUint64Array; boundBlock: number; salt: BigUint64Array };
 

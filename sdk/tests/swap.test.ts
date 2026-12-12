@@ -1209,6 +1209,33 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       await wallet.getHistory();
     });
 
+    await t.test('an abort listener closing a pending checkpoint shares the original shutdown', async t => {
+      const payer = await openDevice(chain, accountFile);
+      t.mock.method(MidenClient, 'create', async () => payer);
+      const signer = new EcdsaSigner(owner);
+      const signature = t.mock.method(signer, 'signCommitment');
+      let entered!: () => void, nested: Promise<void> | undefined;
+      const saving = new Promise<void>(resolve => { entered = resolve; });
+      const onClose = t.mock.fn();
+      const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, signer, () => {}, undefined, {
+        onClose,
+        onOperationUpdate(_handle, signal) {
+          signal.addEventListener('abort', () => { nested = wallet.close(); }, { once: true });
+          entered();
+          return new Promise<void>(() => {});
+        },
+      });
+      t.after(() => wallet.close());
+      const review = await wallet.prepareSend({ to: maker.id().toString(), amount: 5n, faucetId: pay.faucetId, reusePendingProposal: false });
+      const canceled = assert.rejects(wallet.authorize(review.id), { name: 'AbortError' });
+      await saving;
+      const closing = wallet.close();
+      await Promise.all([closing, nested, canceled]);
+      assert.equal(nested, closing);
+      assert.equal(onClose.mock.callCount(), 1);
+      assert.equal(signature.mock.callCount(), 0);
+    });
+
     await t.test('the first-payment guide recovers the exact receipt and public output after the recipient spends it', async t => {
       const payerDevice = await openDevice(chain, accountFile);
       const create = t.mock.method(MidenClient, 'create', async () => payerDevice);

@@ -1,0 +1,285 @@
+import { TransactionRequest, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
+import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
+import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
+import { whileActive } from '../lifetime.ts';
+import type { createAccountAuthority } from './authority.ts';
+import { guardGuardianDispatch, guardGuardianExecution } from './client-compat.ts';
+import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError } from './errors.ts';
+import { approvalReadError, publishApproval, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
+import { notify } from './notifications.ts';
+import { rpcTip } from './operations.ts';
+import { checkClaimUnspent } from './private-notes.ts';
+import { matchesIntent, type Intent } from './proposal-selection.ts';
+import type { RecallReview } from './recall-types.ts';
+import type { Progress, Review } from './session-types.ts';
+import { copyOfferFiles } from './swap-maker.ts';
+import type { TransactionLifecycle } from './transaction-lifecycle.ts';
+import type { OperationHandle, OperationUpdate, PrivateNoteFile, SwapFillReview, SwapOfferReview } from './types.ts';
+
+type Prepared = {
+  draft: ReviewedProposal;
+  review: Pick<Review | RecallReview | SwapFillReview | SwapOfferReview, 'kind' | 'id' | 'operation' | 'expiresAt'>;
+  intent: Intent;
+  file?: PrivateNoteFile;
+};
+
+type PendingReview = Prepared & {
+  verifyCheckpoint?: OperationUpdate;
+  lifetime: AbortController;
+  signal: AbortSignal;
+};
+
+type ApprovalServices = {
+  notes: MidenClient['notes'];
+  account: Multisig;
+  authority: ReturnType<typeof createAccountAuthority>;
+  guardian: GuardianHttpClient;
+  rpc: RpcClient;
+  transactions: Pick<TransactionLifecycle, 'saveOperation' | 'execute'>;
+  sync: (signal: AbortSignal) => Promise<{ pending: boolean; nonce: number; localCommitment?: string; syncHeight: number }>;
+  check: (signal?: AbortSignal) => void;
+};
+
+/** One review owns its consent, saved files and any signature awaiting publication.
+ * The transaction takes over only after the reviewed proposal is approved.
+ */
+export class ReviewApproval {
+  readonly #io: ApprovalServices;
+  #current?: PendingReview;
+
+  constructor(services: ApprovalServices) {
+    this.#io = services;
+  }
+
+  get pending(): boolean { return !!this.#current; }
+  get signed(): boolean { return !!this.#current?.draft.signed; }
+
+  get retained() {
+    const current = this.#current;
+    return current?.draft.publicationUnknown ? { id: current.review.id, intent: current.intent } : undefined;
+  }
+
+  assertCanPrepare(): void {
+    const current = this.#current;
+    if (current?.signal.aborted && !current.draft.signed) this.cancel(current.review.id);
+    else if (current && (current.intent.kind === 'private-send' || current.review.kind === 'recall' ||
+        (current.intent.kind === 'send' && current.intent.reclaimAtBlock !== undefined))) {
+      throw new AccountConflictError('account_busy');
+    }
+  }
+
+  stage(prepared: Prepared, caller?: AbortSignal): void {
+    const lifetime = new AbortController();
+    this.#current = { ...prepared, lifetime, signal: caller ? AbortSignal.any([caller, lifetime.signal]) : lifetime.signal };
+  }
+
+  cancel(reviewId: string): void {
+    if (this.#current?.review.id === reviewId) this.close();
+  }
+
+  close(): void {
+    const current = this.#current;
+    this.#current = undefined;
+    current?.lifetime.abort();
+  }
+
+  async requireUnexecutedCreation(operation: OperationHandle, signal: AbortSignal) {
+    this.#io.check(signal);
+    const delta = await this.#io.guardian.getDelta(this.#io.account.accountId, operation.nonce).catch(error => {
+      if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return undefined;
+      throw error;
+    });
+    this.#io.check(signal);
+    if (delta) throw new PilotError('Guardian has already recorded a delta at this nonce. Check the original operation.');
+  }
+
+  async authorize(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {
+    const current = this.#current;
+    if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
+    current.verifyCheckpoint ??= verifyCheckpoint;
+    return this.#completeApproval(current, operation, progress, false);
+  }
+
+  async resume(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {
+    const current = this.#current;
+    const signed = current?.draft.signed;
+    if (!current || current.review.id !== reviewId || current.draft.publicationUnknown !== true || signed?.id !== reviewId ||
+        signed.txSummary !== current.draft.proposal.txSummary ||
+        !signed.signatures.some(entry => entry.signerId.toLowerCase() === this.#io.authority.signer.commitment.toLowerCase())) {
+      throw new PilotError('No retained signed approval is available for this review. Check its status.');
+    }
+    current.verifyCheckpoint ??= verifyCheckpoint;
+    try {
+      // Guardian can fall back to wallet HTTP authentication even after it has recorded the spend approval.
+      const signal = AbortSignal.any([this.#io.authority.signal, operation, current.signal]);
+      const check = () => this.#io.check(signal);
+      await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check,
+        () => this.#completeApproval(current, signal, progress, true)));
+    } catch (error) {
+      if (!(error instanceof ApprovalPublicationError && error.proposalId === reviewId)) this.cancel(reviewId);
+      throw error;
+    }
+  }
+
+  async #saveReview(current: PendingReview, signal: AbortSignal): Promise<void> {
+    const { review, intent } = current;
+    const check = () => this.#io.check(signal);
+    if (intent.kind === 'swap-offer' && !intent.restored) {
+      await whileActive(signal, () => intent.saveOfferFiles(copyOfferFiles(intent.files), signal));
+      check();
+    }
+    if (intent.kind === 'private-send' && !intent.restored) {
+      await whileActive(signal, () => intent.saveNoteFile(signal));
+      check();
+    }
+    if (intent.kind === 'send' && intent.visibility === 'private') {
+      if (!current.file) throw new PilotError('The verified private note file is unavailable.');
+      const file = { ...current.file, bytes: current.file.bytes.slice() };
+      await whileActive(signal, () => intent.saveNoteFile(file, signal));
+      check();
+    }
+    await this.#io.transactions.saveOperation(review.operation, signal);
+    check();
+  }
+
+  #preflight(current: PendingReview, signal: AbortSignal, resuming: boolean) {
+    const { draft, review, intent, verifyCheckpoint } = current;
+    const { proposal } = draft;
+    const check = () => this.#io.check(signal);
+    const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
+    const suppliedClaim = intent.kind === 'claim' ? intent.authenticated : undefined;
+    const isRecall = review.kind === 'recall';
+    const verifyInput = suppliedClaim && ((active: AbortSignal) => checkClaimUnspent(this.#io.rpc, suppliedClaim, active).catch(error => {
+      this.#io.check(active);
+      if (isRecall && error instanceof PrivateClaimUnavailableError && error.reason === 'consumed') {
+        throw new RecallUnavailableError(suppliedClaim.noteId, { reason: 'spent' });
+      }
+      throw error;
+    }));
+    const reclaim = intent.kind === 'send' ? intent.reclaimAtBlock : undefined;
+    const requireReviewWindow = (height: number, funding: boolean) => {
+      const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
+      if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
+      if (this.#current === current) this.#current = undefined;
+      throw new PilotError(pastRecovery
+        ? 'The payment has reached its recovery block. Choose a later block and review it again.'
+        : 'The review expired. Prepare the transaction again.');
+    };
+    const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
+    const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
+    const checkConditions = async (active: AbortSignal, kind?: 'approval' | 'execution') => {
+      this.#io.check(active);
+      if (kind && hasHeightLimit) {
+        const tip = await rpcTip(this.#io.rpc).catch(readFailed);
+        this.#io.check(active);
+        requireReviewWindow(tip, kind === 'approval');
+      }
+      if (verifyInput) await verifyInput(active).catch(readFailed);
+      this.#io.check(active);
+    };
+    const verify = async (newApproval = false, active = signal) => {
+      this.#io.check(active);
+      if (verifyCheckpoint) await whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed);
+      await checkConditions(active, newApproval ? 'approval' : undefined);
+    };
+    // At HTTP dispatch only read Miden. A new authenticated Guardian read could supersede the
+    // timestamp of the request that is about to be sent.
+    const beforeDispatch = needsPreflight ? (kind: 'approval' | 'execution') => checkConditions(signal, kind) : undefined;
+    const validateState = async (beforeWrite = false) => {
+      const { pending, nonce, localCommitment, syncHeight } = await this.#io.sync(signal).catch(readFailed);
+      if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
+        throw new AccountConflictError('account_state_changed');
+      }
+      if (pending) throw new AccountConflictError('account_busy');
+      if (intent.kind === 'claim' || intent.kind === 'swap-fill') {
+        const inputId = intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id;
+        const record = await this.#io.notes.get(inputId).catch(readFailed);
+        try {
+          check();
+          if (suppliedClaim && record?.isConsumed()) {
+            if ('recall' in intent) throw new RecallUnavailableError(inputId, { reason: 'spent' });
+            throw new PrivateClaimUnavailableError('consumed', inputId);
+          }
+          if (!record?.isAuthenticated() || record.isConsumed()) throw new PilotError('The reviewed input note is no longer available.');
+        } finally { record?.free?.(); }
+      }
+      // The Guardian queue and note reads can outlast the height captured at the start of sync.
+      const enforceFundingWindow = reclaim !== undefined && (!resuming || beforeWrite);
+      const limit = enforceFundingWindow ? Math.min(reclaim, review.expiresAt ?? reclaim) : review.expiresAt;
+      const tip = beforeWrite && limit !== undefined && syncHeight < limit
+        ? await rpcTip(this.#io.rpc).catch(readFailed) : syncHeight;
+      check();
+      requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
+    };
+    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify(true, active) : undefined;
+    const beforePublish = async () => {
+      if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
+      await validateState(true);
+      await verify(true);
+    };
+    return { validateState, verifyInput, verify, beforePrompt, beforePublish, beforeDispatch };
+  }
+
+  async #completeApproval(current: PendingReview, operation: AbortSignal, progress: Progress, resuming: boolean): Promise<void> {
+    const { draft, review, intent, verifyCheckpoint } = current;
+    const { proposal } = draft;
+    const signal = AbortSignal.any([this.#io.authority.signal, operation, current.signal]);
+    const check = () => this.#io.check(signal);
+    check();
+    if (!resuming) await this.#saveReview(current, signal);
+    check();
+    const guardian = this.#io.guardian;
+    const isRecall = review.kind === 'recall';
+    const { validateState, verifyInput, verify, beforePrompt, beforePublish, beforeDispatch } = this.#preflight(current, signal, resuming);
+    await validateState();
+    let approved: Proposal;
+    if ('requestBytes' in intent && intent.restored) {
+      // A restored approval is read again. It must never fall back to collecting a fresh signature.
+      approved = await this.#io.authority.readOnly(async () => {
+        await this.requireUnexecutedCreation(review.operation, signal);
+        const held = await guardian.getDeltaProposal(review.operation.accountId, proposal.id);
+        const approval = await readMakerApproval(draft, held, this.#io.authority.signer);
+        await validateState(true);
+        return approval;
+      });
+    } else {
+      const publish = () => guardGuardianDispatch(guardian, check, beforeDispatch, () =>
+        publishApproval(draft, this.#io.account, guardian, this.#io.authority.signer.commitment, check, beforePublish));
+      if (resuming) {
+        approved = await publish();
+      } else {
+        notify(() => progress('signing'));
+        approved = await this.#io.authority.approve(proposal.id, signal, publish, beforePrompt);
+      }
+    }
+    if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matchesIntent(approved.metadata, intent)) {
+      throw new PilotError('The signed transaction differs from the one you reviewed.');
+    }
+    // A previously delivered approval can be reconciled without signing or publishing it again.
+    if (verifyCheckpoint || verifyInput) await verify();
+    check();
+    notify(() => progress('proving'));
+    check();
+    this.#current = undefined;
+    const request = () => guardGuardianDispatch(guardian, check, beforeDispatch, () => 'requestBytes' in intent
+      ? this.#signedCreationRequest(proposal.id, intent.requestBytes, check)
+      : this.#io.authority.withExecutionSignal(signal, () => guardGuardianExecution(guardian, check,
+        () => this.#io.account.createTransactionProposalRequest(proposal.id), isRecall ? verify : undefined)));
+    await this.#io.transactions.execute({
+      operation: review.operation, verifyCheckpoint, verifyRecallInput: isRecall ? verifyInput : undefined,
+      initialCommitment: draft.baseCommitment,
+      inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
+    }, request, signal, progress);
+  }
+
+  async #signedCreationRequest(id: string, bytes: Uint8Array, check: () => void) {
+    // The multisig client re-executes this recipe and verifies the approvals before requesting Guardian's acknowledgement.
+    const advice = await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check,
+      () => this.#io.account.prepareCustomExecution(id, bytes)));
+    try {
+      check();
+      const request = TransactionRequest.deserialize(bytes);
+      try { return request.extendAdviceMap(advice); } finally { request.free?.(); }
+    } finally { advice.free?.(); }
+  }
+}
