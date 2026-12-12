@@ -164,11 +164,14 @@ test('a conflict from a running snapshot is still delivered to watchers', async 
   assert.deepEqual(errors, [failure]);
 });
 
-test('a read after scoped cancellation still waits for native cleanup', async () => {
+test('explicit queries and shared refreshes wait for native cleanup after scoped cancellation', async () => {
   const scope = new AbortController();
-  const observer = new AccountObserver(authority(new AbortController().signal), async () => {});
   const drain = deferred<void>();
   const events: string[] = [];
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => {
+    events.push('snapshot');
+    return 42;
+  });
   const pending = observer.exclusive(async () => {
     events.push('working');
     await drain.promise;
@@ -176,13 +179,18 @@ test('a read after scoped cancellation still waits for native cleanup', async ()
   }, { drainOnAbort: scope.signal });
   await setImmediate();
   await assert.rejects(observer.read(async () => events.push('too early')), { code: 'account_busy' });
+  await assert.rejects(observer.refresh(), { code: 'account_busy' });
   scope.abort();
   const query = observer.read(async () => events.push('reading'));
-  await setImmediate();
-  assert.deepEqual(events, ['working']);
-  drain.resolve();
+  const snapshots = Promise.all([observer.refresh(), observer.refresh()]);
+  try {
+    assert.equal(await Promise.race([snapshots, setImmediate('waiting')]), 'waiting');
+    await assert.rejects(observer.exclusive(async () => events.push('overlap')), { code: 'account_busy' });
+    assert.deepEqual(events, ['working']);
+  } finally { drain.resolve(); }
   await Promise.all([pending, query]);
-  assert.deepEqual(events, ['working', 'released', 'reading']);
+  assert.deepEqual(await snapshots, [42, 42]);
+  assert.deepEqual(events, ['working', 'released', 'reading', 'snapshot']);
 });
 
 test('a transient error retries and teardown suppresses outstanding samples while the store drains', async t => {

@@ -60,7 +60,6 @@ export class AccountObserver<T> {
   async refresh(): Promise<T> {
     this.#authority.assertActive();
     if (!this.#reading) {
-      this.#assertAvailable();
       // A reservation may displace the request before it ever samples the account.
       let started = false;
       this.#reading = this.#queueRead(() => {
@@ -87,14 +86,14 @@ export class AccountObserver<T> {
   /** Explicit account queries share the signer and store with snapshots, without doing a full sync. */
   async read<R>(action: () => Promise<R>): Promise<R> {
     this.#authority.assertActive();
-    // A checkpoint or disclosure callback may be awaiting this read from inside the reservation.
-    // When a scoped abort has released all awaited host callbacks a new read can wait for native cleanup.
-    if (!this.#foreground?.drainOnAbort?.aborted) this.#assertAvailable();
     const request = this.#queueRead(action);
     return whileActive(this.#authority.signal, () => request);
   }
 
   #queueRead<R>(action: () => Promise<R>): Promise<R> {
+    // A checkpoint or disclosure callback may be awaiting this read from inside the reservation.
+    // When a scoped abort has released all awaited host callbacks a new read can wait for native cleanup.
+    if (!this.#foreground?.drainOnAbort?.aborted) this.#assertAvailable();
     this.#clearTimer();
     if (!this.#activeRead && !this.#foreground) return this.#startRead(action);
     if (this.#queuedReads.length >= maxQueuedReads) throw new AccountConflictError('account_busy');
