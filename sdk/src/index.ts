@@ -1,22 +1,33 @@
 import { connectEvmSigner, type EvmWallet } from './evm.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
-import { snapshotNetwork } from './miden/network.ts';
+import { midenTestnet, snapshotNetwork } from './miden/network.ts';
 import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
-export { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData } from './evm.ts';
-export { AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError } from './miden/errors.ts';
+export {
+  connectEvmSigner, fromEip1193, fromTypedDataSigner,
+  type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData,
+} from './evm.ts';
+export {
+  AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError,
+  PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError,
+} from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { ProvingMode, ProverDisclosure } from './miden/proving.ts';
-export type { AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork, NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review, SendOptions, Snapshot, WatchAccountOptions } from './miden/wallet.ts';
+export type {
+  AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork,
+  NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review,
+  SendOptions, Snapshot, WatchAccountOptions,
+} from './miden/wallet.ts';
 export type {
   ConfirmPrivateDisclosure, FungibleAmount, PrivateClaimDisclosure, PrivateClaimOptions, PrivateClaimReview,
   NonFungibleAsset, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview,
   PrivateFungibleClaimDisclosure, PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
   PrivateFungibleNoteFile, PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview,
   PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview,
-  RestoreSignedPrivateNonFungibleSendOptions, RestoreSignedPrivateFungibleSendOptions, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, SavePrivateNoteFile,
+  RestoreSignedPrivateNonFungibleSendOptions, RestoreSignedPrivateFungibleSendOptions, PrivateSendReceipt,
+  PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, SavePrivateNoteFile,
   RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles,
   SwapOfferOptions, SwapOfferReview,
 } from './miden/types.ts';
@@ -27,18 +38,20 @@ export type {
 export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swap-return-types.ts';
 export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './miden/recall-types.ts';
 
-export const midenTestnet = Object.freeze({
-  guardianUrl: 'https://guardian-testnet.openzeppelin.com',
-  rpcUrl: 'https://rpc.testnet.miden.io',
-  proverUrl: 'https://tx-prover.testnet.miden.io',
-  tokenId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0',
-  noteTransportUrl: 'https://transport.testnet.miden.io',
-});
+export { midenTestnet } from './miden/network.ts';
 
+/** The browser API. Keep provider clients and approval state private to the session. */
 export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotWallet<Mode>,
-  'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' |
-  'prepareRecallableSend' | 'prepareRecall' | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' |
-  'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput' | 'close'
+  | 'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'close'
+  | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory'
+  | 'prepareSend' | 'prepareClaim' | 'prepareRecallableSend' | 'prepareRecall'
+  | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend'
+  | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend'
+  | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim'
+  | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation'
+  | 'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission'
+  | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'
+  | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment'
 > & {
   /** Sessions predating explicit policy selection use the remote default. */
   readonly proving?: Mode;
@@ -48,10 +61,13 @@ export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotW
 type ConnectedSession<Mode extends ProvingMode = 'remote'> = MidenSession<Mode> & Pick<MidenPilotWallet<Mode>, 'proving'>;
 
 interface MidenConnectionOptions extends AccountSelection {
+  /** The wallet the user has already selected in the host application. */
   wallet: EvmWallet;
+  /** Abort on sign-out, wallet switch or teardown. */
   signal: AbortSignal;
   network?: MidenNetwork;
   onProgress?: Progress;
+  /** Persist each checkpoint before signing and again before broadcast. Throw to stop the next step. */
   onOperationUpdate?: OperationUpdate;
   noteFaucets?: NoteFaucets;
 }
@@ -59,6 +75,7 @@ interface MidenConnectionOptions extends AccountSelection {
 export type ConnectMidenOptions<Mode extends ProvingMode = 'remote'> = MidenConnectionOptions &
   ('remote' extends Mode ? { proving?: Mode } : { proving: Mode });
 
+/** Open or recover a testnet account using the existing EVM wallet. Call from a user action. */
 export function connectMiden(options: ConnectMidenOptions): Promise<ConnectedSession>;
 export function connectMiden<Mode extends ProvingMode>(options: ConnectMidenOptions<Mode> & { proving: Mode }): Promise<ConnectedSession<Mode>>;
 export function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<ConnectedSession<ProvingMode>>;

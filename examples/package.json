@@ -16,9 +16,9 @@
   },
   "dependencies": {
     "@gotty/miden": "file:../sdk",
-    "@miden-sdk/miden-sdk": "0.17.8",
-    "@miden-sdk/miden-wallet-adapter-react": "0.17.8",
-    "@miden-sdk/react": "0.17.8",
+    "@miden-sdk/miden-sdk": "0.19.0",
+    "@miden-sdk/miden-wallet-adapter-react": "0.19.0",
+    "@miden-sdk/react": "0.19.0",
     "@privy-io/react-auth": "3.52.1",
     "@reown/appkit": "2.0.0",
     "@reown/appkit-adapter-ethers": "2.0.0",
@@ -30,7 +30,7 @@
     "viem": "2.58.8"
   },
   "devDependencies": {
-    "@miden-sdk/miden-wallet-adapter-base": "0.17.8",
+    "@miden-sdk/miden-wallet-adapter-base": "0.19.0",
     "@types/node": "22.19.7",
     "@types/react": "19.2.9",
     "@types/react-dom": "19.2.3",

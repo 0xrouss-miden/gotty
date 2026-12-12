@@ -2,7 +2,7 @@ import { FeltArray, Poseidon2, Word, type TransactionSummary } from '@miden-sdk/
 import { PilotError } from './errors.ts';
 import { matchesNoteFileEncoding } from './note-file.ts';
 
-/** Read the signed Miden 0.17 reference block, checking its commitment on both WASM and native bindings. */
+/** Read the signed Miden 0.19 reference block, checking its commitment on both WASM and native bindings. */
 export function signedSummaryAnchor(summary: TransactionSummary, bytes: Uint8Array = summary.serialize()) {
   const commitment = summary.blockCommitment();
   try {
@@ -15,7 +15,7 @@ export function signedSummaryAnchor(summary: TransactionSummary, bytes: Uint8Arr
   } finally { commitment.free?.(); }
 }
 
-/** Reconstruct Miden 0.17's TransactionId from the canonical account transition and signed note commitments. */
+/** Reconstruct Miden 0.19's TransactionId from the canonical account transition and signed note commitments. */
 export function transactionIdFromDelta(
   nonce: number, prevCommitment: string, newCommitment: string, summary: Pick<TransactionSummary, 'inputNotes' | 'outputNotes'>,
 ): string {

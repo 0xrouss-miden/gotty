@@ -1,36 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
-import { build, preview } from 'vite';
 import { privateKeyToAccount } from 'viem/accounts';
-
-const exec = promisify(execFile);
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-
-async function serveConsumer(dir, signal) {
-  const { version } = JSON.parse(await readFile(join(root, 'sdk/package.json'), 'utf8'));
-  const npm = process.env.npm_execpath;
-  if (!npm) throw new Error('Run this check with npm run test:browser.');
-  await exec(process.execPath, [npm, 'pack', '--workspace', './sdk', '--pack-destination', dir], { cwd: root, signal });
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
-    '--prefer-offline', `./gotty-miden-${version}.tgz`], { cwd: dir, signal });
-  await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
-  await exec(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
-    '--skipLibCheck', 'false', '--module', 'esnext', '--moduleResolution', 'bundler', '--target', 'es2022',
-    '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts'], { cwd: dir, signal });
-  await writeFile(join(dir, 'index.html'), '<!doctype html><script type="module" src="/wallet.js"></script>');
-  await copyFile(new URL('./wallet.js', import.meta.url), join(dir, 'wallet.js'));
-  await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
-    resolve: { dedupe: ['@miden-sdk/miden-sdk'] }, build: { target: 'esnext' } });
-  return preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
-}
+import { launchChrome, serveConsumer } from './consumer.mjs';
 
 test('public cancellation and failed private delivery stop wallet approval', { timeout: 240_000 }, async t => {
   const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
@@ -49,7 +23,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     server = await serveConsumer(dir, t.signal);
     t.signal.throwIfAborted();
     const origin = new URL(server.resolvedUrls.local[0]).origin;
-    browser = await chromium.launch(process.env.GOTTY_CHROME_PATH ? { executablePath: process.env.GOTTY_CHROME_PATH } : { channel: 'chrome' });
+    browser = await launchChrome();
     const page = await browser.newPage();
     const writes = [];
     let transactionPrompts = 0;

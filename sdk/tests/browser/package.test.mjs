@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { launchConsumer } from './consumer.mjs';
+
+test('a clean consumer bundles the guide and discovers the same owner through either EVM input', { timeout: 180_000 }, async t => {
+  const { dir, page, origin } = await launchConsumer(t, 'package.js');
+  const installed = await readdir(join(dir, 'node_modules'));
+  assert.ok(!installed.includes('@dynamic-labs-sdk'));
+  assert.ok(!installed.includes('react'));
+  assert.ok(!(await readdir(join(dir, 'node_modules/@miden-sdk'))).includes('miden-wallet-adapter-base'));
+
+  const requests = [];
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    return url.origin === origin ? route.continue() : route.abort();
+  });
+  const signer = privateKeyToAccount(generatePrivateKey());
+  const domains = [];
+  await page.exposeFunction('signForTest', data => {
+    domains.push(data.domain.name);
+    assert.equal(data.domain.name, 'Guardian Key Discovery');
+    return signer.signTypedData(data);
+  });
+  await page.goto(origin);
+  assert.equal(await page.evaluate(() => typeof window.openPayments), 'function');
+  assert.ok(!requests.some(url => url.pathname.endsWith('.wasm')), 'The initial page should leave Miden unloaded.');
+  const [provider, callback] = await page.evaluate(address => window.discover(address), signer.address);
+  assert.match(provider, /^0x[0-9a-f]{64}$/);
+  assert.equal(provider, callback);
+  assert.equal(domains.length, 2);
+  assert.ok(requests.every(url => url.origin === origin), 'Key discovery should work without contacting testnet.');
+});
+
+test('the installed browser SDK imports and locally proves a private claim on MockChain', { timeout: 240_000 }, async t => {
+  const { page, origin } = await launchConsumer(t, 'claim.js');
+  const external = [];
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin && route.request().method() === 'GET') return route.continue();
+    external.push(url.origin);
+    return route.abort();
+  });
+  const signer = privateKeyToAccount(generatePrivateKey());
+  let approvals = 0;
+  await page.exposeFunction('signForTest', data => {
+    if (data.primaryType === 'MidenTransaction') approvals++;
+    else assert.equal(data.domain.name, 'Guardian Key Discovery');
+    return signer.signTypedData(data);
+  });
+  await page.goto(origin);
+  await page.waitForFunction(() => typeof window.claimOnDevice === 'function');
+  const { receipt, expected, ...claim } = await page.evaluate(address => window.claimOnDevice(address), signer.address);
+  assert.deepEqual(external, []);
+  assert.equal(approvals, 1);
+  assert.deepEqual(claim, {
+    recovered: true, notes: 1, amount: 10_000n, balance: 10_000n, checkpoints: 2, beforeSignature: true, removed: true,
+  });
+  assert.deepEqual(receipt, expected);
+});

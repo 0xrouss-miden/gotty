@@ -18,7 +18,7 @@ export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, 
 export class InvalidPrivatePaymentInput extends PilotError {}
 
 function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boolean) {
-  // Protocol 0.17 serializes a Note starting with the u8 metadata version 1. A v1 NoteFile
+  // Protocol 0.19 serializes a Note starting with the u8 metadata version 1. A v1 NoteFile
   // starts with protobuf field 1, wire type 2 (0x0a). 0x01 is not a valid protobuf field key.
   if (allowBareNote && bytes[0] === 1) {
     const full = own(Note.deserialize(bytes));
@@ -308,18 +308,18 @@ export async function storeAuthenticatedNote(
   try {
     const noteId = own(note.id()).toString();
     signal.throwIfAborted();
-    await client.syncChain();
+    (await client.syncChain()).free?.();
     signal.throwIfAborted();
     const previous = await client.notes.get(noteId);
     if (previous) own(previous);
     signal.throwIfAborted();
     if (!previous?.isAuthenticated() && !previous?.isConsumed()) {
-      // notes.import takes the NoteFile by value in the browser SDK.
-      const file = NoteFile.fromInputNote(own(InputNote.authenticated(note, proof)));
+      // From Miden 0.19 the browser borrows the file. Keep it alive through the import.
+      const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
       const imported = await client.notes.import(file);
       signal.throwIfAborted();
       if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
-      await client.syncChain();
+      (await client.syncChain()).free?.();
       signal.throwIfAborted();
     }
     const record = await client.notes.get(noteId);

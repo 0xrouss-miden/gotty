@@ -1,3 +1,11 @@
+export const midenTestnet = Object.freeze({
+  guardianUrl: 'https://guardian-testnet.openzeppelin.com',
+  rpcUrl: 'https://rpc.testnet.miden.io',
+  proverUrl: 'https://tx-prover.testnet.miden.io',
+  tokenId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0',
+  noteTransportUrl: 'https://transport.testnet.miden.io',
+});
+
 export interface MidenNetwork {
   guardianUrl: string;
   rpcUrl: string;

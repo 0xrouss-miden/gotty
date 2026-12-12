@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { OperationHandle } from '@gotty/miden';
-import { parseOperationHandle } from './operationHandle';
+import { parseOperationHandle } from '@gotty/miden/operations';
 
 export function DownloadOperationHandle({ handle, accountId, children }: { handle: OperationHandle; accountId: string; children: ReactNode }) {
   let original: OperationHandle;

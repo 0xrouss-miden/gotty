@@ -1,7 +1,8 @@
-import { AccountId, Address } from '@miden-sdk/miden-sdk';
+import { AccountId, Address, NetworkId } from '@miden-sdk/miden-sdk';
+import { withNoteHandles } from './note-file.ts';
 import { PilotError } from './errors.ts';
 
-/** Miden 0.17.8 marks parse failures with a Rust context. Preserve unexpected errors from the binding. */
+/** Miden 0.19.0 marks parse failures with a Rust context. Preserve unexpected errors from the binding. */
 export function isMidenDecodeError(error: unknown, ...contexts: string[]): boolean {
   if (typeof error !== 'string' && (!(error instanceof Error) || error.constructor !== Error)) return false;
   const message = typeof error === 'string' ? error : error.message;
@@ -27,4 +28,12 @@ export function accountId(input: string): string {
     if (!isMidenDecodeError(error, 'error instantiating AccountId from hex', 'could not convert bech32 into an address')) throw error;
     throw new PilotError('Enter a valid Miden Testnet address.');
   } finally { id?.free?.(); address?.free?.(); }
+}
+
+export function testnetAddress(id: string): string {
+  return withNoteHandles(own => own(Address.fromAccountId(own(AccountId.fromHex(id)))).toBech32(NetworkId.testnet()));
+}
+
+export function canonicalWord(hex: string): string {
+  return `0x${hex.replace(/^0x/i, '').toLowerCase().padStart(64, '0')}`;
 }

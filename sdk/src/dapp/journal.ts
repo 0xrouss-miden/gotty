@@ -1,3 +1,4 @@
+import { sameReviewedOperation } from '../miden/operation-handle.ts';
 import type { OperationHandle, OperationUpdate } from '../miden/types.ts';
 
 export type PaymentRequestKey = Readonly<{ origin: string; network: 'testnet'; accountId: string; requestId: string }>;
@@ -17,12 +18,6 @@ type Row = PaymentRequestKey & SavedPayment;
 type Reservation = { key: PaymentRequestKey; fingerprint: string; operation: OperationHandle };
 const storeName = 'payments';
 const keyParts = (key: PaymentRequestKey) => [key.origin, key.network, key.accountId, key.requestId];
-
-export function sameReviewedOperation(a: OperationHandle, b: OperationHandle): boolean {
-  return a.version === b.version && a.network === b.network && a.accountId === b.accountId &&
-    a.guardianCommitment === b.guardianCommitment && a.proposalId === b.proposalId &&
-    a.nonce === b.nonce && a.scanFrom === b.scanFrom && a.approvalExpiresAt === b.approvalExpiresAt;
-}
 
 function matchesReservation(row: Row | undefined, reservation: Reservation): row is Row & { operation: OperationHandle } {
   const { operation, fingerprint } = reservation;

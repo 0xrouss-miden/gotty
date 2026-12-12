@@ -62,7 +62,7 @@ export function randomNoteWord(): BigUint64Array {
 
 export function swapPaybackRecipient(offerSerial: BigUint64Array, maker: AccountId): NoteRecipient {
   const serial = offerSerial.slice();
-  // miden-standards 0.17.1 derives the return serial by incrementing the first Goldilocks element.
+  // miden-standards 0.19.0 derives the return serial by incrementing the first Goldilocks element.
   serial[0] = (serial[0] + 1n) % GOLDILOCKS_MODULUS;
   return withSwapHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
     own(new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])))));

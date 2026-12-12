@@ -2,6 +2,7 @@ import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from './errors.ts';
 import { withNoteHandles } from './note-file.ts';
+import { isBlock } from './operation-handle.ts';
 import { transactionIdFromDelta } from './transaction-id.ts';
 
 import type { OperationHandle, OperationStatus } from './types.ts';
@@ -10,23 +11,7 @@ export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from 
 type DeltaEvidence = { proposalId: string; status: DeltaStatus['status']; txId?: string };
 type ChainEvidence = { block?: number; scannedThrough: number; tip: number };
 
-const word = /^0x[0-9a-f]{64}$/i;
-const isBlock = (value: number) => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
-
-export function readOperationHandle(input: OperationHandle, accountId: string, guardian: string): OperationHandle {
-  if (!input || input.version !== 1 || input.network !== 'testnet' ||
-      input.accountId !== accountId || input.guardianCommitment !== guardian.toLowerCase() ||
-      typeof input.proposalId !== 'string' || !word.test(input.proposalId) ||
-      !Number.isSafeInteger(input.nonce) || input.nonce < 1 || !isBlock(input.scanFrom) ||
-      (input.approvalExpiresAt !== undefined && (!isBlock(input.approvalExpiresAt) || input.approvalExpiresAt < input.scanFrom)) ||
-      (input.txId === undefined) !== (input.txExpiresAt === undefined) ||
-      (input.txId !== undefined && (typeof input.txId !== 'string' || !word.test(input.txId))) ||
-      (input.txExpiresAt !== undefined && (!isBlock(input.txExpiresAt) || input.txExpiresAt < input.scanFrom))) {
-    throw new PilotError('This operation handle is invalid or belongs to a different account, network or Guardian.');
-  }
-  // Snapshot caller-owned journal data before an asynchronous request can observe a mutation.
-  return Object.freeze({ ...input, proposalId: input.proposalId.toLowerCase(), txId: input.txId?.toLowerCase() });
-}
+export { readOperationHandle } from './operation-handle.ts';
 
 export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: OperationHandle,
   inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T,

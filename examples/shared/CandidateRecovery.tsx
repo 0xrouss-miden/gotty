@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CandidateAbandonmentCheckpoint, CandidateAbandonmentStatus, ExpiredCandidateInspection, ExpiredCandidateReview, MidenSession, OperationHandle, ProvingMode } from '@gotty/miden';
 import { candidateKey, parseCandidateCheckpoint, savedCandidates, saveCandidateCheckpoint, type SavedCandidate } from './candidateCheckpoint';
-import { parseOperationHandle } from './operationHandle';
+import { parseOperationHandle } from '@gotty/miden/operations';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
 import './candidateRecovery.css';
 

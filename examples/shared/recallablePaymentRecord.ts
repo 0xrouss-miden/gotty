@@ -1,5 +1,5 @@
 import type { OperationHandle, RecallableSendReview, RecallReview } from '@gotty/miden';
-import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 
 const format = 'gotty-recallable-payment-v1';
 export type FundingRecord = Readonly<{ format: typeof format; operation: OperationHandle; noteId: string }>;

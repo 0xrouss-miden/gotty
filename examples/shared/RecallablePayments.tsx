@@ -4,7 +4,7 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
-import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, savedRecoveryAttempts, type FundingRecord, type RecallJournal } from './recallablePaymentRecord';
 
 type Review = RecallableSendReview | RecallReview;

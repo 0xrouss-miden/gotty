@@ -1,5 +1,5 @@
 import type { MidenConsumeTransaction, MidenSendTransaction, MidenTransaction, TransactionOutput, TransactionType, WalletName } from '@miden-sdk/miden-wallet-adapter-base';
-// Version 0.17.8 publishes a bundler entry but no Node entry. These modules also work during SSR.
+// Version 0.19.0 publishes a bundler entry but no Node entry. These modules also work during SSR.
 import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-adapter-base/dist/adapter.js';
 import { WalletConnectionError, WalletError, WalletNotConnectedError, WalletNotReadyError, WalletPrivateDataPermissionError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';

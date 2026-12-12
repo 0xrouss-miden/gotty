@@ -17,6 +17,7 @@ import {
 } from '@openzeppelin/guardian-client';
 import { ApprovalPublicationError, PrivateClaimUnavailableError, connectMiden, fromEip1193, fromTypedDataSigner, type MidenSession, type NonFungibleAsset, type PrivateFungibleNoteFile, type PrivateNonFungibleNoteFile, type PrivateNoteFile, type SwapOfferFiles } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { openPayments } from '../guides/first-payment.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
 import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
@@ -589,6 +590,44 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(listings.mock.callCount(), before + 1);
       wallet.cancelReview(recovered.id);
     });
+    await t.test('a host can supply private payment preferences through getters and non-enumerable fields', async () => {
+      const scope = new AbortController();
+      class Payment {
+        to = maker.id().toString();
+        amount = 4n;
+        faucetId = pay.faucetId;
+        get visibility() { return 'private' as const; }
+        get signal() { return scope.signal; }
+        get reusePendingProposal() { return false; }
+        confirmed = false;
+        saved?: PrivateNoteFile;
+        confirmDisclosure() { this.confirmed = true; return true; }
+        async saveNoteFile(file: PrivateNoteFile) { this.saved = file; }
+      }
+      const payment = new Payment();
+      const before = listings.mock.callCount();
+      const preparing = session.prepareSend(payment);
+      payment.amount = 11n;
+      const review = await preparing;
+      try {
+        assert.equal(review.visibility, 'private');
+        assert.equal(review.kind, 'send');
+        assert.equal(review.amount, 4n);
+        assert.equal(payment.confirmed, true);
+        assert.equal(listings.mock.callCount(), before);
+        await assert.rejects(session.authorize(review.id), /journal unavailable/i);
+        assert.equal(payment.saved?.noteId, review.noteId);
+        scope.abort();
+        await assert.rejects(session.authorize(review.id), { name: 'AbortError' });
+        assert.equal(approvals.mock.callCount(), 0);
+      } finally { session.cancelReview(review.id); }
+
+      const declined = new Payment();
+      Object.defineProperty(declined, 'visibility', { value: 'private', enumerable: false });
+      Object.defineProperty(declined, 'signal', { value: new AbortController().signal });
+      declined.confirmDisclosure = () => false;
+      await assert.rejects(session.prepareSend(declined), /permission/i);
+    });
     await t.test('distinct purchases get fresh proposals while an ordinary send recovers the signed transfer', async t => {
       const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n };
       const existing = await previous.createP2idProposal(payment.to, payment.faucetId, payment.amount, {
@@ -1143,19 +1182,49 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       });
     }
 
-    await t.test('a fresh payer recovers only the original public output after its recipient spends it', async t => {
+    await t.test('the first-payment guide recovers the exact receipt and public output after the recipient spends it', async t => {
       const payerDevice = await openDevice(chain, accountFile);
       const create = t.mock.method(MidenClient, 'create', async () => payerDevice);
-      const payer = new EcdsaSigner(owner);
-      const signatures = t.mock.method(payer, 'signCommitment');
+      // Route the unmodified guide to the in-memory chain and its minted test token.
+      const open = MidenPilotWallet.open;
+      t.mock.method(MidenPilotWallet, 'open', (...args: Parameters<typeof open>) => {
+        args[0] = network;
+        return open(...args);
+      });
+      t.mock.method(payerDevice, 'feeFaucetId', async () => requestedToken.id());
+      t.mock.method(globalThis, 'fetch', () => assert.fail('The example must stay on the test chain'));
+      const tab = new Map<string, string>();
       const checkpoints: OperationHandle[] = [];
-      const config = { ...network, tokenId: session.tokenId };
-      const first = await MidenPilotWallet.open(config, payer, () => {}, undefined,
-        { onOperationUpdate: handle => { checkpoints.push(handle); } });
+      const originalStore = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+      Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+        getItem: (key: string) => tab.get(key) ?? null,
+        setItem(key: string, value: string) {
+          tab.set(key, value);
+          checkpoints.push(JSON.parse(value));
+        },
+      } });
+      t.after(() => {
+        if (originalStore) Object.defineProperty(globalThis, 'sessionStorage', originalStore);
+        else Reflect.deleteProperty(globalThis, 'sessionStorage');
+      });
+      const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
+      let spendingSignatures = 0;
+      const wallet = fromTypedDataSigner({ address: signer.address, signTypedData(data) {
+        if (data.primaryType === 'MidenTransaction') {
+          assert.equal(checkpoints.length, 1);
+          spendingSignatures++;
+        }
+        return signer.signTypedData(data);
+      } });
+      const payments = await openPayments(wallet, new AbortController().signal);
+      const first = payments.session;
       t.after(() => first.close());
       const recipient = (await payerDevice.accounts.create()).id();
       const sale = { recipientId: recipient.toString(), faucetId: pay.faucetId, amount: 5n };
-      const review = await first.prepareSend({ to: sale.recipientId, faucetId: sale.faucetId, amount: sale.amount, reusePendingProposal: false });
+      const review = await payments.prepare(sale.recipientId, '0.000005');
+      assert.equal(review.amount, sale.amount);
+      assert.equal(review.faucetId, sale.faucetId);
+      await assert.rejects(payments.check(review.id), /No checkpoint/);
       const reference = (await payerDevice.transactions.captureAnchor(request)).blockHeader();
       const ack = new EcdsaSigner(guardian);
       t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({ accountId, nonce: delta.nonce,
@@ -1163,7 +1232,11 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       useLocalProver(t, payerDevice);
       await first.authorize(review.id);
       await advance(payerDevice);
+      assert.equal(tab.size, 1);
+      assert.equal(checkpoints.length, 2);
       const [minimal, operation] = checkpoints;
+      assert.equal(minimal.txId, undefined);
+      assert.equal(operation.proposalId, review.id);
       const txId = operation.txId!;
       const tx = (await payerDevice.transactions.list()).find(item => item.id().toHex() === txId)!;
       const [received] = await payerDevice.notes.listAvailable({ account: recipient });
@@ -1180,7 +1253,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
 
       const readerDevice = await openDevice(chain, accountFile);
       create.mock.mockImplementation(async () => readerDevice);
-      const reader: MidenSession = await MidenPilotWallet.open(config, payer, () => {});
+      t.mock.method(readerDevice, 'feeFaucetId', async () => requestedToken.id());
+      const reopened = await openPayments(wallet, new AbortController().signal, first.id);
+      const reader = reopened.session;
+      assert.equal(reader.id, first.id);
       t.after(() => reader.close());
       const canonical = { ...drafts.get(review.id)!, newCommitment: tx.finalAccountState().toHex(), status: { status: 'canonical' as const, timestamp: now } };
       const deltas = t.mock.method(guardianApi, 'getDelta', async (id: string, nonce: number) => {
@@ -1215,7 +1291,12 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.deepEqual(result.bytes, Uint8Array.from(note.serialize()));
       assert.equal(Note.deserialize(result.bytes).id().toString(), noteId);
 
-      // Protocol 0.17 serializes a Partial as metadata, recipient digest, assets and attachments.
+      // A fresh session can resolve a JSON checkpoint even after the recipient spends the note.
+      await assert.rejects(reopened.check(noteId), /No checkpoint/);
+      assert.deepEqual(await reopened.check(review.id), { status: 'included', receipt: { proposalId: review.id, txId, block } });
+      assert.equal(spendingSignatures, 1);
+
+      // Protocol 0.19 serializes a Partial as metadata, recipient digest, assets and attachments.
       // Its public JS bindings can parse a Partial but do not expose a constructor. Change only this output's representation.
       const rawSummary = Buffer.from(canonical.deltaPayload.txSummary.data, 'base64');
       const rawNote = Buffer.from(note.serialize());
@@ -1236,7 +1317,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       const reduced = alternateSummary(Buffer.concat([Buffer.of(1), rawNote.subarray(0, metadataEnd),
         note.recipient().digest().serialize(), rawNote.subarray(metadataEnd, assetsEnd), Buffer.of(0)]));
       assert.equal(reduced.toCommitment().toHex(), operation.proposalId);
-      assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === noteId)!.intoFull(), null);
+      assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === noteId)!.intoFull(), undefined);
       serve(reduced);
       assert.deepEqual(await get(), result);
 
@@ -1264,7 +1345,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         Buffer.of(0), attached.serialize(), rawSummary.subarray(at + rawNote.length)]);
       await rejectChange(TransactionSummary.deserialize(extra));
       assert.equal(scans.mock.callCount(), priorScans);
-      assert.equal(signatures.mock.callCount(), 1);
+      assert.equal(spendingSignatures, 1);
       assert.equal(await readerDevice.notes.get(noteId), null);
     });
 
@@ -1799,6 +1880,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         (error: unknown) => error instanceof PrivateClaimUnavailableError && error.noteId === secondId && error.reason === reason;
       await assert.rejects(wallet.preparePrivateClaim({ ...payout, amount: 2n }));
       await assert.rejects(wallet.preparePrivateClaim({ ...payout, confirmDisclosure: () => false }));
+      const withdrawn = Object.create(payout);
+      Object.defineProperty(withdrawn, 'signal', { value: AbortSignal.abort() });
+      await assert.rejects(wallet.preparePrivateClaim(withdrawn), { name: 'AbortError' });
       const grant = new AbortController();
       let entered!: () => void;
       const waiting = new Promise<void>(resolve => { entered = resolve; });

@@ -4,7 +4,7 @@ import { PilotError } from './errors.ts';
 import { noteAssetCount, withNoteHandles, type OwnNoteHandle } from './note-file.ts';
 import type { NonFungibleAsset } from './types.ts';
 
-// miden-sdk 0.17.8, miden::standards::notes::tx_fee::main. The tag alone is caller-controlled.
+// miden-sdk 0.19.0, miden::standards::notes::tx_fee::main. The tag alone is caller-controlled.
 const TX_FEE_SCRIPT_ROOT = '0xc37eff1b503b0eb3630b85744a1f61b80a30f2798f5ab74b502dd4812d493999';
 
 type Payment = {
@@ -148,7 +148,7 @@ function reviewNonFungibleVault(summary: TransactionSummary, note: Note,
   if (issuer.toString() !== expected.asset.issuerId || key.toHex() !== expected.asset.vaultKey || value.toHex() !== expected.asset.value ||
       (own(issuer.prefix()).asInt() & (1n << 5n)) !== 0n) mismatch();
 
-  // Protocol 0.17.1 AccountVaultDelta writes a u16 LE count and full Asset records for each side.
+  // Protocol 0.19.0 AccountVaultDelta writes a u16 LE count and full Asset records for each side.
   // A v1 ID encodes composition, issuer and, for an NFA, its two-limb class. Each value is a full Word.
   // The bindings expose only the fungible entries of a delta.
   const piece = [1, 0, ...hex.decode(expected.asset.issuerId.slice(2)), ...key.serialize().subarray(0, 16), ...value.serialize()];

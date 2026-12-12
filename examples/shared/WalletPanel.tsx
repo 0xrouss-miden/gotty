@@ -10,7 +10,7 @@ import { FungibleSendForm, PrivateSendConsent, PrivateSendRecovery, PrivateSendT
 import { sameSendAssets, saveSendBackup, type SendAssets, type SendBackup, type SendFile } from './fungibleSendBackup';
 import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } from './FungibleClaim';
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
-import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
 import { CandidateRecovery } from './CandidateRecovery';
 import { RecallablePayments } from './RecallablePayments';

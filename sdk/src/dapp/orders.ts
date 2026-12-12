@@ -1,10 +1,11 @@
+import { sameReviewedOperation } from '../miden/operation-handle.ts';
 import { accountIdHex } from './account-id.ts';
 import type { MidenSession, OperationHandle, OperationUpdate, ProvingMode, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { withHostDecision } from './decision.ts';
 import { ApprovalPublicationError, PilotError, PrivateClaimUnavailableError } from '../miden/errors.ts';
-import { sameReviewedOperation, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
+import { UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment } from './journal.ts';
 import { checkPrivatePayment, privateDelivery, privateRecipientScope, privateSendFingerprint, type PrivateSendPermission, type PrivateSendReview } from './delivery.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
 import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';

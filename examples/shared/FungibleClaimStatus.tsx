@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MidenSession, OperationHandle, OperationStatus, ProvingMode } from '@gotty/miden';
-import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 
 const key = (wallet: string, accountId: string) => `gotty.example.fungible-claims.testnet.v1.${wallet.toLowerCase()}.${accountId}`;
 

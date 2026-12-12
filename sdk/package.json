@@ -1,6 +1,6 @@
 {
   "name": "@gotty/miden",
-  "version": "0.23.0",
+  "version": "0.24.0-dev.0",
   "private": true,
   "description": "Connect an existing EVM wallet to a Guardian-backed Miden Testnet account",
   "type": "module",
@@ -10,9 +10,17 @@
     "pretest": "npm run build",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts"
   },
-  "files": ["dist"],
+  "files": ["dist", "guides"],
+  "imports": {
+    "#session-store": {
+      "browser": "./dist/miden/store-browser.js",
+      "node": "./dist/miden/store-node.js",
+      "default": "./dist/miden/store-browser.js"
+    }
+  },
   "exports": {
     ".": "./dist/index.js",
+    "./operations": "./dist/operations.js",
     "./dapp": "./dist/dapp.js",
     "./wallet-adapter": "./dist/wallet-adapter.js",
     "./dynamic": "./dist/dynamic.js",
@@ -28,10 +36,10 @@
   "peerDependencies": {
     "@dynamic-labs-sdk/client": "1.53.0",
     "@dynamic-labs-sdk/evm": "1.53.0",
-    "@miden-sdk/miden-sdk": "0.17.8",
-    "@miden-sdk/miden-wallet-adapter-base": "0.17.8",
-    "@openzeppelin/guardian-client": "0.20.0",
-    "@openzeppelin/miden-multisig-client": "0.20.0"
+    "@miden-sdk/miden-sdk": "0.19.0",
+    "@miden-sdk/miden-wallet-adapter-base": "0.19.0",
+    "@openzeppelin/guardian-client": "0.21.0",
+    "@openzeppelin/miden-multisig-client": "0.21.0"
   },
   "peerDependenciesMeta": {
     "@dynamic-labs-sdk/client": { "optional": true },

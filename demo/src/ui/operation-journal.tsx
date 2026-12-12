@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode } from '@gotty/miden';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
-import { parseOperationHandle } from '../../../examples/shared/operationHandle.ts';
+import { parseOperationHandle } from '@gotty/miden/operations';
 import { explorerUrl } from '../config.ts';
 
 const prefix = (id: string) => `gotty:operations/v1/${id}/`;

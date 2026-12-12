@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
 import { build } from 'vite';
+import { installConsumer, launchChrome, root } from './consumer.mjs';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
@@ -19,10 +16,8 @@ import { testPrivateSendAdapter } from './adapter-private-send.mjs';
 import { testPayoutAdapter, testRawPayoutAdapter } from './adapter-payout.mjs';
 import { payoutId } from './dapp/payout.js';
 
-const exec = promisify(execFile);
 const orders = { declined: 'aba00000-0000-4000-8000-000000000001', approved: 'aba00000-0000-4000-8000-000000000002',
   pending: 'aba00000-0000-4000-8000-000000000003', lost: 'aba00000-0000-4000-8000-000000000004' };
-const root = fileURLToPath(new URL('../../../', import.meta.url));
 const merchantHtml = '<!doctype html><meta charset="utf-8"><script type="module" src="/merchant.js"></script>';
 const hostHtml = `<!doctype html><meta charset="utf-8">
   <iframe id="partner"></iframe><iframe id="sibling"></iframe><iframe id="third"></iframe>
@@ -31,18 +26,13 @@ const hostHtml = `<!doctype html><meta charset="utf-8">
   <script type="module" src="/host.js"></script>`;
 
 async function bundle(dir, signal) {
-  const npm = process.env.npm_execpath;
-  if (!npm) throw Error('Run this browser test through npm.');
-  let archive = process.env.GOTTY_DAPP_TARBALL;
-  if (!archive) {
-    const { stdout } = await exec(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', dir],
-      { cwd: root, signal });
-    archive = join(dir, JSON.parse(stdout)[0].filename);
-  } else archive = resolve(archive);
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline',
-    archive, '@miden-sdk/miden-wallet-adapter-base@0.17.8', '@miden-sdk/miden-wallet-adapter-react@0.17.8',
-    '@miden-sdk/react@0.17.8', 'react@19.2.7', 'react-dom@19.2.7'], { cwd: dir, signal });
+  await installConsumer(dir, signal, {
+    archive: process.env.GOTTY_DAPP_TARBALL,
+    dependencies: [
+      '@miden-sdk/miden-wallet-adapter-base@0.19.0', '@miden-sdk/miden-wallet-adapter-react@0.19.0',
+      '@miden-sdk/react@0.19.0', 'react@19.2.7', 'react-dom@19.2.7',
+    ],
+  });
   for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js', 'local-prover.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
   await writeFile(join(dir, 'local-prover.html'), '<!doctype html><body><script type="module" src="/local-prover.js"></script>');
   await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
@@ -207,7 +197,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
     const merchant = await serve(dist, third.origin); services.push(merchant);
     const host = await serve(dist); services.push(host);
     const origins = { host: host.origin, merchant: merchant.origin, third: third.origin };
-    browser = await chromium.launch({ channel: 'chrome' });
+    browser = await launchChrome();
     async function fresh(run, { allowMerchantWasm = false } = {}) {
       const context = await browser.newContext();
       const forbidden = [];

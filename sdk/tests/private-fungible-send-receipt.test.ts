@@ -160,7 +160,7 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
   const reduced = TransactionSummary.deserialize(Buffer.concat([body.subarray(0, at - 1), Buffer.of(1), full.subarray(0, metadataEnd),
     note.recipient().digest().serialize(), full.subarray(metadataEnd, assetsEnd), Buffer.of(0), body.subarray(at + full.length)]));
   assert.equal(reduced.toCommitment().toHex(), operation.proposalId);
-  assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === original.noteId)!.intoFull(), null);
+  assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === original.noteId)!.intoFull(), undefined);
   if ('asset' in original) assert.throws(() => verifyPrivateNonFungibleOutput(reduced, note, accountId, original.asset, native.toString()), /full private output/i);
   stored.mock.mockImplementationOnce(async () => ({ ...delta, deltaPayload: { ...delta.deltaPayload, txSummary: { data: Buffer.from(reduced.serialize()).toString('base64') } } }));
   assert.deepEqual(await lookup(original), expected);

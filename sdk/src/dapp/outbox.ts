@@ -1,5 +1,6 @@
+import { sameReviewedOperation } from '../miden/operation-handle.ts';
 import type { OperationHandle, PrivateNoteFile } from '../miden/types.ts';
-import { sameReviewedOperation, type PaymentRequestKey } from './journal.ts';
+import type { PaymentRequestKey } from './journal.ts';
 
 export type SavedPrivatePayment = Readonly<{
   key: PaymentRequestKey;

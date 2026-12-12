@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 const b64 = value => Buffer.from(value).toString('base64');
 
-// The 0.17 NoteFileV1 committed variant already carries the canonical note and its proof.
+// The NoteFileV1 committed variant already carries the canonical note and its proof.
 // A private GetNotesById response omits the body and keeps metadata, attachments and proof.
 function field(number, body) {
   const prefix = [number * 8 + 2];
@@ -82,8 +82,8 @@ export async function testPayoutImport(t, page, origin) {
     assert.ok(Object.hasOwn(services, service), service);
     return route.fulfill({ json: services[service] });
   });
-  // The Rust RPC validates all four endpoint limits, even for one GetNotesById call.
-  const limits = Buffer.concat([['GetNotesById', 'note_id'], ['SyncNullifiers', 'nullifier_prefix'],
+  // Miden 0.19 validates the vault limit alongside the note and sync limits, even for GetNotesById.
+  const limits = Buffer.concat([['GetAccount', 'vault_asset'], ['GetNotesById', 'note_id'], ['SyncNullifiers', 'nullifier_prefix'],
     ['SyncTransactions', 'account_id'], ['SyncNotes', 'note_tag']].map(([endpoint, parameter]) =>
     field(1, Buffer.concat([field(1, Buffer.from(endpoint)),
       field(2, field(1, Buffer.concat([field(1, Buffer.from(parameter)), Buffer.from([16, 1])])))]))));

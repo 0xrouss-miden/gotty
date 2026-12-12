@@ -131,7 +131,7 @@ test('Guardian rebuilds a callback-enabled public P2IDE and the first eligible a
     const { note, summary } = first, body = Buffer.from(summary.serialize()), original = Buffer.from(note.serialize());
     const start = body.indexOf(original), end = start + original.length;
     assert.ok(start > 0 && body[start - 1] === 0);
-    // Miden 0.17 exposes no PartialNote constructor. Preserve its full metadata and assets in the protocol's partial encoding.
+    // Miden 0.19 exposes no PartialNote constructor. Preserve its full metadata and assets in the protocol's partial encoding.
     const metadataEnd = 1 + 1 + 15 + 4, assetsEnd = original.indexOf(note.script().serialize(), metadataEnd);
     assert.ok(assetsEnd > metadataEnd);
     const reduced = TransactionSummary.deserialize(Buffer.concat([body.subarray(0, start - 1), Buffer.of(1), original.subarray(0, metadataEnd),

@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  mergeOperationHandle, parseOperationHandle, waitForInclusion, type OperationHandle, type OperationStatus,
+} from '@gotty/miden/operations';
+
+const accountId = '0x' + '42'.repeat(15);
+const guardianCommitment = '0x' + 'aa'.repeat(32);
+const proposalId = '0x' + 'bb'.repeat(32);
+const txId = '0x' + 'cc'.repeat(32);
+const review: OperationHandle = {
+  version: 1, network: 'testnet', accountId, guardianCommitment, proposalId, nonce: 3, scanFrom: 100, approvalExpiresAt: 132,
+};
+const broadcast = { ...review, txId, txExpiresAt: 130 };
+const receipt = { proposalId, txId, block: 109 };
+
+test('portable checkpoints keep only a complete transaction and cannot overwrite a different payment', () => {
+  const file = JSON.parse(JSON.stringify(broadcast));
+  const copy = parseOperationHandle(file, accountId);
+  file.txId = proposalId;
+  assert.ok(Object.isFrozen(copy));
+  assert.deepEqual(copy, broadcast);
+  assert.deepEqual(mergeOperationHandle(undefined, review), review);
+  assert.deepEqual(mergeOperationHandle(review, broadcast), broadcast);
+  assert.deepEqual(mergeOperationHandle(broadcast, review), broadcast);
+  assert.deepEqual(mergeOperationHandle(broadcast, broadcast), broadcast);
+  for (const field of [
+    { network: 'mainnet' }, { version: 2 }, { accountId: '0x' + '00'.repeat(15) }, { guardianCommitment: txId },
+    { proposalId: txId }, { scanFrom: 101 }, { approvalExpiresAt: 133 }, { nonce: 5 }, { txId: proposalId }, { txExpiresAt: 129 },
+  ]) {
+    assert.throws(() => mergeOperationHandle(broadcast, { ...broadcast, ...field } as OperationHandle));
+  }
+  for (const field of [
+    { txId: undefined }, { txExpiresAt: undefined }, { nonce: 0 }, { scanFrom: -1 }, { approvalExpiresAt: 99 },
+    { txExpiresAt: 99 }, { guardianCommitment: 'not a word' }, { noteBytes: [1, 2] },
+  ]) assert.throws(() => parseOperationHandle({ ...broadcast, ...field }, accountId));
+});
+
+test('only a receipt for the original proposal, execution and inclusion window ends the wait successfully', async () => {
+  const input = { ...broadcast };
+  const statuses: OperationStatus[] = [
+    { status: 'unknown' }, { status: 'pending' }, { status: 'confirmed', receipt: { proposalId } },
+    { status: 'confirmed', receipt: { ...receipt, proposalId: txId } },
+    { status: 'confirmed', receipt: { ...receipt, txId: proposalId } },
+    { status: 'confirmed', receipt: { ...receipt, block: 99 } },
+    { status: 'confirmed', receipt: { ...receipt, block: 131 } },
+    { status: 'confirmed', receipt },
+  ];
+  const session = {
+    id: accountId, signal: new AbortController().signal,
+    async getOperationStatus(handle: OperationHandle) {
+      assert.deepEqual(handle, broadcast);
+      assert.ok(Object.isFrozen(handle));
+      const next = statuses.shift();
+      assert.ok(next);
+      return next;
+    },
+  };
+  const result = waitForInclusion(session, input, { intervalMs: 1 });
+  input.txId = proposalId;
+  assert.deepEqual(await result, { status: 'included', receipt });
+  assert.equal(statuses.length, 0);
+});
+
+test('invalid checkpoints and timer options stop before a read, and terminal statuses stop after one read', async t => {
+  const read = t.mock.fn(async (): Promise<OperationStatus> => ({ status: 'expired' }));
+  const session = { id: accountId, signal: new AbortController().signal, getOperationStatus: read };
+  await assert.rejects(waitForInclusion(session, review), /before broadcast/);
+  await assert.rejects(waitForInclusion({ ...session, id: 'different' }, broadcast));
+  await assert.rejects(waitForInclusion(session, broadcast, { intervalMs: 0 }), RangeError);
+  await assert.rejects(waitForInclusion(session, broadcast, { timeoutMs: Infinity }), RangeError);
+  await assert.rejects(waitForInclusion(session, broadcast, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(await waitForInclusion(session, broadcast), { status: 'expired' });
+  read.mock.mockImplementation(async () => ({ status: 'replaced' as const }));
+  assert.deepEqual(await waitForInclusion(session, broadcast), { status: 'replaced' });
+  assert.equal(read.mock.callCount(), 2);
+});
+
+test('ending the caller, wallet or deadline stops a pending read and ignores its late result', async t => {
+  for (const end of ['caller', 'session', 'timeout']) {
+    const lifetime = new AbortController(), caller = new AbortController();
+    const reason = new Error('Host switched wallet');
+    let release!: (result: OperationStatus) => void;
+    const read = t.mock.fn(() => new Promise<OperationStatus>(resolve => { release = resolve; }));
+    const session = { id: accountId, signal: lifetime.signal, getOperationStatus: read };
+    const result = waitForInclusion(session, broadcast, { intervalMs: 1, timeoutMs: end === 'timeout' ? 15 : 1_000, signal: caller.signal });
+    if (end === 'session') lifetime.abort(reason);
+    if (end === 'caller') caller.abort(reason);
+    await assert.rejects(result, error => end === 'timeout'
+      ? error instanceof DOMException && error.name === 'TimeoutError' : error === reason);
+    release({ status: 'confirmed', receipt });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(read.mock.callCount(), 1);
+  }
+});
+
+test('a shorter signed approval window bounds inclusion even when the transaction expires later', async () => {
+  const statuses: OperationStatus[] = [
+    { status: 'confirmed', receipt: { ...receipt, block: 120 } }, { status: 'confirmed', receipt },
+  ];
+  const session = { id: accountId, signal: new AbortController().signal, getOperationStatus: async () => statuses.shift()! };
+  const result = await waitForInclusion(session, { ...broadcast, approvalExpiresAt: 109 }, { intervalMs: 1 });
+  assert.deepEqual(result, { status: 'included', receipt });
+});
+
+test('ending the host between reads cancels the polling delay', async t => {
+  const host = new AbortController();
+  const read = t.mock.fn(async (): Promise<OperationStatus> => ({ status: 'pending' }));
+  const session = { id: accountId, signal: new AbortController().signal, getOperationStatus: read };
+  const result = waitForInclusion(session, broadcast, { signal: host.signal, intervalMs: 60_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  host.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal(read.mock.callCount(), 1);
+});

@@ -86,7 +86,7 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
   assert.equal(ready.input.serializedNote, Buffer.from(note.serialize()).toString('base64'));
 
   await t.test('the same canonical funding remains recoverable when Guardian stores a partial output', async () => {
-    // The 0.17 binding reads Partial but does not construct it. Keep its header, digest and assets in the protocol wire format.
+    // The 0.19 binding reads Partial but does not construct it. Keep its header, digest and assets in the protocol wire format.
     const bytes = Buffer.from(summary.serialize()), full = Buffer.from(note.serialize()), start = bytes.indexOf(full);
     const metadataEnd = 21, assetsEnd = full.indexOf(note.script().serialize(), metadataEnd);
     assert.ok(start > 0 && bytes[start - 1] === 0 && assetsEnd > metadataEnd);
@@ -94,7 +94,7 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
       full.subarray(0, metadataEnd), note.recipient().digest().serialize(), full.subarray(metadataEnd, assetsEnd),
       Buffer.of(0), bytes.subarray(start + full.length)]));
     assert.equal(partial.toCommitment().toHex(), handle.proposalId);
-    assert.equal(partial.outputNotes().notes()[0].intoFull(), null);
+    assert.equal(partial.outputNotes().notes()[0].intoFull(), undefined);
     row.mock.mockImplementationOnce(async () => ({ ...delta, deltaPayload: {
       ...delta.deltaPayload, txSummary: { data: Buffer.from(partial.serialize()).toString('base64') },
     } }));

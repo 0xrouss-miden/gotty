@@ -1,7 +1,8 @@
+import { sameReviewedOperation } from '../miden/operation-handle.ts';
 import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure, Review } from '../index.ts';
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
-import { sameReviewedOperation, type PaymentJournal, type PaymentRequestKey } from './journal.ts';
+import type { PaymentJournal, PaymentRequestKey } from './journal.ts';
 import { copySavedPrivatePayment, sameDeliveryKey, samePrivatePayment, type PrivatePaymentOutbox, type SavedPrivatePayment } from './outbox.ts';
 import { requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';

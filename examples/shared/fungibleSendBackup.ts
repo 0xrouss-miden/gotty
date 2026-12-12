@@ -1,7 +1,7 @@
 import type { FungibleAmount, NonFungibleAsset, OperationHandle, PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { validateAmount } from '@gotty/miden/miden/amount';
-import { mergeOperationHandle, parseOperationHandle } from './operationHandle';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { decodeBytes, encodeBytes, sameBytes } from './swapBackup';
 
 export type SendFile = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
