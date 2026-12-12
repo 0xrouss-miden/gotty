@@ -13,6 +13,7 @@ import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openPayments } from '../guides/first-payment.ts';
 import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
+import { captureReports } from './helpers/notification-reports.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('first-payment checkpoints and public outputs survive UI errors and reloads', async t => {
@@ -52,7 +53,9 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     const signature = t.mock.method(signer, 'signCommitment');
     let entered!: () => void, nested: Promise<void> | undefined;
     const saving = new Promise<void>(resolve => { entered = resolve; });
-    const onClose = t.mock.fn();
+    const reports = captureReports(t);
+    const failure = new Error('View already unmounted');
+    const onClose = t.mock.fn(() => { throw failure; });
     const wallet = await MidenPilotWallet.open({ ...network, tokenId: session.tokenId }, signer, () => {}, undefined, {
       onClose,
       onOperationUpdate(_handle, signal) {
@@ -69,6 +72,7 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     await Promise.all([closing, nested, canceled]);
     assert.equal(nested, closing);
     assert.equal(onClose.mock.callCount(), 1);
+    assert.deepEqual(reports, [failure]);
     assert.equal(signature.mock.callCount(), 0);
   });
 
@@ -123,13 +127,7 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     // A rendering error after apply must never make the caller think the payment failed.
     const stages: string[] = [];
     const renderingError = new Error('Progress view unmounted');
-    const reports: unknown[] = [];
-    const previousReporter = Object.getOwnPropertyDescriptor(globalThis, 'reportError');
-    Object.defineProperty(globalThis, 'reportError', { configurable: true, value: (error: unknown) => reports.push(error) });
-    t.after(() => {
-      if (previousReporter) Object.defineProperty(globalThis, 'reportError', previousReporter);
-      else Reflect.deleteProperty(globalThis, 'reportError');
-    });
+    const reports = captureReports(t);
     await first.authorize(review.id, undefined, stage => {
       stages.push(stage);
       if (stage === 'confirming') throw renderingError;

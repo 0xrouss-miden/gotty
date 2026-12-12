@@ -2,6 +2,7 @@ import type { ProvingMode } from '../miden/proving.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
 import { AccountConflictError } from '../miden/errors.ts';
+import { notify } from '../miden/notifications.ts';
 import { checkoutOrders, type CheckoutOptions } from './orders.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
   privateAckReply, privateFileReply, publicOutputReply, readPaymentRequest, type GrantedFeatures, type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
@@ -72,7 +73,7 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
     observer.disconnect();
     lifetime.abort();
     try { if (connection) peer?.postMessage(paymentDisconnect(connection.nonce, connection.version), origin); }
-    finally { onClose?.(); }
+    finally { if (onClose) notify(onClose); }
   }
   function check() {
     if (!frame.isConnected || frame.contentWindow !== peer || session.id !== selectedId || session.address !== selectedAddress || session.signal !== selectedSession) close();

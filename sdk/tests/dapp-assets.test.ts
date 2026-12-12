@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test';
 import { attachPaymentFrame, type FungibleAssetsFrameOptions } from '../src/dapp/host.ts';
 import { accountIdHex } from '../src/dapp/account-id.ts';
 import type { AssetResultFrame } from '../src/dapp/protocol.ts';
+import { captureReports } from './helpers/notification-reports.ts';
 import { deferred, hostFrame } from './helpers/payment-frame.ts';
 
 const origin = 'https://commerce.example', wallet = 'https://wallet.example';
@@ -29,6 +30,25 @@ function reader(t: TestContext, confirm: Consent, read: Read, shared?: { host: E
   return { ...frame, open, life, session, permission, request,
     grant: (consent: Consent) => attachPaymentFrame({ frame: frame.element, expectedOrigin: origin, signal: life.signal, session, fungibleAssets: { confirmDisclosure: consent } }) };
 }
+
+test('a rejected host notification does not interfere with replacing or closing a frame grant', async t => {
+  const frame = hostFrame(t, origin, wallet);
+  const reports = captureReports(t);
+  const { signal } = new AbortController();
+  const options = {
+    frame: frame.element, expectedOrigin: origin, signal,
+    session: { ...payer, signal, getFungibleBalances: async () => [] },
+    fungibleAssets: { confirmDisclosure: () => true },
+  };
+  const replaced = new Error('Replaced'), closed = new Error('Closed');
+  const old = attachPaymentFrame({ ...options, onClose: () => { throw replaced; } });
+  const current = attachPaymentFrame({ ...options, onClose: async () => { throw closed; } });
+  old();
+  current();
+  current();
+  await nextTurn();
+  assert.deepEqual(reports, [replaced, closed]);
+});
 
 test('one session keeps its balance and payment dialogs distinct across frames and releases the turn on revocation', { timeout: 5000 }, async t => {
   const shop = 'https://invoices.example';

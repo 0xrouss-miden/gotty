@@ -35,6 +35,7 @@ import {
   buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset, restorePrivateNonFungibleSendProposal,
 } from './non-fungible-send.ts';
 import { AccountObserver, type ForegroundOptions } from './observer.ts';
+import { notify } from './notifications.ts';
 import { pendingPrivateP2idFile, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { readOperationHandle } from './operation-handle.ts';
 import { readOperationDelta, rpcTip } from './operations.ts';
@@ -242,7 +243,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     // Logout signs with this device's captured grant and can run while a WASM request drains.
     void this.multisigs.endSession().catch(() => false);
     this.multisigs.guardianClient.setSession(null);
-    this.onClose?.();
+    if (this.onClose) notify(this.onClose);
     return this.#closing;
   }
 
