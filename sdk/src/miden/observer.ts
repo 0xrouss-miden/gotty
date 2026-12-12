@@ -16,6 +16,8 @@ type ReadAuthority = Pick<ReturnType<typeof createAccountAuthority>, 'signal' | 
 export type ForegroundOptions = {
   /** The action enforces its own lifetime and may return a previously dispatched request's outcome after close. */
   preserveOutcomeOnClose?: true;
+  /** Pass only when abort releases the caller and stops awaiting host callbacks while native work drains. */
+  drainOnAbort?: AbortSignal;
 };
 
 /** Shares full account reads and reserves the WASM store for foreground operations. */
@@ -28,7 +30,7 @@ export class AccountObserver<T> {
   #reading?: Promise<T>;
   #activeRead?: Promise<unknown>;
   readonly #queuedReads: { start: () => void; reject: (reason: unknown) => void }[] = [];
-  #foreground?: Promise<unknown>;
+  #foreground?: { job: Promise<unknown>; drainOnAbort?: AbortSignal };
 
   constructor(authority: ReadAuthority, load: () => Promise<T>) {
     this.#authority = authority;
@@ -63,7 +65,9 @@ export class AccountObserver<T> {
         this.#notify(listener => listener.onSnapshot(snapshot));
         return snapshot;
       }, error => {
-        if (!this.#authority.signal.aborted) this.#notify(listener => listener.onError?.(error));
+        if (!this.#authority.signal.aborted && !(error instanceof AccountConflictError && error.code === 'account_busy')) {
+          this.#notify(listener => listener.onError?.(error));
+        }
         throw error;
       }).finally(() => {
         this.#reading = undefined;
@@ -78,6 +82,9 @@ export class AccountObserver<T> {
   /** Explicit account queries share the signer and store with snapshots, without doing a full sync. */
   async read<R>(action: () => Promise<R>): Promise<R> {
     this.#authority.assertActive();
+    // A checkpoint or disclosure callback may be awaiting this read from inside the reservation.
+    // When a scoped abort has released all awaited host callbacks a new read can wait for native cleanup.
+    if (!this.#foreground?.drainOnAbort?.aborted) this.#assertAvailable();
     const request = this.#queueRead(action);
     return whileActive(this.#authority.signal, () => request);
   }
@@ -100,7 +107,7 @@ export class AccountObserver<T> {
     return read;
   }
 
-  async exclusive<R>(action: () => Promise<R>, { preserveOutcomeOnClose }: ForegroundOptions = {}): Promise<R> {
+  async exclusive<R>(action: () => Promise<R>, { preserveOutcomeOnClose, drainOnAbort }: ForegroundOptions = {}): Promise<R> {
     this.#authority.assertActive();
     this.#assertAvailable();
     this.#clearTimer();
@@ -110,13 +117,16 @@ export class AccountObserver<T> {
       this.#foreground = undefined;
       this.#schedule();
     });
-    this.#foreground = job;
+    this.#foreground = { job, drainOnAbort };
+    // A host callback might already hold one of these promises. Leaving it behind the
+    // foreground job would create the same cycle as accepting a new read inside it.
+    if (this.#queuedReads.length) this.#rejectQueuedReads(new AccountConflictError('account_busy'));
     return preserveOutcomeOnClose ? job : whileActive(this.#authority.signal, () => job);
   }
 
   /** close() waits for the underlying WASM work even after callers observe the abort. */
   async drain(): Promise<void> {
-    await Promise.allSettled([this.#foreground, this.#activeRead, this.#reading]);
+    await Promise.allSettled([this.#foreground?.job, this.#activeRead, this.#reading]);
   }
 
   async #run<R>(action: () => Promise<R>, preserveOutcomeOnClose = false): Promise<R> {
@@ -130,9 +140,13 @@ export class AccountObserver<T> {
     if (this.#foreground) throw new AccountConflictError('account_busy');
   }
 
+  #rejectQueuedReads(reason: unknown): void {
+    for (const request of this.#queuedReads.splice(0)) request.reject(reason);
+  }
+
   #onEnd = () => {
     const reason = this.#authority.signal.reason;
-    for (const request of this.#queuedReads.splice(0)) request.reject(reason);
+    this.#rejectQueuedReads(reason);
     if (reason instanceof GuardianSessionEndedError) this.#notify(listener => listener.onError?.(reason));
     for (const listener of this.#listeners) listener.stop();
   };

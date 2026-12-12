@@ -48,7 +48,7 @@ const stop = session.watchAccount({
 stop()
 ```
 
-Listeners on one session share a single sync. The default `intervalMs` is 10,000. The shortest active interval determines the delay between reads, and each listener receives every completed sample. Calling `session.refresh()` also publishes its sample and resets that delay. A foreground transaction takes priority after the account read already in progress. Polling resumes when the transaction releases the account.
+Listeners on one session share a single sync. The default `intervalMs` is 10,000. The shortest active interval determines the delay between reads, and each listener receives every completed sample. Calling `session.refresh()` also publishes its sample and resets that delay. A foreground transaction takes priority after the account read already in progress. It rejects queued reads and new reads on the same session with `AccountConflictError` (`account_busy`). Retry them after the foreground call settles. Polling resumes automatically. If a scoped preparation is canceled while the native client is still working, explicit queries wait until it releases the store.
 
 The SDK delivers `onProgress`, `onSnapshot` and `onError` without waiting for them. If a listener throws or rejects, the SDK reports it to the host and preserves the operation result. Use an abort signal for cancellation and [`onOperationUpdate`](./recovery.md#recover-an-operation-after-a-reload) for required saves.
 

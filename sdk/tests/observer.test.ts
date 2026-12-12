@@ -83,21 +83,77 @@ test('a transaction reserves the next turn during a read and exclusive work keep
   stop();
 });
 
-test('a foreground transaction runs after the active journal read and before the queued reads', async () => {
+test('a foreground transaction waits for the active journal read and lets displaced readers retry', async () => {
   const { signal } = new AbortController();
   const active = deferred<void>();
   const events: string[] = [];
   const observer = new AccountObserver(authority(signal), async () => events.push('full sync'));
   const first = observer.read(async () => { events.push('first receipt'); await active.promise; });
-  const second = observer.read(async () => events.push('second receipt'));
-  const history = observer.read(async () => events.push('history'));
+  const receipt = () => observer.read(async () => events.push('second receipt'));
+  const history = () => observer.read(async () => events.push('history'));
+  const queued = [receipt(), history()];
   await setImmediate();
   const review = observer.exclusive(async () => events.push('review'));
   await assert.rejects(observer.exclusive(async () => events.push('competing review')), { name: 'AccountConflictError', code: 'account_busy' });
+  await Promise.all(queued.map(read => assert.rejects(read, { code: 'account_busy' })));
   assert.deepEqual(events, ['first receipt']);
   active.resolve();
-  await Promise.all([first, second, history, review]);
+  await Promise.all([first, review]);
+  await Promise.all([receipt(), history()]);
   assert.deepEqual(events, ['first receipt', 'review', 'second receipt', 'history']);
+});
+
+test('a read started from an asynchronous foreground callback cannot wait on its own caller', async () => {
+  const { signal } = new AbortController();
+  let reads = 0;
+  const observer = new AccountObserver(authority(signal), async () => ++reads);
+  const outcome = observer.exclusive(async () => {
+    await Promise.resolve();
+    await assert.rejects(observer.read(async () => ++reads), { code: 'account_busy' });
+    await assert.rejects(observer.refresh(), { code: 'account_busy' });
+    return 'saved';
+  });
+  assert.equal(await Promise.race([outcome, setImmediate('blocked')]), 'saved');
+  assert.equal(reads, 0);
+  assert.equal(await observer.refresh(), 1);
+});
+
+test('a reservation cannot await a read it overtook, even a shared refresh', async () => {
+  const { signal } = new AbortController();
+  const active = deferred<void>();
+  const observer = new AccountObserver(authority(signal), async () => assert.fail('Overtaken sync ran'));
+  const first = observer.read(() => active.promise);
+  const saved = observer.refresh();
+  const shared = observer.refresh();
+  const reads = [saved, shared].map(read => assert.rejects(read, { code: 'account_busy' }));
+  const outcome = observer.exclusive(async () => {
+    await Promise.all(reads);
+    return 'saved';
+  });
+  active.resolve();
+  await first;
+  assert.equal(await Promise.race([outcome, setImmediate('blocked')]), 'saved');
+});
+
+test('a read after scoped cancellation still waits for native cleanup', async () => {
+  const scope = new AbortController();
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => {});
+  const drain = deferred<void>();
+  const events: string[] = [];
+  const pending = observer.exclusive(async () => {
+    events.push('working');
+    await drain.promise;
+    events.push('released');
+  }, { drainOnAbort: scope.signal });
+  await setImmediate();
+  await assert.rejects(observer.read(async () => events.push('too early')), { code: 'account_busy' });
+  scope.abort();
+  const query = observer.read(async () => events.push('reading'));
+  await setImmediate();
+  assert.deepEqual(events, ['working']);
+  drain.resolve();
+  await Promise.all([pending, query]);
+  assert.deepEqual(events, ['working', 'released', 'reading']);
 });
 
 test('a transient error retries and teardown suppresses outstanding samples while the store drains', async t => {

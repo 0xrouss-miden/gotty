@@ -137,7 +137,7 @@ test('canceling either candidate check drains its Guardian read before the next 
           }
           check();
         })),
-      }));
+      }), { drainOnAbort: f.operation.signal });
       const canceled = assert.rejects(request, { name: 'AbortError' });
       await entered;
       f.operation.abort();

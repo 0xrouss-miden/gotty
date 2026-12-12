@@ -1185,6 +1185,30 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       });
     }
 
+    await t.test('a checkpoint that awaits the same session fails promptly before signing', async t => {
+      const payer = await openDevice(chain, accountFile);
+      t.mock.method(MidenClient, 'create', async () => payer);
+      const signer = new EcdsaSigner(owner);
+      const signature = t.mock.method(signer, 'signCommitment');
+      const lookup = t.mock.method(guardianApi, 'getDelta', async () => assert.fail('Reentrant read reached Guardian'));
+      const config = { ...network, tokenId: session.tokenId };
+      const wallet = await MidenPilotWallet.open(config, signer, () => {}, undefined, {
+        async onOperationUpdate(handle) {
+          await Promise.resolve();
+          await wallet.getOperationStatus(handle);
+        },
+      });
+      t.after(() => wallet.close());
+      const review = await wallet.prepareSend({ to: maker.id().toString(), amount: 5n, faucetId: pay.faucetId, reusePendingProposal: false });
+      const result = wallet.authorize(review.id);
+      await assert.rejects(Promise.race([result, new Promise(resolve => setImmediate(resolve))]), { code: 'account_busy' });
+      assert.equal(signature.mock.callCount(), 0);
+      assert.equal(lookup.mock.callCount(), 0);
+      wallet.cancelReview(review.id);
+      t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+      await wallet.getHistory();
+    });
+
     await t.test('the first-payment guide recovers the exact receipt and public output after the recipient spends it', async t => {
       const payerDevice = await openDevice(chain, accountFile);
       const create = t.mock.method(MidenClient, 'create', async () => payerDevice);

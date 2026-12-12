@@ -446,7 +446,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       });
       if (result.status === 'acknowledged' && !this.signal.aborted) this.#acknowledgedCandidate = result.checkpoint;
       return result;
-    }, { preserveOutcomeOnClose: true }));
+    }, { preserveOutcomeOnClose: true, drainOnAbort: signal }));
   }
 
   /** Check a portable request without obtaining another owner signature. */
@@ -1273,10 +1273,10 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const check = () => this.#active(signal);
     return whileActive(signal, () => this.#prepareReview(() => scoped
       ? this.authority.readOnly(() => guardNotePreparation(this.client, this.multisigs.guardianClient, check, prepare))
-      : prepare()));
+      : prepare(), signal));
   }
 
-  #prepareReview<T>(prepare: () => Promise<T>): Promise<T> {
+  #prepareReview<T>(prepare: () => Promise<T>, drainOnAbort?: AbortSignal): Promise<T> {
     return this.#exclusive(() => {
       const current = this.#review;
       if (current?.lifetime.signal.aborted && !current.draft.signed) this.cancelReview(current.review.id);
@@ -1285,7 +1285,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         throw new AccountConflictError('account_busy');
       }
       return prepare();
-    });
+    }, { drainOnAbort });
   }
 
   #exclusive<T>(operation: () => Promise<T>, options?: ForegroundOptions): Promise<T> {
