@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,6 +9,19 @@ import { launchConsumer } from './consumer.mjs';
 
 test('a clean consumer bundles the guide and discovers the same owner through either EVM input', { timeout: 180_000 }, async t => {
   const { dir, page, origin } = await launchConsumer(t, 'package.js');
+  await t.test('the installed package selects the browser and Node stores without workspace aliases', async () => {
+    const cwd = join(dir, 'node_modules/@gotty/miden');
+    for (const runtime of ['node', 'browser']) {
+      const conditions = runtime === 'browser' ? ['--conditions=browser'] : [];
+      const { stdout } = await promisify(execFile)(process.execPath, [...conditions, '--input-type=module', '--eval', `
+        const { createSessionStore } = await import('#session-store');
+        const store = await createSessionStore();
+        try { console.log(import.meta.resolve('#session-store')); }
+        finally { await store.remove(); }
+      `], { cwd, signal: t.signal });
+      assert.ok(stdout.trim().endsWith('/dist/miden/store-' + runtime + '.js'));
+    }
+  });
   const installed = await readdir(join(dir, 'node_modules'));
   assert.ok(!installed.includes('@dynamic-labs-sdk'));
   assert.ok(!installed.includes('react'));

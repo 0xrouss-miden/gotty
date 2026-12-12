@@ -14,7 +14,8 @@ export async function browserFixture(t, entry, alias = []) {
   await writeFile(join(outDir, 'index.html'), '<main id="root"></main><script type="module" src="/fixture.js"></script>');
   const app = await preview({ root, configFile: false, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   t.after(() => app.close());
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const executablePath = process.env.GOTTY_CHROME_PATH;
+  const browser = await chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' });
   t.after(() => browser.close());
   return { browser, origin: app.resolvedUrls.local[0] };
 }

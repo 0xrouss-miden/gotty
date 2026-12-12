@@ -53,17 +53,20 @@ npm run dev -- --host localhost --port 5173
 
 ## Develop and package
 
+From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. This runs the same checks as [CI](./.github/workflows/sdk.yml), including a fresh install of the examples. Set `GOTTY_CHROME_PATH` if Chrome is in a custom location. To include the public read-only network check, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** when starting the workflow manually.
+
 | Command | Result |
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run check:testnet` | Opens the installed SDK in Chrome and checks live Guardian status, Miden sync, the fee asset and temporary store cleanup. Stops before account lookup. |
 | `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
-| `node --test examples/tests/*.browser.mjs` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
+| `npm run test:examples` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
 | `npm run lint` | Checks the SDK, demo, examples and tests with ESLint, including promise handling in the browser SDK. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run test:demo` | Checks that Vite can resolve the SDK and browser store before the first build. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
+| `npm run verify:package` | Packs twice, checks the file list and SHA-256, then tests the same archive in clean consumer and checkout apps. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
 
 To check one archive end to end, run the following from a clean checkout. The browser checks use Chrome and accept `GOTTY_CHROME_PATH`. The last check needs public testnet access. None of these commands needs a funded wallet.

@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+
+const { values } = parseArgs({
+  options: { 'package-only': { type: 'boolean' }, testnet: { type: 'boolean' } },
+});
+const npm = process.env.npm_execpath;
+if (!npm) throw new Error('Run verification through npm run verify.');
+
+function run(args, env = process.env) {
+  console.log(`\n> npm ${args.join(' ')}`);
+  execFileSync(process.execPath, [npm, ...args], { env, stdio: 'inherit' });
+}
+
+function packageFiles() {
+  const sources = readdirSync('sdk/src', { recursive: true }).filter(file => file.endsWith('.ts'));
+  const guides = readdirSync('sdk/guides', { recursive: true }).filter(file => /\.(md|ts)$/.test(file));
+  return [
+    'README.md', 'package.json', ...guides.map(file => `guides/${file}`),
+    ...sources.flatMap(file => ['.js', '.d.ts'].map(ext => `dist/${file.slice(0, -3)}${ext}`)),
+  ].map(file => file.replaceAll('\\', '/')).sort();
+}
+
+function pack(destination) {
+  mkdirSync(destination);
+  const result = execFileSync(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', destination],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  const [archive] = JSON.parse(result);
+  const manifest = JSON.parse(readFileSync('sdk/package.json', 'utf8'));
+  assert.equal(archive.name, manifest.name);
+  assert.equal(archive.version, manifest.version);
+  const files = archive.files.map(file => file.path).sort();
+  assert.deepEqual(files, packageFiles(), 'Check the archive for stale dist files or missing SDK outputs.');
+  for (const path of [...Object.values(manifest.exports), ...Object.values(manifest.imports['#session-store'])]) {
+    assert.ok(files.includes(path.slice(2)), `Missing package entry ${path}`);
+  }
+  const path = join(destination, archive.filename);
+  const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
+  console.log(`${archive.filename} · ${files.length} files · ${archive.size} bytes · SHA-256 ${digest}`);
+  return { path, digest };
+}
+
+if (!values['package-only']) {
+  // Development must work before anything builds sdk/dist.
+  run(['run', 'test:demo']);
+  run(['run', 'build']);
+  run(['test']);
+  // install-links copies the local SDK. Refresh it only after compiling the current source.
+  run(['ci', '--prefix', 'examples', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund']);
+  run(['run', 'lint']);
+  run(['run', 'build', '--prefix', 'examples']);
+  run(['test', '--prefix', 'examples']);
+  run(['run', 'test:examples']);
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'gotty-verify-'));
+try {
+  const archive = pack(join(dir, 'first'));
+  const rebuilt = pack(join(dir, 'second'));
+  assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
+  const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };
+  run(['run', 'test:package'], env);
+  run(['run', 'test:dapp'], env);
+  if (values.testnet) run(['run', 'check:testnet'], env);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
