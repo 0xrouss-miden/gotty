@@ -317,6 +317,12 @@ If the signed approval has expired and the original proposal still holds the non
 
 ## Verification
 
+### Development build 0.24.0-dev.1
+
+The new candidate keeps the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
+
+**The next check** is a funded send and claim through the live Guardian, followed by recovery in a fresh browser. All transactions below were made with earlier builds. [Beta plan](../sdk/PLAN.md)
+
 ### Development build 0.24.0-dev.0
 
 On 12 December 2026, a clean build reproduced the same 170,037-byte archive as the working tree. Its SHA-256 was `089d3e365793b814eae5e998967e618d3f9cdd0a88c5eb70157aa990f483f79b`. All 149 package files matched after both `npm install` and `npm ci` in an external Next.js app. The eight entry points from 0.23.0 retained all their named exports. [Build and check the archive](../README.md#develop-and-package)
@@ -328,8 +334,6 @@ On 12 December 2026, a clean build reproduced the same 170,037-byte archive as t
 | Local claim in Chrome | A [fresh browser store](../sdk/tests/browser/claim.js) imported the same private file twice and showed one note. One EVM spend signature and a local worker proof credited 10,000 test-token units on MockChain. The SDK matched the committed transaction and block, then removed the session store. Browser requests outside the local app were blocked. |
 | App integration | An empty Vite app compiled the guide without React, Dynamic or the Miden wallet adapter. Both wallet inputs derived the same owner in Chrome. Dynamic, Reown, Privy and checkout production builds passed. Next.js 16.4.6 built with Turbopack and webpack, and both handled a declined first prompt on cold load and reload. Webpack warned about top-level await in the upstream Miden client. |
 | Regression tests | 244 SDK tests, 2 connector tests, 30 example browser checks and 51 checkout checks passed. Both clean-install browser tests and the live sync check also passed. |
-
-**The next check** is a funded send and claim through the live Guardian, followed by recovery in a fresh browser. All transactions below were made with earlier builds. [Beta plan](../sdk/PLAN.md)
 
 ### A faucet claim proved on the device in 0.23.0
 
