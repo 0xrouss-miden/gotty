@@ -321,12 +321,12 @@ If the signed approval has expired and the original proposal still holds the non
 
 The new candidate keeps the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
 
-On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,613-byte archive from commit `2dd38ae`. Its SHA-256 was `500c0bd7b1d8ed046f4f517cd23491cd5f813b8a6207fa4cdc5f313649a61bbc`. All 159 files matched after both `npm install` and `npm ci` in a separate Next.js app.
+On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,638-byte archive from commit `b60f3f0`. Its SHA-256 was `54f3ef9a8ec72be53d34f7a8301235cd334a4ad624ebb56217d5660c0350b3bd`. All 159 files matched after both `npm install` and `npm ci` in a separate Next.js app.
 
 | Check | Result |
 | --- | --- |
-| Clean checkout | `npm run verify -- --testnet` started without `sdk/dist`. All 359 checks passed on Node 22, including 270 SDK tests, 34 demo and example checks, 3 installed-package checks, 51 checkout checks and 1 live sync. The 270 SDK tests also passed on Node 26. |
-| Receipt recovery | On a local chain the app closed before it could save the receipt. The payer reopened the wallet and recovered the same receipt even though the recipient had already spent the note. The payer signed the spend once. [First payment test](../sdk/tests/first-payment.test.ts) |
+| Clean checkout | `npm run verify -- --testnet` started without `sdk/dist`. All 361 checks passed on Node 22, including 270 SDK tests, 36 demo and example checks, 3 installed-package checks, 51 checkout checks and 1 live sync. The 270 SDK tests also passed on Node 26. |
+| Receipt recovery | A separate app ran the packaged payment guide with a test EIP-1193 provider and a typed-data signer on a local chain. In both runs the app closed before it could save the receipt. The payer reopened the wallet and recovered the same receipt after the recipient spent the note. Each payment took one spend signature. [First payment test](../sdk/tests/first-payment.test.ts) |
 | Live testnet reads | Chrome checked Guardian status, synced Miden and stopped before account lookup. The temporary database was removed. |
 | Next.js 16.4.6 | With both Turbopack and webpack, Chrome handled a declined first prompt through an EIP-1193 provider and a typed-data signer on cold load and reload. All eight cases left no listeners or databases behind. Webpack warned about top-level await in the upstream Miden client. |
 
