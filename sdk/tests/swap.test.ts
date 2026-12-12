@@ -1564,7 +1564,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     const unrelatedDraft = drafts.get(otherDraft.id)!;
     for (const mode of [
       'resend', 'lost response', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
-      'apply failure', 'expired', 'expires during scan', 'session ended', 'checkpoint failure', 'missing transaction reservation', 'rejected',
+      'apply failure', 'cancel after acceptance', 'expired', 'expires during scan', 'session ended', 'logout during retry save', 'checkpoint failure', 'missing transaction reservation', 'rejected',
       'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read', 'local prover unavailable',
     ] as const) {
       await t.test(`explicit proof submission recovery: ${mode}`, async t => {
@@ -1580,7 +1580,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         let guarded!: Signer, requestAuth = false;
         t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => { guarded = signer; });
         const checkpoints: OperationHandle[] = [];
-        const lifetime = new AbortController();
+        const lifetime = new AbortController(), caller = new AbortController();
         t.mock.method(MidenClient, 'create', async () => local);
         let status: 'candidate' | 'retained' | 'canonical' = 'candidate', chainUnavailable = false;
         let reported: DeltaObject;
@@ -1654,9 +1654,10 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
               submissions++;
               if (mode === 'rejected') throw new Error('Invalid transaction proof');
               const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
-              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'included during scan' && mode !== 'apply failure')) throw unknown;
+              if (mode === 'second failure' || (submissions === 1 && mode !== 'lost response' && mode !== 'included during scan' && mode !== 'apply failure' && mode !== 'cancel after acceptance')) throw unknown;
               const accepted = await submit();
               deliveredId = id;
+              if (mode === 'cancel after acceptance') caller.abort();
               if (mode === 'included during scan') throw unknown;
               if (mode === 'lost response') {
                 await advance(local);
@@ -1730,8 +1731,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           assert.equal(session.signal.aborted, true);
           return;
         }
-        const verify = (handle: OperationHandle) => {
+        let releaseSave!: () => void, saving: AbortSignal | undefined;
+        const verify = (handle: OperationHandle, active: AbortSignal) => {
           if (!handle.txId || handle.txExpiresAt === undefined) return;
+          if (mode === 'logout during retry save' && submissions > 0) {
+            saving = active;
+            const save = new Promise<void>(resolve => { releaseSave = resolve; });
+            lifetime.abort();
+            return save;
+          }
           if (!reservationAvailable || mode === 'missing transaction reservation') throw new Error('Order lost its transaction');
           if (mode === 'expires checking checkout' || (mode === 'expires checking checkout resend' && submissions > 0)) head = handle.txExpiresAt;
           if (mode === 'reservation lost during height read') dropOnNextTip = true;
@@ -1742,7 +1750,11 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           mode === 'missing transaction reservation' || mode === 'reservation lost during height read' ? /order lost its transaction/i :
           mode === 'expires checking checkout' ? /expired before submission/i :
           mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
-        await assert.rejects(session.authorize(review.id, undefined, undefined, verify), reason);
+        const authorization = session.authorize(review.id, caller.signal, undefined, verify);
+        if (mode === 'cancel after acceptance') {
+          await authorization;
+          assert.ok(caller.signal.aborted);
+        } else await assert.rejects(authorization, reason);
         assert.equal(post.mock.callCount(), priorCreates + 1);
         assert.equal(put.mock.callCount(), priorApprovals);
         const published = post.mock.calls.at(-1)!.arguments[0];
@@ -1809,9 +1821,15 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           ranges.length = 0;
           // Blocks arrive during both scans. One gesture still sends exactly one copy of the proof.
           afterRange = mineBlock;
-          const resend = session.retrySubmission(txId);
+          const progress: string[] = [];
+          const resend = session.retrySubmission(txId, undefined, stage => {
+            progress.push(stage);
+            if (stage === 'submitting') return new Promise<void>(() => {});
+            return Promise.reject(new Error('The view closed'));
+          });
           await assert.rejects(session.retrySubmission(txId));
           await resend;
+          assert.deepEqual(progress, ['submitting', 'confirming']);
           afterRange = undefined;
           assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
           assert.equal(head, before + 2);
@@ -1840,6 +1858,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           if (mode === 'included during scan') {
             assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: before + 1 });
           }
+        } else if (mode === 'cancel after acceptance' || mode === 'apply failure') {
+          assert.equal(deliveredId, txId);
+          await advance(local);
+          head = await local.getSyncHeight();
+          landed = { id: deliveredId, block: head };
+          // Guardian is still a candidate. Only this native session has witnessed the exact execution.
+          assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'pending');
+          assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
         } else if (mode === 'lost response') {
           // The consumed note is visible locally before the transaction index returns its block.
           indexed = false;
@@ -1847,8 +1873,13 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           indexed = true;
           await assert.rejects(session.retrySubmission(txId));
           assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
-        } else if (mode === 'second failure') {
-          await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
+        } else if (mode === 'logout during retry save') {
+          await assert.rejects(session.retrySubmission(txId, caller.signal), { name: 'AbortError' });
+          try {
+            assert.equal(caller.signal.aborted, false);
+            assert.equal(saving?.aborted, true);
+            await session.close();
+          } finally { releaseSave(); }
         } else if (mode === 'filled by another account') {
           // The node indexed another account's fill while this device still has an authenticated unspent note.
           spentAt = ++head;
@@ -1864,13 +1895,19 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
           await assert.rejects(session.retrySubmission(txId));
           afterRange = undefined;
           assert.deepEqual((await session.refresh()).receipt, mode === 'replaced' ? undefined : { proposalId: review.id });
-        } else if (mode === 'session ended') {
+        } else if (mode === 'session ended' || mode === 'second failure') {
+          if (mode === 'second failure') {
+            await assert.rejects(session.retrySubmission(txId), /without a definite outcome/);
+            await assert.rejects(session.retrySubmission(txId));
+          }
           lifetime.abort();
           const next = await openDevice(chain, accountFile);
           t.mock.method(MidenClient, 'create', async () => next);
           const reopened = await MidenPilotWallet.open(sessionNetwork, signingWallet, () => {});
           t.after(() => reopened.close());
-          assert.equal((await reopened.getOperationStatus(checkpoints[1])).status, 'pending');
+          const saved = JSON.parse(JSON.stringify(checkpoints[1]));
+          assert.equal(saved.version, 1);
+          assert.equal((await reopened.getOperationStatus(saved)).status, 'pending');
           await assert.rejects(reopened.retrySubmission(txId));
         } else if (mode === 'expired') {
           head = txExpiresAt;
@@ -1883,7 +1920,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
         assert.equal(walletAuth.mock.callCount(), 0);
         assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
           [1, 1, stoppedAtCheckpoint ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
-            mode === 'resend' || mode === 'apply failure' ? 1 : 0, 2]);
+            mode === 'resend' || mode === 'apply failure' || mode === 'cancel after acceptance' ? 1 : 0, 2]);
       });
     }
     await t.test('successive private P2ID claims each need consent and an exact receipt releases the first attempt', async t => {

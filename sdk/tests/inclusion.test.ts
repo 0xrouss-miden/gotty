@@ -14,6 +14,26 @@ const review: OperationHandle = {
 const broadcast = { ...review, txId, txExpiresAt: 130 };
 const receipt = { proposalId, txId, block: 109 };
 
+test('stored version 1 handles without an approval height survive a reload and an older delayed save', () => {
+  // Fixed wire data, independent of the current serializer and type definitions.
+  const stored = JSON.parse(`{
+    "version": 1,
+    "network": "testnet",
+    "accountId": "0x424242424242424242424242424242",
+    "guardianCommitment": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "proposalId": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "nonce": 3,
+    "scanFrom": 100,
+    "txId": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "txExpiresAt": 130
+  }`);
+  const saved = parseOperationHandle(stored, accountId);
+  assert.deepEqual(saved, stored);
+  const early = parseOperationHandle({ version: 1, network: 'testnet', accountId, guardianCommitment, proposalId, nonce: 3, scanFrom: 100 }, accountId);
+  assert.deepEqual(mergeOperationHandle(saved, early), stored);
+  assert.deepEqual(mergeOperationHandle(early, saved), stored);
+});
+
 test('portable checkpoints keep only a complete transaction and cannot overwrite a different payment', () => {
   const file = JSON.parse(JSON.stringify(broadcast));
   const copy = parseOperationHandle(file, accountId);

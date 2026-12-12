@@ -1133,8 +1133,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   /** Resend this session's original proof once after an inconclusive submission. The snapshot supplies its ID and expiry. */
   retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+    const active = AbortSignal.any([this.signal, signal]);
     return this.#exclusive(async () => {
-      const check = () => { this.#active(); signal.throwIfAborted(); };
+      const check = () => this.#active(active);
       check();
       const attempt = this.#attempt;
       const submission = attempt?.submission;
@@ -1160,13 +1161,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         return tip;
       };
       // Re-read the complete inclusion window. A restored handle alone never carries a proof.
-      await this.authority.readOnly(() => this.#sync({ forResubmission: true }));
+      await this.authority.readOnly(() => this.#sync({ forResubmission: true, signal: active }));
       requireEligible();
       const tip = await checkTip();
       const needsCatchUp = tip >= attempt.scanFrom;
       if (needsCatchUp) {
         // The next sync rechecks the input and account and scans from the existing cursor.
-        await this.authority.readOnly(() => this.#sync());
+        await this.authority.readOnly(() => this.#sync({ signal: active }));
         requireEligible();
         if (attempt.scanFrom <= tip) {
           submission.eligible = false;
@@ -1190,13 +1191,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       }
       // The chain can advance during either check. Reuse the identical proof only within its lifetime.
       const verify = attempt.verifyCheckpoint;
-      if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
+      if (verify) await whileActive(active, () => verify(attempt.operation, active));
       check();
       if (needsCatchUp || attempt.inputNoteId || verify) await checkTip();
       check();
       notify(() => progress('submitting'));
-      if (verify) await whileActive(signal, () => verify(attempt.operation, signal));
-      if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
+      if (verify) await whileActive(active, () => verify(attempt.operation, active));
+      if (attempt.verifyRecallInput) await attempt.verifyRecallInput(active);
       check();
       // Spend the single retry before crossing the network, including if its acknowledgement is lost.
       attempt.submission = undefined;

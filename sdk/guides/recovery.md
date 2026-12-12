@@ -76,7 +76,13 @@ These records identify private account activity. Keep them within the user's app
 | `expired` | The saved proof missed its full inclusion window. Guardian's canonical account was still below the reviewed nonce and showed no live delta for the review. |
 | `unknown` | Available records cannot establish an outcome, including an unavailable service or an approval whose transaction ID was never saved. An elapsed approval window alone cannot establish that a payment failed. |
 
-Lookup only reads status. After submission loses its response, keep the same handle and check again. Creating another payment always requires a fresh review decision. [Miden transaction ID](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/transaction/transaction_id.rs) · [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
+If a view closes or a local write fails after submission starts, keep the enriched checkpoint. Cancellation, a missing acknowledgement and a local apply error can all occur after the node accepts the payment. Look up that same operation. Keep `unknown` and `pending` orders open, even after their approval window ends.
+
+When the exact receipt arrives, record it against the original order and transaction ID. Make this update idempotent so a failed write can be repeated without authorizing or submitting a second payment. A proposal-only receipt confirms the proposal. Wait for an exact receipt if your order needs the specific transaction and block.
+
+Offer a replacement only after the original is `expired` or `replaced`, the account is current and the order is still unpaid. Check for a payment on another device first. A new payment needs a fresh review and the owner's approval.
+
+[Miden transaction ID](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/transaction/transaction_id.rs) · [Guardian delta lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/get_delta.rs) · [Guardian proposal cleanup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2632-L2647)
 
 ### Resolve an expired Guardian candidate
 
