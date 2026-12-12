@@ -779,14 +779,16 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** A host may require its saved order to match the handle before signing, publishing or broadcasting. */
-  authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
+  async authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
     verifyCheckpoint?: OperationUpdate): Promise<void> {
+    operation.throwIfAborted();
     return this.#exclusive(() => this.#approvals.authorize(reviewId, operation, progress, verifyCheckpoint));
   }
 
   /** Reconcile an inconclusive publication using only the signature retained for this open review. */
-  resumeSignedApproval(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
+  async resumeSignedApproval(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
     verifyCheckpoint?: OperationUpdate): Promise<void> {
+    operation.throwIfAborted();
     return this.#exclusive(() => this.#approvals.resume(reviewId, operation, progress, verifyCheckpoint));
   }
 
@@ -802,8 +804,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** Resend this session's original proof once after an inconclusive submission. The snapshot supplies its ID and expiry. */
-  retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
+  async retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     const active = AbortSignal.any([this.signal, signal]);
+    active.throwIfAborted();
     return this.#exclusive(() => this.#transactions.retrySubmission(expectedTxId, active, progress, window =>
       this.authority.readOnly(() => this.#accountState.sync({ forResubmission: window === 'full', signal: active }))));
   }

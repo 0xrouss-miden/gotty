@@ -22,6 +22,34 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     openDevice, owner, pay, request, requestedToken, session, taker,
   } = await createGuardianFixture(t);
 
+  await t.test('already canceled actions leave active, queued and subsequent reads alone', async t => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const history = t.mock.method(guardianApi, 'getDeltaHistory', async () => {
+      await blocked;
+      return { entries: [] };
+    });
+    const reason = new Error('The view was already closed');
+    const canceled = AbortSignal.abort(reason);
+    const id = '0x' + 'ab'.repeat(32);
+    const active = session.getHistory();
+    const queued = session.getHistory();
+    const stopped = Promise.all([
+      session.authorize(id, canceled),
+      session.resumeSignedApproval(id, canceled),
+      session.retryProof(canceled),
+      session.retrySubmission(id, canceled),
+    ].map(call => assert.rejects(call, error => error === reason)));
+    const reads = Promise.allSettled([active, queued, session.getHistory()]);
+    try {
+      const outcome = await Promise.race([stopped.then(() => 'canceled'), new Promise(resolve => setImmediate(resolve))]);
+      assert.equal(outcome, 'canceled', 'Canceled actions must not wait for the active read.');
+      assert.equal(history.mock.callCount(), 1);
+    } finally { release(); }
+    assert.deepEqual((await reads).map(read => read.status), ['fulfilled', 'fulfilled', 'fulfilled']);
+    assert.equal(history.mock.callCount(), 3);
+  });
+
   await t.test('a checkpoint that awaits the same session fails promptly before signing', async t => {
     const payer = await openDevice(chain, accountFile);
     t.mock.method(MidenClient, 'create', async () => payer);
