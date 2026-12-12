@@ -17,6 +17,19 @@ function run(args, env = process.env) {
   execFileSync(process.execPath, [npm, ...args], { env, stdio: 'inherit' });
 }
 
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+// Both development installs are part of the same fresh-checkout workflow.
+function checkNodeEngines() {
+  const expected = readJson('package.json').engines.node;
+  assert.equal(readJson('examples/package.json').engines.node, expected, 'The examples and workspace must support the same Node versions.');
+  for (const path of ['package-lock.json', 'examples/package-lock.json']) {
+    assert.equal(readJson(path).packages[''].engines.node, expected, 'Refresh the Node range in ' + path);
+  }
+}
+
 function packageFiles() {
   const sources = readdirSync('sdk/src', { recursive: true }).filter(file => file.endsWith('.ts'));
   const guides = readdirSync('sdk/guides', { recursive: true }).filter(file => /\.(md|ts)$/.test(file));
@@ -31,7 +44,7 @@ function pack(destination) {
   const result = execFileSync(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', destination],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   const [archive] = JSON.parse(result);
-  const manifest = JSON.parse(readFileSync('sdk/package.json', 'utf8'));
+  const manifest = readJson('sdk/package.json');
   assert.equal(archive.name, manifest.name);
   assert.equal(archive.version, manifest.version);
   const files = archive.files.map(file => file.path).sort();
@@ -46,6 +59,7 @@ function pack(destination) {
 }
 
 if (!values['package-only']) {
+  checkNodeEngines();
   // Development must work before anything builds sdk/dist.
   run(['run', 'test:demo']);
   run(['run', 'build']);
