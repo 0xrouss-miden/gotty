@@ -321,6 +321,15 @@ If the signed approval has expired and the original proposal still holds the non
 
 The new candidate keeps the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
 
+On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,613-byte archive from commit `2dd38ae`. Its SHA-256 was `500c0bd7b1d8ed046f4f517cd23491cd5f813b8a6207fa4cdc5f313649a61bbc`. All 159 files matched after both `npm install` and `npm ci` in a separate Next.js app.
+
+| Check | Result |
+| --- | --- |
+| Clean checkout | `npm run verify -- --testnet` started without `sdk/dist`. All 359 checks passed on Node 22, including 270 SDK tests, 34 demo and example checks, 3 installed-package checks, 51 checkout checks and 1 live sync. The 270 SDK tests also passed on Node 26. |
+| Receipt recovery | On a local chain the app closed before it could save the receipt. The payer reopened the wallet and recovered the same receipt even though the recipient had already spent the note. The payer signed the spend once. [First payment test](../sdk/tests/first-payment.test.ts) |
+| Live testnet reads | Chrome checked Guardian status, synced Miden and stopped before account lookup. The temporary database was removed. |
+| Next.js 16.4.6 | With both Turbopack and webpack, Chrome handled a declined first prompt through an EIP-1193 provider and a typed-data signer on cold load and reload. All eight cases left no listeners or databases behind. Webpack warned about top-level await in the upstream Miden client. |
+
 **The next check** is a funded send and claim through the live Guardian, followed by recovery in a fresh browser. All transactions below were made with earlier builds. [Beta plan](../sdk/PLAN.md)
 
 ### Development build 0.24.0-dev.0
