@@ -53,6 +53,8 @@ npm run dev -- --host localhost --port 5173
 
 ## Develop and package
 
+The [architecture guide](./ARCHITECTURE.md) traces a payment from the host wallet to an exact receipt and maps each step to its tests.
+
 From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. This runs the same checks as [CI](./.github/workflows/sdk.yml), including a fresh install of the examples. Set `GOTTY_CHROME_PATH` if Chrome is in a custom location. To include the public read-only network check, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** when starting the workflow manually.
 
 | Command | Result |
