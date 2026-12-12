@@ -101,6 +101,25 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.deepEqual(await page.evaluate(() => window.selection.lastRestore), approval);
   });
 
+  await t.test('maker file errors identify the selected backup and clear on replacement', async test => {
+    const page = await open(test, 'wallet', first);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const panel = page.getByRole('region', { name: 'Recover a private swap offer' });
+    const alert = panel.getByRole('alert');
+    const restore = panel.getByRole('button', { name: 'Restore signed creation' });
+    const { txId, txExpiresAt, ...approval } = operation(4);
+    await upload(page, 'Maker recovery file', { ...makerBackup(approval), makerId: '0x' + '3'.repeat(30) });
+    await alert.filter({ hasText: /different Miden account/i }).waitFor();
+    assert.equal(await restore.count(), 0);
+    await upload(page, 'Maker recovery file', makerBackup({ ...approval, nonce: 0 }));
+    await alert.filter({ hasText: /operation handle/i }).waitFor();
+    assert.equal(await restore.count(), 0);
+    await upload(page, 'Maker recovery file', makerBackup(approval));
+    await restore.waitFor();
+    assert.equal(await alert.count(), 0);
+    assert.equal(await page.evaluate(() => window.selection.restores + window.selection.journalReads), 0);
+  });
+
   await t.test('a submitted creation in this tab takes precedence over the older maker backup', async test => {
     const page = await open(test, 'wallet', { ...first, swapKind: 'swap-offer' });
     const { txId, txExpiresAt, ...approval } = first;

@@ -55,6 +55,7 @@ type View = {
   claimHandles?: OperationHandle[];
   originalOperations?: OperationHandle[];
   makerOperation?: OperationHandle;
+  makerError?: string;
   checkoutOpen?: boolean;
   checkoutJournal?: ReturnType<typeof createPaymentJournal>;
   session?: MidenSession<ProvingMode>;
@@ -560,13 +561,16 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     const current = binding.current;
     if (!current) return;
     current.recoveryFile = file;
-    update(current, { checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined, makerOperation: undefined });
+    update(current, { checkedReturn: undefined, restoredCreation: undefined, savedMaker: undefined,
+      makerOperation: undefined, makerError: undefined });
     const session = current.session;
-    if (file && session) void readBackup(file, session.id).then(({ operation }) => {
-      if (current.recoveryFile === file && !session.signal.aborted) {
-        update(current, { makerOperation: parseOperationHandle(operation, session.id) });
-      }
-    }).catch(() => { /* The recovery action reports invalid backup files. */ });
+    if (!file || !session) return;
+    const selected = () => current.recoveryFile === file && !session.signal.aborted;
+    void readBackup(file, session.id).then(({ operation }) => {
+      if (selected()) update(current, { makerOperation: parseOperationHandle(operation, session.id) });
+    }).catch(error => {
+      if (selected()) update(current, { makerError: message(error) });
+    });
   }
   // Keep downloads tied to the selected file, even when this tab knows a later transaction.
   const submittedCreation = view.originalOperations?.find(item =>
@@ -829,7 +833,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
         <MakerForm disabled={!canPrepare} tokenId={session.tokenId} prepare={createOffer} />
         <MakerRecovery disabled={busy} canClaim={canPrepare} tokenId={session.tokenId} lookup={lookupReturn} restore={restoreCreation}
-          onSelect={selectRecovery} creation={submittedCreation ?? view.makerOperation}
+          onSelect={selectRecovery} creation={submittedCreation ?? view.makerOperation} fileError={view.makerError}
           claimedNoteId={view.returnClaim && snapshot?.receipt?.proposalId === view.returnClaim.proposalId ? view.returnClaim.noteId : undefined}
           claim={claim} verifyCreation={verifyCreation} checked={view.checkedReturn} share={share} creationStatus={view.restoredCreation} />
         {view.makerOperation && <p><DownloadOperationHandle handle={view.makerOperation} accountId={session.id}>Download swap creation operation handle</DownloadOperationHandle></p>}
