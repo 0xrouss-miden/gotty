@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { MidenClient, NoteFile, Word } from '@miden-sdk/miden-sdk';
+import { MidenClient, Note, NoteFile, NoteMetadata, NoteType, Word } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import {
@@ -246,6 +246,16 @@ test('a second device can finish only the original approved creation', async t =
         : second.restoreSignedPrivateFungibleSend({ operation, file, confirmDisclosure: disclose });
       // Changing the sender breaks the saved note before it can match the operation.
       await assert.rejects(restore(handles[0], { ...backup, senderId: to }), /backup and signed proposal must match/i);
+      // Rebuild a consistent note for the other sender. Only the session's account check should reject it.
+      const expected = NoteFile.deserialize(backup.bytes);
+      const details = expected.noteDetails()!;
+      const metadata = new NoteMetadata(maker.id(), NoteType.Private, expected.noteTag()!);
+      const otherNote = new Note(details.assets(), metadata, details.recipient());
+      const otherSender = { ...backup, senderId: to, noteId: otherNote.id().toString() };
+      assert.notEqual(otherSender.noteId, backup.noteId);
+      assert.notEqual(otherSender.senderId, second.id);
+      assert.equal(otherSender.proposalId, handles[0].proposalId);
+      await assert.rejects(restore(handles[0], otherSender), /sender account or proposal/i);
       await assert.rejects(restore({ ...handles[0], proposalId: '0x' + 'ab'.repeat(32) }), /sender account or proposal/i);
       await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }));
       for (const operation of statusOnlyHandles(handles[0])) await assert.rejects(restore(operation), /approval expiry/i);
