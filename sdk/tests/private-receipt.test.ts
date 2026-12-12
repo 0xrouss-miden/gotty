@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  InputNote, MidenClient, Note, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteTag,
+  NoteType, RpcClient, TransactionId, Word,
+} from '@miden-sdk/miden-sdk';
+import { buildP2idTransactionRequest, EcdsaSigner, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
+import type { ExecutionDelta } from '@openzeppelin/guardian-client';
+import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
+import { MidenPilotWallet } from '@gotty/miden/miden';
+import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
+import type { OperationHandle } from '../src/miden/types.ts';
+import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+
+test('a fresh payer session proves delivery of exactly its funded P2ID backup', async t => {
+  const {
+    accountFile, accountId, advance, chain, commitment, drafts, guardian, guardianApi, maker, network, noteId, now,
+    offeredToken, openDevice, otherProof, owner, pay, request, session, taker,
+  } = await createGuardianFixture(t);
+
+  t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+  const local = await openDevice(chain, accountFile);
+  const create = t.mock.method(MidenClient, 'create', async () => local);
+  const payer = new EcdsaSigner(owner);
+  const sign = t.mock.method(payer, 'signCommitment');
+  const checkpoints: OperationHandle[] = [];
+  const config = { ...network, tokenId: session.tokenId };
+  const first = await MidenPilotWallet.open(config, payer, () => {}, undefined,
+    { onOperationUpdate: handle => { checkpoints.push(handle); } });
+  t.after(() => first.close());
+  let file!: PrivateNoteFile;
+  const options = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 6n, visibility: 'private' as const,
+    reusePendingProposal: false, confirmDisclosure: () => true, saveNoteFile: async (saved: PrivateNoteFile) => { file = structuredClone(saved); } };
+  const gate = new AbortController();
+  const preflight = t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
+    gate.abort();
+    return { nonce: Number(taker.nonce().asInt()), commitment };
+  });
+  await assert.rejects(first.prepareSend({ ...options, signal: gate.signal }), { name: 'AbortError' });
+  await first.getHistory();
+  preflight.mock.restore();
+  assert.equal(sign.mock.callCount(), 0);
+
+  const review = await first.prepareSend({ ...options, signal: new AbortController().signal });
+  const ack = new EcdsaSigner(guardian);
+  t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({ accountId, nonce: delta.nonce,
+    ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) }));
+  useLocalProver(t, local);
+  const reference = (await local.transactions.captureAnchor(request)).blockHeader();
+  await first.authorize(review.id);
+  await local.notes.import(NoteFile.deserialize(file.bytes));
+  await advance(local);
+  const [minimal, enriched] = checkpoints;
+  assert.equal(reference.blockNum(), minimal.scanFrom);
+  assert.equal(minimal.txId, undefined);
+  const tx = (await local.transactions.list()).find(item => item.id().toHex() === enriched.txId)!;
+  const output = (await local.notes.get(file.noteId))!;
+  assert.ok(output?.inclusionProof(), 'The real MockChain output must be included');
+  const details = NoteFile.deserialize(file.bytes).noteDetails()!;
+  const metadata = new NoteMetadata(taker.id(), NoteType.Private, NoteTag.withAccountTarget(maker.id()));
+  const created = new Note(details.assets(), metadata, details.recipient());
+  const full = { ...file, bytes: Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(created, output.inclusionProof()!)).serialize()) };
+  const includedBlock = tx.transactionStatus().getBlockNum()!;
+  assert.equal(output.inclusionProof()!.location().blockNum(), includedBlock);
+  const blockHeader = (await local.transactions.captureAnchor(request)).blockHeader();
+  assert.equal(blockHeader.blockNum(), includedBlock);
+  const canonical = { ...drafts.get(review.id)!, newCommitment: tx.finalAccountState().toHex(), status: { status: 'canonical' as const, timestamp: now } };
+  const activeRead = t.mock.method(guardianApi, 'getDelta', async () => canonical);
+  const rpc = RpcClient.prototype;
+  t.mock.method(rpc, 'getNotesById', () => assert.fail('A delivery receipt does not disclose the note ID to the RPC'));
+  t.mock.method(rpc, 'getNullifierCommitHeight', () => assert.fail('The payer does not look up the recipient’s spend'));
+  const headers = t.mock.method(rpc, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (block === minimal.scanFrom) return reference;
+    assert.ok(block === undefined || block === includedBlock);
+    return blockHeader;
+  });
+  const scans = t.mock.method(rpc, 'syncTransactions', async (from: number, to: number, accounts: Array<ReturnType<typeof taker.id>>) => {
+    assert.ok(from >= minimal.scanFrom && from <= to && to <= includedBlock);
+    assert.deepEqual(accounts.map(a => a.toString()), [accountId]);
+    return to < includedBlock ? [] : [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock }];
+  });
+  const expected = { txId: enriched.txId, block: includedBlock, noteId: file.noteId };
+  const decline = { ...options, signal: new AbortController().signal, confirmDisclosure: () => false };
+  await assert.rejects(first.prepareSend(decline), { code: 'account_busy' });
+  assert.deepEqual(await first.getPrivateSendReceipt({ operation: minimal, file }), expected);
+  await assert.rejects(first.prepareSend(decline), /permission/i);
+  const priorReads = activeRead.mock.callCount(), priorScans = scans.mock.callCount();
+  await first.close();
+  const next = await openDevice(chain, accountFile);
+  create.mock.mockImplementation(async () => next);
+  const second: MidenSession = await MidenPilotWallet.open(config, payer, () => {});
+  t.after(() => second.close());
+  // A caller-bound recovery rebuilds the exact saved output locally. The fresh RPC rejects note-ID lookups.
+  const reopened = await second.prepareSend({ ...options, reusePendingProposal: true, signal: new AbortController().signal });
+  assert.equal(reopened.id, review.id);
+  second.cancelReview(reopened.id);
+  const lookup = (backup = file, operation = minimal) => second.getPrivateSendReceipt({ file: backup, operation });
+  for (const altered of [
+    { ...file, proposalId: noteId }, { ...file, recipientId: accountId }, { ...file, senderId: maker.id().toString() },
+    { ...file, faucetId: offeredToken.id().toString() }, { ...file, amount: file.amount + 1n },
+    { ...file, bytes: Uint8Array.from([...file.bytes, 0]) }, { ...file, bytes: new Uint8Array(65_537) },
+  ]) await assert.rejects(lookup(altered));
+  assert.equal(activeRead.mock.callCount(), priorReads);
+  activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, newCommitment: undefined }));
+  assert.equal(await lookup(), null);
+  activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
+  assert.equal(await lookup(), null);
+  activeRead.mock.mockImplementationOnce(async () => { throw new Error('Delta temporarily unavailable'); });
+  await assert.rejects(lookup(), /temporarily unavailable/);
+
+  const other = new Note(details.assets(), metadata, new NoteRecipient(Word.fromHex(noteId), details.recipient().script(), details.recipient().storage()));
+  const otherFile = NoteFile.fromExpectedNote(new NoteDetails(other.assets(), other.recipient()), metadata.tag(), minimal.scanFrom);
+  assert.equal(await lookup({ ...file, noteId: other.id().toString(), bytes: Uint8Array.from(otherFile.serialize()) }), null);
+  assert.equal(await lookup(file, { ...enriched, txId: noteId }), null);
+  assert.notEqual(reference.commitment().toHex(), blockHeader.commitment().toHex());
+  t.mock.method(blockHeader, 'blockNum', () => minimal.scanFrom, { times: 1 });
+  headers.mock.mockImplementationOnce(async () => blockHeader);
+  assert.equal(await lookup(), null);
+  assert.equal(scans.mock.callCount(), priorScans);
+  scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock + 1 }]);
+  assert.equal(await lookup(), null);
+  scans.mock.mockImplementationOnce(async () => []);
+  assert.equal(await lookup(), null);
+  for (const proof of [otherProof, NoteInclusionProof.mockAtBlock(includedBlock)]) {
+    const wrongProof = NoteFile.fromInputNote(InputNote.authenticated(created, proof));
+    assert.equal(await lookup({ ...file, bytes: Uint8Array.from(wrongProof.serialize()) }), null);
+  }
+  const mutable = { ...file, bytes: file.bytes.slice() };
+  const waiting = lookup(mutable);
+  mutable.bytes.fill(0);
+  assert.deepEqual(await waiting, expected);
+  assert.deepEqual(await lookup(full, enriched), expected);
+  assert.deepEqual(scans.mock.calls.at(-1)!.arguments.slice(0, 2), [includedBlock, includedBlock]);
+
+  const searches = scans.mock.callCount(), canceled = new AbortController();
+  activeRead.mock.mockImplementationOnce(async () => {
+    canceled.abort();
+    return canonical;
+  });
+  await assert.rejects(second.getPrivateSendReceipt({ file, operation: minimal, signal: canceled.signal }), { name: 'AbortError' });
+  await second.getHistory();
+  assert.equal(scans.mock.callCount(), searches);
+  assert.equal(sign.mock.callCount(), 1);
+  assert.equal(await next.notes.get(file.noteId), null);
+
+  await t.test('a historical receipt includes its last eligible block and pages an open-ended approval through cancellation', async t => {
+    const from = minimal.scanFrom, farTip = from + 100_000;
+    t.mock.method(blockHeader, 'blockNum', () => farTip);
+    const row = (id: string, block: number) => ({ id: () => TransactionId.fromHex(id), accountId: () => taker.id(), blockNum: () => block });
+    const end = minimal.approvalExpiresAt!;
+    scans.mock.mockImplementationOnce(async (start, stop) => {
+      assert.deepEqual([start, stop], [from, end]);
+      return [row(enriched.txId!, end)];
+    });
+    // Even a minimal saved handle that omitted the expiry is bounded by the signed summary.
+    assert.deepEqual(await lookup(file, { ...minimal, approvalExpiresAt: undefined }), { ...expected, block: end });
+
+    const { request } = await buildP2idTransactionRequest(next, accountId, maker.id().toString(), file.faucetId, file.amount,
+      { noteType: NoteType.Private, boundBlockNum: from });
+    const summary = await executeForSummaryAtTip(next, accountId, request);
+    const [note] = request.expectedOutputOwnNotes();
+    const noteId = note.id().toString();
+    const legacy = { ...minimal, proposalId: summary.toCommitment().toHex(), approvalExpiresAt: undefined };
+    const backup = { ...file, proposalId: legacy.proposalId, noteId, bytes: Uint8Array.from(
+      NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), note.metadata().tag(), from).serialize()) };
+    const original = { ...canonical, deltaPayload: { ...canonical.deltaPayload,
+      txSummary: { data: Buffer.from(summary.serialize()).toString('base64') } } };
+    activeRead.mock.mockImplementation(async () => original);
+    const legacyTx = transactionIdFromDelta(legacy.nonce, original.prevCommitment, original.newCommitment, summary);
+    const stop = new AbortController();
+    const windows: number[][] = [];
+    const foundAt = from + 256;
+    scans.mock.mockImplementation(async (start, end) => {
+      windows.push([start, end]);
+      if (windows.length === 2) stop.abort();
+      return start <= foundAt && foundAt <= end ? [row(legacyTx, foundAt)] : [];
+    });
+    await assert.rejects(second.getPrivateSendReceipt({ operation: legacy, file: backup, signal: stop.signal }), { name: 'AbortError' });
+    await second.getHistory();
+    assert.deepEqual(windows, [[from, from + 127], [from + 128, from + 255]]);
+    const retried = await second.getPrivateSendReceipt({ operation: legacy, file: backup });
+    assert.deepEqual(retried, { txId: legacyTx, block: foundAt, noteId });
+    assert.deepEqual(windows.slice(2), [[from, from + 127], [from + 128, from + 255], [from + 256, from + 383]]);
+    assert.equal(sign.mock.callCount(), 1);
+  });
+});

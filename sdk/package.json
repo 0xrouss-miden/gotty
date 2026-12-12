@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
     "pretest": "npm run build",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test --test-concurrency=4 tests/*.test.ts"
   },
   "files": ["dist", "guides"],
   "imports": {

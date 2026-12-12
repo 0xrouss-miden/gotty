@@ -589,7 +589,7 @@ Two Chrome sessions recovered existing accounts on Miden testnet using the insta
 
 Miden recorded the nullifier of note `0xa561b4d8b924260c484cbaa92bb8a719c3e958625031725240d47ff47376e16d` in the claim block. Both account nonces advanced from 1 to 2 with their existing signer policies. For each transaction Guardian 0.20.0 accepted one proposal POST containing the wallet's EIP-712 signature and returned the matching approval and metadata. One earlier wallet rejection (EIP-1193 code `4001`) produced zero proposal writes. The historical account with 20 expired drafts also passed the cancellation and failed-storage browser checks with zero proposal writes. [Runnable cancellation checks](../README.md#browser-regression-on-testnet)
 
-Two fresh browser contexts reopened the accounts and recovered the original transaction IDs and blocks from the saved handles, with zero spend signatures or additional submissions. The live node acknowledged each original submission. The lost-response and single-resend cases were exercised separately on MockChain. [Recovery API](../sdk/guides/recovery.md#recover-an-operation-after-a-reload) · [MockChain scenarios](../sdk/tests/swap.test.ts)
+Two fresh browser contexts reopened the accounts and recovered the original transaction IDs and blocks from the saved handles, with zero spend signatures or additional submissions. The live node acknowledged each original submission. The lost-response and single-resend cases were exercised separately on MockChain. [Recovery API](../sdk/guides/recovery.md#recover-an-operation-after-a-reload) · [MockChain scenarios](../sdk/tests/submission-recovery.test.ts)
 
 ### Private maker offer through Reown in 0.7.0
 

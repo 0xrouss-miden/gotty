@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { bytesToHex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { MidenClient, NoteFile, Word } from '@miden-sdk/miden-sdk';
+import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpClient, GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
+import {
+  connectMiden, fromTypedDataSigner, type NonFungibleAsset, type PrivateFungibleNoteFile,
+  type PrivateNonFungibleNoteFile, type SwapOfferFiles,
+} from '@gotty/miden';
+import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
+import type { OperationHandle } from '../src/miden/types.ts';
+import { createGuardianFixture, unavailableWorker, useLocalProver } from './helpers/swap-fixture.ts';
+
+test('a second device can finish only the original approved creation', async t => {
+  const {
+    accountFile, accountId, advance, chain, consume, controls, drafts, guardian, guardianApi, maker, network, now,
+    openDevice, owner, pay, post, put, receive, session, state, taker,
+  } = await createGuardianFixture(t);
+
+  await t.test('a second EVM session can execute exactly the saved maker approval after the first loses the signed POST response', async t => {
+    const ownerWallet = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
+    const ack = new EcdsaSigner(guardian);
+    let spendPrompts = 0, acknowledged = false, canonical = false;
+    const wallet = fromTypedDataSigner({ address: ownerWallet.address, signTypedData: async data => {
+      if (data.primaryType === 'MidenTransaction') spendPrompts++;
+      return ownerWallet.signTypedData(data);
+    } });
+    const firstDevice = await openDevice(chain, accountFile);
+    const secondDevice = await openDevice(chain, accountFile);
+    const factory = t.mock.method(MidenClient, 'create', async () => firstDevice);
+    const handles: OperationHandle[] = [];
+    unavailableWorker(t);
+    const open = (proving: 'local' | 'remote') => connectMiden({ wallet, proving, signal: new AbortController().signal, network: { ...network, tokenId: session.tokenId },
+      onOperationUpdate: handle => { handles.push(handle); } });
+    const first = await open('local');
+    assert.equal(first.proving, 'local');
+    t.after(() => first.close());
+    const initialPosts = post.mock.callCount(), initialPuts = put.mock.callCount();
+    let backup: SwapOfferFiles | undefined, canSave = false;
+    const prepare = () => first.prepareSwapOffer({ offer: pay, request: receive, confirmDisclosure(details) {
+      assert.deepEqual(details.prover, { mode: 'local' });
+      return true;
+    },
+      saveOfferFiles: async files => {
+        if (!canSave) { files.offerFile.fill(0); throw new Error('Backup unavailable'); }
+        backup = files;
+      } });
+    const canceled = await prepare();
+    first.cancelReview(canceled.id);
+    const review = await prepare();
+    assert.notEqual(review.noteId, canceled.noteId);
+    await assert.rejects(first.authorize(review.id), /backup unavailable/i);
+    assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [0, initialPosts, 0]);
+    canSave = true;
+    controls.loseWriteAndRead = true;
+    await assert.rejects(first.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+    assert.ok(backup);
+    const creation = drafts.get(review.id)!;
+    assert.equal(creation.deltaPayload.metadata?.proposalType, 'swap_offer');
+    assert.deepEqual([handles[0], spendPrompts, post.mock.callCount()], [review.operation, 1, initialPosts + 1]);
+    await first.close();
+    factory.mock.mockImplementation(async () => secondDevice);
+    const second = await open('remote');
+    assert.equal(second.proving, 'remote');
+    t.after(() => second.close());
+    const resume = (accept = true) => second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure(details) {
+      assert.deepEqual([details.offer, details.request], [pay, receive]);
+      assert.deepEqual(details.prover, { url: network.proverUrl, receives: 'transaction-witness' });
+      return accept;
+    } });
+    await assert.rejects(resume(false), /permission/i);
+    assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [1, initialPosts + 1, 1]);
+    const previous = creation.status;
+    assert.equal(previous.status, 'pending');
+    t.mock.method(guardianApi, 'getDelta', async () => {
+      if (canonical) return { ...creation, status: { status: 'canonical', timestamp: now } };
+      if (acknowledged) return { ...creation, status: { status: 'candidate', timestamp: now } };
+      throw new GuardianHttpError(404, 'Not found', JSON.stringify({ code: 'delta_not_found', message: 'No delta', meta: { retryable: false } }));
+    });
+    const push = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+      assert.equal(delta.deltaPayload.data, creation.deltaPayload.txSummary.data);
+      acknowledged = true;
+      return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) };
+    });
+    useLocalProver(t, secondDevice);
+    await t.test('rejects inconsistent maker backups before disclosure or remote lookup', async t => {
+      const files = backup!;
+      const disclose = t.mock.fn(() => true);
+      const sync = t.mock.method(secondDevice, 'syncChain');
+      const lookup = t.mock.method(guardianApi, 'getDeltaProposal');
+      const changeHint = (bytes: Uint8Array) => {
+        const file = NoteFile.deserialize(bytes);
+        return Uint8Array.from(NoteFile.fromExpectedNote(file.noteDetails()!, file.noteTag()!, handles[0].scanFrom + 1).serialize());
+      };
+      for (const change of [
+        { offer: { ...files.offer, amount: files.offer.amount + 1n } },
+        { request: { ...files.request, faucetId: second.tokenId } },
+        { noteId: canceled.noteId },
+        { returnFile: files.offerFile },
+        { offerFile: changeHint(files.offerFile), returnFile: changeHint(files.returnFile) },
+      ]) {
+        await assert.rejects(second.restoreSwapOffer({ operation: handles[0], files: { ...files, ...change }, confirmDisclosure: disclose }));
+      }
+      assert.deepEqual([disclose.mock.callCount(), sync.mock.callCount(), lookup.mock.callCount()], [0, 0, 0]);
+    });
+    // Another recorded approval from this same wallet cannot authorize this offer.
+    const entry = previous.cosignerSigs[0];
+    assert.equal(entry.signature.scheme, 'ecdsa');
+    const wrong = await ownerWallet.signTypedData({ domain: { name: 'Miden Transaction', version: '1' },
+      types: { MidenTransaction: [{ name: 'txSummaryHash', type: 'bytes32' }] }, primaryType: 'MidenTransaction',
+      message: { txSummaryHash: canceled.id as `0x${string}` } });
+    creation.status = { ...previous, cosignerSigs: [{ ...entry, signature: { ...entry.signature, signature: wrong } }] };
+    await assert.rejects(resume(), /does not verify/i);
+    creation.status = { ...previous, cosignerSigs: [] };
+    await assert.rejects(resume(), /does not hold/i);
+    creation.status = previous;
+    const restored = await resume();
+    assert.deepEqual(restored, review);
+    acknowledged = true;
+    await assert.rejects(second.authorize(restored.id), /already recorded a delta/i);
+    assert.equal(await second.verifySwapOfferCreation(restored.operation, restored.noteId), false);
+    acknowledged = false;
+    await t.test('canceling after the signed creation is read prevents a new Guardian candidate', async t => {
+      const operation = new AbortController();
+      let proving = false;
+      const read = guardianApi.getDeltaProposal;
+      t.mock.method(guardianApi, 'getDeltaProposal', async function (this: GuardianHttpClient, ...args: Parameters<typeof read>) {
+        const result = await read.apply(this, args);
+        if (proving) operation.abort();
+        return result;
+      });
+      await assert.rejects(second.authorize(restored.id, operation.signal, stage => { proving = stage === 'proving'; }), { name: 'AbortError' });
+      assert.deepEqual([push.mock.callCount(), spendPrompts], [0, 1]);
+      assert.equal(handles.at(-1)?.txId, undefined);
+    });
+    await resume();
+    await second.authorize(restored.id);
+    assert.deepEqual([spendPrompts, post.mock.callCount(), put.mock.callCount(), push.mock.callCount()], [1, initialPosts + 1, initialPuts, 1]);
+    const submitted = handles.at(-1)!;
+    assert.equal(submitted.proposalId, review.id);
+    assert.ok(submitted.txId);
+    await advance(secondDevice);
+    assert.equal(await secondDevice.accounts.getBalance(accountId, pay.faucetId), 100n - pay.amount);
+    canonical = true;
+    assert.equal(await second.verifySwapOfferCreation(restored.operation, canceled.noteId), false);
+    assert.equal(await second.verifySwapOfferCreation(canceled.operation, restored.noteId), false);
+    assert.equal(await second.verifySwapOfferCreation(restored.operation, restored.noteId), true);
+  });
+
+  for (const kind of ['fungible', 'non-fungible'] as const) {
+    await t.test(`a second wallet funds the backed-up ${kind} note with the recorded approval`, async t => {
+      let ledger = chain, opening = accountFile;
+      let selected: NonFungibleAsset | undefined;
+      if (kind === 'non-fungible') {
+        ledger = await openDevice(chain, accountFile);
+        const { note, asset } = await mintNonFungibleFixture(ledger, taker.id());
+        await advance(ledger);
+        await consume(ledger, note);
+        selected = { issuerId: asset.faucetId().toString(), vaultKey: asset.vaultKey().toHex(), value: asset.intoWord().toHex() };
+        opening = await ledger.accounts.export(taker.id());
+        const funded = opening.account(), current = { ...state, commitment: funded.to_commitment().toHex(),
+          stateJson: { data: Buffer.from(funded.serialize()).toString('base64') } };
+        t.mock.method(guardianApi, 'getState', async () => current);
+        t.mock.method(guardianApi, 'getStateTail', async () => ({ state: current, queue: [], acceptsSubmissions: true }));
+        t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(funded.nonce().asInt()), commitment: current.commitment }));
+      }
+      const firstDevice = await openDevice(ledger, opening), secondDevice = await openDevice(ledger, opening);
+      const factory = t.mock.method(MidenClient, 'create', async () => firstDevice);
+      const ethereum = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
+      let spendingSignatures = 0;
+      const wallet = fromTypedDataSigner({ address: ethereum.address, signTypedData: async data => {
+        if (data.primaryType === 'MidenTransaction') spendingSignatures++;
+        return ethereum.signTypedData(data);
+      } });
+      const handles: OperationHandle[] = [];
+      const open = () => connectMiden({ wallet, signal: new AbortController().signal, network: { ...network, tokenId: session.tokenId },
+        onOperationUpdate: handle => { handles.push(handle); } });
+      const first = await open();
+      t.after(() => first.close());
+      const rows = [{ faucetId: pay.faucetId, amount: 3n }], to = maker.id().toString();
+      const postsBefore = post.mock.callCount(), sync = t.mock.method(firstDevice, 'syncChain');
+      const initialAsset = selected && { ...selected };
+      type Backup = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
+      const prepare = (approve: boolean, saveNoteFile: (file: Backup) => Promise<void>) => {
+        const common = { to, saveNoteFile };
+        if (selected) return first.preparePrivateNonFungibleSend({ ...common, asset: selected, confirmDisclosure: details => {
+          assert.equal(details.guardian.receives, 'full-private-note-and-signed-summary');
+          assert.equal(details.recipientId, to);
+          assert.deepEqual(details.asset, initialAsset);
+          return approve;
+        } });
+        return first.preparePrivateFungibleSend({ ...common, assets: rows, confirmDisclosure: details => {
+          assert.equal(details.guardian.receives, 'full-private-note-and-signed-summary');
+          assert.equal(details.recipientId, to);
+          assert.equal(details.assets[0].amount, 3n);
+          return approve;
+        } });
+      };
+      await assert.rejects(prepare(false, async () => assert.fail('A declined disclosure saved a note')), /permission/i);
+      assert.equal(sync.mock.callCount(), 0);
+
+      let saved: Backup | undefined, storageAvailable = false;
+      const pending = prepare(true, async file => {
+        if (!storageAvailable) { file.bytes.fill(0); throw Error('Backup unavailable'); }
+        saved = file;
+      });
+      if (selected) Object.assign(selected, { value: new Word(BigUint64Array.of(1n, 2n, 3n, 4n)).toHex() });
+      else rows[0].amount++;
+      const review = await pending;
+      if ('asset' in review) assert.deepEqual(review.asset, initialAsset);
+      else assert.deepEqual(review.assets, [{ faucetId: pay.faucetId, amount: 3n }]);
+      await assert.rejects(first.authorize(review.id), /backup unavailable/i);
+      assert.deepEqual([spendingSignatures, handles.length, post.mock.callCount()], [0, 0, postsBefore]);
+      storageAvailable = true;
+      controls.loseWriteAndRead = true;
+      await assert.rejects(first.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
+      const backup = saved;
+      assert.ok(backup);
+      assert.deepEqual([handles[0], spendingSignatures, post.mock.callCount()], [review.operation, 1, postsBefore + 1]);
+      await assert.rejects(first.prepareSend({ to, amount: 1n, faucetId: pay.faucetId }), { code: 'account_busy' });
+      await first.close();
+
+      factory.mock.mockImplementation(async () => secondDevice);
+      const second = await open();
+      t.after(() => second.close());
+      const disclose = t.mock.fn(() => true);
+      const restore = (operation: OperationHandle) => 'asset' in backup
+        ? second.restoreSignedPrivateNonFungibleSend({ operation, file: backup, confirmDisclosure: disclose })
+        : second.restoreSignedPrivateFungibleSend({ operation, file: backup, confirmDisclosure: disclose });
+      await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }));
+      assert.equal(disclose.mock.callCount(), 0);
+      t.mock.method(guardianApi, 'getDelta', async () => {
+        throw new GuardianHttpError(404, 'Not found', JSON.stringify({ code: 'delta_not_found', message: 'No delta', meta: { retryable: false } }));
+      });
+      const ack = new EcdsaSigner(guardian);
+      const recorded = drafts.get(review.id)!;
+      const push = t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+        assert.equal(delta.deltaPayload.data, recorded.deltaPayload.txSummary.data);
+        return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) };
+      });
+      useLocalProver(t, secondDevice);
+      const restored = await restore(handles[0]);
+      assert.deepEqual(restored, review);
+      await second.authorize(restored.id);
+      await advance(secondDevice);
+      assert.equal(await secondDevice.accounts.getBalance(accountId, pay.faucetId), initialAsset ? 100n : 97n);
+      if (initialAsset) {
+        const funded = (await secondDevice.accounts.get(accountId))!;
+        assert.ok(funded.vault().assets().every(piece => piece.vaultKey().toHex() !== initialAsset.vaultKey));
+      }
+      assert.ok(handles.at(-1)?.txId);
+      assert.deepEqual([spendingSignatures, post.mock.callCount(), push.mock.callCount()], [1, postsBefore + 1, 1]);
+    });
+  }
+});
