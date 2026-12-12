@@ -272,7 +272,7 @@ The Reown and Privy examples let two EVM wallets complete a private fixed-price 
 4. The taker opens **Accept a private swap offer**, selects the offer file and enters the note ID. After consenting, compare what the taker pays and receives, the issuers, maker address and fee. Authorize the fill and check its receipt.
 5. On the maker’s original or new device, connect the same EVM wallet and select the JSON backup under **Recover a private swap offer**. Choose **Check offer and return**, then **Allow return lookup**. When the verified payment appears, choose **Review return claim** and authorize the claim. It has a separate receipt and fee. [SDK creation and recovery API](../sdk/guides/swaps.md#create-a-private-swap-offer)
 
-If the original tab closed after Guardian stored a signed creation and before execution began, choose **Restore signed creation** with the backup. The SDK checks the exact stored approval before offering to continue. [Restore a signed creation](../sdk/guides/swaps.md#restore-a-signed-creation)
+If the original tab closed after Guardian stored a signed creation and before execution began, choose **Restore signed creation** with the backup. The SDK checks the exact stored approval before offering to continue. If the file has a transaction ID or lacks the approval expiry, choose **Check creation status**. To resume a signed creation, use the original maker backup saved before signing. [Restore a signed creation](../sdk/guides/swaps.md#restore-a-signed-creation)
 
 ### Use a reference Miden client as maker
 

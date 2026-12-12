@@ -10,6 +10,11 @@ const accountId = '0x' + '2'.repeat(30);
 const operation = n => ({ version: 1, network: 'testnet', accountId, guardianCommitment: word(1), nonce: n, proposalId: word(n),
   scanFrom: 90, approvalExpiresAt: 130, txId: word(n + 100), txExpiresAt: 129 });
 const first = operation(2), imported = operation(3);
+function makerBackup(creation) {
+  const asset = { faucetId: accountId, amount: '2' };
+  return { format: 'gotty-private-swap-maker-v1', makerId: accountId, proposalId: creation.proposalId,
+    noteId: word(8), offer: asset, request: asset, offerFile: 'AQID', returnFile: 'BAUG', operation: creation };
+}
 const upload = (page, label, value) => page.getByLabel(label).setInputFiles({
   name: 'original.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
 });
@@ -68,6 +73,53 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
+  await t.test('maker files without an approval expiry or with a transaction ID only check status', async test => {
+    const submitted = operation(4);
+    const { txId, txExpiresAt, ...approval } = submitted;
+    const { approvalExpiresAt, ...incomplete } = approval;
+    const page = await open(test, 'wallet', { ...approval, swapKind: 'swap-offer' });
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const restore = page.getByRole('button', { name: 'Restore signed creation' });
+    const status = page.getByRole('button', { name: 'Check creation status' });
+    const hint = page.getByText(/maker backup is missing the approval expiry/i);
+    for (const handle of [incomplete, submitted]) {
+      await upload(page, 'Maker recovery file', makerBackup(handle));
+      await status.waitFor();
+      assert.equal(await restore.count(), 0);
+      assert.equal(await hint.isVisible(), handle === incomplete);
+      await status.click();
+      await page.getByRole('status').filter({ hasText: /Creation proposal .* is pending/ }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), handle);
+      assert.equal(await page.evaluate(() => window.selection.restores), 0);
+      await upload(page, 'Maker recovery file', makerBackup(approval));
+      await restore.waitFor();
+      assert.equal(await status.count(), 0);
+      assert.equal(await hint.count(), 0);
+    }
+    await restore.click();
+    await page.getByRole('alert').filter({ hasText: 'Stopped before creation approval' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.selection.lastRestore), approval);
+  });
+
+  await t.test('a submitted creation in this tab takes precedence over the older maker backup', async test => {
+    const page = await open(test, 'wallet', { ...first, swapKind: 'swap-offer' });
+    const { txId, txExpiresAt, ...approval } = first;
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    await upload(page, 'Maker recovery file', makerBackup(approval));
+    await page.getByRole('button', { name: 'Check creation status' }).click();
+    await page.getByRole('status').filter({ hasText: /Creation proposal .* is pending/ }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
+    assert.equal(await page.evaluate(() => window.selection.restores), 0);
+    assert.deepEqual(await download(page.getByRole('link', { name: 'Download swap creation operation handle' })), approval);
+
+    const before = await page.evaluate(() => window.selection.journalReads);
+    await upload(page, 'Maker recovery file', makerBackup({ ...first, txId: word(999) }));
+    await page.getByRole('button', { name: 'Check creation status' }).click();
+    await page.getByRole('alert').filter({ hasText: /conflicts with the saved proposal/i }).waitFor();
+    assert.equal(await page.evaluate(() => window.selection.journalReads), before);
+    assert.equal(await page.evaluate(() => window.selection.restores), 0);
+  });
+
   await t.test('exports the saved swap, current payment and maker backup without wrapper fields or note files', async test => {
     const page = await open(test, 'wallet', { ...first, locallyRejected: true, swapKind: 'swap-offer' });
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
@@ -90,9 +142,7 @@ test('operation selection and portable originals in Chromium', async t => {
     await row(imported).getByRole('button', { name: 'Select for candidate recovery' }).click();
     assert.deepEqual(await download(page.getByRole('link', { name: 'Download original operation handle' })), imported);
     const creation = operation(4);
-    const asset = { faucetId: accountId, amount: '2' };
-    const maker = { format: 'gotty-private-swap-maker-v1', makerId: accountId, proposalId: creation.proposalId,
-      noteId: word(8), offer: asset, request: asset, offerFile: 'AQID', returnFile: 'BAUG', operation: creation };
+    const maker = makerBackup(creation);
     await upload(page, 'Maker recovery file', maker);
     const link = page.getByRole('link', { name: 'Download swap creation operation handle' });
     assert.deepEqual(await download(link), creation);

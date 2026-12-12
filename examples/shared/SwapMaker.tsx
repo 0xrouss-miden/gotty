@@ -118,17 +118,22 @@ export function ShareOffer({ files }: { files: ShareableOffer }) {
     <Download data={files.offerFile} name={`offer-${files.noteId}.miden`}>Download offer for taker</Download></div>;
 }
 
-export function MakerRecovery({ disabled, canClaim, tokenId, lookup, restore, claim, checked, share, creationStatus, onSelect, claimedNoteId, verifyCreation }: {
+export function MakerRecovery({ disabled, canClaim, tokenId, lookup, restore, claim, checked, share, creation, creationStatus, onSelect, claimedNoteId, verifyCreation }: {
   disabled: boolean; canClaim: boolean; tokenId: string; lookup(file: File): void; restore(file: File): void; claim(noteId: string, asset: SwapAsset): void;
-  onSelect(file?: File): void; verifyCreation(checked: CheckedReturn): void; claimedNoteId?: string; checked?: CheckedReturn; share?: ShareableOffer; creationStatus?: { id: string; status: OperationStatus['status'] };
+  onSelect(file?: File): void; creation?: MakerBackup['operation'];
+  verifyCreation(checked: CheckedReturn): void; claimedNoteId?: string; checked?: CheckedReturn; share?: ShareableOffer; creationStatus?: { id: string; status: OperationStatus['status'] };
 }) {
   const [file, setFile] = useState<File>();
   const result = checked?.result;
+  const missingExpiry = creation && !creation.txId && creation.approvalExpiresAt === undefined;
   return <section aria-labelledby="recover-maker-title"><h2 id="recover-maker-title">Recover a private swap offer</h2>
     <label>Maker recovery file<input type="file" accept=".json,application/json" disabled={disabled}
       onChange={event => { const selected = event.currentTarget.files?.[0]; setFile(selected); onSelect(selected); }} /></label>
     <div className="actions"><button disabled={disabled || !file} onClick={() => file && lookup(file)}>Check offer and return</button>
-      <button className="secondary" disabled={disabled || !file} onClick={() => file && restore(file)}>Restore signed creation</button></div>
+      {file && creation && <button className="secondary" disabled={disabled} onClick={() => restore(file)}>
+        {creation.txId || missingExpiry ? 'Check creation status' : 'Restore signed creation'}
+      </button>}</div>
+    {missingExpiry && <p>This maker backup is missing the approval expiry. You can check creation status here. To resume, load the original maker backup.</p>}
     {creationStatus && <p role="status">Creation proposal <code>{creationStatus.id}</code> is {creationStatus.status}.</p>}
     {checked && result && <div><p>Checked offer <code>{checked.terms.noteId}</code></p>
       <dl><dt>Offered asset</dt><dd><AssetAmount asset={checked.terms.offeredAsset} tokenId={tokenId} /></dd>

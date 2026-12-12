@@ -6,7 +6,7 @@ import { WalletPanel } from '../shared/WalletPanel';
 window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
   const root = createRoot(document.getElementById('root'));
   const signal = new AbortController().signal;
-  const state = window.selection = { inspections: 0, requests: 0, journalReads: 0 };
+  const state = window.selection = { inspections: 0, requests: 0, journalReads: 0, restores: 0 };
   const session = {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
@@ -20,7 +20,16 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
     cancelReview() {},
-    async getOperationStatus() { state.journalReads++; return { status: 'pending' }; },
+    async getOperationStatus(handle) {
+      state.journalReads++;
+      state.lastStatus = handle;
+      return { status: 'pending' };
+    },
+    async restoreSwapOffer({ operation }) {
+      state.restores++;
+      state.lastRestore = operation;
+      throw new Error('Stopped before creation approval');
+    },
     async inspectExpiredCandidate(operation, { signal: reading }) {
       state.inspections++;
       state.reading = reading;

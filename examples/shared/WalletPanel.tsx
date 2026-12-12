@@ -568,13 +568,19 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       }
     }).catch(() => { /* The recovery action reports invalid backup files. */ });
   }
+  // Keep downloads tied to the selected file, even when this tab knows a later transaction.
+  const submittedCreation = view.originalOperations?.find(item =>
+    item.txId && item.proposalId === view.makerOperation?.proposalId);
+
   function restoreCreation(file: File) {
     void run('Looking for the signed offer creation…', async (session, current) => {
       const { operation, files } = await readBackup(file, session.id);
       if (current.recoveryFile !== file) return;
       session.signal.throwIfAborted();
       const saved = readSwap(address, session.id);
-      const handle = saved?.proposalId === operation.proposalId ? operationHandle(saved) : operation;
+      // A proposal-only tab record must not upgrade an incomplete file or hide a submitted transaction.
+      const submitted = saved?.proposalId === operation.proposalId && saved.txId ? operationHandle(saved) : submittedCreation;
+      const handle = submitted && operation.txId ? mergeOperationHandle(submitted, operation) : submitted ?? operation;
       const showStatus = async () => {
         const status = await session.getOperationStatus(handle);
         if (current.recoveryFile !== file) return;
@@ -823,7 +829,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <SwapOfferForm disabled={!canPrepare} prepare={prepareSwap} />
         <MakerForm disabled={!canPrepare} tokenId={session.tokenId} prepare={createOffer} />
         <MakerRecovery disabled={busy} canClaim={canPrepare} tokenId={session.tokenId} lookup={lookupReturn} restore={restoreCreation}
-          onSelect={selectRecovery}
+          onSelect={selectRecovery} creation={submittedCreation ?? view.makerOperation}
           claimedNoteId={view.returnClaim && snapshot?.receipt?.proposalId === view.returnClaim.proposalId ? view.returnClaim.noteId : undefined}
           claim={claim} verifyCreation={verifyCreation} checked={view.checkedReturn} share={share} creationStatus={view.restoredCreation} />
         {view.makerOperation && <p><DownloadOperationHandle handle={view.makerOperation} accountId={session.id}>Download swap creation operation handle</DownloadOperationHandle></p>}
