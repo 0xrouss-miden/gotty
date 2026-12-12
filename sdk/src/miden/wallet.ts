@@ -602,7 +602,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const operation = this.#readCreationApproval(saved);
     const file = copy(original, operation.scanFrom);
     if (file.senderId !== this.id || file.proposalId !== operation.proposalId) {
-      throw new PilotError('Choose the original note backup and its approval-only handle for this sender.');
+      throw new PilotError('The note backup does not match the sender account or proposal. Choose the original sender backup for this payment.');
     }
     return { operation, file };
   }
@@ -680,7 +680,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const { confirmDisclosure } = options;
     return this.#prepareReview(() => this.authority.readOnly(async () => {
       if (files.makerId !== this.id || files.proposalId !== operation.proposalId) {
-        throw new PilotError('Use the backup for this account and an approval that has no transaction ID.');
+        throw new PilotError('The offer backup does not match the maker account or proposal. Choose the original maker backup for this offer.');
       }
       const { offer, request } = readSwapBackupTerms(this.id, files, operation.scanFrom);
       await this.#confirmOffer(offer, request, confirmDisclosure);
