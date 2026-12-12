@@ -10,12 +10,13 @@ const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
 
 function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [result, setResult] = useState<'copied' | 'failed'>();
-  return <button className="button secondary" onClick={async () => {
+  async function copy() {
     try {
       await navigator.clipboard.writeText(value);
       setResult('copied');
     } catch { setResult('failed'); }
-  }}>{result === 'copied' ? <Check size={16} /> : <Copy size={16} />} {result === 'copied' ? 'Copied' : result === 'failed' ? 'Copy failed' : label}</button>;
+  }
+  return <button className="button secondary" onClick={() => void copy()}>{result === 'copied' ? <Check size={16} /> : <Copy size={16} />} {result === 'copied' ? 'Copied' : result === 'failed' ? 'Copy failed' : label}</button>;
 }
 
 type DashboardProps = {

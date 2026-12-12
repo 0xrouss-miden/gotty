@@ -191,7 +191,7 @@ function closeHost() {
   render();
 }
 
-connect.addEventListener('click', async () => {
+async function connectHost() {
   if (connect.disabled) return;
   localFileView?.abort();
   localFileView = undefined;
@@ -231,7 +231,7 @@ connect.addEventListener('click', async () => {
       : 'The payment host did not share an account. You can connect again.';
   }
   render();
-});
+}
 
 async function track(action: 'new' | 'check' | 'resume', readResult: () => Promise<PaymentStatus>) {
   const active = lifetime;
@@ -326,8 +326,7 @@ form.addEventListener('submit', event => {
   submitOrder(order, () => sendOrder(selected, order));
 });
 
-noteForm.addEventListener('submit', async event => {
-  event.preventDefault();
+async function submitNote() {
   const selected = host;
   const active = lifetime;
   const previous = purchase;
@@ -366,7 +365,7 @@ noteForm.addEventListener('submit', async event => {
   } finally {
     if (active === lifetime && (previous || !purchase)) { busy = false; render(); }
   }
-});
+}
 
 check.addEventListener('click', () => {
   const selected = host;
@@ -417,7 +416,7 @@ startAnother.addEventListener('click', () => {
   render();
 });
 
-receive.addEventListener('click', async () => {
+async function receiveNote() {
   const selected = host, order = purchase, scope = lifetime;
   if (!delivery || !selected || !('receivePrivatePayment' in selected) || !order || !scope || order.account !== selected.address || receive.disabled) return;
   busy = true;
@@ -462,8 +461,14 @@ receive.addEventListener('click', async () => {
       if (lifetime === scope) { busy = false; render(); }
     }
   }
-});
+}
 
+connect.addEventListener('click', () => void connectHost());
+noteForm.addEventListener('submit', event => {
+  event.preventDefault();
+  void submitNote();
+});
+receive.addEventListener('click', () => void receiveNote());
 disconnect.addEventListener('click', () => { closeHost(); void openSavedOrder(); });
 window.addEventListener('pagehide', closeHost);
 document.getElementById('host-origin')!.textContent = hostOrigin || 'Unconfigured';

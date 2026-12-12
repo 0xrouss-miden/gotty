@@ -48,7 +48,7 @@ export function Login({ client, onStart, onError }: {
     <span className="section-icon">{otp ? <KeyRound size={24} /> : <Shield size={24} />}</span>
     <h1>{otp ? 'Verify your email' : 'Sign in to your Miden account'}</h1>
     {otp && <p className="intro">Enter the code sent to <strong>{email.trim()}</strong>.</p>}
-    <form className="form-stack" onSubmit={submit}>
+    <form className="form-stack" onSubmit={event => void submit(event)}>
       {otp ? <label key="otp">Sign-in code
         <input autoComplete="one-time-code" autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required value={code} onChange={e => setCode(e.target.value)} disabled={busy} />
       </label> : <label key="email">Email address
@@ -92,7 +92,7 @@ export function StepUp({ challenge, finish, cancel }: { challenge: StepUpChallen
   }
 
   return <Modal title="Verify with Dynamic" onClose={cancel}>
-    <form className="form-stack" onSubmit={submit}>
+    <form className="form-stack" onSubmit={event => void submit(event)}>
       {challenge.method === 'passkey' ? <p className="muted">Approve the signature with your passkey.</p> : sent ? <label>Verification code
         <input autoComplete="one-time-code" autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required value={code} onChange={e => setCode(e.target.value)} disabled={busy} />
       </label> : <p className="muted">Dynamic requires an email code to authorize the signature.</p>}

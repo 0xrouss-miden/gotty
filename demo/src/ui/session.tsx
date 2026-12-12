@@ -493,7 +493,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} />
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
-        refresh={() => void refresh()} importFile={importNote} busy={Boolean(stage)} error={error} />}
+        refresh={() => void refresh()} importFile={(file, issuer) => void importNote(file, issuer)} busy={Boolean(stage)} error={error} />}
       {panel?.kind === 'send' && <SendDialog faucetId={panel.faucetId} close={() => { setPanel(undefined); setError(undefined); }}
         prepare={(address, amount, visibility) => void prepare(connected => {
           const payment = { to: address, amount: parseAssetAmount(amount, panel.faucetId), faucetId: panel.faucetId };

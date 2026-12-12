@@ -6,7 +6,7 @@ Give an existing EVM user a Miden Testnet account. Your app keeps its login, wal
 
 ## Install in another app
 
-With Node.js 22.12 or newer, run `npm ci` and `npm run pack:sdk` in the Gotty repository. Copy `sdk/gotty-miden-0.24.0-dev.0.tgz` to your app's `vendor/` directory. In the app, run
+With Node.js 22.13+ on the 22.x line or Node.js 24+, run `npm ci` and `npm run pack:sdk` in the Gotty repository. Copy `sdk/gotty-miden-0.24.0-dev.0.tgz` to your app's `vendor/` directory. In the app, run
 
 ```sh
 npm install ./vendor/gotty-miden-0.24.0-dev.0.tgz

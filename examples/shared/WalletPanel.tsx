@@ -595,7 +595,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       } catch (error) {
         if (consented && !session.signal.aborted) {
           try { await showStatus(); }
-          catch (lookupError) { throw new Error(`${message(error)} Status lookup also failed. ${message(lookupError)}`); }
+          catch (lookupError) { throw new Error(`${message(error)} Status lookup also failed. ${message(lookupError)}`, { cause: lookupError }); }
         }
         throw error;
       }
@@ -654,7 +654,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           return;
         }
         if (resuming && error instanceof SwapSaveError && error.beforeApproval) {
-          throw new Error('The tab could not save the checkpoint for this signed approval. Check its status.');
+          throw new Error('The tab could not save the checkpoint for this signed approval. Check its status.', { cause: error });
         }
         if (isSwap(review) && (current.payment?.handle.proposalId !== review.id || (error instanceof SwapSaveError && error.beforeApproval))) {
           current.swapProposalId = previousSwap;
@@ -667,10 +667,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         if (handle?.proposalId === review.id) {
           try {
             const saved = readSwap(address, handle.accountId);
-            if (saved?.proposalId !== review.id) throw new Error('The saved swap changed.');
+            if (saved?.proposalId !== review.id) throw new Error('The saved swap changed.', { cause: error });
             sessionStorage.setItem(swapCheckpointKey(address, handle.accountId), JSON.stringify({ ...saved, locallyRejected: true }));
           }
-          catch { throw new Error('This wallet declined approval. The tab could not save that decision.'); }
+          catch (failure) { throw new Error('This wallet declined approval. The tab could not save that decision.', { cause: failure }); }
         }
       } finally {
         if (!keepSignedReview) {

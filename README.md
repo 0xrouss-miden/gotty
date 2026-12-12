@@ -38,7 +38,7 @@ Pass the EIP-1193 provider and address your app already selected, or a `signType
 
 ## Run the demo
 
-Use Node.js 22.12 or later. Run these commands from the repository root.
+Use Node.js 22.13+ on the 22.x line or Node.js 24+. Run these commands from the repository root.
 
 ```bash
 npm ci
@@ -60,6 +60,7 @@ npm run dev -- --host localhost --port 5173
 | `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `node --test examples/tests/*.browser.mjs` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
+| `npm run lint` | Checks the SDK, demo, examples and tests with ESLint, including promise handling in the browser SDK. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run test:demo` | Checks that Vite can resolve the SDK and browser store before the first build. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |

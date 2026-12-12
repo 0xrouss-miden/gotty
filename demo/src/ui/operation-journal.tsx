@@ -73,9 +73,10 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
       } while (again && !signal.aborted);
       reading = false;
     }
-    void check();
-    window.addEventListener('focus', check, { signal });
-    document.addEventListener('visibilitychange', check, { signal });
+    const requestCheck = () => void check();
+    requestCheck();
+    window.addEventListener('focus', requestCheck, { signal });
+    document.addEventListener('visibilitychange', requestCheck, { signal });
     window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(prefix(wallet.id))) void check(); }, { signal });
     return () => life.abort();
   }, [wallet, busy]);

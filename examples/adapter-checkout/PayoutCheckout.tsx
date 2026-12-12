@@ -122,9 +122,9 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
         await recordStatus(row, { status: failure.status }, undefined, payouts);
         if (live() && failure.status === 'denied') setDeniedId(row.id);
       } else if (row && failure instanceof GottyPrivateClaimUnavailableError && failure.requestId === row.id) {
-        throw new Error('This payout is unavailable to claim. Check delivery with the sender, then check the saved payout.');
+        throw new Error('This payout is unavailable to claim. Check delivery with the sender, then check the saved payout.', { cause: failure });
       } else if (row && failure instanceof Error) {
-        throw new Error(`${failure.message} Check payout status before trying again.`);
+        throw new Error(`${failure.message} Check payout status before trying again.`, { cause: failure });
       } else { throw failure; }
     } finally {
       if (reservation.current === bind) reservation.current = undefined;

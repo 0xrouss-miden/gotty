@@ -51,7 +51,7 @@ const session = await connectMiden({
 
 ## Run a connector
 
-Use Node 22.12 or later. From the repository root, build the private SDK package and install the examples' independent dependencies.
+Use Node.js 22.13+ on the 22.x line or Node.js 24+. From the repository root, build the private SDK package and install the examples' independent dependencies.
 
 ```sh
 npm ci

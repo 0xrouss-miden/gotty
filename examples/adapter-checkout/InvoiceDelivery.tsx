@@ -74,7 +74,7 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
       if (failure instanceof PaymentHostError && failure.code === 'denied') {
         setMessage('The wallet kept the original. You can receive it later for this invoice.');
       } else {
-        throw new Error(`Could not receive the private note. ${failure instanceof Error ? failure.message : 'Check delivery again.'}`);
+        throw new Error(`Could not receive the private note. ${failure instanceof Error ? failure.message : 'Check delivery again.'}`, { cause: failure });
       }
     } finally {
       if (!scope.signal.aborted) {

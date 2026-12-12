@@ -45,9 +45,9 @@ type CanonicalFeatures<F extends RequestedFeatures, T extends readonly PaymentFe
   T extends readonly [infer First extends PaymentFeature, ...infer Rest extends PaymentFeature[]]
     ? First extends F[number] ? readonly [First, ...CanonicalFeatures<F, Rest>] : CanonicalFeatures<F, Rest> : readonly [];
 type GrantedConnection<F extends RequestedFeatures> = F extends RequestedFeatures ? PaymentHostConnection & Readonly<{ features: CanonicalFeatures<F> }> &
-  ('privateSwapFill' extends F[number] ? SwapMethod : {}) & ('privateP2idClaim' extends F[number] ? ClaimMethod : {}) &
-  ('fungibleAssets' extends F[number] ? { requestAssets(): Promise<FungibleBalance[]> } : {}) &
-  ('privateP2idSend' extends F[number] ? SendMethod : {}) & ('publicPaymentOutput' extends F[number] ? PublicOutputMethod : {}) : never;
+  ('privateSwapFill' extends F[number] ? SwapMethod : unknown) & ('privateP2idClaim' extends F[number] ? ClaimMethod : unknown) &
+  ('fungibleAssets' extends F[number] ? { requestAssets(): Promise<FungibleBalance[]> } : unknown) &
+  ('privateP2idSend' extends F[number] ? SendMethod : unknown) & ('publicPaymentOutput' extends F[number] ? PublicOutputMethod : unknown) : never;
 export type FungibleAssetHostConnection = GrantedConnection<typeof fungibleAssetFeatures>;
 export type PublicPaymentOutputHostConnection = GrantedConnection<typeof publicOutputFeatures>;
 export type SwapPaymentHostConnection = GrantedConnection<typeof privateSwapFeatures>;
@@ -104,7 +104,6 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
   const lifetime = new AbortController();
   const pending = new Map<string, PendingPayment>();
   let closed = false, connected = false;
-  let retry: number, timeout: number;
   let accept!: (account: PaymentAccount) => void, decline!: (reason: unknown) => void;
   const account = new Promise<PaymentAccount>((resolve, reject) => { accept = resolve; decline = reject; });
 
@@ -295,8 +294,8 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
   window.addEventListener('pagehide', close);
   signal.addEventListener('abort', aborted, { once: true });
   // An explicit grant can be attached after the iframe loads. Only this idempotent handshake is retransmitted.
-  retry = window.setInterval(hello, 500);
-  timeout = window.setTimeout(() => stop(true, new PaymentHostError('unavailable')), 8_000);
+  const retry = window.setInterval(hello, 500);
+  const timeout = window.setTimeout(() => stop(true, new PaymentHostError('unavailable')), 8_000);
   hello();
   const selected = await account;
   signal.throwIfAborted();
