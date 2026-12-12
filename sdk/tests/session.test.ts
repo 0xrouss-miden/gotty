@@ -6,7 +6,8 @@ import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError, midenTestnet } from '../src/index.ts';
-import { createAccountAuthority, guardGuardianExecution } from '../src/miden/authority.ts';
+import { createAccountAuthority } from '../src/miden/authority.ts';
+import { guardGuardianExecution, guardGuardianDispatch } from '../src/miden/client-compat.ts';
 import { AccountObserver } from '../src/miden/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
@@ -136,6 +137,27 @@ async function connectedSigner() {
   guardian.setSigner(authority.signer);
   return { authority, binding, guardian, host, signatures: () => signatures };
 }
+
+test('ending a session still revokes its grant while a canceled payment drains', async t => {
+  const { binding, guardian } = await connectedSigner();
+  t.after(() => binding.close());
+  const grant = new GuardianSession(await WebCryptoSessionKey.generate(), binding.signer.commitment,
+    Math.floor(Date.now() / 1000) + 3600, 'maker');
+  guardian.setSession(grant);
+  const transport = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(String(url), 'https://guardian.invalid/session/logout');
+    assert.equal(init.method, 'POST');
+    return Response.json({ revoked: true });
+  });
+  const operation = new AbortController();
+  const check = () => operation.signal.throwIfAborted();
+  await guardGuardianDispatch(guardian, check, async () => assert.fail('Unexpected payment write'), async () => {
+    operation.abort();
+    assert.equal(await guardian.revokeSession(grant), true);
+  });
+  assert.equal(transport.mock.callCount(), 1);
+  assert.equal(guardian.getSession(), null);
+});
 
 test('canceling while the delegated key signs an acknowledgment prevents its HTTP POST', async t => {
   const { authority, binding, guardian, signatures } = await connectedSigner();

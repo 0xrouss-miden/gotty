@@ -5,6 +5,7 @@ import type { AccountSigner } from './authority.ts';
 import type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
 } from './candidate-types.ts';
+import { withGuardianTransport, type GuardianTransport } from './client-compat.ts';
 import { PilotError } from './errors.ts';
 
 type RequestOptions = {
@@ -75,11 +76,7 @@ export async function requestCandidateAbandonment({
     },
   });
 
-  // Guardian 0.20 has no public transport hook. Scope the guard to this disposable client. The official
-  // transport still assembles its headers and typed errors, and the official endpoint decodes the reply.
-  const transport = Reflect.get(guardian, 'fetch');
-  if (typeof transport !== 'function') throw new PilotError('This Guardian client cannot send a reviewed candidate request.');
-  Object.defineProperty(guardian, 'fetch', { value: async (path: string, init: RequestInit): Promise<Response> => {
+  const guardDispatch = (send: GuardianTransport): GuardianTransport => async (path, init) => {
     active();
     if (!signed || dispatched || path !== '/delta/candidate/abandon' || init.method !== 'POST' || init.body !== body) {
       throw new PilotError('The Guardian request does not match the reviewed candidate.');
@@ -88,7 +85,7 @@ export async function requestCandidateAbandonment({
     onDispatch?.();
     dispatched = true;
     try {
-      const response: Response = await transport.call(guardian, path, { ...init, signal, redirect: 'error' });
+      const response = await send(path, { ...init, signal, redirect: 'error' });
       if (response.status !== 202) throw new PilotError('Guardian returned an unexpected candidate response.');
       return response;
     } catch (error) {
@@ -99,13 +96,15 @@ export async function requestCandidateAbandonment({
       }
       throw error;
     }
-  } });
+  };
 
-  await whileActive(signal, () => saveCheckpoint(prepared, signal));
-  active();
   let checkpoint: Extract<CandidateAbandonmentCheckpoint, { phase: 'acknowledged' }>;
   try {
-    const reply = await guardian.abandonCandidate(accountId, nonce, proposalId);
+    const reply = await withGuardianTransport(guardian, guardDispatch, async () => {
+      await whileActive(signal, () => saveCheckpoint(prepared, signal));
+      active();
+      return guardian.abandonCandidate(accountId, nonce, proposalId);
+    });
     if (reply.accountId !== accountId || reply.nonce !== nonce || reply.commitment !== prepared.newCommitment ||
       !['pending', 'abandoned', 'retained'].includes(reply.state) ||
       ((reply.state === 'pending' || reply.abandonRequestedAt !== undefined) &&

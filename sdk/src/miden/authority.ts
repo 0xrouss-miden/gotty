@@ -1,5 +1,5 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
-import type { GuardianHttpClient, RequestAuthPayload, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
+import type { RequestAuthPayload, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
 import { whileActive } from '../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from './errors.ts';
 
@@ -8,76 +8,6 @@ export type AccountSigner = Signer & {
   signCommitmentWithSignal?(id: string, signal: AbortSignal, beforePrompt?: () => Promise<void>): Promise<string>;
   signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal): Promise<string>;
 };
-
-/** These methods belong to one account client, reserved by its enclosing exclusive operation. */
-async function guardCalls<T>(methods: readonly (readonly [object, string, (() => Promise<void>)?])[], check: () => void, execute: () => Promise<T>): Promise<T> {
-  const originals = methods.map(([target, name]) => ({ target, name, own: Object.getOwnPropertyDescriptor(target, name) }));
-  try {
-    for (const [target, name, beforeCall] of methods) {
-      const method = Reflect.get(target, name);
-      const invoke = (...args: unknown[]) => {
-        check();
-        const result = Reflect.apply(method, target, args);
-        if (result instanceof Promise) return result.finally(check);
-        check();
-        return result;
-      };
-      Object.defineProperty(target, name, { configurable: true, writable: true, value: beforeCall
-        ? async (...args: unknown[]) => { check(); await beforeCall(); return invoke(...args); } : invoke });
-    }
-    return await execute();
-  } finally {
-    for (const { target, name, own } of originals) {
-      if (own) Object.defineProperty(target, name, own);
-      else Reflect.deleteProperty(target, name);
-    }
-  }
-}
-
-/** Guardian 0.20 checks getSession after signing the HTTP request, immediately before fetch and on retries. */
-export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: () => void, execute: () => Promise<T>, beforeWrite?: () => Promise<void>): Promise<T> {
-  return guardCalls([[guardian, 'getSession'], [guardian, 'signDeltaProposal', beforeWrite], [guardian, 'pushDelta', beforeWrite]], check, execute);
-}
-
-/** Guardian 0.20 authenticates each delivery and replay before calling this account client's transport. */
-export async function guardGuardianDispatch<T>(guardian: GuardianHttpClient, check: () => void,
-  beforeWrite: ((kind: 'approval' | 'execution') => Promise<void>) | undefined, run: () => Promise<T>): Promise<T> {
-  const original = Object.getOwnPropertyDescriptor(guardian, 'fetch');
-  const transport = Reflect.get(guardian, 'fetch');
-  if (typeof transport !== 'function') throw new PilotError('This Guardian client cannot dispatch a reviewed transaction.');
-  const send = async (path: string, init: RequestInit): Promise<Response> => {
-    check();
-    const approval = path === '/delta/proposal' && (init.method === 'POST' || init.method === 'PUT');
-    const execution = path === '/delta' && init.method === 'POST';
-    if (beforeWrite && (approval || execution)) {
-      const grant = guardian.getSession();
-      await beforeWrite(approval ? 'approval' : 'execution');
-      check();
-      if (grant && guardian.getSession() !== grant) throw new PilotError('The Guardian session changed before dispatch.');
-      check();
-    }
-    return transport.call(guardian, path, init);
-  };
-  Object.defineProperty(guardian, 'fetch', { configurable: true, writable: true, value: send });
-  try { return await run(); }
-  finally {
-    if (original) Object.defineProperty(guardian, 'fetch', original);
-    else Reflect.deleteProperty(guardian, 'fetch');
-  }
-}
-
-/** Guardian checks its delegated session after signing each authenticated read, just before fetch. */
-export function guardGuardianRead<T>(guardian: GuardianHttpClient, check: () => void, read: () => Promise<T>): Promise<T> {
-  return guardCalls([[guardian, 'getSession']], check, read);
-}
-
-/** Guardian 0.20 composes multiple Miden calls inside a single import or preview helper. */
-export function guardNotePreparation<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, prepare: () => Promise<T>): Promise<T> {
-  return guardCalls([
-    [guardian, 'getSession'], [client, 'getSyncHeight'], [client, 'syncChain'], [client, 'feeAwareTransactionRequestBuilder'],
-    [client.accounts, 'get'], [client.accounts, 'insert'], [client.notes, 'get'], [client.notes, 'import'], [client.transactions, 'preview'],
-  ], check, prepare);
-}
 
 /** Guardian can request a wallet signature in the same call that detects a lost grant. */
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {
