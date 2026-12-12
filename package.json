@@ -12,6 +12,7 @@
     "preview": "npm run preview --workspace ./demo --",
     "check": "tsc --noEmit",
     "test": "npm test --workspace ./sdk",
+    "test:demo": "node --test demo/tests/*.test.mjs",
     "check:testnet": "node --test sdk/tests/browser/testnet.test.mjs",
     "test:package": "node --test sdk/tests/browser/package.test.mjs",
     "test:browser": "node --test sdk/tests/browser/approval.test.mjs",

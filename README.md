@@ -61,6 +61,7 @@ npm run dev -- --host localhost --port 5173
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `node --test examples/tests/*.browser.mjs` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
+| `npm run test:demo` | Checks that Vite can resolve the SDK and browser store before the first build. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
 
