@@ -1,12 +1,12 @@
 import {
-  Account, AccountInterface, Endpoint, MidenClient, NetworkId, NoteFile, RpcClient,
+  type Account, Endpoint, MidenClient, NoteFile, RpcClient,
 } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, type DeltaObject, type HistoryOptions, type HistoryPage,
   type Signer,
 } from '@openzeppelin/guardian-client';
 import {
-  AccountInspector, MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal,
+  MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal,
 } from '@openzeppelin/miden-multisig-client';
 import { createSessionStore } from '#session-store';
 import { inspectCandidateEvidence, sameCandidate } from './candidate-evidence.ts';
@@ -16,11 +16,12 @@ import type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   CandidateIdentity, ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './candidate-types.ts';
-import { openAccount, supportsSigner } from './accounts.ts';
-import { accountId, canonicalWord, testnetAddress } from './address.ts';
+import { AccountState } from './account-state.ts';
+import { openAccount } from './accounts.ts';
+import { accountId, testnetAddress } from './address.ts';
 import { readSendOptions, type SendOptions } from './send-options.ts';
 import { validateAmount } from './amount.ts';
-import { listFungibleNotes, readBalance, readVault } from './assets.ts';
+import { listFungibleNotes, readBalance } from './assets.ts';
 import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, Review, WatchAccountOptions } from './session-types.ts';
 import { createAccountAuthority } from './authority.ts';
 import { guardGuardianRead, guardNotePreparation } from './client-compat.ts';
@@ -33,7 +34,6 @@ import {
 import {
   buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset, restorePrivateNonFungibleSendProposal,
 } from './non-fungible-send.ts';
-import { noteHandleScope, withNoteHandles } from './note-file.ts';
 import { AccountObserver, type ForegroundOptions } from './observer.ts';
 import { pendingPrivateP2idFile, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
 import { readOperationHandle } from './operation-handle.ts';
@@ -101,16 +101,6 @@ type PrivateSendSource<F extends SendFile> = {
   operation: OperationHandle;
   restore: (local: Account, nonce: number, summary: string) => Promise<SendProposal<F>>;
 };
-type SyncOptions = { fetchPrivateNotes?: boolean; forResubmission?: boolean; signal?: AbortSignal };
-type SyncedState = {
-  canonical: { nonce: number; commitment: string };
-  nonce: number;
-  pending: boolean;
-  localCommitment?: string;
-  syncHeight: number;
-};
-type ReadyAccount = { nonce: number; local: Account; localCommitment: string };
-
 const recallableSendFields = new Set(['to', 'amount', 'reclaimAtBlock', 'signal']);
 
 type SessionStore = Awaited<ReturnType<typeof createSessionStore>>;
@@ -120,10 +110,10 @@ async function releaseStore(client: MidenClient | undefined, store: SessionStore
   finally { await store?.remove(); }
 }
 
-/** A single authenticated, disposable account client. The caller owns the session lifetime. */
 type OpenPreferences = AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
 type SessionConfig<Mode extends ProvingMode> = MidenPilotConfig & ProvingServices<Mode> & { readonly proving: Mode };
 
+/** A single authenticated, disposable account client. The caller owns the session lifetime. */
 export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   readonly #config: SessionConfig<Mode>;
   readonly id: string;
@@ -135,11 +125,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   readonly #transactions: TransactionLifecycle;
   readonly #observer: AccountObserver<AccountSnapshot>;
   #closing?: Promise<void>;
-  #recoveryIncomplete = false;
+  readonly #accountState: AccountState;
   readonly #rpc: RpcClient;
-  readonly #openingCommitment: string;
-  readonly #guardianCommitment: string;
-  readonly #guardianScheme: Multisig['guardianScheme'];
 
   private constructor(
     private readonly client: MidenClient,
@@ -152,13 +139,10 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     private readonly progress: Progress,
     private readonly onClose?: () => void,
     onOperationUpdate?: OperationUpdate,
-    private readonly noteFaucets?: 'all' | ReadonlySet<string>,
+    noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
     this.#config = config;
     this.id = account.accountId;
-    this.#openingCommitment = withNoteHandles(own => own(account.account.to_commitment()).toHex());
-    this.#guardianCommitment = canonicalWord(account.guardianCommitment);
-    this.#guardianScheme = account.guardianScheme;
     this.address = testnetAddress(this.id);
     this.tokenId = accountId(config.tokenId);
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
@@ -166,11 +150,15 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       client, guardian: multisigs.guardianClient, rpc: this.#rpc, prover: config.prover,
       check: signal => this.#active(signal), onOperationUpdate,
     });
+    this.#accountState = new AccountState({
+      account, authority, client, guardian: multisigs.guardianClient, rpc: this.#rpc, transactions: this.#transactions,
+      address: this.address, tokenId: this.tokenId, noteFaucets,
+    });
     this.#approvals = new ReviewApproval({
       notes: client.notes, account, authority, guardian: multisigs.guardianClient, rpc: this.#rpc,
-      transactions: this.#transactions, sync: signal => this.#sync({ signal }), check: signal => this.#active(signal),
+      transactions: this.#transactions, sync: signal => this.#accountState.sync({ signal }), check: signal => this.#active(signal),
     });
-    this.#observer = new AccountObserver(authority, () => this.#readSnapshot());
+    this.#observer = new AccountObserver(authority, () => this.#accountState.snapshot());
   }
 
   get signal(): AbortSignal { return this.authority.signal; }
@@ -223,7 +211,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       const { account, recovered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress);
       const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress,
         onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
-      if (wallet.recovered) await wallet.#recoverPublicNotes();
+      if (wallet.recovered) await wallet.#accountState.recoverPublicNotes();
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
       return wallet;
@@ -266,61 +254,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       check();
       if (this.#transactions.pending || this.#approvals.signed) throw new AccountConflictError('account_busy');
       const guardian = this.multisigs.guardianClient;
-      return guardGuardianRead(guardian, check, () => this.#readFungibleBalances(check));
+      return guardGuardianRead(guardian, check, () => this.#accountState.fungibleBalances(check));
     }));
-  }
-
-  #matchesSigningPolicy(account: Account): boolean {
-    // The pinned inspector checks the guarded-multisig auth_tx procedure before reading its policy.
-    const policy = AccountInspector.fromAccount(account);
-    return policy.numSigners === 1 && policy.signerCommitments.length === 1 &&
-      supportsSigner(policy, this.authority.signer) && policy.guardianScheme === this.#guardianScheme &&
-      !!policy.guardianCommitment && canonicalWord(policy.guardianCommitment) === this.#guardianCommitment;
-  }
-
-  async #readFungibleBalances(check: () => void): Promise<{ faucetId: string; amount: string }[]> {
-    const guardian = this.multisigs.guardianClient;
-    const head = await guardian.getCanonicalNonce(this.id);
-    check();
-    const changed = () => new AccountConflictError('account_state_changed');
-    if (head.accountId !== this.id || !Number.isSafeInteger(head.nonce) || head.nonce < 0) throw changed();
-    const nonce = BigInt(head.nonce), commitment = canonicalWord(head.commitment);
-    const scope = noteHandleScope(), { own } = scope;
-    try {
-      let account = await this.client.accounts.get(this.id);
-      if (account) own(account);
-      check();
-      const localNonce = account ? own(account.nonce()).asInt() : undefined;
-      if (account && own(account.id()).toString() !== this.id) throw changed();
-      if (localNonce !== undefined && localNonce > nonce) throw changed();
-      if (account && localNonce === nonce && own(account.to_commitment()).toHex() !== commitment) throw changed();
-      if (!account || localNonce !== nonce) {
-        if (nonce === 0n) throw changed();
-        const state = await guardian.getState(this.id);
-        check();
-        if (state.accountId !== this.id || canonicalWord(state.commitment) !== commitment) throw changed();
-        // Another device advanced the private account. Verify this snapshot without changing our store.
-        account = own(Account.deserialize(Uint8Array.from(atob(state.stateJson.data), char => char.charCodeAt(0))));
-        if (own(account.id()).toString() !== this.id || own(account.nonce()).asInt() !== nonce ||
-            own(account.to_commitment()).toHex() !== commitment) throw changed();
-      }
-      if (!this.#matchesSigningPolicy(account)) throw changed();
-      const vault = own(account.vault());
-      if (nonce === 0n && (commitment !== this.#openingCommitment || vault.assets().map(own).length)) throw changed();
-      const proof = own(await this.#rpc.getAccountProof(own(account.id())));
-      check();
-      const onChain = own(proof.accountCommitment()).toHex();
-      const undeployed = nonce === 0n && onChain === '0x' + '0'.repeat(64);
-      if (own(proof.accountId()).toString() !== this.id || (!undeployed && onChain !== commitment)) throw changed();
-      const tail = await guardian.getStateTail(this.id);
-      check();
-      if (tail.queue.length || tail.acceptsSubmissions !== true) throw new AccountConflictError('account_busy');
-      if (tail.state.accountId !== this.id || canonicalWord(tail.state.commitment) !== commitment) throw changed();
-      return vault.fungibleAssets().map(own).map(asset => ({
-        faucetId: own(asset.faucetId()).toBech32(NetworkId.testnet(), AccountInterface.BasicWallet),
-        amount: asset.amount().toString(),
-      }));
-    } finally { scope.close(); }
   }
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */
@@ -342,39 +277,17 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     return this.#observer.watch(options);
   }
 
-  async #readSnapshot(): Promise<AccountSnapshot> {
-    if (this.#recoveryIncomplete) await this.#recoverPublicNotes();
-    const { pending, localCommitment, canonical, syncHeight, assets, balance, nonce } = await this.#withSync(
-      { fetchPrivateNotes: true }, ({ pending, localCommitment, canonical, syncHeight }, local) => {
-        if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
-        return { pending, localCommitment, canonical, syncHeight, ...readVault(local, this.tokenId) };
-      },
-    );
-    const available = await listFungibleNotes(this.client, this.id);
-    const notes = available.filter(note => note.faucetId === this.tokenId).map(({ id, sender, amount, visibility }) => ({ id, sender, amount, visibility }));
-    const selected = this.noteFaucets;
-    const history = await this.account.deltaHistory({ limit: 12 });
-    return {
-      account: { id: this.id, address: this.address, nonce, commitment: localCommitment, assets },
-      guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
-      ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
-      notes, history: history.entries, balance,
-      pending, ...this.#transactions.snapshot(),
-      recoveryIncomplete: this.#recoveryIncomplete,
-    };
-  }
-
   /** Read an operation saved by this app, including from an earlier browser session. */
   async getOperationStatus(saved: OperationHandle): Promise<OperationStatus> {
     this.#active();
-    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+    const operation = this.#readOperation(saved);
     return this.#observer.read(() => this.#transactions.status(operation));
   }
 
   /** Inspect the original proposal, including from a handle saved on an earlier device. */
   inspectExpiredCandidate(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
-    const operation = readOperationHandle(saved, this.id, this.#guardianCommitment);
+    const operation = this.#readOperation(saved);
     return whileActive(signal, () => this.#observer.read(async () => {
       const result = await this.#inspectCandidate(operation, signal);
       this.#active(signal);
@@ -414,7 +327,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   /** Check a portable request without obtaining another owner signature. */
   getCandidateAbandonment(saved: CandidateAbandonmentCheckpoint, { signal: caller }: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
-    const checkpoint = readCandidateCheckpoint(saved, this.id, this.#guardianCommitment);
+    const checkpoint = readCandidateCheckpoint(saved, this.id, this.#accountState.guardianCommitment);
     const operation = candidateOperation(checkpoint);
     return whileActive(signal, () => this.#observer.read(async () => {
       const result = await this.#inspectCandidate(operation, signal, checkpoint);
@@ -432,9 +345,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const check = () => this.#active(signal);
     check();
     const guardian = this.multisigs.guardianClient;
-    const checkAccount = (account: Account) => account.isPrivate() && this.#matchesSigningPolicy(account) &&
-      withNoteHandles(own => own(account.nonce()).asInt() !== 0n || own(account.to_commitment()).toHex() === this.#openingCommitment);
-    return guardGuardianRead(guardian, check, () => inspectCandidateEvidence({ guardian, rpc: this.#rpc, checkAccount, check }, operation, expected));
+    return guardGuardianRead(guardian, check, () => inspectCandidateEvidence({
+      guardian, rpc: this.#rpc, checkAccount: account => this.#accountState.matchesCandidateAccount(account), check,
+    }, operation, expected));
   }
 
   /** Return the public P2ID from this payer's exact included transaction, including after its recipient claims it. */
@@ -444,7 +357,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();
-    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+    const operation = this.#readOperation(saved);
     if (typeof txId !== 'string' || txId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(txId)) {
       throw new PilotError('Supply the original Miden transaction ID.');
     }
@@ -459,7 +372,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();
-    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+    const operation = this.#readOperation(saved);
     const file = readPrivateSendFile(backup, operation);
     return whileActive(signal, () => this.#observer.read(() =>
       this.#transactions.privateReceipt(operation, file, this.tokenId, check)));
@@ -468,7 +381,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */
   async verifySwapOfferCreation(saved: OperationHandle, noteId: string): Promise<boolean> {
     this.#active();
-    const operation = readOperationHandle(saved, this.id, this.account.guardianCommitment);
+    const operation = this.#readOperation(saved);
     if (typeof noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(noteId)) throw new PilotError('Supply the original swap note ID.');
     return this.#observer.read(async () => (await readOperationDelta(this.multisigs.guardianClient, operation, (delta, summary, proposalId) =>
       delta.status.status === 'canonical' && proposalId === operation.proposalId &&
@@ -549,7 +462,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     const check = () => this.#active(signal);
     check();
-    const operation = readOperationHandle(saved, this.id, this.#guardianCommitment);
+    const operation = this.#readOperation(saved);
     if (typeof expectedNoteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(expectedNoteId)) throw new PilotError('Supply the original payment note ID.');
     const noteId = expectedNoteId.toLowerCase();
     return this.#prepareNote(signal, async () => {
@@ -685,7 +598,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   #readPrivateSendBackup<F extends SendFile>(saved: OperationHandle, original: F, copy: (file: F, bound: number) => F) {
-    const operation = readOperationHandle(saved, this.id, this.#guardianCommitment);
+    const operation = this.#readOperation(saved);
     const file = copy(original, operation.scanFrom);
     if (file.senderId !== this.id || file.proposalId !== operation.proposalId || operation.txId !== undefined) {
       throw new PilotError('Choose the original note backup and its approval-only handle for this sender.');
@@ -715,7 +628,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         throw new PilotError('Permission is required before preparing the private transfer.');
       }
       check();
-      const { draft, file, requestBytes, boundBlock, expiresAt, fee } = await this.#withReadyAccount(signal, ({ nonce, local }) =>
+      const { draft, file, requestBytes, boundBlock, expiresAt, fee } = await this.#accountState.withReadyAccount(signal, ({ nonce, local }) =>
         'build' in source
           ? source.build(local, nonce + 1)
           : this.#restorePrivateSend(source.operation, nonce + 1, signal, summary => source.restore(local, nonce + 1, summary)));
@@ -753,7 +666,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     return this.#prepareReview(() => this.authority.readOnly(async () => {
       if (typeof saveOfferFiles !== 'function') throw new PilotError('Choose where to save the offer and its return before signing.');
       await this.#confirmOffer(offer, request, confirmDisclosure);
-      const built = await this.#withReadyAccount(this.signal, ({ nonce, local }) =>
+      const built = await this.#accountState.withReadyAccount(this.signal, ({ nonce, local }) =>
         buildSwapOfferProposal(this.client, this.account, local, nonce + 1, offer, request, this.tokenId));
       return this.#stageOffer(built, { restored: false, saveOfferFiles });
     }));
@@ -761,7 +674,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   /** Review the exact creation approval already held by Guardian, before any candidate or submission. */
   async restoreSwapOffer(options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
-    const operation = readOperationHandle(options.operation, this.id, this.account.guardianCommitment);
+    const operation = this.#readOperation(options.operation);
     const files = copyOfferFiles(options.files);
     const { confirmDisclosure } = options;
     return this.#prepareReview(() => this.authority.readOnly(async () => {
@@ -770,7 +683,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       }
       const { offer, request } = readSwapBackupTerms(this.id, files, operation.scanFrom);
       await this.#confirmOffer(offer, request, confirmDisclosure);
-      return this.#withReadyAccount(this.signal, async ({ nonce, local }) => {
+      return this.#accountState.withReadyAccount(this.signal, async ({ nonce, local }) => {
         if (operation.nonce !== nonce + 1) throw new AccountConflictError('account_state_changed');
         await this.#approvals.requireUnexecutedCreation(operation, this.signal);
         const delta = await this.multisigs.guardianClient.getDeltaProposal(this.id, operation.proposalId);
@@ -831,7 +744,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       const offer = await prepareSwapOffer(this.client, this.#rpc, this.#config, this.id, options, signal);
       check();
       const intent = { kind: 'swap-fill', offer } as const;
-      return this.#withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
+      return this.#accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
         if (readBalance(local, offer.pay.faucetId) < offer.pay.amount) {
           throw new PilotError('Insufficient balance for the requested swap asset.');
         }
@@ -882,7 +795,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     active.throwIfAborted();
     return this.#exclusive(async () => {
       check();
-      await this.authority.readOnly(() => guardGuardianRead(this.multisigs.guardianClient, check, () => this.#sync({ signal: active })));
+      await this.authority.readOnly(() => guardGuardianRead(this.multisigs.guardianClient, check, () => this.#accountState.sync({ signal: active })));
       await this.#transactions.retryProof(active, progress);
     });
   }
@@ -891,7 +804,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   retrySubmission(expectedTxId: string, signal: AbortSignal = this.signal, progress: Progress = this.progress): Promise<void> {
     const active = AbortSignal.any([this.signal, signal]);
     return this.#exclusive(() => this.#transactions.retrySubmission(expectedTxId, active, progress, window =>
-      this.authority.readOnly(() => this.#sync({ forResubmission: window === 'full', signal: active }))));
+      this.authority.readOnly(() => this.#accountState.sync({ forResubmission: window === 'full', signal: active }))));
   }
 
   #active(signal?: AbortSignal): void {
@@ -926,11 +839,6 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     });
   }
 
-  async #recoverPublicNotes(): Promise<void> {
-    const report = await this.account.recoverNotes({ transportDrain: false, proposalImport: false });
-    this.#recoveryIncomplete = report.problems.length > 0 || Boolean(report.backfill?.retryable);
-  }
-
   async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure<Mode>,
     noteId?: string, signal = this.signal) {
     const disclosure: PrivateNoteDisclosure<Mode> = {
@@ -956,9 +864,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     }, intent, nonce, commitment, reusePending, retainedId);
   }
 
+  #readOperation(saved: OperationHandle): OperationHandle {
+    return readOperationHandle(saved, this.id, this.#accountState.guardianCommitment);
+  }
+
   #operationFor(proposal: Proposal, scanFrom: number, approvalExpiresAt?: number): OperationHandle {
     return Object.freeze({
-      version: 1, network: 'testnet', guardianCommitment: this.account.guardianCommitment.toLowerCase(),
+      version: 1, network: 'testnet', guardianCommitment: this.#accountState.guardianCommitment,
       accountId: this.id, proposalId: proposal.id, nonce: proposal.nonce, scanFrom, approvalExpiresAt,
     });
   }
@@ -972,7 +884,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     Promise<Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview> {
     const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
     this.#active(signal);
-    return this.#withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
+    return this.#accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
       const balance = (id: string) => readBalance(local, id);
       if (intent.kind === 'send' && intent.amount > balance(intent.faucetId)) throw new PilotError('Insufficient balance.');
       const { draft, summary } = await this.#proposalFor(intent, nonce, localCommitment, reusePendingProposal, signal);
@@ -1041,53 +953,5 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         return review;
       } finally { summary.free?.(); }
     });
-  }
-
-  #sync(options: SyncOptions = {}) {
-    return this.#withSync(options, state => state);
-  }
-
-  #withReadyAccount<T>(signal: AbortSignal, use: (account: ReadyAccount) => Promise<T>): Promise<T> {
-    return this.#withSync({ signal }, ({ pending, nonce, localCommitment }, local) => {
-      this.#active(signal);
-      if (pending) throw new AccountConflictError('account_busy');
-      if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
-      return use({ nonce, local, localCommitment });
-    });
-  }
-
-  /** The browser owns these WASM handles until the last asynchronous account check finishes. */
-  async #withSync<T>(
-    { fetchPrivateNotes = false, forResubmission = false, signal = this.signal }: SyncOptions,
-    read: (state: SyncedState, local?: Account) => T | Promise<T>,
-  ): Promise<T> {
-    const summary = await (fetchPrivateNotes ? this.client.sync() : this.client.syncChain());
-    const syncHeight = withNoteHandles(own => own(summary).blockNum());
-    signal.throwIfAborted();
-    await this.account.syncState();
-    signal.throwIfAborted();
-    const guardian = this.multisigs.guardianClient;
-    const preflight = fetchPrivateNotes ? undefined : await guardian.getCanonicalNonce(this.id);
-    signal.throwIfAborted();
-    const tail = await guardian.getStateTail(this.id);
-    signal.throwIfAborted();
-    const local = await this.client.accounts.get(this.id);
-    try {
-      signal.throwIfAborted();
-      const localNonce = local ? withNoteHandles(own => Number(own(local.nonce()).asInt())) : undefined;
-      const localCommitment = local ? withNoteHandles(own => own(local.to_commitment()).toHex()) : undefined;
-      // An empty tail is the canonical state. A matching commitment binds the nonce too.
-      const matchesTail = fetchPrivateNotes && !tail.queue.length && localNonce !== undefined &&
-        Number.isSafeInteger(localNonce) && localCommitment === canonicalWord(tail.state.commitment);
-      const canonical = preflight ?? (matchesTail
-        ? { nonce: localNonce, commitment: tail.state.commitment }
-        : await guardian.getCanonicalNonce(this.id));
-      const nonce = localNonce ?? canonical.nonce;
-      signal.throwIfAborted();
-      await this.#transactions.reconcile(canonical, localCommitment, forResubmission);
-      const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
-        localCommitment !== canonicalWord(canonical.commitment) || this.#transactions.pending;
-      return await read({ nonce, pending, localCommitment, canonical, syncHeight }, local ?? undefined);
-    } finally { local?.free?.(); }
   }
 }
