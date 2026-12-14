@@ -216,6 +216,7 @@ test('a second device can finish only the original approved creation', async t =
       const postsBefore = post.mock.callCount(), sync = t.mock.method(firstDevice, 'syncChain');
       const initialAsset = selected && { ...selected };
       type Backup = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
+      const changedDisclosure = () => assert.fail('The disclosure method changed after the call');
       const prepare = (approve: boolean, saveNoteFile: (file: Backup) => Promise<void>) => {
         const options = {
           to, ...(selected ? { asset: selected } : { assets: rows }),
@@ -233,6 +234,7 @@ test('a second device can finish only the original approved creation', async t =
           },
         };
         const pending = 'asset' in options ? first.preparePrivateNonFungibleSend(options) : first.preparePrivateFungibleSend(options);
+        options.confirmDisclosure = changedDisclosure;
         options.saveNoteFile = async () => assert.fail('The note writer changed after preparation');
         return pending;
       };
@@ -275,9 +277,18 @@ test('a second device can finish only the original approved creation', async t =
         };
         return options;
       };
-      const restore = (operation: OperationHandle, file = backup) => 'asset' in file
-        ? second.restoreSignedPrivateNonFungibleSend(restoreOptions(operation, file))
-        : second.restoreSignedPrivateFungibleSend(restoreOptions(operation, file));
+      const restore = (operation: OperationHandle, file = backup) => {
+        if ('asset' in file) {
+          const options = restoreOptions(operation, file);
+          const pending = second.restoreSignedPrivateNonFungibleSend(options);
+          options.confirmDisclosure = changedDisclosure;
+          return pending;
+        }
+        const options = restoreOptions(operation, file);
+        const pending = second.restoreSignedPrivateFungibleSend(options);
+        options.confirmDisclosure = changedDisclosure;
+        return pending;
+      };
       // Changing the sender breaks the saved note before it can match the operation.
       await assert.rejects(restore(handles[0], { ...backup, senderId: to }), /backup and signed proposal must match/i);
       // Rebuild a consistent note for the other sender. Only the session's account check should reject it.
