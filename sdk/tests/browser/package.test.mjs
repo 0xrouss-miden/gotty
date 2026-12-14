@@ -1,11 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { copyFile, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { launchConsumer } from './consumer.mjs';
+import { installConsumer, launchConsumer, root } from './consumer.mjs';
+
+test('a clean consumer compiles the installed guides and public types', { timeout: 480_000 }, async t => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'gotty-types-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
+  await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
+  const guides = ['first-payment.ts'];
+  for (const guide of guides) await copyFile(join(dir, 'node_modules/@gotty/miden/guides', guide), join(dir, guide));
+  for (const [module, resolution] of [['esnext', 'bundler'], ['nodenext', 'nodenext']]) {
+    await t.test('strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
+      await promisify(execFile)(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
+        '--skipLibCheck', 'false', '--module', module, '--moduleResolution', resolution, '--target', 'es2022',
+        '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', ...guides], { cwd: dir, signal: check.signal })
+        .catch(error => { throw new Error(error.stdout || error.message, { cause: error }); });
+    });
+  }
+});
 
 test('a clean consumer bundles the guide and discovers the same owner through either EVM input', { timeout: 180_000 }, async t => {
   const { dir, page, origin } = await launchConsumer(t, 'package.js');
