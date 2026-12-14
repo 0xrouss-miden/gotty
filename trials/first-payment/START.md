@@ -24,9 +24,9 @@ On both devices use `openPayments(wallet, lifetime.signal, accountId)`. Use the 
 Save the order with the sender ID, recipient, issuer, amount and `review.id` before `authorize`. Keep one proposal per order. The [copied example](../../sdk/guides/first-payment.ts) uses `sessionStorage`, which disappears with the tab. Choose a way to keep [both checkpoints](../../sdk/guides/recovery.md#recover-an-operation-after-a-reload) before signing and before broadcast, including `txId` and `txExpiresAt` in the second one.
 
 - **Single writer for this trial.** Use a dedicated test profile with one app tab. Replace both `sessionStorage` calls in your copy with `localStorage`. The example merges and saves each update under `gotty/testnet/<accountId>/<proposalId>`. Keep the order separately in your private app storage.
-- **Existing shared store.** Keep the tab cache for `payments.check`. In `onOperationUpdate`, also await the store's atomic merge of each handle using `mergeOperationHandle`. [Example store contract](../../sdk/guides/durable-payment.ts)
+- **Existing shared store.** Before `authorize`, atomically reserve the immutable order ID with `review.operation`. If already reserved, stop and check the existing order. Keep the tab cache for `payments.check`. In `onOperationUpdate`, await each atomic update to that same order using `mergeOperationHandle`. [Example store contract](../../sdk/guides/durable-payment.ts)
 
-Let storage errors stop the operation.
+Let storage errors stop the operation. Keep a private list of event names only. Mark each save when it finishes in `onOperationUpdate`. Pass a progress callback as the third argument to the quickstart's **single** `session.authorize(review.id, lifetime.signal, onProgress)` call. Check that the review save precedes `signing` and the transaction save precedes `submitting`.
 
 ## Record the first receipt
 
@@ -34,12 +34,12 @@ Let storage errors stop the operation.
 - Once the app can save both checkpoints, approve once. Keep the updated record even if the app loses the reply.
 - Record the elapsed time at the first `included` result matching your proposal, transaction ID and block. Verify the public note's recipient, issuer and amount with [the `getPublicPaymentOutput` check](../../sdk/guides/durable-payment.ts) against that same transaction and block. Refresh the sender and check the balance fell by exactly the payment plus its fee. Keep identifiers in your own app.
 
-If the reply is lost or the timer reaches 30 minutes, record where you stopped. A timeout leaves the result unknown. Check the [original operation](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) before doing anything else. Do not start a second payment.
+If the reply is lost, record where you stopped. At 30 minutes freeze the timed result, even during authorization. Wait for any active `authorize` call to finish or reject before querying that session. A timeout or `account_busy` leaves the outcome unknown. Check the [original operation](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) read-only. Do not start a second payment.
 
 ## Recover on another device
 
 Time this separately. Use a clean browser on another physical device. Open your app, reconnect the same wallet and use the original account ID. Load the latest order and handle from your own store. If your store is local, transfer that record privately between your devices. A new tab cannot read the original tab's `sessionStorage`.
 
-Use the [read-only receipt check](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) on the same order. Compare address, proposal, transaction ID, block and balance after amount and fee. Connection prompts are expected. Stop if asked to approve another spend. Check the sender's history and final balance for exactly one payment and fee across both devices. Report any unresolved attempt. Close your sessions when finished.
+Use the [read-only receipt check](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) on the same order. Compare address, proposal, transaction ID, block and balance after amount and fee. Connection prompts are expected. Stop if asked to approve another spend. Check the sender's history and final balance for exactly one payment and fee across both devices. Check the latest handle for each trial operation with `session.getOperationStatus`. Report any unresolved attempt. Close your sessions when finished.
 
 Tell the observer what took the longest, where you first got stuck and what you would change. Keep wallet keys, codes, receipts, handles and account details private.

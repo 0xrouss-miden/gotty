@@ -9,6 +9,8 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | App framework, bundler, Node and npm | | |
 | Browser, OS and wallet versions | | |
 | Existing login, funded sender ID, distinct recipient, spendable balance, private order store and second device ready? | | |
+| Selected wallet opens that funded ID on the starter's default Testnet Guardian? | | |
+| Team privately supplied the funded ID, expected sender address and recipient address? | | |
 | Independent developer, fresh integration and no preview of funding setup? | | |
 | Adapter actually used and whether it matched the assignment | | |
 
@@ -21,7 +23,9 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | Proof mode, proving duration and submission duration if measured | | |
 | First confusing step and time | | |
 | Help requested, intervention, delays or failure reason | | |
-| Correct sender and both checkpoints persisted outside the tab before signing and broadcast respectively? | | |
+| Sender matches the funded ID and expected address? | | |
+| Review checkpoint persisted outside the tab before signing? | | |
+| Transaction checkpoint with ID and expiry persisted outside the tab before broadcast? | | |
 | Included proposal, transaction and block match? | | |
 | Public output on that exact transaction and block matches recipient, issuer and 0.01 amount? | | |
 | Sender balance fell by 0.01 plus actual send fee? | | |
@@ -33,7 +37,8 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | Same wallet and Miden address? | | |
 | Same order, proposal, transaction and block? | | |
 | Same settled balance and no additional spend? | | |
-| Final history and balance show exactly one payment and fee across both devices, no unresolved attempt? | | |
+| Final history and balance show exactly one payment and fee across both devices? | | |
+| All saved trial operations checked read-only and none left unresolved? | | |
 | What would the developer change first? | | |
 | First attempt outcome and reason (blocked before opening, pass or miss) | Not run | Not run |
 
