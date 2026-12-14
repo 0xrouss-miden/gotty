@@ -321,9 +321,22 @@ If the signed approval has expired and the original proposal still holds the non
 
 This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../README.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)
 
+On 14 December 2026, Node 22.23.3 and 26.12.0 produced identical archives from commit `fa42ced`. The 184,830-byte package contains 207 files. Its SHA-256 is `8f585dec6d557666d6d57a805878c462449ac2e09e3f25a671b68090f0641ad1`.
+
+| Check | Result |
+| --- | --- |
+| Clean checkout | `npm run verify -- --testnet` started without `sdk/dist`. All 374 checks passed on Node 22, including 282 SDK tests, 37 demo and example checks, 3 installed-package checks, 51 checkout checks and 1 live sync. All 282 SDK tests also passed on Node 26. |
+| Upgrade from dev.1 | Rebuilding over dev.1 matched the clean output. Packaging over the intermediate build `8830f7d` also produced the exact archive above. A separate comparison of all nine entry points matched all 54 runtime exports and passed 251 TypeScript compatibility checks in both directions. An installed app compiled the guide with strict TypeScript under both Bundler and NodeNext module resolution. |
+| Recovery across versions | On a local chain with simulated Guardian responses, an app paid through dev.1 and recovered the exact receipt through dev.2 after the recipient spent the note. Both the EIP-1193 provider and typed-data signer took one spend signature per payment. Other checks restored signed private payments and swap offers. A new session could read a candidate checkpoint without inheriting the first session's authority to request abandonment. |
+| Checkout across versions | In separate Chrome runs, a dev.1 wallet and a dev.2 merchant passed 53 checks, and the reverse pairing passed the same 53. Switching wallet versions on reload recovered the original receipt and private note bytes without another approval. These runs used a simulated chain. |
+| Next.js 16.4.6 | All package files matched after both `npm install` and `npm ci`. Chrome handled a declined prompt through both wallet inputs on first load and reload with Turbopack and webpack. The eight runs left no listeners or databases behind. Webpack warned about top-level await in the upstream Miden client. |
+| Live testnet reads | Chrome checked Guardian status and synced Miden. It stopped before account lookup and removed the temporary database. |
+
+The [beta plan](../sdk/PLAN.md) still calls for a funded live send, claim and recovery on this build.
+
 ### Development build 0.24.0-dev.1
 
-The new candidate keeps the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
+This build kept the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
 
 On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,638-byte archive from commit `4de250e`. Its SHA-256 was `54f3ef9a8ec72be53d34f7a8301235cd334a4ad624ebb56217d5660c0350b3bd`. All 159 files matched after both `npm install` and `npm ci` in a separate Next.js app.
 
