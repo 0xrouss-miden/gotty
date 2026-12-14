@@ -317,6 +317,10 @@ If the signed approval has expired and the original proposal still holds the non
 
 ## Verification
 
+### Development build 0.24.0-dev.2
+
+This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../README.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)
+
 ### Development build 0.24.0-dev.1
 
 The new candidate keeps the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)

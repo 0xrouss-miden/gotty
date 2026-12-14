@@ -6,7 +6,7 @@ Use an app's existing EVM wallet to open or recover a Miden Testnet account, rev
 | --- | --- |
 | [Try the current SDK](./sdk/README.md) | A private development package, a [TypeScript payment example](./sdk/guides/first-payment.ts) and an exact receipt check. |
 | [Upgrade from 0.23.0](./sdk/guides/wallet.md#upgrade-from-0230) | Current testnet compatibility and how to preserve account and payment records. |
-| [Check the candidate](./examples/README.md#development-build-0240-dev1) | Archive checksum, live network checks and [tested wallets](./examples/README.md#tested-wallets-and-environments). |
+| [Check the candidate](./examples/README.md#development-build-0240-dev2) | Archive checksum, live network checks and [tested wallets](./examples/README.md#tested-wallets-and-environments). |
 | [Finish the browser beta](./sdk/PLAN.md) | Proposed release criteria, remaining tests and the next product decisions. |
 
 ## Install the testnet SDK
@@ -75,13 +75,13 @@ To check one archive end to end, run the following from a clean checkout. The br
 
 ```sh
 npm ci && npm run build && npm test && npm run pack:sdk
-export GOTTY_SDK_TARBALL="$PWD/sdk/gotty-miden-0.24.0-dev.1.tgz"
+export GOTTY_SDK_TARBALL="$PWD/sdk/gotty-miden-0.24.0-dev.2.tgz"
 export GOTTY_DAPP_TARBALL="$GOTTY_SDK_TARBALL"
 shasum -a 256 "$GOTTY_SDK_TARBALL"
 npm run test:package && npm run test:dapp && npm run check:testnet
 ```
 
-Compare the checksum with the [development build results](./examples/README.md#development-build-0240-dev1). For the historical 0.23.0 checksum, set a POSIX umask of `022` before a fresh checkout of the `sdk-v0.23.0` tag, then run `npm ci` and `npm run pack:sdk`.
+Compare the checksum with the [development build results](./examples/README.md#development-build-0240-dev2). For the historical 0.23.0 checksum, set a POSIX umask of `022` before a fresh checkout of the `sdk-v0.23.0` tag, then run `npm ci` and `npm run pack:sdk`.
 
 ### Browser regression on testnet
 
