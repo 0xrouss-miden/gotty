@@ -1,6 +1,6 @@
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
-import { whileActive } from '../../lifetime.ts';
+import { sessionSignal, whileActive } from '../../lifetime.ts';
 import type { AccountState } from '../account/state.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianRead } from '../guardian/client-compat.ts';
@@ -43,7 +43,7 @@ export class CandidateRecovery {
 
   /** Inspect the original proposal, including from a handle saved on an earlier device. */
   inspect(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
-    const signal = this.#signal(caller);
+    const signal = sessionSignal(this.#io.authority.signal, caller);
     const operation = readOperationHandle(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
     return whileActive(signal, () => this.#io.read(async () => {
       const result = await this.#evidence(operation, signal);
@@ -56,7 +56,7 @@ export class CandidateRecovery {
   /** The wallet owner can request quarantine once for a review issued by this session. */
   async requestAbandonment(review: ExpiredCandidateReview, options: CandidateAbandonmentOptions): Promise<CandidateAbandonmentRequest> {
     const { signal: caller, saveCheckpoint } = options;
-    const signal = this.#signal(caller);
+    const signal = sessionSignal(this.#io.authority.signal, caller);
     this.#io.check(signal);
     if (!review || review !== this.#review) throw new PilotError('Inspect the current candidate before requesting its abandonment.');
     if (options.acceptDependentOperationRisk !== true) {
@@ -84,7 +84,7 @@ export class CandidateRecovery {
 
   /** Check a portable request without obtaining another owner signature. */
   status(saved: CandidateAbandonmentCheckpoint, { signal: caller }: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
-    const signal = this.#signal(caller);
+    const signal = sessionSignal(this.#io.authority.signal, caller);
     const checkpoint = readCandidateCheckpoint(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
     const operation = candidateOperation(checkpoint);
     return whileActive(signal, () => this.#io.read(async () => {
@@ -97,11 +97,6 @@ export class CandidateRecovery {
       if (acknowledged.guardianState !== 'pending') return { status: 'inconclusive', reason: 'Guardian returned a resolved request but still lists its candidate.' };
       return { status: 'waiting' };
     }));
-  }
-
-  #signal(caller?: AbortSignal): AbortSignal {
-    const { signal } = this.#io.authority;
-    return caller ? AbortSignal.any([signal, caller]) : signal;
   }
 
   #evidence(operation: OperationHandle, signal: AbortSignal, expected?: CandidateIdentity): Promise<ExpiredCandidateInspection> {
