@@ -52,7 +52,7 @@ function signature(node) {
       }
       if (ts.isParameter(child) && child.name.getText() !== 'this') {
         return ts.factory.updateParameterDeclaration(child, child.modifiers, child.dotDotDotToken,
-          ts.factory.createIdentifier('arg' + i++), child.questionToken, child.type, child.initializer);
+          ts.factory.createIdentifier('arg' + i++), child.questionToken, ts.visitNode(child.type, visit), child.initializer);
       }
       return ts.visitEachChild(child, visit, context);
     }
@@ -104,20 +104,20 @@ for (const [i, entry] of entries.entries()) {
       const contract = classContract(old);
       assert.deepEqual(classContract(next), contract, label);
       const pick = side => 'Pick<' + side + i + '.' + name + ', ' + contract.keys + '>';
-      lines.push('type Instance' + names + '_' + name + ' = Assert<Compatible<' + pick('Old') + ', ' + pick('New') + '>>;');
+      lines.push('type Instance' + names + '_' + name + ' = Assert<Compatible<' + pick('Old') + ', ' + pick('New') + '>>; // ' + label);
       continue;
     }
     if (old.flags & ts.SymbolFlags.Function) {
       assert.deepEqual(next.declarations.map(signature), old.declarations.map(signature), label);
     }
     if (old.flags & ts.SymbolFlags.Value) {
-      lines.push('type Value' + names + '_' + name + ' = Assert<Compatible<typeof Old' + i + '.' + name + ', typeof New' + i + '.' + name + '>>;');
+      lines.push('type Value' + names + '_' + name + ' = Assert<Compatible<typeof Old' + i + '.' + name + ', typeof New' + i + '.' + name + '>>; // ' + label);
     }
     if (old.flags & ts.SymbolFlags.Type) {
       const variants = prior.typeParameters?.[0].name.text === 'Mode' ? ['', "<'local'>", "<'remote'>", "<'local' | 'remote'>"] : [''];
       for (const mode of variants) {
         const type = '.' + name + mode;
-        lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + ', New' + i + type + '>>;');
+        lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + ', New' + i + type + '>>; // ' + label);
       }
     }
   }

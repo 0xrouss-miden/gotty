@@ -4,7 +4,7 @@ Run `npm run check:api` from the repository root after `npm ci`. The comparison 
 
 The [reference declarations](./dev.1.d.ts) come from the [dev.1 package](../../examples/README.md#development-build-0240-dev1) built at `4de250e`. Internal paths are in a separate namespace so both versions resolve the same external dependencies. These declarations are test data and never ship in the SDK.
 
-The check compares export names and kinds, signatures and overloads, and public class members. It also compiles an application against both versions, checking mutual assignability and writable keys for exported types. Generic proof options run at their defaults and with local, remote and mixed modes. A diagnostic such as `Contract23_Receipt` identifies the affected exported name. Top-level writable keys catch a new `readonly` modifier that TypeScript assignment permits. Runtime behavior, nested property modifiers and changes in external peers need separate tests.
+The check compares export names and kinds, signatures and overloads, and public class members. It also compiles an application against both versions, checking mutual assignability and writable keys for exported types. Generic proof options run at their defaults and with local, remote and mixed modes. A diagnostic such as `Contract23_Receipt` identifies the affected exported name. Each union variant retains its own property names and writable keys. These checks catch a new `readonly` modifier that TypeScript assignment permits. Runtime behavior, nested property modifiers and changes in external peers need separate tests.
 
 To reproduce the reference, first check the original archive against its published development checksum. From the repository root run
 
