@@ -94,6 +94,17 @@ test('one reviewed candidate produces one owner-authenticated maintenance POST a
   assert.equal(await verifier.signRequest(review.accountId, Number(headers.get('x-timestamp')), RequestAuthPayload.fromRequest(body)), signature);
 });
 
+test('a changed Guardian client cannot acknowledge a candidate without the reviewed dispatch', async t => {
+  const f = await fixture(t);
+  t.mock.method(GuardianHttpClient.prototype, 'abandonCandidate', async () => ({
+    accountId: review.accountId, nonce: review.nonce, commitment: review.newCommitment,
+    state: 'pending' as const, abandonRequestedAt: requestedAt,
+  }));
+  await assert.rejects(f.run(), /without submitting/);
+  assert.deepEqual(f.events, ['prepared']);
+  assert.equal(f.posts.length, 0);
+});
+
 test('a failed checkpoint, stale review, or rejected wallet prompt leaves the candidate untouched', async t => {
   for (const when of ['storage', 'before prompt', 'wallet rejection', 'after prompt'] as const) {
     await t.test(when, async t => {

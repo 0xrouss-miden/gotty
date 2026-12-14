@@ -1,4 +1,3 @@
-import { GuardianHttpClient, GuardianHttpError } from '@openzeppelin/guardian-client';
 import { whileActive } from '../../lifetime.ts';
 import { preparedCheckpoint } from './checkpoint.ts';
 import { candidateTimeAtOrAfter } from './guardian-time.ts';
@@ -6,7 +5,7 @@ import type { AccountSigner } from '../guardian/authority.ts';
 import type {
   AcknowledgedCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
 } from './types.ts';
-import { withGuardianTransport, type GuardianTransport } from '../guardian/client-compat.ts';
+import { postCandidateRequest } from '../guardian/client-compat.ts';
 import { PilotError } from '../errors.ts';
 
 type RequestOptions = {
@@ -37,81 +36,33 @@ export async function requestCandidateAbandonment({
 }: RequestOptions): Promise<CandidateAbandonmentRequest> {
   const prepared = preparedCheckpoint(review);
   const { accountId, nonce, proposalId } = prepared;
-  const body = JSON.stringify({ account_id: accountId, nonce, proposal_id: proposalId });
   const active = () => { signal.throwIfAborted(); check(); };
   active();
   if (!signer.signRequest) throw new PilotError('The owner wallet must support request-bound Guardian authentication.');
   const sign = signer.signRequest.bind(signer);
   const signWithSignal = signer.signRequestWithSignal?.bind(signer);
-  const guardian = new GuardianHttpClient(guardianUrl);
-  let prompted = false;
-  let signed = false;
-  let dispatched = false;
-  let refusal: GuardianHttpError | undefined;
-  guardian.setSigner({
-    ...signer,
+  const reply = await postCandidateRequest({
+    guardianUrl, accountId, nonce, proposalId, signer, signal, check: active, onDispatch,
+    prepare: () => whileActive(signal, () => saveCheckpoint(prepared, signal)),
     async signRequest(id, timestamp, payload) {
-      active();
-      if (prompted || id !== accountId || new TextDecoder().decode(payload.toBytes()) !== body) {
-        throw new PilotError('The candidate signing request does not match the reviewed operation.');
-      }
-      prompted = true;
-      // These reads temporarily guard the shared Guardian client. Retain its reservation
-      // until the underlying read restores the client, including after cancellation.
+      // Keep the shared client's read reservation until revalidation drains, even on cancellation.
       await revalidate();
       active();
       const signature = await whileActive(signal, () => signWithSignal
         ? signWithSignal(id, timestamp, payload, signal) : sign(id, timestamp, payload));
       active();
       await revalidate();
-      active();
-      signed = true;
       return signature;
     },
   });
-
-  const guardDispatch = (send: GuardianTransport): GuardianTransport => async (path, init) => {
-    active();
-    if (!signed || dispatched || path !== '/delta/candidate/abandon' || init.method !== 'POST' || init.body !== body) {
-      throw new PilotError('The Guardian request does not match the reviewed candidate.');
-    }
-    // Mark dispatch synchronously after the final authorization check and before invoking fetch.
-    onDispatch?.();
-    dispatched = true;
-    try {
-      const response = await send(path, { ...init, signal, redirect: 'error' });
-      if (response.status !== 202) throw new PilotError('Guardian returned an unexpected candidate response.');
-      return response;
-    } catch (error) {
-      if (error instanceof GuardianHttpError && error.status >= 400 && error.status < 500 && error.code) {
-        refusal = error;
-        // Guardian retries authentication_replay with a new wallet signature. End this action at its first response.
-        throw new PilotError('Guardian declined the candidate request.', { cause: error });
-      }
-      throw error;
-    }
-  };
-
-  let checkpoint: AcknowledgedCheckpoint;
-  try {
-    const reply = await withGuardianTransport(guardian, guardDispatch, async () => {
-      await whileActive(signal, () => saveCheckpoint(prepared, signal));
-      active();
-      return guardian.abandonCandidate(accountId, nonce, proposalId);
-    });
-    if (reply.accountId !== accountId || reply.nonce !== nonce || reply.commitment !== prepared.newCommitment ||
-      !['pending', 'abandoned', 'retained'].includes(reply.state) ||
-      ((reply.state === 'pending' || reply.abandonRequestedAt !== undefined) &&
-        !candidateTimeAtOrAfter(reply.abandonRequestedAt, prepared.candidateTimestamp))) {
-      return { status: 'requestUnknown', checkpoint: prepared };
-    }
-    checkpoint = Object.freeze({ ...prepared, phase: 'acknowledged', guardianState: reply.state,
-      ...(reply.abandonRequestedAt !== undefined && { abandonRequestedAt: reply.abandonRequestedAt }) });
-  } catch (error) {
-    if (refusal) throw refusal;
-    if (!dispatched) throw error;
+  if (!reply || reply.accountId !== accountId || reply.nonce !== nonce || reply.commitment !== prepared.newCommitment ||
+    !['pending', 'abandoned', 'retained'].includes(reply.state) ||
+    ((reply.state === 'pending' || reply.abandonRequestedAt !== undefined) &&
+      !candidateTimeAtOrAfter(reply.abandonRequestedAt, prepared.candidateTimestamp))) {
     return { status: 'requestUnknown', checkpoint: prepared };
   }
+  const checkpoint: AcknowledgedCheckpoint = Object.freeze({ ...prepared, phase: 'acknowledged', guardianState: reply.state,
+    ...(reply.abandonRequestedAt !== undefined && { abandonRequestedAt: reply.abandonRequestedAt }) });
 
   // A validated acknowledgement survives a failing or canceled second write, including a host disconnect.
   try {

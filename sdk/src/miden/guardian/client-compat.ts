@@ -1,4 +1,4 @@
-import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
+import { GuardianHttpClient, GuardianHttpError, type Signer } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
 
 // Guardian 0.21 has no per-request dispatch hook. Guard only the client owned
@@ -47,10 +47,10 @@ function guardCall<C extends object>(target: C, name: MethodName<C>, check: () =
   } };
 }
 
-export type GuardianTransport = (path: string, init: RequestInit) => Promise<Response>;
+type GuardianTransport = (path: string, init: RequestInit) => Promise<Response>;
 
 /** The only access to the pinned client's private transport. Retain its signing and response handling. */
-export function withGuardianTransport<T>(guardian: GuardianHttpClient, wrap: (send: GuardianTransport) => GuardianTransport,
+function withGuardianTransport<T>(guardian: GuardianHttpClient, wrap: (send: GuardianTransport) => GuardianTransport,
   run: () => Promise<T>): Promise<T> {
   return withOverrides([{ target: guardian, name: 'fetch', wrap: method => wrap(method as GuardianTransport) }], run);
 }
@@ -89,4 +89,79 @@ export function guardGuardianDispatch<T>(guardian: GuardianHttpClient, check: ()
     }
     return send(path, init);
   }, run);
+}
+
+type CandidatePost = {
+  guardianUrl: string;
+  accountId: string;
+  nonce: number;
+  proposalId: string;
+  signal: AbortSignal;
+  signer: Signer;
+  signRequest: NonNullable<Signer['signRequest']>;
+  prepare(): Promise<void>;
+  check(): void;
+  onDispatch?(): void;
+};
+
+/** Notify the host exactly once at the transport boundary. An uncertain POST cannot be repeated automatically. */
+export async function postCandidateRequest({
+  guardianUrl, accountId, nonce, proposalId, signer, signRequest, prepare, check, signal, onDispatch,
+}: CandidatePost) {
+  const guardian = new GuardianHttpClient(guardianUrl);
+  const body = JSON.stringify({ account_id: accountId, nonce, proposal_id: proposalId });
+  let prompted = false;
+  let signed = false;
+  let dispatched = false;
+  let refusal: GuardianHttpError | undefined;
+  guardian.setSigner({
+    ...signer,
+    async signRequest(id, timestamp, payload) {
+      check();
+      if (prompted || id !== accountId || new TextDecoder().decode(payload.toBytes()) !== body) {
+        throw new PilotError('The candidate signing request does not match the reviewed operation.');
+      }
+      prompted = true;
+      const signature = await signRequest(id, timestamp, payload);
+      check();
+      signed = true;
+      return signature;
+    },
+  });
+
+  const guardDispatch = (send: GuardianTransport): GuardianTransport => async (path, init) => {
+    check();
+    if (!signed || dispatched || path !== '/delta/candidate/abandon' || init.method !== 'POST' || init.body !== body) {
+      throw new PilotError('The Guardian request does not match the reviewed candidate.');
+    }
+    // Mark dispatch synchronously after the final authorization check and before invoking fetch.
+    onDispatch?.();
+    dispatched = true;
+    try {
+      const response = await send(path, { ...init, signal, redirect: 'error' });
+      if (response.status !== 202) throw new PilotError('Guardian returned an unexpected candidate response.');
+      return response;
+    } catch (error) {
+      if (error instanceof GuardianHttpError && error.status >= 400 && error.status < 500 && error.code) {
+        refusal = error;
+        // Guardian retries authentication_replay with a new wallet signature. End this action at its first response.
+        throw new PilotError('Guardian declined the candidate request.', { cause: error });
+      }
+      throw error;
+    }
+  };
+
+  try {
+    const result = await withGuardianTransport(guardian, guardDispatch, async () => {
+      await prepare();
+      check();
+      return guardian.abandonCandidate(accountId, nonce, proposalId);
+    });
+    if (!dispatched) throw new PilotError('Guardian returned without submitting the reviewed request.');
+    return result;
+  } catch (error) {
+    if (refusal) throw refusal;
+    if (!dispatched) throw error;
+    return null;
+  }
 }
