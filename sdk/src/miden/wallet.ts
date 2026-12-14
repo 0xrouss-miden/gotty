@@ -1,5 +1,5 @@
 import { createSessionStore } from '#session-store';
-import { Endpoint, MidenClient, NoteFile, RpcClient, type Account } from '@miden-sdk/miden-sdk';
+import { Endpoint, MidenClient, NoteFile, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
 import { MultisigClient, summaryApprovalExpirationBlockNum, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal, whileActive } from '../lifetime.ts';
@@ -26,8 +26,7 @@ import {
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './notes/recallable.ts';
 import type {
   ConfirmPrivateDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
-  PrivateFungibleNoteFile, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile,
-  PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
+  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
 } from './notes/types.ts';
 import { readOperationDelta, rpcTip } from './operation-recovery/chain.ts';
 import { readOperationHandle } from './operation-recovery/handle.ts';
@@ -38,27 +37,19 @@ import type {
   PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions,
 } from './operation-recovery/receipts.ts';
 import type { OperationHandle, OperationStatus, OperationUpdate } from './operation-recovery/types.ts';
-import {
-  buildPrivateFungibleSendProposal, copyPrivateFungibleSendFile, normalizeFungibleSendAssets,
-  restorePrivateFungibleSendProposal,
-} from './payments/fungible-send.ts';
-import {
-  buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset,
-  restorePrivateNonFungibleSendProposal,
-} from './payments/non-fungible-send.ts';
 import { readSendOptions, type SendOptions } from './payments/send-options.ts';
 import type {
-  PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview, PrivateNonFungibleSendOptions,
-  PrivateNonFungibleSendReview, RecallOptions, RecallReview, RecallableSendOptions, RecallableSendReview,
-  RestoreSignedPrivateFungibleSendOptions, RestoreSignedPrivateNonFungibleSendOptions, Review,
+  PrivateFungibleSendOptions, PrivateFungibleSendReview, PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview,
+  RecallOptions, RecallReview, RecallableSendOptions, RecallableSendReview, RestoreSignedPrivateFungibleSendOptions,
+  RestoreSignedPrivateNonFungibleSendOptions, Review,
 } from './payments/types.ts';
 import { ReviewApproval } from './proposals/approval.ts';
 import { readCreationApproval, restoreCreation } from './proposals/creation.ts';
-import { pendingPrivateP2idFile, type ReviewedProposal } from './proposals/local.ts';
+import { pendingPrivateP2idFile } from './proposals/local.ts';
 import { operationFor, proposalFor, type Preparation } from './proposals/preparation.ts';
 import {
   verifyInputProposal, type MakerSource, type NonFungibleClaimIntent, type PaymentIntent, type PrivateClaimIntent,
-  type PrivateSendIntent, type RecallIntent, type RecallableSendIntent,
+  type RecallIntent, type RecallableSendIntent,
 } from './proposals/selection.ts';
 import {
   assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices,
@@ -75,23 +66,10 @@ import { verifyPaymentAccount } from './transactions/account-effects.ts';
 import { signedSummaryAnchor } from './transactions/id.ts';
 import { TransactionLifecycle } from './transactions/lifecycle.ts';
 import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './transactions/vault-effects.ts';
+import * as payments from './payments/private-send.ts';
 
 export type MidenPilotConfig = MidenNetwork;
 
-type SendTerms = Pick<PrivateFungibleNoteFile, 'assets'> | Pick<PrivateNonFungibleNoteFile, 'asset'>;
-type SendFile = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
-type SendReview<T extends SendTerms> = Omit<PrivateFungibleSendReview, 'assets'> & T;
-type SendProposal<F extends SendFile> = {
-  draft: ReviewedProposal; requestBytes: Uint8Array; file: F; boundBlock: number; expiresAt: number; fee: bigint;
-};
-type PrivateSendSource<F extends SendFile> = {
-  build: (local: Account, nonce: number) => Promise<SendProposal<F>>;
-  copyFile: (file: F) => F;
-  saveNoteFile: (file: F, signal: AbortSignal) => Promise<void>;
-} | {
-  operation: OperationHandle;
-  restore: (local: Account, nonce: number, summary: string) => Promise<SendProposal<F>>;
-};
 const recallableSendFields = new Set(['to', 'amount', 'reclaimAtBlock', 'signal']);
 
 type SessionStore = Awaited<ReturnType<typeof createSessionStore>>;
@@ -521,81 +499,23 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** Fund one standard private P2ID for a single recipient. Each new preparation creates a distinct note. */
-  async preparePrivateFungibleSend({ to, assets, saveNoteFile, confirmDisclosure, signal }: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
-    const recipient = accountId(to), terms = { assets: normalizeFungibleSendAssets(assets) };
-    return this.#openPrivateSend(recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateFungibleSendFile,
-      build: (local, nonce) => buildPrivateFungibleSendProposal(this.client, this.account, local, nonce, recipient, terms.assets, this.tokenId) });
+  preparePrivateFungibleSend(options: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
+    return payments.preparePrivateFungibleSend(this.#preparation, options);
   }
 
   /** Fund one private P2ID with exactly the selected piece from the current sender vault. */
-  async preparePrivateNonFungibleSend({ to, asset, saveNoteFile, confirmDisclosure, signal }: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
-    const recipient = accountId(to), terms = { asset: normalizeNonFungibleSendAsset(asset) };
-    return this.#openPrivateSend(recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateNonFungibleSendFile,
-      build: (local, nonce) => buildPrivateNonFungibleSendProposal(this.client, this.account, local, nonce, recipient, terms.asset, this.tokenId) });
+  preparePrivateNonFungibleSend(options: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
+    return payments.preparePrivateNonFungibleSend(this.#preparation, options);
   }
 
   /** Reopen a signed payment using the original note backup and its approval-only handle. */
-  async restoreSignedPrivateFungibleSend(options: RestoreSignedPrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
-    const { operation, file } = this.#readPrivateSendBackup(options.operation, options.file, copyPrivateFungibleSendFile);
-    return this.#openPrivateSend(file.recipientId, { assets: file.assets }, options.confirmDisclosure, options.signal, { operation,
-      restore: (local, nonce, summary) => restorePrivateFungibleSendProposal(this.client, this.account, local, nonce, file, summary, this.tokenId) });
+  restoreSignedPrivateFungibleSend(options: RestoreSignedPrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
+    return payments.restoreSignedPrivateFungibleSend(this.#preparation, options);
   }
 
   /** Reopen the original signed payment of an indivisible piece on a fresh device. */
-  async restoreSignedPrivateNonFungibleSend(options: RestoreSignedPrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
-    const { operation, file } = this.#readPrivateSendBackup(options.operation, options.file, copyPrivateNonFungibleSendFile);
-    return this.#openPrivateSend(file.recipientId, { asset: file.asset }, options.confirmDisclosure, options.signal, { operation,
-      restore: (local, nonce, summary) => restorePrivateNonFungibleSendProposal(this.client, this.account, local, nonce, file, summary, this.tokenId) });
-  }
-
-  #readPrivateSendBackup<F extends SendFile>(saved: OperationHandle, original: F, copy: (file: F, bound: number) => F) {
-    const operation = readCreationApproval(this.#preparation, saved);
-    const file = copy(original, operation.scanFrom);
-    if (file.senderId !== this.id || file.proposalId !== operation.proposalId) {
-      throw new PilotError('The note backup does not match the sender account or proposal. Choose the original sender backup for this payment.');
-    }
-    return { operation, file };
-  }
-
-  #openPrivateSend<T extends SendTerms, F extends SendFile>(recipientId: string, terms: T,
-    confirm: (details: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
-    caller: AbortSignal | undefined, source: PrivateSendSource<F>): Promise<SendReview<T>> {
-    if ('build' in source && typeof source.saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
-    const signal = sessionSignal(this.signal, caller);
-    const check = () => this.#active(signal);
-    check();
-    if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
-    return this.#prepareNote(signal, async () => {
-      check();
-      if (this.#approvals.pending || this.#transactions.pending) throw new AccountConflictError('account_busy');
-      const disclosure: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> = {
-        action: 'send', accountId: this.id, recipientId,
-        guardian: { url: this.#config.guardianUrl, receives: 'full-private-note-and-signed-summary' },
-        prover: { ...this.#config.prover },
-        rpc: { url: this.#config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
-        validators: { receives: 'transaction-inputs' },
-      };
-      if (typeof confirm !== 'function' || await whileActive(signal, () => confirm({ ...disclosure, ...terms }, signal)) !== true) {
-        throw new PilotError('Permission is required before preparing the private transfer.');
-      }
-      check();
-      const { draft, file, requestBytes, boundBlock, expiresAt, fee } = await this.#accountState.withReadyAccount(signal, ({ nonce, local }) =>
-        'build' in source
-          ? source.build(local, nonce + 1)
-          : restoreCreation(this.#preparation, source.operation, nonce + 1, signal, summary => source.restore(local, nonce + 1, summary)));
-      check();
-      const operation = operationFor(this.#preparation, draft.proposal, boundBlock, expiresAt);
-      const details: Omit<PrivateFungibleSendReview, 'assets'> = { kind: 'send', visibility: 'private', id: draft.proposal.id,
-        operation, senderId: this.id, recipientId: file.recipientId, noteId: file.noteId, fee, feeFaucetId: this.tokenId, expiresAt };
-      const review: SendReview<T> = { ...details, ...terms };
-      Object.freeze(review);
-      const rawProposalType = 'asset' in terms ? 'private_non_fungible_send' : 'private_fungible_send';
-      const intent: PrivateSendIntent = 'build' in source
-        ? { kind: 'private-send', rawProposalType, requestBytes, restored: false, saveNoteFile: signal => source.saveNoteFile(source.copyFile(file), signal) }
-        : { kind: 'private-send', rawProposalType, requestBytes, restored: true };
-      this.#approvals.stage({ draft, review, intent }, caller);
-      return review;
-    });
+  restoreSignedPrivateNonFungibleSend(options: RestoreSignedPrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
+    return payments.restoreSignedPrivateNonFungibleSend(this.#preparation, options);
   }
 
   /** Fund a new standard private SWAP. Identical prices can describe different offers. */
