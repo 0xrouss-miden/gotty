@@ -146,31 +146,74 @@ test('operation selection and portable originals in Chromium', async t => {
     });
   }
 
-  await t.test('checking a replacement deadline keeps the original swap and never authorizes the new one', async test => {
-    const page = await open(test, 'wallet', first);
-    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+  async function reviewFill(page) {
     const form = page.getByRole('region', { name: 'Accept a private swap offer' });
     await form.getByLabel('Private SWAP note file').setInputFiles({
       name: 'original.miden', mimeType: 'application/octet-stream', buffer: Buffer.from([1]),
     });
     await form.getByLabel('Original SWAP note ID').fill(word(10));
     await form.getByRole('button', { name: 'Review swap offer' }).click();
-    const review = page.getByRole('region', { name: 'Review swap fill' });
-    await review.getByRole('button', { name: 'Authorize with wallet' }).click();
-    const replace = review.getByRole('button', { name: 'Replace and authorize' });
-    await replace.waitFor();
-    assert.equal(await replace.isEnabled(), true);
-    await page.evaluate(() => { window.selection.height = 131; });
+    return page.getByRole('region', { name: 'Review swap fill' });
+  }
+
+  await t.test('a previous swap can settle while a different unsigned review is open', async test => {
+    const page = await open(test, 'wallet-signed', first);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const review = await reviewFill(page);
+    const authorize = review.getByRole('button', { name: 'Authorize with wallet' });
+    await authorize.waitFor();
+    await page.evaluate(() => { window.selection.height = 129; window.selection.settled = true; });
     await page.getByRole('button', { name: 'Check status', exact: true }).click();
-    const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
-    await alert.waitFor();
-    assert.match(await alert.innerText(), /Keep the previous swap and check its status/);
-    assert.equal(await replace.isDisabled(), true);
-    await review.getByRole('button', { name: 'Keep previous swap' }).click();
-    const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
-    assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), key), first);
+    const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 128.' });
+    await confirmed.waitFor();
+    assert.equal(await confirmed.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + first.txId);
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    assert.deepEqual(await download(review.getByRole('link', { name: 'Download reviewed operation handle' })), imported);
+    // The first explicit click reaches the fixture signer without a replacement prompt.
+    await authorize.click();
+    await review.getByRole('button', { name: 'Resume signed approval' }).waitFor();
+    assert.equal(await page.evaluate(() => window.selection.requests), 1);
   });
+
+  for (const restored of [false, true]) {
+    const kind = restored ? 'restored offer' : 'new fill';
+    await t.test('checking a replacement deadline keeps the original swap and never authorizes the ' + kind, async test => {
+      const page = await open(test, restored ? 'wallet-restored' : 'wallet', first);
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      let review;
+      if (restored) {
+        const { txId, txExpiresAt, ...approval } = imported;
+        await upload(page, 'Maker recovery file', makerBackup(approval));
+        await page.getByRole('button', { name: 'Restore signed creation' }).click();
+        review = page.getByRole('region', { name: 'Review private offer creation' });
+        await review.getByRole('button', { name: 'Resume signed approval' }).click();
+      } else {
+        review = await reviewFill(page);
+        await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+      }
+      const replace = review.getByRole('button', { name: 'Replace and authorize' });
+      await replace.waitFor();
+      assert.equal(await replace.isEnabled(), true);
+      await page.evaluate(() => { window.selection.height = 131; });
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
+      await alert.waitFor();
+      assert.match(await alert.innerText(), /Keep the previous swap and check its status/);
+      assert.equal(await replace.isDisabled(), true);
+      await review.getByRole('button', { name: 'Keep previous swap' }).click();
+      await review.waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => window.selection.cancelledProposal), imported.proposalId);
+      const reads = await page.evaluate(() => window.selection.journalReads);
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      await page.getByText('Your last swap fill is pending.').waitFor();
+      assert.equal(await page.evaluate(() => window.selection.journalReads), reads + 1);
+      assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
+      const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
+      assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), key), first);
+      assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    });
+  }
 
   await t.test('selecting the same journal row retires the imported review and its consent', async test => {
     const page = await open(test, 'journal');

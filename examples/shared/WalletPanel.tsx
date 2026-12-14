@@ -361,16 +361,17 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
 
   function refresh() {
     void run('Checking Miden…', async (session, current) => {
-      if (view.review) {
-        // Refresh the review height without resolving an uncertain signature
-        // or changing which saved swap is being tracked.
-        const account = await session.refresh();
-        update(current, { snapshot: { ...account, receipt: view.snapshot?.receipt } });
+      const payment = current.payment;
+      // A previous swap can settle while another unsigned review is open.
+      // Leave a signed approval or an explicit replacement decision untouched.
+      if (payment && current.swapProposalId === payment.handle.proposalId &&
+          !resumeApproval && !replacement && payment.handle.proposalId !== review?.id) {
+        await checkSwap(session, current, payment);
         return;
       }
-      const payment = current.payment;
-      if (payment && current.swapProposalId === payment.handle.proposalId) {
-        await checkSwap(session, current, payment);
+      if (review) {
+        const account = await session.refresh();
+        update(current, { snapshot: { ...account, receipt: view.snapshot?.receipt } });
         return;
       }
       const snapshot = await session.refresh();
@@ -825,9 +826,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <dt>Fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={session.tokenId} /></dd>
           <dt>Proving</dt><dd>{(session.proving ?? proving) === 'local' ? 'This browser' : 'Remote prover'}</dd>
           {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}</dl></>}
-        {stale && <p role="alert">This approval window has closed. {resumeApproval
-          ? <>Close the review and check the status of signed proposal <code>{review.id}</code>.</>
-          : replacement ? 'Keep the previous swap and check its status.' : 'Cancel the review and check the account before continuing.'}</p>}
+        {stale && <p role="alert">This approval window has closed. {replacement
+          ? 'Keep the previous swap and check its status.'
+          : resumeApproval ? <>Close the review and check the status of signed proposal <code>{review.id}</code>.</>
+          : 'Cancel the review and check the account before continuing.'}</p>}
         <p><DownloadOperationHandle handle={review.operation} accountId={session.id}>Download reviewed operation handle</DownloadOperationHandle></p>
         {review.kind === 'swap-offer' && !resumeApproval && <p>Save and verify your private maker backup before your wallet signs.</p>}
         {resumeApproval && !stale && (view.restoredApprovalId === review.id

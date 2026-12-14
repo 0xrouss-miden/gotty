@@ -32,7 +32,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
       return { kind: 'send', id: payment.proposalId, operation: payment, recipient: to, amount, expiresAt: payment.approvalExpiresAt,
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
-    cancelReview() {},
+    cancelReview(proposalId) { state.cancelledProposal = proposalId; },
     async authorize(proposalId) {
       state.requests++;
       if (mode === 'wallet-signed') throw new ApprovalPublicationError(proposalId, new Error('Lost approval response'));
@@ -50,9 +50,11 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
         makerId: original.accountId, paybackNoteId: original.proposalId, fee: 1n, feeFaucetId: original.accountId,
         pay, receive: { ...pay, faucetId: '0x' + '33'.repeat(15) } };
     },
-    async restoreSwapOffer({ operation }) {
+    async restoreSwapOffer({ operation, files }) {
       state.restores++;
       state.lastRestore = operation;
+      if (mode === 'wallet-restored') return { kind: 'swap-offer', id: operation.proposalId, operation, expiresAt: operation.approvalExpiresAt,
+        makerId: files.makerId, noteId: files.noteId, offer: files.offer, request: files.request, fee: 1n, feeFaucetId: original.accountId };
       throw new Error('Stopped before creation approval');
     },
     async inspectExpiredCandidate(operation, { signal: reading }) {
