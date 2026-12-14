@@ -66,8 +66,12 @@ test('operation selection and portable originals in Chromium', async t => {
     await request.waitFor();
     assert.equal(await request.isDisabled(), true);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    const beforeSettlement = await page.evaluate(() => window.selection.journalReads);
     await page.evaluate(() => window.showHeight(132, false));
     await pending.waitFor({ state: 'detached' });
+    await page.waitForFunction(before => window.selection.journalReads > before, beforeSettlement);
+    await page.getByRole('listitem').filter({ hasText: 'Confirmed' }).getByRole('link', { name: 'View transaction' }).waitFor();
+    assert.equal(await page.getByText(/Approval window closed\. Select this operation/).count(), 0);
     assert.equal(await claim.isEnabled(), true);
   });
 

@@ -34,6 +34,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async getOperationStatus(handle) {
       state.journalReads++;
       state.lastStatus = handle;
+      if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
       return { status: 'pending' };
     },
     async restoreSwapOffer({ operation }) {
@@ -63,6 +64,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
   } else if (mode === 'pending') {
     saveOperation(original, signal);
     window.showHeight = (syncHeight, pending = true, nonce = 1) => {
+      state.settled = !pending;
       const snapshot = { syncHeight, pending, guardian: { nonce }, account: { id: original.accountId, assets: [] },
         balance: 0n, history: [], notes: [{ id: 'test-note', amount: 10000n, sender: original.accountId }] };
       root.render(<JournalHost session={session} wallet={wallet} snapshot={snapshot} />);
