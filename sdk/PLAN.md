@@ -1,6 +1,6 @@
 # Finishing the browser SDK
 
-**Recommendation for the next private beta · 14 December 2026**
+**Recommendation for the next private beta · 15 December 2026**
 
 An app should be able to add **Use Miden** beside its existing EVM login. The app supplies the selected wallet, the user reviews a payment and signs with that wallet, and Guardian co-signs and stores the account state. The user can return from a clean browser with the same key. A new Miden wallet installation would defeat the point.
 
@@ -22,8 +22,8 @@ The [0.23.0 archive](../README.md#reproduce-the-historical-0230-release) is the 
 
 **Keep dev.3 private while finishing the wallet checks.** The [recorded run](../examples/README.md#development-build-0240-dev3) used the same archive for a funded send, claim, cross-version recovery, lost submission response and independent native round trip. A separate Bread payment was consumed on testnet. Fresh browser profiles on one Mac covered application recovery. The physical phone was the MetaMask signer.
 
-1. **Finish the device matrix.** MetaMask Mobile over WalletConnect completed a claim. Verify refusal, a successful retry and reconnection on a physical phone. Record the wallet version and any manual intervention.
-2. **Resolve the Dynamic claim.** Use the [saved operation](../demo/README.md#checking-an-interrupted-claim) to reconcile the existing candidate. Do not create a second payment while its outcome is unknown. The sandbox now requires [signing verification](../demo/README.md#check-signing-verification). Use an embedded wallet with an enrolled authenticator to cover cancellation, a delayed challenge, retry, reconnect and confirmed inclusion.
+1. **Finish the device matrix.** MetaMask Mobile 8.23.0 over WalletConnect completed a claim. Verify refusal, a successful retry and reconnection on a physical phone. Recover both sides of a funded order on separate physical devices and compare receipts, balances and fees.
+2. **Validate authenticator signing.** The [Dynamic claim](../examples/README.md#dynamic-claim-recovery) confirmed once with email verification after a canceled connection and retry. Use a separate test note and an embedded wallet with an enrolled authenticator. Verify that [signing](../demo/README.md#check-signing-verification) requires the app. Cover cancellation, delay, retry, reconnect and confirmed inclusion.
 3. **Repeat the release checks on changed package bytes.** Preserve the [candidate archive and checklist](../README.md#prepare-a-private-candidate). Check previous receipts, cancellation, lost response, balances and fees. Require the exact order, transaction ID and block. The [durable order example](./examples/durable-orders/README.md) runs locally without funds.
 4. **Then run the two-team trial.** Give each team a pre-funded testnet signer, a recipient it controls, the same package and the quickstart. Start timing when the developer opens the instructions. Use a provider for one app and a typed-data signer for the other. Each developer should obtain a Miden address and matching payment receipt within 30 minutes without a Gotty engineer writing the integration. Reopen the order on a separate device and check the receipt and balance again.
 

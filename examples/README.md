@@ -340,13 +340,21 @@ The browser harness used the installed archive, remote proving, Chrome 158 and s
 | Lost submission response | The server stored the proposal and then the transaction ID in SQLite. The harness discarded the node’s successful HTTP response to a 0.01 payment. A fresh browser and database connection recovered the exact transaction in block 1981025. The original order had one spending signature and one broadcast. Recovery added neither. |
 | Claim and reopen | The recipient claimed that note in block 1981053. A second profile found the same claim ID and block. The balance rose by 0.009874 after the 0.000126 fee. |
 | Independent Miden client | A standalone Miden 0.19.0 wallet with its own keystore and local proving used no Gotty or Guardian. It claimed 0.01 in block 1981140 from the payment in 1981123, then returned 0.0025 in 1981156. Gotty claimed the return in 1981231. The native balance was 0.007262 after two fees of 0.000119. |
-| Reown | The tester confirmed MetaMask Mobile on a physical phone over WalletConnect. Miden recorded consumption of the 0.01 note. Refusal, retry and reconnect still need a device run. |
-| Bread | The full testnet address round-tripped with its `BasicWallet` suffix. Its account ID and note tag matched the public payment. The 0.01 note was consumed, with one transaction for that recipient in the same block. |
-| Dynamic | The email wallet recovered its account in 12.5 seconds. The pilot recorded four signatures, one authorization and an error during submission. Inspection found one Guardian candidate with no matching transaction through the approval deadline. The original note remained unspent as of block 1985218. The proof mode and challenge history are unknown. Signing verification became mandatory after this attempt. [Recovery steps and signing MFA](../demo/README.md#checking-an-interrupted-claim) |
+| Reown | The tester used MetaMask Mobile 8.23.0 on a physical phone running iOS 27.2.1 over WalletConnect. Miden recorded the claim in block 1981288. Refusal, retry and reconnect still need a device run. |
+| Bread | The full testnet address round-tripped with its `BasicWallet` suffix. Its account ID and note tag matched the public payment. The tester reported automatic claims. Miden recorded consumption in block 1981876. |
+| Dynamic | The embedded wallet claimed the original 0.01 note in block 1986624 on a fresh review. After the 0.000126 fee, the balance was 0.009874. The tester confirmed an email code for the spending signature. [Recovery steps](../demo/README.md#checking-an-interrupted-claim) |
 
 The interrupted payment reached the lost response in 31.5 seconds. Reopening and checking the order took 12.4 seconds and three wallet prompts for discovery, lookup and session approval. Claiming took 40.3 seconds, including 7.4 seconds from the proving progress event to saving the transaction ID. Checking that receipt in a new session took 12.6 seconds. These are individual observations with test signers. They do not predict a person’s wallet or MFA time.
 
-In a separate test account, local proving outlasted its approval window before broadcast. The test signer saved the abandonment checkpoints and checked the same candidate until Guardian reported abandonment. The original operation then read as expired. The Dynamic run failed at a different stage. Subsequent host changes show the proof mode, the deadline and a link to inspect unresolved operations. Closing a window never authorizes replacement.
+In a separate test account, local proving outlasted its approval window before broadcast. The test signer saved the abandonment checkpoints and checked the same candidate until Guardian reported abandonment. The original operation then read as expired. Closing a window never authorizes replacement.
+
+#### Dynamic claim recovery
+
+The initial claim failed during submission. We could not establish the cause, proof mode or challenge history. The original approval expired at block 1981322. Guardian later retained the candidate for reconciliation and released the active slot. A separate Miden RPC read found the note unspent and no recipient transactions through block 1986550. The owner approved a fresh review of the same note. No abandonment request was made.
+
+On 15 December 2026 the new claim confirmed before its deadline of block 1986631. Through block 1986652, Miden showed a single transaction for this recipient since the payment in block 1980986. The journal showed **Replaced** for the original and **Confirmed** for the fresh claim. Both receipt links matched the independent RPC result.
+
+With signing verification required, the tester canceled one connection prompt and then reconnected. The successful connection required three signatures and three verification prompts. The claim added one signature, one verification prompt and one spending authorization. The remote proof stage took 9.3 seconds and submission took 2.5 seconds. The 1087.5 seconds to first receipt included sign-in, manual verification and the investigation. The [authenticator app check](../demo/README.md#check-signing-verification) remains open.
 
 #### Reproduction and limits
 
