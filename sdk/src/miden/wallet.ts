@@ -4,6 +4,7 @@ import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer }
 import { MultisigClient, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal, whileActive } from '../lifetime.ts';
 import { notify } from '../notifications.ts';
+import { preparationClient } from './account/preparation-client.ts';
 import { AccountObserver, type ForegroundOptions } from './account/observer.ts';
 import { openAccount } from './account/open.ts';
 import { AccountState } from './account/state.ts';
@@ -16,7 +17,7 @@ import type {
 import { CandidateRecovery } from './candidate-recovery/recovery.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
-import { guardGuardianRead, guardNotePreparation } from './guardian/client-compat.ts';
+import { guardGuardianRead } from './guardian/client-compat.ts';
 import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
 import { importPrivateP2id } from './notes/private.ts';
 import type {
@@ -77,7 +78,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   readonly #rpc: RpcClient;
 
   private constructor(
-    private readonly client: MidenClient,
+    private readonly miden: ReturnType<typeof preparationClient>,
     private readonly multisigs: MultisigClient,
     private readonly account: Multisig,
     config: SessionConfig<Mode>,
@@ -89,6 +90,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     onOperationUpdate?: OperationUpdate,
     noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
+    const { client } = miden;
     this.#config = config;
     this.id = account.accountId;
     this.address = testnetAddress(this.id);
@@ -164,14 +166,15 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         autoSync: false,
       });
       assertSession();
-      multisigs = new MultisigClient(client, {
+      const miden = preparationClient(client);
+      multisigs = new MultisigClient(miden.client, {
         guardianEndpoint: config.guardianUrl,
         midenRpcEndpoint: config.rpcUrl,
         prover: mode === 'local' ? undefined : { url: config.proverUrl },
         executionMode: 'self_executed',
       });
       const { account, recovered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress);
-      const wallet = new MidenPilotWallet(client, multisigs, account, config, store, authority, recovered, progress,
+      const wallet = new MidenPilotWallet(miden, multisigs, account, config, store, authority, recovered, progress,
         onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
       if (wallet.recovered) await wallet.#accountState.recoverPublicNotes();
       assertSession();
@@ -195,7 +198,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     this.signal.removeEventListener('abort', this.#onAbort);
     this.#closing = (async () => {
       await this.#observer.drain();
-      await releaseStore(this.client, this.store);
+      await releaseStore(this.miden.client, this.store);
     })();
     // Publish the shared close promise before abort listeners can reenter the session.
     this.authority.close();
@@ -283,7 +286,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const copy = Uint8Array.from(bytes);
     return this.#exclusive(() => {
       const faucetId = requested === undefined ? this.tokenId : accountId(requested);
-      return importPrivateP2id(this.client, this.#rpc, this.id, faucetId, copy, expectedNoteId, this.signal);
+      return importPrivateP2id(this.miden.client, this.#rpc, this.id, faucetId, copy, expectedNoteId, this.signal);
     });
   }
 
@@ -320,7 +323,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       confirmDisclosure: bindOption(input, confirmDisclosure),
     };
     return this.#exclusive(() => this.authority.readOnly(() =>
-      importSwapReturn(this.client, this.#rpc, this.#config, this.id, options, this.signal)));
+      importSwapReturn(this.miden.client, this.#rpc, this.#config, this.id, options, this.signal)));
   }
 
   prepareClaim(noteId: string, options: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
@@ -409,7 +412,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   #prepareNote<T>(signal: AbortSignal, prepare: () => Promise<T>, scoped = true): Promise<T> {
     const check = () => this.#active(signal);
     return whileActive(signal, () => this.#prepareReview(() => scoped
-      ? this.authority.readOnly(() => guardNotePreparation(this.client, this.multisigs.guardianClient, check, prepare))
+      ? this.authority.readOnly(() => this.miden.guard(check, () => guardGuardianRead(this.multisigs.guardianClient, check, prepare)))
       : prepare(), signal));
   }
 

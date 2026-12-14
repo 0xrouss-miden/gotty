@@ -1,10 +1,8 @@
-import type { MidenClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
 
-// Guardian 0.21 and Miden 0.19 compose signed requests and native operations without
-// per-call hooks. Keep these assumptions here. Only guard a client owned by the current
-// account reservation. The work must settle before the reservation can be released.
+// Guardian 0.21 has no per-request dispatch hook. Guard only the client owned
+// by the account reservation. Wait for the request to settle before release.
 type Method = (...args: never[]) => unknown;
 type Override = { target: object; name: string; wrap: (original: Method) => Method };
 
@@ -34,7 +32,9 @@ async function withOverrides<T>(changes: Override[], run: () => Promise<T>): Pro
   }
 }
 
-function guardCall<C extends object>(target: C, name: keyof C & string, check: () => void, before?: () => Promise<void>): Override {
+type MethodName<C> = { [K in keyof C]-?: C[K] extends Method ? K : never }[keyof C] & string;
+
+function guardCall<C extends object>(target: C, name: MethodName<C>, check: () => void, before?: () => Promise<void>): Override {
   return { target, name, wrap(method) {
     const invoke = (...args: never[]) => {
       check();
@@ -89,19 +89,4 @@ export function guardGuardianDispatch<T>(guardian: GuardianHttpClient, check: ()
     }
     return send(path, init);
   }, run);
-}
-
-/** A single import or preview may perform several native calls before returning to the wallet. */
-export function guardNotePreparation<T>(client: MidenClient, guardian: GuardianHttpClient, check: () => void, prepare: () => Promise<T>): Promise<T> {
-  return withOverrides([
-    guardCall(guardian, 'getSession', check),
-    guardCall(client, 'getSyncHeight', check),
-    guardCall(client, 'syncChain', check),
-    guardCall(client, 'feeAwareTransactionRequestBuilder', check),
-    guardCall(client.accounts, 'get', check),
-    guardCall(client.accounts, 'insert', check),
-    guardCall(client.notes, 'get', check),
-    guardCall(client.notes, 'import', check),
-    guardCall(client.transactions, 'preview', check),
-  ], prepare);
 }
