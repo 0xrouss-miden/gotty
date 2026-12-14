@@ -1,9 +1,8 @@
 import { createSessionStore } from '#session-store';
-import { Endpoint, MidenClient, NoteFile, RpcClient } from '@miden-sdk/miden-sdk';
+import { Endpoint, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
-import { MultisigClient, summaryApprovalExpirationBlockNum, type Multisig } from '@openzeppelin/miden-multisig-client';
+import { MultisigClient, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal, whileActive } from '../lifetime.ts';
-import { listFungibleNotes, readBalance } from './account/assets.ts';
 import { notify } from './account/notifications.ts';
 import { AccountObserver, type ForegroundOptions } from './account/observer.ts';
 import { openAccount } from './account/open.ts';
@@ -15,41 +14,31 @@ import {
   CandidateRecovery, type CandidateAbandonmentCheckpoint, type CandidateAbandonmentOptions, type CandidateAbandonmentRequest,
   type CandidateAbandonmentStatus, type ExpiredCandidateInspection, type ExpiredCandidateReview,
 } from './candidate-recovery/index.ts';
-import { AccountConflictError, PilotError, RecallUnavailableError } from './errors.ts';
+import { AccountConflictError, PilotError } from './errors.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
 import { guardGuardianRead, guardNotePreparation } from './guardian/client-compat.ts';
 import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
-import {
-  authenticatePrivateClaim, authenticatePrivateNonFungibleClaim, checkPrivateClaimFileSize, importPrivateP2id,
-  inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim,
-} from './notes/private.ts';
-import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './notes/recallable.ts';
+import { importPrivateP2id } from './notes/private.ts';
 import type {
   ConfirmPrivateDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
-  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
+  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNoteImport,
 } from './notes/types.ts';
-import { readOperationDelta, rpcTip } from './operation-recovery/chain.ts';
+import { readOperationDelta } from './operation-recovery/chain.ts';
 import { readOperationHandle } from './operation-recovery/handle.ts';
 import { readPrivateSendFile } from './operation-recovery/private-receipt.ts';
 import { publicPaymentOutput } from './operation-recovery/public-output.ts';
-import { readRecallableFunding } from './operation-recovery/recallable-output.ts';
 import type {
   PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions,
 } from './operation-recovery/receipts.ts';
 import type { OperationHandle, OperationStatus, OperationUpdate } from './operation-recovery/types.ts';
-import { readSendOptions, type SendOptions } from './payments/send-options.ts';
+import type { SendOptions } from './payments/send-options.ts';
 import type {
   PrivateFungibleSendOptions, PrivateFungibleSendReview, PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview,
   RecallOptions, RecallReview, RecallableSendOptions, RecallableSendReview, RestoreSignedPrivateFungibleSendOptions,
   RestoreSignedPrivateNonFungibleSendOptions, Review,
 } from './payments/types.ts';
 import { ReviewApproval } from './proposals/approval.ts';
-import { pendingPrivateP2idFile } from './proposals/local.ts';
-import { operationFor, proposalFor, type Preparation } from './proposals/preparation.ts';
-import {
-  verifyInputProposal, type NonFungibleClaimIntent, type PaymentIntent, type PrivateClaimIntent, type RecallIntent,
-  type RecallableSendIntent,
-} from './proposals/selection.ts';
+import type { Preparation } from './proposals/preparation.ts';
 import {
   assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices,
 } from './proving/policy.ts';
@@ -59,16 +48,11 @@ import type {
   RestoreSwapOfferOptions, SwapFillOptions, SwapFillReview, SwapOfferOptions, SwapOfferReview, SwapReturnImport,
   SwapReturnOptions,
 } from './swaps/types.ts';
-import { verifyPaymentAccount } from './transactions/account-effects.ts';
-import { signedSummaryAnchor } from './transactions/id.ts';
 import { TransactionLifecycle } from './transactions/lifecycle.ts';
-import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './transactions/vault-effects.ts';
-import * as payments from './payments/private-send.ts';
+import * as payments from './payments/index.ts';
 import * as swaps from './swaps/prepare.ts';
 
 export type MidenPilotConfig = MidenNetwork;
-
-const recallableSendFields = new Set(['to', 'amount', 'reclaimAtBlock', 'signal']);
 
 type SessionStore = Awaited<ReturnType<typeof createSessionStore>>;
 
@@ -317,39 +301,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   prepareSend(input: SendOptions<Mode>): Promise<Review>;
   prepareSend(recipient: string, amount: string): Promise<Review>;
-  async prepareSend(value: string | SendOptions<Mode>, amount?: string): Promise<Review> {
-    const input = readSendOptions(value, amount);
-    const caller = input.signal;
-    const signal = sessionSignal(this.signal, caller);
-    const check = () => this.#active(signal);
-    check();
-    const reusePendingProposal = input.reusePendingProposal !== false;
-    const scoped = caller !== undefined || !reusePendingProposal;
-    const prepare = async () => {
-      check();
-      if ((scoped && (this.#transactions.pending || this.#approvals.signed)) || (caller && this.#approvals.pending)) throw new AccountConflictError('account_busy');
-      const recipientId = accountId(input.to.trim());
-      if (recipientId === this.id) throw new PilotError('Enter a different Miden account address.');
-      const units = validateAmount(input.amount);
-      const faucetId = input.faucetId === undefined ? this.tokenId : accountId(input.faucetId);
-      const retained = this.#approvals.retained?.intent;
-      if (retained && (retained.kind !== 'send' || retained.recipient !== recipientId || retained.faucetId !== faucetId ||
-          retained.reclaimAtBlock !== undefined || retained.amount !== units || retained.visibility !== input.visibility)) {
-        throw new AccountConflictError('account_busy');
-      }
-      if (input.visibility === 'private') {
-        const { saveNoteFile, confirmDisclosure } = input;
-        await this.#confirmPrivate('send', recipientId, faucetId, units, confirmDisclosure, undefined, signal);
-        check();
-        return this.#prepare({
-          kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'private', saveNoteFile,
-        }, reusePendingProposal, caller);
-      }
-      return this.#prepare({
-        kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public',
-      }, reusePendingProposal, caller);
-    };
-    return this.#prepareNote(signal, prepare, scoped);
+  prepareSend(value: string | SendOptions<Mode>, amount?: string): Promise<Review> {
+    return payments.prepareSend(this.#preparation, value, amount);
   }
 
   importPrivateNote(bytes: Uint8Array, expectedNoteId: string, { faucetId: requested }: { faucetId?: string } = {}): Promise<PrivateNoteImport> {
@@ -361,121 +314,28 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** Fund a public USDCx note that the sender may consume from an absolute Miden block. */
-  async prepareRecallableSend(options: RecallableSendOptions): Promise<RecallableSendReview> {
-    if (!options || typeof options !== 'object') throw new PilotError('Supply the public payment terms.');
-    const prototype = Object.getPrototypeOf(options);
-    if ((prototype !== null && prototype !== Object.prototype) || 'visibility' in options || 'faucetId' in options ||
-        Reflect.ownKeys(options).some(key => typeof key !== 'string' || !recallableSendFields.has(key))) {
-      throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal in a plain options object for a public USDCx payment.');
-    }
-    const { to, amount, reclaimAtBlock, signal: caller } = options;
-    const signal = sessionSignal(this.signal, caller);
-    const check = () => this.#active(signal);
-    check();
-    const recipient = accountId(typeof to === 'string' ? to.trim() : ''), units = validateAmount(amount);
-    if (recipient === this.id) throw new PilotError('Enter a different Miden account address.');
-    const height = validateReclaimAtBlock(reclaimAtBlock);
-    return this.#prepareNote(signal, async () => {
-      if (this.#transactions.pending || this.#approvals.pending) throw new AccountConflictError('account_busy');
-      validateReclaimAtBlock(height, await rpcTip(this.#rpc));
-      check();
-      return this.#prepare({ kind: 'send', visibility: 'public', recipient, amount: units,
-        faucetId: this.tokenId, reclaimAtBlock: height }, false, caller);
-    });
+  prepareRecallableSend(options: RecallableSendOptions): Promise<RecallableSendReview> {
+    return payments.prepareRecallableSend(this.#preparation, options);
   }
 
   /** Recover this sender's exact, still available public note after its reference height. */
-  async prepareRecall({ operation: saved, noteId: expectedNoteId, signal: caller }: RecallOptions): Promise<RecallReview> {
-    const signal = sessionSignal(this.signal, caller);
-    const check = () => this.#active(signal);
-    check();
-    const operation = this.#readOperation(saved);
-    if (typeof expectedNoteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(expectedNoteId)) throw new PilotError('Supply the original payment note ID.');
-    const noteId = expectedNoteId.toLowerCase();
-    return this.#prepareNote(signal, async () => {
-      if (this.#transactions.pending || this.#approvals.pending) throw new AccountConflictError('account_busy');
-      const funded = await readRecallableFunding(this.multisigs.guardianClient, this.#rpc, operation, noteId, this.tokenId, check);
-      check();
-      if (funded.status === 'unavailable') throw new RecallUnavailableError(noteId, { reason: 'unverified' });
-      if (funded.status === 'spent') throw new RecallUnavailableError(noteId, { reason: 'spent' });
-      if (funded.status === 'tooEarly') throw new RecallUnavailableError(noteId, {
-        reason: 'too-early', reclaimAtBlock: funded.reclaimAtBlock, observedTip: funded.observedTip,
-      });
-      const existing = await this.client.notes.get(noteId);
-      try {
-        check();
-        if (existing?.isConsumed()) throw new RecallUnavailableError(noteId, { reason: 'spent' });
-        if (!existing?.isAuthenticated()) {
-          const file = NoteFile.deserialize(funded.authenticatedNoteFile);
-          try {
-            const imported = await this.client.notes.import(file);
-            check();
-            if (imported !== noteId) throw new PilotError('Miden imported a different payment note.');
-          } finally { file.free?.(); }
-        }
-      } finally { existing?.free?.(); }
-      const { recipientId, reclaimAtBlock, txId, block, amount, faucetId } = funded;
-      return this.#prepare({ kind: 'claim', requireV2: true, note: { id: noteId }, authenticated: funded.input,
-        assets: [{ faucetId, amount }], recall: { recipientId, reclaimAtBlock, txId, block, amount, faucetId } }, false, caller);
-    });
+  prepareRecall(options: RecallOptions): Promise<RecallReview> {
+    return payments.prepareRecall(this.#preparation, options);
   }
 
   /** Inspect a supplied P2ID, ask before an account or note lookup, then review its authenticated credit and fee. */
-  async preparePrivateClaim(options: PrivateClaimOptions<Mode>): Promise<PrivateClaimReview> {
-    const { faucetId, amount, noteId, noteBytes, signal, reusePendingProposal, confirmDisclosure } = options;
-    const review = await this.#prepareSuppliedClaim('legacy', {
-      noteId, noteBytes, signal, reusePendingProposal, expectedAssets: [{ faucetId, amount }],
-      confirmDisclosure: ({ assets, ...details }, active) =>
-        typeof confirmDisclosure === 'function' && confirmDisclosure.call(options, { ...details, ...assets[0] }, active),
-    });
-    const { assets, ...details } = review;
-    return Object.freeze({ ...details, ...assets[0] });
+  preparePrivateClaim(options: PrivateClaimOptions<Mode>): Promise<PrivateClaimReview> {
+    return payments.preparePrivateClaim(this.#preparation, options);
   }
 
   /** Claim every fungible asset in one original private P2ID with one approval. */
   preparePrivateFungibleClaim(options: PrivateFungibleClaimOptions<Mode>): Promise<PrivateFungibleClaimReview> {
-    return this.#prepareSuppliedClaim('fungible', options);
+    return payments.preparePrivateFungibleClaim(this.#preparation, options);
   }
 
   /** Claim one exact non-fungible asset from an authenticated private P2ID. */
   preparePrivateNonFungibleClaim(options: PrivateNonFungibleClaimOptions<Mode>): Promise<PrivateNonFungibleClaimReview> {
-    return this.#prepareSuppliedClaim('nonFungible', options);
-  }
-
-  #prepareSuppliedClaim(kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions<Mode>): Promise<PrivateFungibleClaimReview>;
-  #prepareSuppliedClaim(kind: 'nonFungible', options: PrivateNonFungibleClaimOptions<Mode>): Promise<PrivateNonFungibleClaimReview>;
-  async #prepareSuppliedClaim(...args: [kind: 'nonFungible', options: PrivateNonFungibleClaimOptions<Mode>] |
-    [kind: 'fungible' | 'legacy', options: PrivateFungibleClaimOptions<Mode>]) {
-    const [kind, options] = args;
-    const caller = options.signal;
-    const signal = sessionSignal(this.signal, caller);
-    const check = () => this.#active(signal);
-    check();
-    const original = options.noteBytes;
-    checkPrivateClaimFileSize(original);
-    const noteBytes = Uint8Array.from(original);
-    const request = kind === 'nonFungible' ? {
-      kind: 'nonFungible' as const, payment: inspectPrivateNonFungibleClaim(noteBytes, options.noteId, this.id, options.expectedAsset),
-      confirm: options.confirmDisclosure,
-    } : {
-      kind: 'fungible' as const, payment: inspectPrivateFungibleClaim(noteBytes, options.noteId, this.id, options.expectedAssets),
-      confirm: options.confirmDisclosure,
-    };
-    const { reusePendingProposal = false } = options;
-    return this.#prepareNote(signal, async () => {
-      check();
-      if (this.#transactions.pending || this.#approvals.pending) throw new AccountConflictError('account_busy');
-      if (request.kind === 'nonFungible') {
-        const authenticated = await authenticatePrivateNonFungibleClaim(this.client, this.#rpc, this.#config, noteBytes, request.payment, request.confirm, signal);
-        check();
-        return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, asset: request.payment.asset, requireV2: true },
-          reusePendingProposal, caller);
-      }
-      const authenticated = await authenticatePrivateClaim(this.client, this.#rpc, this.#config, noteBytes, request.payment, request.confirm, signal);
-      check();
-      return this.#prepare({ kind: 'claim', authenticated, note: { id: authenticated.noteId }, assets: request.payment.assets, requireV2: kind !== 'legacy' },
-        reusePendingProposal, caller);
-    });
+    return payments.preparePrivateNonFungibleClaim(this.#preparation, options);
   }
 
   /** Locate and import a funded offer's private return using only the maker's saved files. */
@@ -485,15 +345,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       importSwapReturn(this.client, this.#rpc, this.#config, this.id, options, this.signal)));
   }
 
-  prepareClaim(noteId: string, { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
-    return this.#prepareReview(async () => {
-      const faucetId = requested === undefined ? this.tokenId : accountId(requested);
-      (await this.client.syncChain()).free?.();
-      const note = (await listFungibleNotes(this.client, this.id)).find(item => item.id === noteId && item.faucetId === faucetId);
-      if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
-      if (note.visibility === 'private') await this.#confirmPrivate('claim', this.id, note.faucetId, note.amount, confirmDisclosure, note.id);
-      return this.#prepare({ kind: 'claim', note });
-    });
+  prepareClaim(noteId: string, options: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
+    return payments.prepareClaim(this.#preparation, noteId, options);
   }
 
   /** Fund one standard private P2ID for a single recipient. Each new preparation creates a distinct note. */
@@ -600,103 +453,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     });
   }
 
-  async #confirmPrivate(action: 'send' | 'claim', recipientId: string, faucetId: string, amount: bigint, confirm?: ConfirmPrivateDisclosure<Mode>,
-    noteId?: string, signal = this.signal) {
-    const disclosure: PrivateNoteDisclosure<Mode> = {
-      action, accountId: this.id, recipientId, faucetId, amount, noteId,
-      guardian: { url: this.#config.guardianUrl, receives: action === 'send' ? 'payment-details-and-salt' : 'full-input-note' },
-      prover: { ...this.#config.prover },
-      rpc: { url: this.#config.rpcUrl, receives: 'sync-queries-and-proven-transaction',
-        noteLookup: action === 'send' ? 'output-note-id' : 'input-note-id-if-needed' },
-      validators: { receives: 'transaction-inputs' },
-    };
-    if (typeof confirm !== 'function' || await whileActive(signal, () => confirm(disclosure, signal)) !== true) {
-      throw new PilotError('Permission is required before sharing private note data with the selected providers.');
-    }
-    this.#active(signal);
-  }
-
   #readOperation(saved: OperationHandle): OperationHandle {
     return readOperationHandle(saved, this.id, this.#accountState.guardianCommitment);
-  }
-
-  #prepare(intent: RecallableSendIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<RecallableSendReview>;
-  #prepare(intent: RecallIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<RecallReview>;
-  #prepare(intent: PrivateClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateFungibleClaimReview>;
-  #prepare(intent: NonFungibleClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateNonFungibleClaimReview>;
-  #prepare(intent: PaymentIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review>;
-  async #prepare(intent: PaymentIntent | PrivateClaimIntent | NonFungibleClaimIntent | RecallIntent, reusePendingProposal?: boolean, caller?: AbortSignal):
-    Promise<Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview> {
-    const signal = sessionSignal(this.signal, caller);
-    this.#active(signal);
-    return this.#accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
-      const balance = (id: string) => readBalance(local, id);
-      if (intent.kind === 'send' && intent.amount > balance(intent.faucetId)) throw new PilotError('Insufficient balance.');
-      const { draft, summary } = await proposalFor(this.#preparation, intent, nonce, localCommitment, reusePendingProposal, signal);
-      try {
-        this.#active(signal);
-        const { proposal } = draft;
-        const noteId = intent.kind !== 'send' ? intent.note.id : intent.reclaimAtBlock !== undefined
-          ? verifyRecallableFundingOutput(summary, { senderId: this.id, recipientId: intent.recipient, faucetId: intent.faucetId,
-            amount: intent.amount, reclaimAtBlock: intent.reclaimAtBlock }) : await this.account.getP2idNoteId(proposal);
-        this.#active(signal);
-        if (intent.kind === 'claim' && intent.authenticated) {
-          await verifyInputProposal(this.client, this.authority.signer, noteId, proposal, summary, () => this.#active(signal));
-          this.#active(signal);
-        }
-        verifyPaymentAccount(summary, local, intent.kind);
-        let nativeChange = 0n, fee: bigint;
-        if ('asset' in intent) {
-          fee = reviewNonFungibleClaimEffects(summary, { accountId: this.id, feeFaucetId: this.tokenId,
-            inputId: noteId, inclusion: intent.authenticated.inclusion, asset: intent.asset });
-        } else {
-          const changes: readonly (readonly [string, bigint])[] = intent.kind === 'send' ? [[intent.faucetId, -intent.amount]]
-            : (intent.authenticated ? intent.assets : [intent.note]).map(asset => [asset.faucetId, asset.amount] as const);
-          fee = reviewFungibleEffects(summary, { accountId: this.id, feeFaucetId: this.tokenId, changes,
-            inputId: intent.kind === 'claim' ? noteId : undefined, outputId: intent.kind === 'send' ? noteId : undefined,
-            inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
-          nativeChange = changes.find(([id]) => id === this.tokenId)?.[1] ?? 0n;
-        }
-        if (balance(this.tokenId) + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
-        const expiresAt = summaryApprovalExpirationBlockNum(summary);
-        const bound = signedSummaryAnchor(summary).block;
-        const common = { id: proposal.id, fee, feeFaucetId: this.tokenId, expiresAt, operation: operationFor(this.#preparation, proposal, bound, expiresAt) };
-        let file: PrivateNoteFile | undefined;
-        let review: Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview;
-        if ('recall' in intent) {
-          const { recipientId, reclaimAtBlock, faucetId, amount, txId, block } = intent.recall;
-          if (bound < reclaimAtBlock || expiresAt === undefined) throw new PilotError('The proposal is outside the recovery window.');
-          review = Object.freeze({ ...common, kind: 'recall', visibility: 'public', expiresAt, noteId,
-            senderId: this.id, recipientId, reclaimAtBlock, faucetId, amount, funding: Object.freeze({ txId, block }) });
-        } else if (intent.kind === 'claim') {
-          review = intent.authenticated
-            ? Object.freeze({ ...common, kind: 'claim', visibility: 'private', noteId, senderId: intent.authenticated.senderId,
-              recipientId: this.id, ...('asset' in intent ? { asset: intent.asset } : { assets: intent.assets }) })
-            : Object.freeze({ ...common, kind: 'claim', visibility: intent.note.visibility, noteId,
-              faucetId: intent.note.faucetId, amount: intent.note.amount });
-        } else {
-          const { faucetId, amount } = intent;
-          const payment = { ...common, kind: 'send' as const, recipient: testnetAddress(intent.recipient), faucetId, amount };
-          if (intent.reclaimAtBlock !== undefined) {
-            validateReclaimAtBlock(intent.reclaimAtBlock, bound);
-            if (expiresAt === undefined) throw new PilotError('The recallable payment must have a signed approval expiry.');
-            review = Object.freeze({ ...payment, visibility: 'public', expiresAt, noteId, senderId: this.id,
-              recipientId: intent.recipient, reclaimAtBlock: intent.reclaimAtBlock });
-          } else if (intent.visibility === 'private') {
-            if (draft.noteFile && draft.noteFile.id !== noteId) throw new PilotError('The private note file has a different ID.');
-            const bytes = draft.noteFile?.bytes ?? (caller
-              ? await pendingPrivateP2idFile(this.client, this.id, intent, summary, noteId, signal)
-              : Uint8Array.from(await this.account.exportP2idNoteToBytes(proposal)));
-            file = { proposalId: proposal.id, noteId, senderId: this.id, recipientId: intent.recipient, faucetId, amount, bytes };
-            review = Object.freeze({ ...payment, visibility: 'private', noteId });
-          } else {
-            review = Object.freeze({ ...payment, visibility: 'public' });
-          }
-        }
-        this.#active(signal);
-        this.#approvals.stage({ draft, review, intent, file }, caller);
-        return review;
-      } finally { summary.free?.(); }
-    });
   }
 }
