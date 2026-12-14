@@ -202,13 +202,14 @@ test('a recovered session scopes private reads and publishes only authorized rev
     wallet.cancelReview(bundled.id);
     // The SDK now has the genuine v2 metadata cached. A later inconsistent response cannot borrow its approval.
     const hydrate = t.mock.method(Multisig.prototype, 'importProposal');
+    const invalidMetadata = /authenticated private note in Guardian v2 format/i;
     for (const mismatch of [legacy, fileInsteadOfNote]) {
       listed = directed = mismatch;
       const before = get.mock.callCount();
-      await assert.rejects(prepare());
+      await assert.rejects(prepare(), invalidMetadata);
       assert.equal(get.mock.callCount(), before, 'a mismatched listing must not fetch the proposal');
       listed = canonical;
-      await assert.rejects(prepare());
+      await assert.rejects(prepare(), invalidMetadata);
       assert.ok(get.mock.callCount() > before, 'the directed response must be checked even after a valid cached import');
       assert.equal(hydrate.mock.callCount(), 0, 'unverified metadata must not reach Guardian note hydration');
     }
@@ -223,7 +224,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
     directed = canonical;
     rows = [older, fromWire(legacy)];
     const before = get.mock.callCount();
-    await assert.rejects(prepare());
+    await assert.rejects(prepare(), invalidMetadata);
     assert.equal(get.mock.callCount(), before);
     assert.equal(hydrate.mock.callCount(), 0);
 

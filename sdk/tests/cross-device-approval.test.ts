@@ -319,7 +319,8 @@ test('a second device can finish only the original approved creation', async t =
       assert.equal(otherSender.proposalId, handles[0].proposalId);
       await assert.rejects(restore(handles[0], otherSender), /sender account or proposal/i);
       await assert.rejects(restore({ ...handles[0], proposalId: '0x' + 'ab'.repeat(32) }), /sender account or proposal/i);
-      await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }));
+      await assert.rejects(restore({ ...handles[0], scanFrom: handles[0].scanFrom + 1 }),
+        /backup and signed proposal must match/i);
       for (const operation of statusOnlyHandles(handles[0])) await assert.rejects(restore(operation), /approval expiry/i);
       assert.equal(disclose.mock.callCount(), 0);
       t.mock.method(guardianApi, 'getDelta', async () => {
