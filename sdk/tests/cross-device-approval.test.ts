@@ -7,7 +7,8 @@ import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import {
   connectMiden, fromTypedDataSigner, type NonFungibleAsset, type PrivateFungibleNoteFile,
-  type PrivateNonFungibleNoteFile, type ProvingMode, type SwapOfferFiles, type SwapOfferOptions,
+  type PrivateFungibleSendDisclosure, type PrivateNonFungibleNoteFile, type PrivateNonFungibleSendDisclosure,
+  type ProvingMode, type SwapOfferFiles, type SwapOfferOptions,
 } from '@gotty/miden';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
@@ -216,24 +217,24 @@ test('a second device can finish only the original approved creation', async t =
       const initialAsset = selected && { ...selected };
       type Backup = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
       const prepare = (approve: boolean, saveNoteFile: (file: Backup) => Promise<void>) => {
-        const common = { to, saveNoteFile(file: Backup) {
-          assert.equal(this.to, to);
-          return saveNoteFile(file);
-        } };
-        if (selected) return first.preparePrivateNonFungibleSend({ ...common, asset: selected, confirmDisclosure(details) {
-          assert.equal(this.to, to);
-          assert.equal(details.guardian.receives, 'full-private-note-and-signed-summary');
-          assert.equal(details.recipientId, to);
-          assert.deepEqual(details.asset, initialAsset);
-          return approve;
-        } });
-        return first.preparePrivateFungibleSend({ ...common, assets: rows, confirmDisclosure(details) {
-          assert.equal(this.to, to);
-          assert.equal(details.guardian.receives, 'full-private-note-and-signed-summary');
-          assert.equal(details.recipientId, to);
-          assert.equal(details.assets[0].amount, 3n);
-          return approve;
-        } });
+        const options = {
+          to, ...(selected ? { asset: selected } : { assets: rows }),
+          saveNoteFile(file: Backup) {
+            assert.equal(this, options);
+            return saveNoteFile(file);
+          },
+          confirmDisclosure(details: PrivateFungibleSendDisclosure | PrivateNonFungibleSendDisclosure) {
+            assert.equal(this, options);
+            assert.equal(details.guardian.receives, 'full-private-note-and-signed-summary');
+            assert.equal(details.recipientId, to);
+            assert.deepEqual('asset' in details ? details.asset : details.assets,
+              initialAsset ?? [{ faucetId: pay.faucetId, amount: 3n }]);
+            return approve;
+          },
+        };
+        const pending = 'asset' in options ? first.preparePrivateNonFungibleSend(options) : first.preparePrivateFungibleSend(options);
+        options.saveNoteFile = async () => assert.fail('The note writer changed after preparation');
+        return pending;
       };
       await assert.rejects(prepare(false, async () => assert.fail('A declined disclosure saved a note')), /permission/i);
       assert.equal(sync.mock.callCount(), 0);
@@ -262,13 +263,21 @@ test('a second device can finish only the original approved creation', async t =
       factory.mock.mockImplementation(async () => secondDevice);
       const second = await open();
       t.after(() => second.close());
-      const disclose = t.mock.fn(function (this: { file: Backup }) {
-        assert.equal(this.file, backup);
-        return true;
-      });
+      const disclose = t.mock.fn(() => true);
+      const restoreOptions = <File extends Backup>(operation: OperationHandle, file: File) => {
+        const options = {
+          operation, file,
+          confirmDisclosure() {
+            assert.equal(this, options);
+            assert.equal(this.file, backup);
+            return disclose();
+          },
+        };
+        return options;
+      };
       const restore = (operation: OperationHandle, file = backup) => 'asset' in file
-        ? second.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure: disclose })
-        : second.restoreSignedPrivateFungibleSend({ operation, file, confirmDisclosure: disclose });
+        ? second.restoreSignedPrivateNonFungibleSend(restoreOptions(operation, file))
+        : second.restoreSignedPrivateFungibleSend(restoreOptions(operation, file));
       // Changing the sender breaks the saved note before it can match the operation.
       await assert.rejects(restore(handles[0], { ...backup, senderId: to }), /backup and signed proposal must match/i);
       // Rebuild a consistent note for the other sender. Only the session's account check should reject it.
@@ -296,7 +305,9 @@ test('a second device can finish only the original approved creation', async t =
       });
       useLocalProver(t, secondDevice);
       await assert.rejects(restore({ ...handles[0], approvalExpiresAt: review.expiresAt + 1 }), /approval window/i);
+      const beforeRestore = disclose.mock.callCount();
       const restored = await restore(handles[0]);
+      assert.equal(disclose.mock.callCount(), beforeRestore + 1);
       assert.deepEqual(restored, review);
       await second.authorize(restored.id);
       await advance(secondDevice);
