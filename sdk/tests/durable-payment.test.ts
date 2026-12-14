@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
+import { Address, MidenClient, NetworkId, RpcClient } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
@@ -105,7 +105,11 @@ test('a lost payment response and fresh device reuse the recorded order without 
   t.mock.method(globalThis, 'fetch', () => assert.fail('The payment must remain on the mock chain'));
   const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
   const store = sqliteOrders(db, 'customer');
-  const order = { id: 'checkout-1', accountId, recipient: (await payer.accounts.create()).id().toString(), usdcx: '0.000005' };
+  // Wallets such as Bread supply a routed address. The order keeps that exact
+  // spelling, even though the SDK review displays the canonical account address.
+  const receiver = (await payer.accounts.create()).id();
+  const recipient = Address.fromAccountId(receiver, 'BasicWallet').toBech32(NetworkId.testnet());
+  const order = { id: 'checkout-1', accountId, recipient, usdcx: '0.000005' };
   const signal = new AbortController().signal;
   let signatures = 0;
   const wallet = fromTypedDataSigner({ address: signer.address, async signTypedData(data) {
@@ -190,7 +194,14 @@ test('a lost payment response and fresh device reuse the recorded order without 
     ]);
     throw lost;
   });
-  const confirm = t.mock.fn(async (value: Review) => { review = value; return true; });
+  const confirm = t.mock.fn(async (value: Review) => {
+    assert.equal(value.kind, 'send');
+    const displayed = Address.fromBech32(value.recipient);
+    assert.equal(displayed.accountId().toString(), receiver.toString());
+    assert.equal(displayed.toNoteTag().asU32(), Address.fromBech32(recipient).toNoteTag().asU32());
+    review = value;
+    return true;
+  });
   await assert.rejects(payOrCheckOrder({ ...opts, confirm }), error => error === lost);
   drop.mock.restore();
   const operation = await store.load(order, signal) as OperationHandle;

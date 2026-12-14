@@ -21,7 +21,7 @@ Open one connection per worker and close it on shutdown. SQLite waits up to 250 
 
 Use the app's existing authenticated routes to implement `OrderStore` on the client. For each call, look up the invoice by its original order ID and the signed-in customer. Compare the stored payer, recipient and amount to the request. Pass the server's original terms to SQLite. Reject any mismatch. Treat a storage error as a failure. Return `null` only when the order has no reservation.
 
-The payer is the selected Miden account ID. Keep the order ID, amount string and recipient spelling stable across devices. The app supplies a review UI that shows the payer, recipient, amount, asset, proof mode and fee. Use the same order when a response is lost.
+The payer is the selected Miden account ID. Keep the order ID, amount string and recipient spelling stable across devices. A `BasicWallet` address can include a routing suffix. Keep the full address on the invoice even when the review shows its shorter account address. Compare the decoded account ID and routing tag when checking these forms. The app supplies a review UI that shows the payer, recipient, amount, asset, proof mode and fee. Use the same order when a response is lost.
 
 ```ts
 const result = await payOrCheckOrder({
