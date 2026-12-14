@@ -24,9 +24,11 @@ On both devices use `openPayments(wallet, lifetime.signal, accountId)`. Use the 
 Save the order with the sender ID, recipient, issuer, amount and `review.id` before `authorize`. Keep one proposal per order. The [copied example](../../sdk/guides/first-payment.ts) uses `sessionStorage`, which disappears with the tab. Choose a way to keep [both checkpoints](../../sdk/guides/recovery.md#recover-an-operation-after-a-reload) before signing and before broadcast, including `txId` and `txExpiresAt` in the second one.
 
 - **Single writer for this trial.** Use a dedicated test profile with one app tab. Replace both `sessionStorage` calls in your copy with `localStorage`. The example merges and saves each update under `gotty/testnet/<accountId>/<proposalId>`. Keep the order separately in your private app storage.
-- **Existing shared store.** Before `authorize`, atomically reserve the immutable order ID with `review.operation`. If already reserved, stop and check the existing order. Keep the tab cache for `payments.check`. In `onOperationUpdate`, await each atomic update to that same order using `mergeOperationHandle`. [Example store contract](../../sdk/guides/durable-payment.ts)
+- **Existing shared store.** Before `authorize`, atomically reserve the immutable order ID with `review.operation`. If already reserved, stop and check the existing order. Keep the tab cache for `payments.check`. In `onOperationUpdate`, merge each handle with `mergeOperationHandle`. Once it has `txId`, await the update to that same order. [Example store contract](../../sdk/guides/durable-payment.ts)
 
-Let storage errors stop the operation. Keep a private list of event names only. Mark each save when it finishes in `onOperationUpdate`. Pass a progress callback as the third argument to the quickstart's **single** `session.authorize(review.id, lifetime.signal, onProgress)` call. Check that the review save precedes `signing` and the transaction save precedes `submitting`.
+Let storage errors stop the operation. Keep a private list of event names only. For the single writer, mark each save after `localStorage.setItem` succeeds. For the shared store, mark the review after `await store.reserve(...)` succeeds and the transaction after `await store.update(...)` succeeds.
+
+Pass a progress callback as the third argument to the quickstart's **single** `session.authorize(review.id, lifetime.signal, onProgress)` call. Check that the review save precedes `signing` and the transaction save precedes `submitting`.
 
 ## Record the first receipt
 
