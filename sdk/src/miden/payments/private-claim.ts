@@ -8,7 +8,7 @@ import type {
   PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
   PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview,
 } from '../notes/types.ts';
-import type { Preparation } from '../proposals/preparation.ts';
+import { bindOption, type Preparation } from '../proposals/preparation.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 import { reviewPayment } from './review.ts';
 
@@ -51,10 +51,10 @@ async function prepareSuppliedClaim<Mode extends ProvingMode>(io: Preparation<Mo
   const noteBytes = Uint8Array.from(original);
   const request = kind === 'nonFungible' ? {
     kind: 'nonFungible' as const, payment: inspectPrivateNonFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAsset),
-    confirm: options.confirmDisclosure,
+    confirm: bindOption(options, options.confirmDisclosure),
   } : {
     kind: 'fungible' as const, payment: inspectPrivateFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAssets),
-    confirm: options.confirmDisclosure,
+    confirm: bindOption(options, options.confirmDisclosure),
   };
   const { reusePendingProposal = false } = options;
   return io.prepareNote(signal, async () => {

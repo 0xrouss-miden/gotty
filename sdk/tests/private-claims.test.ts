@@ -103,7 +103,11 @@ test('a recovered session scopes private reads and publishes only authorized rev
     });
     const signs = approvals.mock.callCount();
     let prompts = 0;
-    const options = { ...input, expectedAsset, confirmDisclosure: () => { prompts++; return true; } };
+    const options = { ...input, expectedAsset, confirmDisclosure() {
+      assert.equal(this, options);
+      prompts++;
+      return true;
+    } };
     await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, expectedAsset: changed }), /differs/);
     const mixed = supplied([original, VaultAsset.fungible(offeredToken.id(), 1n)]);
     await assert.rejects(session.preparePrivateNonFungibleClaim({ ...options, ...mixed }), /exactly one/);
@@ -175,9 +179,11 @@ test('a recovered session scopes private reads and publishes only authorized rev
     scalarWallet.cancelReview(scalar.id);
 
     const wallet = await openWallet();
-    const prepare = () => wallet.preparePrivateFungibleClaim({ ...options, expectedAssets: [credit] });
+    const bundle = { ...options, expectedAssets: [credit], calls: 0, confirmDisclosure() { this.calls++; return true; } };
+    const prepare = () => wallet.preparePrivateFungibleClaim(bundle);
     listed = directed = canonical;
     const bundled = await prepare();
+    assert.equal(bundle.calls, 1);
     assert.equal(bundled.id, scalar.id);
     assert.deepEqual(bundled.assets, [credit]);
     wallet.cancelReview(bundled.id);

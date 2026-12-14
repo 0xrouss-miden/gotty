@@ -144,8 +144,10 @@ test('expired candidate inspection reconciles the signed window against the guar
       const first = await openSession(t);
       const second = await openSession(t);
       const dispatch = t.mock.method(globalThis, 'fetch', async () => pendingResponse());
-      const saved: string[] = [];
-      const options = { acceptDependentOperationRisk: true, saveCheckpoint: async ({ phase }: { phase: string }) => { saved.push(phase); } } as const;
+      const options = {
+        acceptDependentOperationRisk: true as const, saved: [] as string[],
+        async saveCheckpoint({ phase }: { phase: string }) { this.saved.push(phase); },
+      };
       const stale = /Inspect the current candidate/;
       const refreshed = await first.session.inspectExpiredCandidate(handle);
       assert.ok(refreshed.status === 'eligible');
@@ -155,10 +157,11 @@ test('expired candidate inspection reconciles the signed window against the guar
       await assert.rejects(first.session.requestCandidateAbandonment(first.review, options), stale);
       await assert.rejects(first.session.requestCandidateAbandonment({ ...refreshed.review }, options), stale);
       const request = first.session.requestCandidateAbandonment(refreshed.review, options);
+      options.saveCheckpoint = async () => assert.fail('The captured writer changed');
       await assert.rejects(first.session.requestCandidateAbandonment(refreshed.review, options), stale);
       const result = await request;
       assert.equal(result.status, 'acknowledged');
-      assert.deepEqual(saved, ['prepared', 'acknowledged']);
+      assert.deepEqual(options.saved, ['prepared', 'acknowledged']);
       const checkpoint = structuredClone(result.checkpoint);
       assert.deepEqual(await first.session.getCandidateAbandonment(checkpoint), { status: 'waiting' });
       assert.deepEqual(await second.session.getCandidateAbandonment(checkpoint), { status: 'requestUnconfirmed' });

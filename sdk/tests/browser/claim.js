@@ -94,7 +94,17 @@ window.claimOnDevice = async address => {
     await session.importPrivateNote(bytes, noteId);
     await session.importPrivateNote(bytes, noteId);
     const { notes } = await session.refresh();
-    const review = await session.prepareClaim(noteId, { confirmDisclosure: info => info.prover.mode === 'local' });
+    const consent = {
+      calls: 0,
+      confirmDisclosure(info) {
+        this.calls++;
+        return info.prover.mode === 'local';
+      },
+    };
+    const pending = session.prepareClaim(noteId, consent);
+    consent.confirmDisclosure = () => false;
+    const review = await pending;
+    if (consent.calls !== 1) throw new Error('Expected the original claim consent method once.');
     id = review.id;
     await session.authorize(id);
     await device.proveBlock();

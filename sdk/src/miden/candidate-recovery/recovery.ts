@@ -63,6 +63,7 @@ export class CandidateRecovery {
       throw new PilotError('Confirm that a dependent operation added by another device could lose its previous account state.');
     }
     if (typeof saveCheckpoint !== 'function') throw new TypeError('Supply a durable checkpoint writer for this request.');
+    const writeCheckpoint = saveCheckpoint.bind(options);
     // Consume before reserving the account. A second call must never reuse this review.
     this.#review = undefined;
     const operation = candidateOperation(review);
@@ -75,7 +76,8 @@ export class CandidateRecovery {
         if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
       };
       const result = await requestCandidateAbandonment({
-        guardianUrl: this.#io.guardianUrl, signer: this.#io.authority.signer, review, signal, saveCheckpoint, revalidate, check, onDispatch,
+        guardianUrl: this.#io.guardianUrl, signer: this.#io.authority.signer, review, signal,
+        saveCheckpoint: writeCheckpoint, revalidate, check, onDispatch,
       });
       if (result.status === 'acknowledged' && !this.#io.authority.signal.aborted) this.#acknowledged = result.checkpoint;
       return result;

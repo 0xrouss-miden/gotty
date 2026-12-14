@@ -4,7 +4,7 @@ import { accountId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import type { ConfirmPrivateDisclosure, PrivateNoteDisclosure } from '../notes/types.ts';
-import type { Preparation } from '../proposals/preparation.ts';
+import { bindOption, type Preparation } from '../proposals/preparation.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 import { reviewPayment } from './review.ts';
 import { readSendOptions, type SendOptions } from './send-options.ts';
@@ -47,13 +47,15 @@ export async function prepareSend<Mode extends ProvingMode>(io: Preparation<Mode
 }
 
 export function prepareClaim<Mode extends ProvingMode>(io: Preparation<Mode>, noteId: string,
-  { faucetId: requested, confirmDisclosure }: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
+  options: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
+  const { faucetId: requested, confirmDisclosure } = options;
+  const confirm = confirmDisclosure && bindOption(options, confirmDisclosure);
   return io.prepareReview(async () => {
     const faucetId = requested === undefined ? io.tokenId : accountId(requested);
     (await io.client.syncChain()).free?.();
     const note = (await listFungibleNotes(io.client, io.id)).find(item => item.id === noteId && item.faucetId === faucetId);
     if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
-    if (note.visibility === 'private') await confirmPrivate(io, 'claim', io.id, note.faucetId, note.amount, confirmDisclosure, note.id);
+    if (note.visibility === 'private') await confirmPrivate(io, 'claim', io.id, note.faucetId, note.amount, confirm, note.id);
     return reviewPayment(io, { kind: 'claim', note });
   });
 }

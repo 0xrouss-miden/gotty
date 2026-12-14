@@ -27,6 +27,12 @@ export type Preparation<Mode extends ProvingMode = ProvingMode> = Readonly<{
   prepareReview<T>(prepare: () => Promise<T>): Promise<T>;
 }>;
 
+// Capture the method once. Its receiver stays with the app, while the SDK uses
+// the copied terms. Leave missing or invalid callbacks to the workflow's own checks.
+export function bindOption<Args extends unknown[], Result>(options: object, method: (...args: Args) => Result) {
+  return typeof method === 'function' ? method.bind(options) : method;
+}
+
 export function proposalFor(io: Preparation, intent: StandardIntent, nonce: number, commitment: string, reusePending = true, signal: AbortSignal) {
   // A native reopen may recover the same published approval after a lost response.
   const retainedId = intent.kind === 'send' ? io.approvals.retained?.id : undefined;

@@ -35,7 +35,7 @@ import type {
   RestoreSignedPrivateNonFungibleSendOptions, Review,
 } from './payments/types.ts';
 import { ReviewApproval } from './proposals/approval.ts';
-import type { Preparation } from './proposals/preparation.ts';
+import { bindOption, type Preparation } from './proposals/preparation.ts';
 import {
   assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices,
 } from './proving/policy.ts';
@@ -313,8 +313,12 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** Locate and import a funded offer's private return using only the maker's saved files. */
-  async importSwapReturn({ noteId, offerFile, returnFile, confirmDisclosure }: SwapReturnOptions): Promise<SwapReturnImport> {
-    const options = { noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile), confirmDisclosure };
+  async importSwapReturn(input: SwapReturnOptions): Promise<SwapReturnImport> {
+    const { noteId, offerFile, returnFile, confirmDisclosure } = input;
+    const options = {
+      noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile),
+      confirmDisclosure: bindOption(input, confirmDisclosure),
+    };
     return this.#exclusive(() => this.authority.readOnly(() =>
       importSwapReturn(this.client, this.#rpc, this.#config, this.id, options, this.signal)));
   }

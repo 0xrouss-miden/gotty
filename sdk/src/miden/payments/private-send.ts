@@ -6,7 +6,7 @@ import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../not
 import type { OperationHandle } from '../operation-recovery/types.ts';
 import { readCreationApproval, restoreCreation } from '../proposals/creation.ts';
 import type { ReviewedProposal } from '../proposals/local.ts';
-import { operationFor, type Preparation } from '../proposals/preparation.ts';
+import { bindOption, operationFor, type Preparation } from '../proposals/preparation.ts';
 import type { PrivateSendIntent } from '../proposals/selection.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 import {
@@ -38,30 +38,36 @@ type PrivateSendSource<F extends SendFile> = {
 };
 
 export async function preparePrivateFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
-  { to, assets, saveNoteFile, confirmDisclosure, signal }: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
+  options: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
+  const { to, assets, saveNoteFile, confirmDisclosure, signal } = options;
   const recipient = accountId(to), terms = { assets: normalizeFungibleSendAssets(assets) };
-  return openPrivateSend(io, recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateFungibleSendFile,
+  return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
+    saveNoteFile: bindOption(options, saveNoteFile), copyFile: copyPrivateFungibleSendFile,
     build: (local, nonce) => buildPrivateFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.assets, io.tokenId) });
 }
 
 export async function preparePrivateNonFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
-  { to, asset, saveNoteFile, confirmDisclosure, signal }: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
+  options: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
+  const { to, asset, saveNoteFile, confirmDisclosure, signal } = options;
   const recipient = accountId(to), terms = { asset: normalizeNonFungibleSendAsset(asset) };
-  return openPrivateSend(io, recipient, terms, confirmDisclosure, signal, { saveNoteFile, copyFile: copyPrivateNonFungibleSendFile,
+  return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
+    saveNoteFile: bindOption(options, saveNoteFile), copyFile: copyPrivateNonFungibleSendFile,
     build: (local, nonce) => buildPrivateNonFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.asset, io.tokenId) });
 }
 
 export async function restoreSignedPrivateFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: RestoreSignedPrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
   const { operation, file } = readPrivateSendBackup(io, options.operation, options.file, copyPrivateFungibleSendFile);
-  return openPrivateSend(io, file.recipientId, { assets: file.assets }, options.confirmDisclosure, options.signal, { operation,
+  return openPrivateSend(io, file.recipientId, { assets: file.assets }, bindOption(options, options.confirmDisclosure), options.signal, {
+    operation,
     restore: (local, nonce, summary) => restorePrivateFungibleSendProposal(io.client, io.account, local, nonce, file, summary, io.tokenId) });
 }
 
 export async function restoreSignedPrivateNonFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: RestoreSignedPrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
   const { operation, file } = readPrivateSendBackup(io, options.operation, options.file, copyPrivateNonFungibleSendFile);
-  return openPrivateSend(io, file.recipientId, { asset: file.asset }, options.confirmDisclosure, options.signal, { operation,
+  return openPrivateSend(io, file.recipientId, { asset: file.asset }, bindOption(options, options.confirmDisclosure), options.signal, {
+    operation,
     restore: (local, nonce, summary) => restorePrivateNonFungibleSendProposal(io.client, io.account, local, nonce, file, summary, io.tokenId) });
 }
 

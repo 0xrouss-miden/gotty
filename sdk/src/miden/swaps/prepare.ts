@@ -2,7 +2,7 @@ import { sessionSignal, whileActive } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import { readCreationApproval, restoreCreation } from '../proposals/creation.ts';
-import { operationFor, proposalFor, type Preparation } from '../proposals/preparation.ts';
+import { bindOption, operationFor, proposalFor, type Preparation } from '../proposals/preparation.ts';
 import { verifyInputProposal, type MakerSource } from '../proposals/selection.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
@@ -17,7 +17,8 @@ import type {
 export async function prepareSwapOffer<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: SwapOfferOptions<Mode>): Promise<SwapOfferReview> {
   const offer = swapAsset(options.offer), request = swapAsset(options.request);
-  const { saveOfferFiles, confirmDisclosure } = options;
+  const saveOfferFiles = bindOption(options, options.saveOfferFiles);
+  const confirmDisclosure = bindOption(options, options.confirmDisclosure);
   return io.prepareReview(() => io.authority.readOnly(async () => {
     if (typeof saveOfferFiles !== 'function') throw new PilotError('Choose where to save the offer and its return before signing.');
     await confirmOffer(io, offer, request, confirmDisclosure);
@@ -31,7 +32,7 @@ export async function restoreSwapOffer<Mode extends ProvingMode>(io: Preparation
   options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
   const operation = readCreationApproval(io, options.operation);
   const files = copyOfferFiles(options.files);
-  const { confirmDisclosure } = options;
+  const confirmDisclosure = bindOption(options, options.confirmDisclosure);
   return io.prepareReview(() => io.authority.readOnly(async () => {
     if (files.makerId !== io.id || files.proposalId !== operation.proposalId) {
       throw new PilotError('The offer backup does not match the maker account or proposal. Choose the original maker backup for this offer.');
@@ -68,12 +69,13 @@ function stageOffer(io: Preparation, built: Awaited<ReturnType<typeof buildSwapO
 }
 
 export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<Mode>,
-  { noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true }: SwapFillOptions<Mode>): Promise<SwapFillReview> {
+  input: SwapFillOptions<Mode>): Promise<SwapFillReview> {
+  const { noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true } = input;
   const signal = sessionSignal(io.authority.signal, caller);
   const scoped = caller !== undefined || !reusePendingProposal;
   const check = () => io.check(signal);
   check();
-  const options = { noteId, noteBytes: Uint8Array.from(noteBytes), confirmDisclosure };
+  const options = { noteId, noteBytes: Uint8Array.from(noteBytes), confirmDisclosure: bindOption(input, confirmDisclosure) };
   const prepare = async () => {
     check();
     // Reconcile an earlier attempt with its own handle, outside a new order's disclosure.
