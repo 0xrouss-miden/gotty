@@ -70,7 +70,7 @@ From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. 
 | `npm run check` | Checks TypeScript across the demo, SDK and tests. |
 | `npm run test:demo` | Checks that Vite can resolve the SDK and browser store before the first build. |
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
-| `npm run verify:package` | Packs twice, checks the file list and SHA-256, then tests the same archive in clean consumer and checkout apps. |
+| `npm run verify:package` | Checks the public types and runtime exports, compares file lists and SHA-256 from two builds, then tests the same archive with Vite, Next.js and checkout apps. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
 
 To check one archive end to end, run the following from a clean checkout. The browser checks use Chrome and accept `GOTTY_CHROME_PATH`. The last check needs public testnet access. None of these commands needs a funded wallet.

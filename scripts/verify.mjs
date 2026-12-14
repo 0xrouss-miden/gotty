@@ -58,11 +58,16 @@ function pack(destination) {
   return { path, digest };
 }
 
+function checkApi() {
+  execFileSync(process.execPath, ['scripts/api/verify.mjs'], { stdio: 'inherit' });
+}
+
 if (!values['package-only']) {
   checkNodeEngines();
   // Development must work before anything builds sdk/dist.
   run(['run', 'test:demo']);
   run(['run', 'build']);
+  checkApi();
   run(['test']);
   // install-links copies the local SDK. Refresh it only after compiling the current source.
   run(['ci', '--prefix', 'examples', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund']);
@@ -75,7 +80,11 @@ if (!values['package-only']) {
 const dir = mkdtempSync(join(tmpdir(), 'gotty-verify-'));
 try {
   const archive = pack(join(dir, 'first'));
-  execFileSync(process.execPath, ['scripts/api/verify.mjs'], { stdio: 'inherit' });
+  if (values['package-only']) {
+    // Full verification has already run these export checks as part of npm test.
+    checkApi();
+    execFileSync(process.execPath, ['--experimental-strip-types', '--test', 'sdk/tests/public-api.test.ts'], { stdio: 'inherit' });
+  }
   const rebuilt = pack(join(dir, 'second'));
   assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
   const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };

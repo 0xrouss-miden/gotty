@@ -1,6 +1,6 @@
 # Checking the public SDK contract
 
-Run `npm run check:api` from the repository root after `npm ci`. The comparison uses the local TypeScript compiler and the nine package entry points. It works without Git history, a downloaded archive or a network connection. `npm run verify` runs the type comparison alongside the package checks. The [runtime test](../../sdk/tests/public-api.test.ts) loads all nine entries.
+Run `npm run check:api` from the repository root after `npm ci`. The comparison uses the local TypeScript compiler and the nine package entry points. It works without Git history, a downloaded archive or a network connection. Both `npm run verify` and `npm run verify:package` check public types and runtime names. Full verification checks the types as soon as the first build finishes. The [runtime test](../../sdk/tests/public-api.test.ts) loads all nine entries.
 
 The [reference declarations](./dev.1.d.ts) come from the [dev.1 package](../../examples/README.md#development-build-0240-dev1) built at `4de250e`. Internal paths are in a separate namespace so both versions resolve the same external dependencies. These declarations are test data and never ship in the SDK.
 
