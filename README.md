@@ -7,6 +7,7 @@ Use an app's existing EVM wallet to open or recover a Miden Testnet account, rev
 | [Try the current SDK](./sdk/README.md) | A private development package, a [TypeScript payment example](./sdk/guides/first-payment.ts) and an exact receipt check. |
 | [Upgrade from 0.23.0](./sdk/guides/wallet.md#upgrade-from-0230) | Current testnet compatibility and how to preserve account and payment records. |
 | [Check the candidate](./examples/README.md#current-private-candidate) | Archive checksum, live network checks and [tested wallets](./examples/README.md#tested-wallets-and-environments). |
+| [Prepare the developer trial](./trials/first-payment/README.md) | One private package, two wallet inputs and a scorecard for the first payment and recovery. |
 | [Finish the browser beta](./sdk/PLAN.md) | Proposed release criteria, remaining tests and the next product decisions. |
 
 ## Install the testnet SDK
