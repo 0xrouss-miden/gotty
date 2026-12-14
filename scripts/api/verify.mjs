@@ -27,7 +27,23 @@ function validate(project, files) {
   }
 }
 
-validate(program, program.getSourceFiles().filter(file => resolve(file.fileName) === baseline || resolve(file.fileName).startsWith(sdk + sep)));
+const dist = resolve(sdk, 'dist') + sep;
+const declarations = program.getSourceFiles().filter(file => file.isDeclarationFile && resolve(file.fileName).startsWith(dist));
+validate(program, [program.getSourceFile(baseline), ...declarations]);
+
+// Mutual assignment accepts nested `any`, e.g. a callback taking readonly any[].
+// Inspect only the SDK declarations reached from its public entry points.
+for (const file of declarations) {
+  function visit(node) {
+    if (node.kind === ts.SyntaxKind.AnyKeyword) {
+      const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
+      assert.fail(`${relative(sdk, file.fileName)}:${line + 1}:${character + 1} contains an explicit any type`);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+}
+
 const entries = Object.keys(manifest.exports);
 const referenceEntries = [...previous.keys()].filter(name => name === '@gotty/previous' ||
   (name.startsWith('@gotty/previous/') && !name.startsWith('@gotty/previous/dist/')));

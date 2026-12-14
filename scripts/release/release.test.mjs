@@ -35,6 +35,7 @@ test('private version preparation updates both installs and promotes the curated
 test('an invalid version, missing notes or drifted lock fails before writing any manifest', t => {
   const { root, next, current, read, write } = fixture(t);
   const before = read('sdk/package.json');
+  const writes = t.mock.method(fs, 'writeFileSync');
   for (const version of [current, '0.0.0-dev.0', '1.0.0', '0.1.0-beta.1', '../private', '1.2.3-dev.01']) {
     assert.throws(() => prepareVersion(version, root), /development version|private version/);
   }
@@ -42,6 +43,7 @@ test('an invalid version, missing notes or drifted lock fails before writing any
   assert.throws(() => prepareVersion(next, root), /release notes/);
   write('examples/package-lock.json', read('examples/package-lock.json').replace(current, '0.0.0'));
   assert.throws(() => prepareVersion(next, root), /examples lock/);
+  assert.equal(writes.mock.callCount(), 0);
   assert.equal(read('sdk/package.json'), before);
 });
 
