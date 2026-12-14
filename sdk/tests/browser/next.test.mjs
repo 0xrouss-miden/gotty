@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { preview } from 'vite';
 import { installConsumer, launchChrome } from './consumer.mjs';
+
+const sessionStores = page => page.evaluate(async () => (await indexedDB.databases()).map(db => db.name));
 
 const dependencies = ['next@16.4.6', 'react@19.2.7', 'react-dom@19.2.7'];
 for (const bundler of ['turbopack', 'webpack']) {
@@ -33,25 +36,51 @@ for (const bundler of ['turbopack', 'webpack']) {
       const context = await browser.newContext();
       const page = await context.newPage();
       const faults = [];
+      const signer = privateKeyToAccount(generatePrivateKey());
+      await page.addInitScript(address => { window.walletAddress = address; }, signer.address);
+      await page.exposeFunction('signDiscovery', data => {
+        assert.equal(data.domain.name, 'Guardian Key Discovery');
+        assert.equal(data.primaryType, 'GuardianKeyDiscovery');
+        return signer.signTypedData(data);
+      });
+      let opened;
       page.on('console', message => { if (message.type() === 'error') faults.push(message.text()); });
       page.on('pageerror', error => faults.push(error.message));
-      await context.route('**/*', route => {
-        const url = new URL(route.request().url());
-        if (url.origin === origin) return route.continue();
-        faults.push(url.origin);
-        return route.abort();
+      await context.route('**/*', async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) {
+          faults.push(url.origin);
+          return route.abort();
+        }
+        // Fail the real WASM client's first genesis read after it opens its store.
+        if (url.pathname === '/miden.node.v1.NodeService/GetBlockHeaderByNumber' && request.method() === 'POST') {
+          opened = await sessionStores(page);
+          return route.fulfill({ headers: { 'content-type': 'application/grpc-web+proto', 'grpc-status': '3' }, body: '' });
+        }
+        return route.continue();
       });
-      for (const load of ['first load', 'reload']) {
+      for (const load of ['first load', 'reload', 'wallet startup']) {
         await t.test(input + ' on ' + load, async () => {
           try {
             if (load === 'first load') await page.goto(origin);
             else await page.reload();
-            await page.getByRole('button', { name: 'Open ' + input }).click({ timeout: 15_000 });
+            const start = load === 'wallet startup';
+            await page.getByRole('button', { name: (start ? 'Start ' : 'Decline ') + input }).click({ timeout: 15_000 });
             await page.waitForFunction(() => document.querySelector('output')?.textContent.startsWith('{'), null, { timeout: 25_000 });
-            assert.deepEqual(JSON.parse(await page.locator('output').innerText()), {
-              input, code: 'wallet_request_rejected', prompts: ['Guardian Key Discovery'], retained: 0, name: 'WalletRequestError',
-            });
-            assert.deepEqual(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)), []);
+            const { message, ...result } = JSON.parse(await page.locator('output').innerText());
+            assert.deepEqual(result, {
+              input, prompts: ['Guardian Key Discovery'], retained: 0,
+              ...(start ? { name: 'Error' } : { code: 'wallet_request_rejected', name: 'WalletRequestError' }),
+            }, message);
+            if (start) {
+              assert.match(message, /Failed to ensure genesis in place: RPC error: .*get_block_header_by_number/);
+              assert.equal(opened?.length, 1);
+              assert.match(opened[0], /^gotty-/);
+            } else {
+              assert.equal(opened, undefined);
+            }
+            assert.deepEqual(await sessionStores(page), []);
           } catch (error) {
             throw new Error([error.message, ...faults].join('\n'), { cause: error });
           }

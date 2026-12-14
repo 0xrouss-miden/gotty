@@ -62,7 +62,7 @@ From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. 
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run check:api` | Compares the nine public entry points with the [dev.1 declarations](./scripts/api/README.md) and checks runtime exports. |
 | `npm run check:testnet` | Opens the installed SDK in Chrome and checks live Guardian status, Miden sync, the fee asset and temporary store cleanup. Stops before account lookup. |
-| `npm run test:next` | Builds an independent Next.js App Router app with Turbopack and webpack. Chrome checks prompt refusal and cleanup for both wallet inputs before and after a reload. |
+| `npm run test:next` | Builds an independent Next.js App Router app with Turbopack and webpack. Chrome checks both wallet inputs on first load and reload, then starts the Miden WASM client and verifies IndexedDB cleanup after a simulated failure while loading the genesis block. |
 | `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript with Bundler and NodeNext and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `npm run test:examples` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
