@@ -4,6 +4,7 @@ import { test } from 'node:test';
 // Keep the runtime surface of dev.0 independent of the current package manifest.
 // TypeScript checks the names in source. Node loads the compiled package exports.
 function exposes<T extends object>(entry: T, ...names: (keyof T)[]) {
+  assert.deepEqual(Object.keys(entry).sort(), names.map(String).sort(), 'Unexpected SDK export surface');
   for (const name of names) assert.notEqual(entry[name], undefined, `Missing SDK export ${String(name)}`);
 }
 

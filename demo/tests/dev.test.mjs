@@ -11,4 +11,6 @@ test('the demo loads the SDK and its browser store from source before the first 
   const resolve = config.createResolver();
   assert.equal(await resolve('@gotty/miden'), source('index.ts'));
   assert.equal(await resolve('#session-store', source('miden/wallet.ts')), source('miden/account/store-browser.ts'));
+  assert.equal(await resolve('./local-prover.worker.js', source('miden/proving/local-prover.ts')),
+    source('miden/proving/local-prover.worker.ts'));
 });

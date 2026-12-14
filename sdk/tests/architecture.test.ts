@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+const sdk = fileURLToPath(new URL('../', import.meta.url));
+const manifest: { exports: Record<string, string>; imports: { '#session-store': Record<string, string> } } =
+  JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'));
+
+// Inspect static imports and re-exports in emitted JS. A type-only edge or an
+// on-demand import must not make a checkout frame pay for the account client.
+function eagerImports(file: string) {
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext);
+  const imports: string[] = [];
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+    const specifier = statement.moduleSpecifier;
+    if (!specifier || !ts.isStringLiteral(specifier)) continue;
+    const name = specifier.text;
+    if (name === '#session-store') {
+      for (const store of Object.values(manifest.imports[name])) imports.push(resolve(sdk, store));
+    } else if (name.startsWith('.')) {
+      imports.push(resolve(dirname(file), name));
+    } else imports.push(name);
+  }
+  return imports;
+}
+
+test('compiled SDK modules have no static import cycles or missing internal targets', () => {
+  const seen = new Set<string>();
+  const visiting = new Set<string>();
+  function visit(file: string) {
+    if (seen.has(file)) return;
+    assert.ok(!visiting.has(file), 'Import cycle through ' + [...visiting, file].join(' → '));
+    visiting.add(file);
+    for (const name of eagerImports(file)) {
+      if (name.startsWith(sdk)) visit(name);
+    }
+    visiting.delete(file);
+    seen.add(file);
+  }
+  const dist = join(sdk, 'dist');
+  for (const file of readdirSync(dist, { recursive: true, encoding: 'utf8' })) if (file.endsWith('.js')) visit(join(dist, file));
+});
+
+test('lightweight package entries leave Miden, proving and optional wallets behind their import boundaries', () => {
+  assert.deepEqual(Object.keys(manifest.exports).sort(), [
+    '.', './dapp', './dynamic', './miden', './miden/amount', './miden/errors', './operations', './signer', './wallet-adapter',
+  ]);
+  for (const [entry, target] of Object.entries(manifest.exports)) {
+    const pending = new Set([resolve(sdk, target)]);
+    for (const file of pending) {
+      for (const name of eagerImports(file)) {
+        if (name.startsWith(sdk)) pending.add(name);
+        else if (name.startsWith('@dynamic-labs-sdk/')) assert.equal(entry, './dynamic', entry + ' loads Dynamic');
+        else if (name.startsWith('@miden-sdk/miden-wallet-adapter-base')) assert.equal(entry, './wallet-adapter', entry + ' loads the adapter');
+        else if (/^(@miden-sdk\/|@openzeppelin\/|node:)/.test(name)) assert.equal(entry, './miden', entry + ' loads ' + name);
+      }
+    }
+  }
+});
