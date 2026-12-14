@@ -24,10 +24,11 @@ The development SDK targets Miden testnet with Miden JS 0.19.0 and OpenZeppelin 
 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
+| Reown with MetaMask Mobile | Claim a 0.01 public USDCx note. | Physical phone over WalletConnect, Gotty dev.3. [Testnet checks](#development-build-0240-dev3) |
 | Reown with an external WalletKit 1.7.0 test wallet | Make a purchase, send and claim two currencies in one private note, and read a funded account from two concurrent sessions. | Chromium, live relay, Gotty 0.12–0.18. [Two-currency send](#a-private-two-currency-payment-from-reown-to-privy-in-0180) · [Two-session balance read](#reading-fungible-balances-in-0170) · [Public purchase](#a-public-purchase-with-miden-walletprovider-in-0120) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) · [Two-currency claim](#a-private-two-currency-claim-in-0160) |
 | Reown with an injected EIP-6963 test wallet | Recover a private non-fungible transfer and request abandonment of an expired account operation. | Chromium, Gotty 0.20 and 0.21. [Sender recovery and recipient claim](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) · [Expired operation](#recovering-an-expired-operation-from-reown-and-privy-in-0210) |
 | Reown with the MetaMask 13.59.0 extension | Send and claim 0.01 USDCx through the injected provider. | Desktop browser, Gotty 0.4.0. [Two receipts and connection details](#reown-with-the-metamask-browser-extension) |
-| Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. Physical QR scanning and signing in MetaMask Mobile remain unverified. [Native wallet run](#reown-through-the-walletconnect-relay) |
+| Reown with the native Swift WalletApp | Recover two accounts and send and claim 0.01 USDCx through the relay. | iPhone 17 simulator, iOS 26.5, Gotty 0.4.1. This simulator run did not cover a physical phone. [Native wallet run](#reown-through-the-walletconnect-relay) |
 | Privy with an external Ethereum wallet | Sign in with SIWE, send and claim private notes, check a recovery from another device and share balances through React's `useWallet()`. | Chromium, Gotty 0.14 and 0.17 through 0.21. [Cross-device recovery](#recovering-an-expired-operation-from-reown-and-privy-in-0210) · [Non-fungible send](#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) · [Non-fungible claim](#a-private-non-fungible-claim-in-0190) · [Two-currency claim](#a-private-two-currency-payment-from-reown-to-privy-in-0180) · [Balance read](#reading-fungible-balances-in-0170) · [Private payout](#a-private-payout-with-miden-walletprovider-in-0140) |
 | Privy with an embedded Ethereum wallet | Claim the first USDCx and send 0.01 USDCx to a linked external account, which claimed the note. | Browser, Gotty 0.4.1. [Balances and receipts](#privy-embedded-and-external-wallets) |
 | Dynamic with an external Ethereum wallet | Recover the existing account and balance, then sign out. | Dynamic sandbox, EIP-6963 test wallet, Gotty 0.2.0. [External wallet run](../demo/README.md#sdk-020-with-existing-evm-wallets) |
@@ -69,6 +70,8 @@ Set the public ID for the example you want to run in `examples/.env.local`. Vite
 The development origin is normally `http://localhost:5173`. To test WalletConnect on another device, use your HTTPS test origin. Start Vite again after changing a public ID.
 
 After selecting the EVM wallet, choose **Transaction proving** before connecting to Miden. **Remote prover** sends the witness to the displayed service. **This browser** generates the proof in a worker on the device. Private reviews also show what Guardian receives, what the RPC looks up and what validators can read. The selection applies to this Miden session. [Proving options and disclosures](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
+
+After a delay, use **Check status** while a new review is open. Signing stops at the approval deadline. A previously signed transaction can still land in that block. If an account update remains pending, follow **Review recovery options**. Inspect the saved operation before deciding whether to request abandonment.
 
 ### Request a payment from a separate checkout
 
@@ -323,6 +326,34 @@ If the signed approval has expired and the original proposal still holds the non
 
 Use the [versioned verification workflow](../README.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
 
+### Development build 0.24.0-dev.3
+
+On 14 December 2026, commit `595082d` produced the private testnet archive used below. Its 210 files occupy 186,986 bytes compressed. The SHA-256 of the exact archive is `5ebf322f6f3122ea766523c7911b5987b03b4914ed78be961f7fd7a8342c9647`. The uncompressed tar SHA-256 is `9aeb338399c6119ac39d39009af637e69b25a7035268bb5e3a2920a3341d5edf`. Use the [release checks](../README.md#prepare-a-private-candidate) to verify a copy.
+
+#### Live testnet payments
+
+The browser harness used the installed archive, remote proving, Chrome 158 and separate profiles on one Apple silicon Mac. Each fresh session had its own browser storage. The payer used a typed-data signer and recovered through an EIP-1193 provider. The recipient used the reverse order. A separate read-only Miden client checked all five original outputs against the intended recipient, issuer, amount, transaction and note inclusion proof. For each spent note it matched the consumption block to one transaction by the recipient. All amounts below are test USDCx.
+
+| Check | Observed result |
+| --- | --- |
+| Existing account | The signer recovered a payer created with dev.2. Its 1 USDCx faucet claim landed in block 1980919. After the round trip below, dev.2 and dev.3 reopened both accounts and agreed on the receipts and balances. |
+| Lost submission response | The server stored the proposal and then the transaction ID in SQLite. The harness discarded the node’s successful HTTP response to a 0.01 payment. A fresh browser and database connection recovered the exact transaction in block 1981025. The original order had one spending signature and one broadcast. Recovery added neither. |
+| Claim and reopen | The recipient claimed that note in block 1981053. A second profile found the same claim ID and block. The balance rose by 0.009874 after the 0.000126 fee. |
+| Independent Miden client | A standalone Miden 0.19.0 wallet with its own keystore and local proving used no Gotty or Guardian. It claimed 0.01 in block 1981140 from the payment in 1981123, then returned 0.0025 in 1981156. Gotty claimed the return in 1981231. The native balance was 0.007262 after two fees of 0.000119. |
+| Reown | The tester confirmed MetaMask Mobile on a physical phone over WalletConnect. Miden recorded consumption of the 0.01 note. Refusal, retry and reconnect still need a device run. |
+| Bread | The full testnet address round-tripped with its `BasicWallet` suffix. Its account ID and note tag matched the public payment. The 0.01 note was consumed, with one transaction for that recipient in the same block. |
+| Dynamic | The email wallet recovered its account in 12.5 seconds. The pilot recorded four signatures, one authorization and an error during submission. Inspection found one Guardian candidate with no matching transaction through the approval deadline. The original note remained unspent as of block 1982107. The proof mode and challenge history are unknown. [Recovery steps and signing MFA](../demo/README.md#checking-an-interrupted-claim) |
+
+The interrupted payment reached the lost response in 31.5 seconds. Reopening and checking the order took 12.4 seconds and three wallet prompts for discovery, lookup and session approval. Claiming took 40.3 seconds, including 7.4 seconds from the proving progress event to saving the transaction ID. Checking that receipt in a new session took 12.6 seconds. These are individual observations with test signers. They do not predict a person’s wallet or MFA time.
+
+In a separate test account, local proving outlasted its approval window before broadcast. The test signer saved the abandonment checkpoints and checked the same candidate until Guardian reported abandonment. The original operation then read as expired. The Dynamic run failed at a different stage. Subsequent host changes show the proof mode, the deadline and a link to inspect unresolved operations. Closing a window never authorizes replacement.
+
+#### Reproduction and limits
+
+Node 22.13.0, 24.22.3 and 26.12.0 each passed 290 SDK tests, five release checks and 251 bidirectional TypeScript checks across nine entry points. Every uncompressed tar matched. Node 22.23.3 and 26.12.0 used zlib 1.2.12 and produced the exact candidate. Node 22.13.0 and 24.22.3 used different zlib builds and yielded a second gzip checksum, `bd8e5196ca0d2ade8799b6a1a905e36e5505ea1d3c347c745152015830cc8726`. The original compressed archive remains the wallet test artifact.
+
+The [order test](../sdk/examples/durable-orders/README.md) covers storage failure, a refused spending prompt, conflicting writes, a routed recipient and recovery after losing the response. The [Next.js tests](../sdk/tests/browser/next.test.mjs) exercise both wallet inputs on Turbopack and webpack. They check refusal, reload and the real WASM client’s cleanup when a local fixture rejects its genesis request. The separate Vite test syncs the live network. A [demo regression test](./tests/dynamic.browser.mjs) simulates canceled and delayed verification, retry, a submission failure and an expired approval. Testing the real signing policy still requires a sandbox with mandatory MFA. Keep raw transaction records and wallet details in private evidence.
+
 ### Development build 0.24.0-dev.2
 
 This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../README.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)
@@ -338,7 +369,7 @@ On 14 December 2026, Node 22.23.3 and 26.12.0 produced identical archives from c
 | Next.js 16.4.6 | All package files matched after both `npm install` and `npm ci`. Chrome handled a declined prompt through both wallet inputs on first load and reload with Turbopack and webpack. The eight runs left no listeners or databases behind. Webpack warned about top-level await in the upstream Miden client. |
 | Live testnet reads | Chrome checked Guardian status and synced Miden. It stopped before account lookup and removed the temporary database. |
 
-The [beta plan](../sdk/PLAN.md) still calls for a funded live send, claim and recovery on this build.
+The [funded send, claim and recovery](#development-build-0240-dev3) used the subsequent dev.3 archive.
 
 ### Development build 0.24.0-dev.1
 
@@ -694,7 +725,7 @@ The same AppKit example then paired with Reown's native Swift WalletApp 1.0 (184
 
 The recipient selected note `0xe5ac489622700ecf468fb6a0a49962c5118cba2aa5f444f405f7d439ad25c57f` from two available notes. Each account paid 0.000126 USDCx. An independent RPC read matched each transaction to its account and block. Optical QR scanning on a physical phone remains untested.
 
-The official MetaMask Mobile 8.24.0 simulator build (4823) requested wallet restoration on the first deep-link attempt. In a separate fresh simulator it created a wallet and reached the home screen. AppKit reached the real relay, then the simulator ran out of disk headroom before pairing. Pairing and signing with MetaMask Mobile remain unverified.
+The official MetaMask Mobile 8.24.0 simulator build (4823) requested wallet restoration on the first deep-link attempt. In a separate fresh simulator it created a wallet and reached the home screen. AppKit reached the real relay, then the simulator ran out of disk headroom before pairing. The [dev.3 run](#development-build-0240-dev3) later verified a claim on a physical phone.
 
 ### Installation and browser checks
 
