@@ -1,3 +1,8 @@
+/** A caller may cancel its own request without ending the session. */
+export function sessionSignal(session: AbortSignal, caller?: AbortSignal): AbortSignal {
+  return caller ? AbortSignal.any([session, caller]) : session;
+}
+
 /** A wallet prompt can remain open after its host session ends. */
 export function whileActive<T>(signal: AbortSignal, action: () => T | Promise<T>): Promise<T> {
   signal.throwIfAborted();
