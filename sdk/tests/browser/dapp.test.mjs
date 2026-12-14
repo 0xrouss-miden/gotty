@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { build } from 'vite';
-import { installConsumer, launchChrome, root } from './consumer.mjs';
+import { consumerProject, installConsumer, launchChrome, launchConsumer, root, subtest } from './consumer.mjs';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
@@ -33,13 +32,13 @@ async function bundle(dir, signal) {
       '@miden-sdk/react@0.19.0', 'react@19.2.7', 'react-dom@19.2.7',
     ],
   });
-  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js', 'local-prover.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
-  await writeFile(join(dir, 'local-prover.html'), '<!doctype html><body><script type="module" src="/local-prover.js"></script>');
+  for (const name of ['accounts.js', 'host.js', 'merchant.js', 'swap-offer.js', 'payout.js', 'payout-import.js']) await cp(new URL('./dapp/' + name, import.meta.url), join(dir, name));
   await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
-    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html'), join(dir, 'local-prover.html')] } } });
+    build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
+  signal.throwIfAborted();
   await cp(new URL('./dapp/react-wallet.jsx', import.meta.url), join(dir, 'react-wallet.jsx'));
   await writeFile(join(dir, 'wallet.html'), '<!doctype html><main></main><script type="module" src="/react-wallet.jsx"></script>');
   for (const name of ['adapter-checkout', 'checkout', 'shared/styles.css']) {
@@ -186,18 +185,22 @@ async function changeSavedOrder(page, origin, requestId, change) {
   }, { key: [origin, 'testnet', sender.id, requestId], change });
 }
 
-test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 }, async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'gotty-dapp-browser-')));
-  const services = [];
-  let browser;
-  try {
+// Local proof time varies with CPU load. Give it its own install and deadline.
+test('the installed on-device prover allows cancellation and retries the same execution without calling a service', { timeout: 240_000 }, async t => {
+  const { page, origin } = await launchConsumer(t, 'prove.js', process.env.GOTTY_DAPP_TARBALL);
+  await testLocalProver(page, origin);
+});
+
+test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 },
+  async t => {
+    const { dir, open } = await consumerProject(t, 'gotty-dapp-browser-');
     await bundle(dir, t.signal);
     const dist = join(dir, 'dist');
-    const third = await serve(dist); services.push(third);
-    const merchant = await serve(dist, third.origin); services.push(merchant);
-    const host = await serve(dist); services.push(host);
+    const third = await open(() => serve(dist));
+    const merchant = await open(() => serve(dist, third.origin));
+    const host = await open(() => serve(dist));
     const origins = { host: host.origin, merchant: merchant.origin, third: third.origin };
-    browser = await launchChrome();
+    const browser = await open(launchChrome);
     async function fresh(run, { allowMerchantWasm = false } = {}) {
       const context = await browser.newContext();
       const forbidden = [];
@@ -214,9 +217,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
-    await t.test('the installed on-device prover allows cancellation and retries the same execution without calling a service', () =>
-      fresh(page => testLocalProver(page, host.origin), { allowMerchantWasm: true }));
-    await t.test('WalletProvider clears the former payer when its document resumes from a persisted lifecycle', () => fresh(async page => {
+    await subtest(t, 'WalletProvider clears the former payer when its document resumes from a persisted lifecycle', () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.evaluate(() => {
         window.merchantMethods = [];
@@ -248,19 +249,19 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       await connect.click();
       await partner.getByText(sender.address, { exact: true }).waitFor();
     }));
-    await t.test('a packaged wallet imports a private payout through the browser RPC and store', t =>
+    await subtest(t, 'a packaged wallet imports a private payout through the browser RPC and store', t =>
       fresh(page => testPayoutImport(t, page, host.origin)));
-    await t.test('React reads an authentic public Note and rejects a different amount under the same included hash', () =>
+    await subtest(t, 'React reads an authentic public Note and rejects a different amount under the same included hash', () =>
       fresh(async page => testPublicOutput(page, origins, (await start(page, origins)).partner, decide), { allowMerchantWasm: true }));
-    await t.test('React claims a private NoteFile once across both official methods, a reload and a switch of account', () =>
+    await subtest(t, 'React claims a private NoteFile once across both official methods, a reload and a switch of account', () =>
       fresh(async page => testPayoutAdapter(page, origins, (await start(page, origins)).partner, decide)));
-    await t.test('React negotiates the private grant and distinguishes another executor of a raw private Note', () =>
+    await subtest(t, 'React negotiates the private grant and distinguishes another executor of a raw private Note', () =>
       fresh(async page => testRawPayoutAdapter(page, origins, (await start(page, origins)).partner, decide)));
-    await t.test('React reserves a private merchant payment once and redelivers its original after a lost acknowledgment', () =>
+    await subtest(t, 'React reserves a private merchant payment once and redelivers its original after a lost acknowledgment', () =>
       fresh(async page => testPrivateSendAdapter(page, origins, (await start(page, origins)).partner, decide)));
-    await t.test('the React merchant inbox isolates another recipient and the classic checkout, and recovers the original by address alias', () =>
+    await subtest(t, 'the React merchant inbox isolates another recipient and the classic checkout, and recovers the original by address alias', () =>
       fresh(async page => testMerchantInbox(page, origins, (await start(page, origins)).partner, decide)));
-    await t.test('a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
+    await subtest(t, 'a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });
       assert.equal(await partner.evaluate(([id, to]) => window.merchant.privatePay(id, to).then(() => 'accepted', e => e.code),
@@ -297,7 +298,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
       assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
     }));
-    await t.test('losing a private payment file at the pre-signature checkpoint stops funding and delivery', async () => fresh(async page => {
+    await subtest(t, 'losing a private payment file at the pre-signature checkpoint stops funding and delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       await page.evaluate(() => window.lab.interruptPrivateFileAt('before-signature'));
       await fundMerchant(page, partner, orders.approved);
@@ -306,7 +307,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
       assert.deepEqual(await page.evaluate(() => window.lab.effects.authorizations), []);
     }));
-    await t.test('changing the recipient grant at the same origin hides its previous private invoice and file', async () => fresh(async page => {
+    await subtest(t, 'changing the recipient grant at the same origin hides its previous private invoice and file', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       await fundMerchant(page, partner, orders.approved);
       const receipt = await partner.evaluate(() => window.funding);
@@ -323,7 +324,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
     for (const change of ['forget', 'review']) {
-      await t.test('a recovered private receipt survives a changed journal: ' + change, async () => fresh(async page => {
+      await subtest(t, 'a recovered private receipt survives a changed journal: ' + change, async () => fresh(async page => {
         const payer = await privateMerchant(page, origins);
         await fundMerchant(page, payer, orders.approved);
         const funded = await payer.evaluate(() => window.funding);
@@ -339,7 +340,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
       }));
     }
-    await t.test('a contradictory transaction checkpoint during delivery keeps the file at the payer', async () => fresh(async page => {
+    await subtest(t, 'a contradictory transaction checkpoint during delivery keeps the file at the payer', async () => fresh(async page => {
       const payer = await privateMerchant(page, origins);
       await fundMerchant(page, payer, orders.approved);
       const funded = await payer.evaluate(() => window.funding);
@@ -353,7 +354,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await restored.evaluate(id => localStorage.getItem('test-delivery:' + id), orders.approved), null);
       assert.equal(await page.evaluate(async id => Boolean((await window.lab.savedDelivery(id)).acknowledged), orders.approved), false);
     }));
-    await t.test('a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
+    await subtest(t, 'a private feature belongs to the granted frame at the selected origin', async () => fresh(async page => {
       const publicOnly = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
       await beginConnect(publicOnly.partner, true);
@@ -367,7 +368,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
     }));
     for (const action of ['decline', 'navigate']) {
-      await t.test(action + ' during private disclosure keeps the note out of the RPC', async () => fresh(async page => {
+      await subtest(t, action + ' during private disclosure keeps the note out of the RPC', async () => fresh(async page => {
         const reads = [];
         page.on('request', request => { if (request.url().includes('/mock-rpc/')) reads.push(request.url()); });
         const { partner } = await shareSwapHost(page, origins);
@@ -388,7 +389,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), []);
       }));
     }
-    await t.test('a private fill charges once and its receipt survives a changed feature grant', async () => fresh(async page => {
+    await subtest(t, 'a private fill charges once and its receipt survives a changed feature grant', async () => fresh(async page => {
       const reads = [];
       page.on('request', request => { if (request.url().includes('/mock-rpc/')) reads.push(request.url()); });
       const { partner } = await shareSwapHost(page, origins);
@@ -441,7 +442,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
       assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
     }));
-    await t.test('a private order recovers its signed approval through the private host prompt', async () => fresh(async page => {
+    await subtest(t, 'a private order recovers its signed approval through the private host prompt', async () => fresh(async page => {
       const { partner } = await shareSwapHost(page, origins);
       await page.evaluate(() => window.lab.interruptSignedPublication());
       await beginFill(partner, orders.lost);
@@ -456,7 +457,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
     }));
     for (const boundary of ['before signature', 'after signature', 'during recovery lookup', 'unsaved transaction']) {
-      await t.test('a private order requires its durable checkpoint: ' + boundary, async () => fresh(async page => {
+      await subtest(t, 'a private order requires its durable checkpoint: ' + boundary, async () => fresh(async page => {
         const { partner } = await shareSwapHost(page, origins);
         await page.evaluate(step => {
           window.lab.loseReservationAt(step);
@@ -477,7 +478,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.deepEqual(effects.resumed, []);
       }));
     }
-    await t.test('the checkout attributes a private payout only to the order and feature that claimed it', async () => fresh(async page => {
+    await subtest(t, 'the checkout attributes a private payout only to the order and feature that claimed it', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins, ['privateP2idClaim', 'privateSwapFill']);
       const lookups = [];
       page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) lookups.push(request.url()); });
@@ -522,7 +523,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await reopened.evaluate(id => window.merchant.status(id), orders.pending), { status: 'unknown' });
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
-    await t.test('an invalid payout cannot replace a decision made in another host tab', async () => fresh(async page => {
+    await subtest(t, 'an invalid payout cannot replace a decision made in another host tab', async () => fresh(async page => {
       const slow = await sharePayoutHost(page, origins);
       const other = await page.context().newPage();
       const fast = await sharePayoutHost(other, origins);
@@ -546,7 +547,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
       assert.equal((await other.evaluate(() => window.lab.effects.authorizations)).length, 1);
     }));
-    await t.test('losing a known payout reservation keeps its existence private from other grants', async () => fresh(async page => {
+    await subtest(t, 'losing a known payout reservation keeps its existence private from other grants', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins);
       await beginClaim(partner, orders.approved);
       await decide(page, 'claim-disclosure', true);
@@ -568,7 +569,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await read(), 'unavailable');
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
-    await t.test('an Expected payout can be claimed when it appears, under its original request ID', async () => fresh(async page => {
+    await subtest(t, 'an Expected payout can be claimed when it appears, under its original request ID', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins);
       await page.evaluate(() => window.lab.payoutUnavailable('awaiting-inclusion'));
       await beginClaim(partner, orders.lost, { file: 'expected' });
@@ -585,7 +586,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(e.authorizations, [original.review.id]);
       assert.deepEqual(e.resumed, e.authorizations);
     }));
-    await t.test('a private payout cannot change its recipient after disclosure or consult the RPC on refusal', async () => fresh(async page => {
+    await subtest(t, 'a private payout cannot change its recipient after disclosure or consult the RPC on refusal', async () => fresh(async page => {
       const partner = await sharePayoutHost(page, origins);
       const reads = [];
       page.on('request', request => { if (request.url().endsWith('/mock-rpc/' + payoutId)) reads.push(request.url()); });
@@ -603,7 +604,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
     }));
     for (const file of ['full', 'expected']) {
-      await t.test('a wallet wrapper cannot substitute the creator of a ' + file + ' payout before approval', async () => fresh(async page => {
+      await subtest(t, 'a wallet wrapper cannot substitute the creator of a ' + file + ' payout before approval', async () => fresh(async page => {
         const partner = await sharePayoutHost(page, origins);
         await page.evaluate(id => window.lab.changeReview({ senderId: id }), sender.id);
         await beginClaim(partner, orders.approved, { file });
@@ -627,7 +628,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       }));
     }
     for (const prompt of ['claim', 'claim-resume']) {
-      await t.test('another device consumes the payout during ' + prompt, async () => fresh(async page => {
+      await subtest(t, 'another device consumes the payout during ' + prompt, async () => fresh(async page => {
         const partner = await sharePayoutHost(page, origins);
         if (prompt === 'claim-resume') await page.evaluate(() => window.lab.interruptSignedPublication());
         await beginClaim(partner, orders.lost);
@@ -646,7 +647,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
       }));
     }
-    await t.test('a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
+    await subtest(t, 'a sibling of the allowed origin and a redirected partner receive no address', async () => fresh(async page => {
       const { partner, sibling, third } = await start(page, origins, true);
       assert.equal(new URL(partner.url()).origin, origins.third);
       assert.equal(new URL(sibling.url()).origin, origins.merchant);
@@ -659,7 +660,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert(addresses.every(a => typeof a.code === 'string'));
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
     }));
-    await t.test('a loaded partner cannot obtain the address until the host shares it', async () => fresh(async page => {
+    await subtest(t, 'a loaded partner cannot obtain the address until the host shares it', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await beginConnect(partner); await barrier(page, partner, 'connect-sent');
       assert.deepEqual(await partner.evaluate(() => window.answer), { code: 'unavailable' });
@@ -668,7 +669,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.answer), { address: sender.address });
       assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
     }));
-    await t.test('replacing a grant cannot share an account that the previous grant closed', async () => fresh(async page => {
+    await subtest(t, 'replacing a grant cannot share an account that the previous grant closed', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
       await beginConnect(partner);
@@ -678,7 +679,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.answer), { code: 'unavailable' });
       assert.equal(attached, false);
     }));
-    await t.test('losing both replies leaves the payment unknown and the status check unavailable', async () => fresh(async page => {
+    await subtest(t, 'losing both replies leaves the payment unknown and the status check unavailable', async () => fresh(async page => {
       await page.clock.install();
       const { partner } = await start(page, origins);
       await partner.evaluate(() => {
@@ -704,7 +705,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.check), { code: 'unavailable' });
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
-    await t.test('public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
+    await subtest(t, 'public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
       await beginConnect(partner);
@@ -754,7 +755,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await partner.evaluate(id => window.merchant.status(id).then(r => r.status, err => err.code), orders.approved), 'disconnected');
       assert.equal(await page.evaluate(() => window.lab.effects.statusReads), e.statusReads);
     }));
-    await t.test('declining a checkout request reveals no balance preflight and never prompts the EVM wallet', async () => fresh(async page => {
+    await subtest(t, 'declining a checkout request reveals no balance preflight and never prompts the EVM wallet', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.evaluate(() => window.lab.askBeforePreparing());
       await page.getByRole('button', { name: 'Share Miden address' }).click();
@@ -779,7 +780,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 0);
     }));
     for (const [label, change] of [['recipient', { recipient: sender.address }], ['issuer', { faucetId: native }]]) {
-      await t.test('a session wrapper returning a different ' + label + ' cannot reserve or prompt for the order', async () => fresh(async page => {
+      await subtest(t, 'a session wrapper returning a different ' + label + ' cannot reserve or prompt for the order', async () => fresh(async page => {
         const { partner } = await start(page, origins);
         await page.evaluate(terms => window.lab.changeReview(terms), change);
         await page.getByRole('button', { name: 'Share Miden address' }).click();
@@ -797,7 +798,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.equal((await partner.evaluate(() => window.payment)).value.status, 'included');
       }));
     }
-    await t.test('two wallet tabs sharing storage can fund the same merchant order only once', async () => fresh(async page => {
+    await subtest(t, 'two wallet tabs sharing storage can fund the same merchant order only once', async () => fresh(async page => {
       const tabs = [page, await page.context().newPage()];
       const frames = await Promise.all(tabs.map(async tab => {
         const { partner } = await start(tab, origins);
@@ -817,7 +818,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.equal(counts[0] + counts[1], 1);
     }));
     for (const decision of ['resume', 'status', 'close']) {
-      await t.test('interrupted signed approval in the host survives only an explicit resume: ' + decision, async () => fresh(async page => {
+      await subtest(t, 'interrupted signed approval in the host survives only an explicit resume: ' + decision, async () => fresh(async page => {
         const { partner } = await start(page, origins);
         await page.evaluate(() => window.lab.interruptSignedPublication());
         await page.getByRole('button', { name: 'Share Miden address' }).click();
@@ -844,7 +845,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.equal(await page.evaluate(() => window.lab.observedOnChain()), decision === 'resume' ? 1 : 0);
       }));
     }
-    await t.test('a reload after submission recovers the original order without another approval', async () => fresh(async page => {
+    await subtest(t, 'a reload after submission recovers the original order without another approval', async () => fresh(async page => {
       const first = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
       await beginConnect(first.partner); await first.partner.evaluate(() => window.answer);
@@ -869,7 +870,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
 
     }));
     for (const cause of ['revoke', 'navigate']) {
-      await t.test(cause + ' before approval disposes the pending review', async () => fresh(async page => {
+      await subtest(t, cause + ' before approval disposes the pending review', async () => fresh(async page => {
         const { partner } = await start(page, origins);
         await page.getByRole('button', { name: 'Share Miden address' }).click();
         await beginConnect(partner); await partner.evaluate(() => window.answer);
@@ -892,9 +893,4 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.equal((await reopened.partner.evaluate(() => window.payment)).value.status, 'included');
       }));
     }
-  } finally {
-    await browser?.close();
-    await Promise.all(services.map(service => service.close()));
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  });

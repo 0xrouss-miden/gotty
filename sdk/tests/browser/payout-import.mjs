@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { subtest } from './consumer.mjs';
 import { AuthSecretKey, FaucetType, MidenClient, NoteDetails, NoteFile } from '@miden-sdk/miden-sdk';
 import { createMultisigAccount } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -98,17 +99,17 @@ export async function testPayoutImport(t, page, origin) {
   const id = await page.evaluate(([address, data]) => window.importPayout.open(address, data), [wallet.address, fixture]);
   assert.equal(id, fixture.recipient);
   assert.deepEqual(await page.evaluate(() => window.importPayout.available()), []);
-  await t.test('an absent original stays awaiting inclusion', async () => {
+  await subtest(t, 'an absent original stays awaiting inclusion', async () => {
     assert.deepEqual(await page.evaluate(data => window.importPayout.import(data), fixture), { status: 'awaiting-inclusion', noteId: fixture.noteId });
   });
-  await t.test('a checkout claim reports the same absent input', async () => {
+  await subtest(t, 'a checkout claim reports the same absent input', async () => {
     const result = await page.evaluate(data => window.importPayout.claim(data), fixture);
     assert.equal(result.code, 'private_claim_unavailable', result.message);
     assert.equal(result.reason, 'awaiting-inclusion');
     assert.equal(result.noteId, fixture.noteId);
   });
   visible = true;
-  await t.test('the original and its reimport yield one authenticated recipient note', async () => {
+  await subtest(t, 'the original and its reimport yield one authenticated recipient note', async () => {
     for (let i = 0; i < 2; i++) {
       assert.deepEqual(await page.evaluate(data => window.importPayout.import(data), fixture), { status: 'imported', noteId: fixture.noteId });
     }

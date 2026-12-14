@@ -1,24 +1,44 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { tmpdir } from 'node:os';
-import { copyFile, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { copyFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { installConsumer, launchConsumer, root } from './consumer.mjs';
+import { consumerProject, installConsumer, launchConsumer, root, subtest } from './consumer.mjs';
+
+test('the consumer fixture closes late resources and stops using a finished project', async t => {
+  const late = Promise.withResolvers();
+  const closed = [];
+  let pending, dir, owner;
+  await subtest(t, 'start a resource that outlives its project', async child => {
+    owner = child;
+    const project = await consumerProject(child, 'gotty-lifetime-');
+    dir = project.dir;
+    await project.open(() => ({ close: () => closed.push('server') }));
+    await project.open(() => ({ close: () => closed.push('browser') }));
+    pending = project.open(() => late.promise);
+  });
+  assert.deepEqual(closed, ['browser', 'server']);
+  await assert.rejects(readdir(dir), { code: 'ENOENT' });
+  late.resolve({ close: () => closed.push('late') });
+  await assert.rejects(pending, error => error === owner.signal.reason);
+  assert.deepEqual(closed, ['browser', 'server', 'late']);
+  await assert.rejects(subtest(owner, 'too late', () => assert.fail()), error => error === owner.signal.reason);
+
+  const parent = new AbortController();
+  const interrupted = { signal: parent.signal, test: () => parent.abort() };
+  await assert.rejects(subtest(interrupted, 'interrupted'), error => error === parent.signal.reason);
+});
 
 test('a clean consumer compiles the installed guides and public types', { timeout: 480_000 }, async t => {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'gotty-types-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { dir } = await consumerProject(t, 'gotty-types-');
   await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
   await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
   const guides = ['first-payment.ts', 'durable-payment.ts'];
   for (const guide of guides) await copyFile(join(dir, 'node_modules/@gotty/miden/guides', guide), join(dir, guide));
   for (const [module, resolution] of [['esnext', 'bundler'], ['nodenext', 'nodenext']]) {
-    // An interrupted child can settle after the parent removed the install.
-    t.signal.throwIfAborted();
-    await t.test('strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
+    await subtest(t, 'strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
       await promisify(execFile)(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--exactOptionalPropertyTypes',
         '--skipLibCheck', 'false', '--module', module, '--moduleResolution', resolution, '--target', 'es2022',
         '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', ...guides], { cwd: dir, signal: check.signal })
@@ -29,7 +49,7 @@ test('a clean consumer compiles the installed guides and public types', { timeou
 
 test('a clean consumer bundles the guide and discovers the same owner through either EVM input', { timeout: 180_000 }, async t => {
   const { dir, page, origin } = await launchConsumer(t, 'package.js');
-  await t.test('the installed package selects the browser and Node stores without workspace aliases', async () => {
+  await subtest(t, 'the installed package selects the browser and Node stores without workspace aliases', async () => {
     const cwd = join(dir, 'node_modules/@gotty/miden');
     for (const runtime of ['node', 'browser']) {
       const conditions = runtime === 'browser' ? ['--conditions=browser'] : [];

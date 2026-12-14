@@ -28,7 +28,7 @@ export async function testLocalProver(page, origin) {
     unexpectedRequests.push([req.method(), url.origin, url.pathname]);
     return route.abort();
   });
-  await page.goto(origin + '/local-prover.html');
+  await page.goto(origin + '/index.html');
   await page.waitForFunction(() => window.localProof);
   const { bytes, txId } = await syntheticExecution();
   await page.evaluate(bytes => window.localProof.prepare(bytes), bytes);

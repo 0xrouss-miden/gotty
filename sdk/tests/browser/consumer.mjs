@@ -33,6 +33,7 @@ export async function serveConsumer(dir, signal, { archive, entry = 'wallet.js' 
   await copyFile(new URL('./' + entry, import.meta.url), join(dir, entry));
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
     resolve: { dedupe: ['@miden-sdk/miden-sdk'] }, build: { target: 'esnext' } });
+  signal.throwIfAborted();
   return preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
 }
 
@@ -41,17 +42,43 @@ export function launchChrome() {
   return chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' });
 }
 
-export async function launchConsumer(t, entry) {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'gotty-consumer-'));
-  let server, browser;
+// Node can finish a test while Vite or Chrome is still starting. Close late
+// arrivals immediately. Release registered resources in reverse order.
+export async function consumerProject(t, prefix) {
+  const cleanup = [];
   t.after(async () => {
-    try { await browser?.close(); }
-    finally {
-      try { await server?.close(); }
-      finally { await rm(dir, { recursive: true, force: true }); }
+    const errors = [];
+    for (const close of cleanup.reverse()) {
+      try { await close(); } catch (error) { errors.push(error); }
     }
+    if (errors.length) throw new AggregateError(errors, 'Failed to close the browser fixture');
   });
-  server = await serveConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL, entry });
-  browser = await launchChrome();
+  async function open(start, close = resource => resource.close()) {
+    t.signal.throwIfAborted();
+    const resource = await start();
+    if (t.signal.aborted) {
+      await close(resource);
+      t.signal.throwIfAborted();
+    }
+    cleanup.push(() => close(resource));
+    return resource;
+  }
+  const dir = await open(async () => mkdtemp(join(await realpath(tmpdir()), prefix)),
+    path => rm(path, { recursive: true, force: true }));
+  return { dir, open };
+}
+
+// Node can resolve t.test after a timeout. Only the parent's cancellation
+// should prevent the next case or a read from the shared install.
+export async function subtest(t, ...args) {
+  t.signal.throwIfAborted();
+  await t.test(...args);
+  t.signal.throwIfAborted();
+}
+
+export async function launchConsumer(t, entry, archive = process.env.GOTTY_SDK_TARBALL) {
+  const { dir, open } = await consumerProject(t, 'gotty-consumer-');
+  const server = await open(() => serveConsumer(dir, t.signal, { archive, entry }));
+  const browser = await open(launchChrome);
   return { dir, page: await browser.newPage(), origin: new URL(server.resolvedUrls.local[0]).origin };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { privateKeyToAccount } from 'viem/accounts';
-import { launchChrome, serveConsumer } from './consumer.mjs';
+import { launchChrome, serveConsumer, subtest } from './consumer.mjs';
 
 test('public cancellation and failed private delivery stop wallet approval', { timeout: 240_000 }, async t => {
   const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
@@ -24,6 +24,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     t.signal.throwIfAborted();
     const origin = new URL(server.resolvedUrls.local[0]).origin;
     browser = await launchChrome();
+    t.signal.throwIfAborted();
     const page = await browser.newPage();
     const writes = [];
     let transactionPrompts = 0;
@@ -74,11 +75,11 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     assert.deepEqual(writes, []);
     reviewedId = undefined;
 
-    await t.test('declining disclosure sends no private proposal to Guardian', async () => {
+    await subtest(t, 'declining disclosure sends no private proposal to Guardian', async () => {
       await assert.rejects(page.evaluate(to => window.fixture.preparePrivate(to, false), recipient), /Permission is required/);
       assert.deepEqual(writes, []);
     });
-    await t.test('failed saves preserve the original file and never open the wallet', async () => {
+    await subtest(t, 'failed saves preserve the original file and never open the wallet', async () => {
       const before = transactionPrompts;
       const reviewed = await page.evaluate(to => window.fixture.preparePrivate(to, true), recipient);
       for (let attempt = 0; attempt < 2; attempt++) {
