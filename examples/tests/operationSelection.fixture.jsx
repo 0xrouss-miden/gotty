@@ -1,4 +1,5 @@
 import React from 'react';
+import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
 import { createRoot } from 'react-dom/client';
 import { saveOperation, SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
 import { Dashboard, ReviewDialog } from '../../demo/src/ui/dashboard';
@@ -22,6 +23,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
       return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90,
+        receipt: state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
         guardian: { nonce: 1, commitment: original.guardianCommitment } };
     },
@@ -31,12 +33,22 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
     cancelReview() {},
-    async authorize() { state.requests++; throw new Error('Unexpected signing request'); },
+    async authorize(proposalId) {
+      state.requests++;
+      if (mode === 'wallet-signed') throw new ApprovalPublicationError(proposalId, new Error('Lost approval response'));
+      throw new Error('Unexpected signing request');
+    },
     async getOperationStatus(handle) {
       state.journalReads++;
       state.lastStatus = handle;
       if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
       return { status: 'pending' };
+    },
+    async prepareSwapFill({ noteId }) {
+      const pay = { faucetId: original.accountId, amount: 100n };
+      return { kind: 'swap-fill', noteId, id: payment.proposalId, operation: payment, expiresAt: payment.approvalExpiresAt,
+        makerId: original.accountId, paybackNoteId: original.proposalId, fee: 1n, feeFaucetId: original.accountId,
+        pay, receive: { ...pay, faucetId: '0x' + '33'.repeat(15) } };
     },
     async restoreSwapOffer({ operation }) {
       state.restores++;

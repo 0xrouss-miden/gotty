@@ -77,7 +77,9 @@ test('operation selection and portable originals in Chromium', async t => {
 
   await t.test('unsigned reviews close at the signing deadline while saved approvals keep their identity', async test => {
     const page = await open(test, 'review');
-    const authorize = page.getByRole('button', { name: 'Authorize with wallet' });
+    const dialog = page.getByRole('dialog', { name: 'Claim note' });
+    const actions = dialog.locator('.modal-actions');
+    const authorize = actions.getByRole('button', { name: 'Authorize with wallet' });
     await authorize.waitFor();
     await page.getByText('Remote prover', { exact: true }).waitFor();
     await page.getByText('Block 130', { exact: true }).waitFor();
@@ -85,9 +87,9 @@ test('operation selection and portable originals in Chromium', async t => {
     await page.evaluate(() => window.showReview(130));
     await page.getByRole('alert').filter({ hasText: 'approval window has closed' }).waitFor();
     assert.equal(await authorize.isDisabled(), true);
-    assert.equal(await page.getByRole('button', { name: 'Cancel', exact: true }).isEnabled(), true);
+    assert.equal(await actions.getByRole('button', { name: 'Cancel', exact: true }).isEnabled(), true);
     await page.evaluate(() => window.showReview(129, true));
-    const resume = page.getByRole('button', { name: 'Resume signed approval' });
+    const resume = actions.getByRole('button', { name: 'Resume signed approval' });
     await resume.waitFor();
     assert.equal(await resume.isEnabled(), true);
     assert.equal(await page.getByRole('alert').count(), 0);
@@ -95,27 +97,67 @@ test('operation selection and portable originals in Chromium', async t => {
     await page.getByRole('alert').filter({ hasText: 'Check saved operations' }).waitFor();
     assert.equal(await resume.isDisabled(), true);
     await page.getByText(first.proposalId, { exact: true }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Close', exact: true }).last().isEnabled(), true);
+    await actions.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
-  await t.test('the shared wallet can check a review deadline without asking for a signature', async test => {
-    const page = await open(test, 'wallet');
+  for (const signed of [false, true]) {
+    const state = signed ? 'signed' : 'unsigned';
+    await t.test('the shared wallet checks the ' + state + ' review deadline without an extra signature', async test => {
+      const page = await open(test, signed ? 'wallet-signed' : 'wallet');
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      const send = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Send USDCx', exact: true }) });
+      await send.getByLabel('Recipient Miden address').fill(accountId);
+      await send.getByLabel('Amount in USDCx').fill('0.01');
+      await send.getByRole('button', { name: 'Review transfer' }).click();
+      const review = page.getByRole('region', { name: 'Review public transfer' });
+      await review.getByText('Remote prover', { exact: true }).waitFor();
+      await review.getByText('130', { exact: true }).waitFor();
+      const authorize = review.getByRole('button', { name: 'Authorize with wallet' });
+      assert.equal(await authorize.isEnabled(), true);
+      if (signed) {
+        await authorize.click();
+        await review.getByRole('button', { name: 'Resume signed approval' }).waitFor();
+      }
+      await page.evaluate(() => { window.selection.height = 130; });
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      await review.getByRole('alert').filter({ hasText: /approval window has closed/i }).waitFor();
+      const active = signed ? review.getByRole('button', { name: 'Resume signed approval' }) : authorize;
+      assert.equal(await active.isDisabled(), true);
+      await review.getByRole('button', { name: signed ? 'Close' : 'Cancel', exact: true }).click();
+      await review.waitFor({ state: 'detached' });
+      if (signed) {
+        await page.getByText('Check the transaction status before making another payment.').waitFor();
+        assert.equal(await send.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
+      } else {
+        await page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' }).waitFor();
+      }
+      assert.equal(await page.evaluate(() => window.selection.requests), signed ? 1 : 0);
+    });
+  }
+
+  await t.test('checking a replacement deadline keeps the original swap and never authorizes the new one', async test => {
+    const page = await open(test, 'wallet', first);
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
-    const send = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Send USDCx', exact: true }) });
-    await send.getByLabel('Recipient Miden address').fill(accountId);
-    await send.getByLabel('Amount in USDCx').fill('0.01');
-    await send.getByRole('button', { name: 'Review transfer' }).click();
-    const review = page.getByRole('region', { name: 'Review public transfer' });
-    await review.getByText('Remote prover', { exact: true }).waitFor();
-    await review.getByText('130', { exact: true }).waitFor();
-    const authorize = review.getByRole('button', { name: 'Authorize with wallet' });
-    assert.equal(await authorize.isEnabled(), true);
-    await page.evaluate(() => { window.selection.height = 130; });
+    const form = page.getByRole('region', { name: 'Accept a private swap offer' });
+    await form.getByLabel('Private SWAP note file').setInputFiles({
+      name: 'original.miden', mimeType: 'application/octet-stream', buffer: Buffer.from([1]),
+    });
+    await form.getByLabel('Original SWAP note ID').fill(word(10));
+    await form.getByRole('button', { name: 'Review swap offer' }).click();
+    const review = page.getByRole('region', { name: 'Review swap fill' });
+    await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+    const replace = review.getByRole('button', { name: 'Replace and authorize' });
+    await replace.waitFor();
+    assert.equal(await replace.isEnabled(), true);
+    await page.evaluate(() => { window.selection.height = 131; });
     await page.getByRole('button', { name: 'Check status', exact: true }).click();
     await review.getByRole('alert').filter({ hasText: /approval window has closed/i }).waitFor();
-    assert.equal(await authorize.isDisabled(), true);
-    await review.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(await replace.isDisabled(), true);
+    await review.getByRole('button', { name: 'Keep previous swap' }).click();
+    const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
+    assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), key), first);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 

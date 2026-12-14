@@ -361,6 +361,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
 
   function refresh() {
     void run('Checking Miden…', async (session, current) => {
+      if (view.review) {
+        // Refresh the review height without resolving an uncertain signature
+        // or changing which saved swap is being tracked.
+        const account = await session.refresh();
+        update(current, { snapshot: { ...account, receipt: view.snapshot?.receipt } });
+        return;
+      }
       const payment = current.payment;
       if (payment && current.swapProposalId === payment.handle.proposalId) {
         await checkSwap(session, current, payment);
@@ -780,7 +787,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <h2>Your Miden account</h2>
         <p><code>{session.address}</code></p>
         <p>{snapshot ? units(snapshot.balance) : 'Balance unavailable'}</p>
-        <div className="actions"><button className="secondary" disabled={busy || resumeApproval || Boolean(replacement)} onClick={refresh}>Check status</button>
+        <div className="actions"><button className="secondary" disabled={busy} onClick={refresh}>Check status</button>
           <button className="secondary" disabled={busy || Boolean(review)} onClick={() => setView(v => ({ ...v, checkoutOpen: true }))}>Open merchant checkout</button>
           <a href="https://faucet.testnet.miden.io" target="_blank" rel="noreferrer">Testnet faucet</a></div>
         {view.swapRejected && <p role="status">This wallet declined approval.{!view.swapReceipt && ' Another signer can complete a proposal that was already on Guardian. Check status for that result.'}</p>}
@@ -820,7 +827,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}</dl></>}
         {stale && <p role="alert">This approval window has closed. {resumeApproval
           ? <>Close the review and check the status of signed proposal <code>{review.id}</code>.</>
-          : 'Cancel the review and check the account before continuing.'}</p>}
+          : replacement ? 'Keep the previous swap and check its status.' : 'Cancel the review and check the account before continuing.'}</p>}
         <p><DownloadOperationHandle handle={review.operation} accountId={session.id}>Download reviewed operation handle</DownloadOperationHandle></p>
         {review.kind === 'swap-offer' && !resumeApproval && <p>Save and verify your private maker backup before your wallet signs.</p>}
         {resumeApproval && !stale && (view.restoredApprovalId === review.id
@@ -835,7 +842,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <button className="secondary" disabled={busy} onClick={() => {
             session.cancelReview(review.id);
             setView(v => ({ ...v, review: undefined, signedReviewId: undefined, restoredApprovalId: undefined }));
-          }}>Cancel</button></div>}
+          }}>{resumeApproval && stale ? 'Close' : 'Cancel'}</button></div>}
       </section> : <>
         <section><h2>Send USDCx</h2><form onSubmit={send}>
           <label>Recipient Miden address<input name="recipient" placeholder="mtst1…" autoComplete="off" disabled={!canPrepare} required /></label>
