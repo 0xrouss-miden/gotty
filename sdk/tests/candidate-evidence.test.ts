@@ -7,7 +7,7 @@ import {
 import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type StateObject, type StateTail } from '@openzeppelin/guardian-client';
 import { AccountInspector, buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner,
   executeForSummaryAtTip, Multisig, MultisigClient } from '@openzeppelin/miden-multisig-client';
-import { MidenPilotWallet } from '@gotty/miden/miden';
+import { AccountConflictError, MidenPilotWallet } from '@gotty/miden/miden';
 import { inspectCandidateEvidence, sameCandidate } from '../src/miden/candidate-recovery/evidence.ts';
 import type { CandidateIdentity } from '../src/miden/candidate-recovery/types.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
@@ -136,20 +136,22 @@ test('expired candidate inspection reconciles the signed window against the guar
       assert.ok(read.status === 'eligible');
       return { session, review: read.review, approval };
     }
+    const pendingResponse = () => Response.json({
+      account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
+      state: 'pending', abandon_requested_at: terminal,
+    }, { status: 202 });
     await t.test('only the issuing session can consume its latest review or remember an acknowledgement', async t => {
       const first = await openSession(t);
       const second = await openSession(t);
-      const dispatch = t.mock.method(globalThis, 'fetch', async () => Response.json({
-        account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
-        state: 'pending', abandon_requested_at: terminal,
-      }, { status: 202 }));
+      const dispatch = t.mock.method(globalThis, 'fetch', async () => pendingResponse());
       const saved: string[] = [];
       const options = { acceptDependentOperationRisk: true, saveCheckpoint: async ({ phase }: { phase: string }) => { saved.push(phase); } } as const;
       const stale = /Inspect the current candidate/;
-      await assert.rejects(second.session.requestCandidateAbandonment(first.review, options), stale);
       const refreshed = await first.session.inspectExpiredCandidate(handle);
       assert.ok(refreshed.status === 'eligible');
       assert.ok(Object.isFrozen(refreshed.review));
+      // The newest review across both sessions still belongs only to its issuer.
+      await assert.rejects(second.session.requestCandidateAbandonment(refreshed.review, options), stale);
       await assert.rejects(first.session.requestCandidateAbandonment(first.review, options), stale);
       await assert.rejects(first.session.requestCandidateAbandonment({ ...refreshed.review }, options), stale);
       const request = first.session.requestCandidateAbandonment(refreshed.review, options);
@@ -169,12 +171,23 @@ test('expired candidate inspection reconciles the signed window against the guar
       assert.equal(reopened.approval.mock.callCount(), 0);
       assert.equal(dispatch.mock.callCount(), 1);
     });
+    for (const [code, expected] of [['conflict_pending_delta', 'account_busy'], ['commitment_mismatch', 'account_state_changed']] as const) {
+      await t.test('the wallet maps a refused abandonment request to ' + expected, async t => {
+        const { session, review } = await openSession(t);
+        const dispatch = t.mock.method(globalThis, 'fetch', async () =>
+          Response.json({ code, message: 'Conflict', meta: { retryable: false } }, { status: 409 }));
+        const saved: string[] = [];
+        await assert.rejects(session.requestCandidateAbandonment(review, {
+          acceptDependentOperationRisk: true,
+          saveCheckpoint: async checkpoint => { saved.push(checkpoint.phase); },
+        }), (error: unknown) => error instanceof AccountConflictError && error.code === expected);
+        assert.deepEqual(saved, ['prepared']);
+        assert.equal(dispatch.mock.callCount(), 1);
+      });
+    }
     await t.test('closing during the last save preserves the result without waiting for host storage', async t => {
       const { session, review } = await openSession(t);
-      t.mock.method(globalThis, 'fetch', async () => Response.json({
-        account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
-        state: 'pending', abandon_requested_at: terminal,
-      }, { status: 202 }));
+      t.mock.method(globalThis, 'fetch', async () => pendingResponse());
       let finish!: () => void;
       const pending = new Promise<void>(resolve => { finish = resolve; });
       const result = await session.requestCandidateAbandonment(review, {
@@ -237,8 +250,7 @@ test('expired candidate inspection reconciles the signed window against the guar
             void session.close();
             init.signal!.throwIfAborted();
           }
-          return Response.json({ account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
-            state: 'pending', abandon_requested_at: terminal }, { status: 202 });
+          return pendingResponse();
         });
         const saved: string[] = [];
         const result = await session.requestCandidateAbandonment(review, { acceptDependentOperationRisk: true,

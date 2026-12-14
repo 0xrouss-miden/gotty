@@ -48,7 +48,7 @@ export class CandidateRecovery {
     return whileActive(signal, () => this.#io.read(async () => {
       const result = await this.#evidence(operation, signal);
       this.#io.check(signal);
-      this.#review = result.status === 'eligible' ? Object.freeze(result.review) : undefined;
+      this.#review = result.status === 'eligible' ? result.review : undefined;
       return result;
     }));
   }
