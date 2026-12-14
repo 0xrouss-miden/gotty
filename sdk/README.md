@@ -76,7 +76,7 @@ On the receiving account, refresh and let the user select a public note from `st
 
 On logout, a wallet switch or teardown, call `lifetime.abort()` and `await session.close()`. From a fresh browser, connect with the same key and Guardian. Supply the previous ID as the third argument to `openPayments` to select that exact account. [Handling multiple accounts and concurrent sessions](./guides/wallet.md#recover-or-choose-an-account)
 
-The example uses `sessionStorage` for one tab. Another device needs access to your app's saved operation handle to look up a payment. Private notes also need their original files and confidential delivery. Keep these records private.
+The example uses `sessionStorage` for one tab. For a server-backed order, copy the [durable payment example](./guides/durable-payment.ts). Bind its store to the signed-in customer and save one reservation per order before signing. Omit `confirm` on reload to check status without offering another payment. Another device needs access to your app's saved operation handle to look up a payment. Private notes also need their original files and confidential delivery. Keep these records private.
 
 ## Guides
 

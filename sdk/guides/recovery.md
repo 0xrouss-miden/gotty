@@ -37,6 +37,8 @@ If Guardian loses the reply to a signed approval, keep the matching review open 
 
 ## Recover an operation after a reload
 
+The [durable payment guide](./durable-payment.ts) shows how a host can look up a public USDCx invoice from a second device. The store reserves the order before approval, merges the transaction before broadcast and rejects a competing proposal. An existing reservation only permits a status check in the example.
+
 Each send, claim or swap review exposes a JSON-safe `review.operation`. Pass `onOperationUpdate` to `connectMiden` to save it before the wallet is asked to approve. The SDK calls the same hook with the exact transaction ID and proof expiry before broadcasting. It awaits each save. If storage rejects, authorization or submission stops at that checkpoint.
 
 A version 1 handle without `approvalExpiresAt` still supports a status lookup. To restore a signed [private transfer](./private-notes.md#send-one-private-note-with-several-fungible-assets) or [swap offer](./swaps.md#restore-a-signed-creation), use the original approval checkpoint with `approvalExpiresAt` and no `txId`. Keep every saved field. If the expiry is missing, check status and look for the original backup before continuing.

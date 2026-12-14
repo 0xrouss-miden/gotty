@@ -167,6 +167,8 @@ Both entry pages share a Vite configuration. Set the public IDs before a product
 
 ## Try a payment
 
+[Recover one public order across devices](./durable-orders/README.md) with a server-side SQLite store.
+
 1. Select **Connect to Miden** from an authenticated host wallet. If Guardian finds multiple compatible Miden accounts, choose one. The panel shows its Miden address and balance.
 2. Obtain a public testnet faucet note at that address. Select **Check status**, then **Review claim**. Check the recipient, amount and fee before selecting **Authorize with wallet**. Approving a new claim shares the note with Guardian.
 3. Use a second wallet to obtain a recipient Miden address. In the funded account enter that address and an amount, then select **Review transfer**. Canceling the review returns to the form. Authorizing it submits the reviewed payment.

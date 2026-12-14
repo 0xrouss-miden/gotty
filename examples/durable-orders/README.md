@@ -1,0 +1,44 @@
+# Recover a public payment on another device
+
+The [browser example](../../sdk/guides/durable-payment.ts) pays one testnet USDCx invoice. The [SQLite store](./sqlite.ts) keeps the order in a private database on your application server. It uses Node's built-in SQLite module and the same operation parser as the browser. It has no HTTP listener and makes no wallet calls.
+
+## Run the example tests
+
+From the repository root, install with `npm ci` and run `npm run test:orders`. The tests use a temporary database, a local Miden chain and simulated Guardian responses. They close the database and wallet, discard the submission reply, reopen on a new device, and compare the exact transaction and block. No funded account is needed.
+
+## Connect an app
+
+Copy `guides/durable-payment.ts` from the installed SDK to your client. In your server project, copy `sqlite.ts` and point its type-only import at your copy of the guide. Keep the database in a persistent directory private to the service.
+
+```ts
+import { DatabaseSync } from 'node:sqlite'
+import { sqliteOrders } from './sqlite.ts'
+
+const db = new DatabaseSync('/var/lib/my-app/orders.db')
+const store = sqliteOrders(db, signedInCustomer.id)
+```
+
+Use the app's existing authenticated routes to implement `OrderStore` on the client. For each call, look up the invoice by its original order ID and the signed-in customer. Compare the stored payer, recipient and amount to the request. Pass the server's original terms to SQLite. Reject any mismatch. Treat a storage error as a failure. Return `null` only when the order has no reservation.
+
+The payer is the selected Miden account ID. Keep the order ID, amount string and recipient spelling stable across devices. The app supplies a review UI that shows the payer, recipient, amount, asset, proof mode and fee. Use the same order when a response is lost.
+
+```ts
+const result = await payOrCheckOrder({
+  wallet, signal, store: orderApi, order: invoice, confirm: showPaymentReview,
+})
+
+// After a reload or login on a second device, use the same signed-in customer.
+const recovered = await payOrCheckOrder({
+  wallet: otherWallet, signal: otherSignal, store: orderApi, order: invoice,
+})
+```
+
+## When to credit the order
+
+- Only `included` gives an exact receipt and a matching public output in this example. The merchant should independently verify payment before fulfillment.
+- `not_started` means no reservation was visible. Refresh the same order before offering an explicit new attempt.
+- `declined` means the app review was refused before reservation.
+- A reservation happens before signing. Declining a later wallet prompt or failing to save a transaction can leave a proposal-only record. `proposal_only`, `unverified`, a timeout or a lost reply all require reconciliation.
+- Preserve expired and replaced orders for investigation. Never delete an ambiguous reservation to retry a purchase. [Recovery decisions](../../sdk/guides/recovery.md)
+
+This example covers public USDCx. A private note needs its original file and separate confidential delivery. Keep account and order data out of shared logs.

@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { bytesToHex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
+import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
+import type { ExecutionDelta } from '@openzeppelin/guardian-client';
+import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
+import { MidenPilotWallet } from '@gotty/miden/miden';
+import { sqliteOrders } from '../../examples/durable-orders/sqlite.ts';
+import { payOrCheckOrder } from '../guides/durable-payment.ts';
+import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+
+async function database(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'gotty-orders-'));
+  const open = () => new DatabaseSync(join(directory, 'orders.db'));
+  const db = open();
+  let closed = false;
+  function close() {
+    if (!closed) db.close();
+    closed = true;
+  }
+  t.after(async () => {
+    close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  return { db, open, close };
+}
+
+test('one order and one proposal survive conflicting writers and a server restart', async t => {
+  const { db, open, close } = await database(t);
+  const signal = new AbortController().signal;
+  const order = { id: 'order-one', accountId: '0x' + '11'.repeat(15), recipient: '0x' + '22'.repeat(15), usdcx: '0.01' };
+  const handle: OperationHandle = { accountId: order.accountId, version: 1, network: 'testnet', nonce: 2,
+    guardianCommitment: '0x' + '33'.repeat(32), proposalId: '0x' + '44'.repeat(32), scanFrom: 5 };
+  const transaction = { ...handle, txId: '0x' + '55'.repeat(32), txExpiresAt: 19 };
+  const one = sqliteOrders(db, 'customer');
+  const other = open();
+  const two = sqliteOrders(other, 'customer');
+  try {
+    const abort = AbortSignal.abort();
+    await assert.rejects(one.reserve(order, handle, abort), { name: 'AbortError' });
+    await assert.rejects(one.reserve(order, transaction, signal), /original review/);
+    await assert.rejects(one.update(order, transaction, signal), /Missing order/);
+    await one.reserve(order, handle, signal);
+    await assert.rejects(two.reserve(order, { ...handle, proposalId: '0x' + '66'.repeat(32) }, signal), /already reserved/);
+    await assert.rejects(two.reserve({ ...order, id: 'order-two' }, handle, signal), /already reserved/);
+    for (const change of [{ recipient: 'changed' }, { usdcx: '1' }, { accountId: 'changed' }]) {
+      await assert.rejects(two.load({ ...order, ...change }, signal), /differs/);
+    }
+    assert.equal(await sqliteOrders(other, 'another').load(order, signal), null);
+    await assert.rejects(two.update(order, { ...transaction, scanFrom: 8 }, signal), /conflicts/);
+    await two.update(order, transaction, signal);
+    await one.update(order, handle, signal);
+    await assert.rejects(one.update(order, { ...transaction, txId: '0x' + '77'.repeat(32) }, signal), /conflicts/);
+  } finally { other.close(); close(); }
+  const restarted = open();
+  try {
+    const again = sqliteOrders(restarted, 'customer');
+    assert.deepEqual(await again.load(order, signal), transaction);
+    restarted.exec("UPDATE gotty_orders SET proposal = 'wrong'");
+    await assert.rejects(again.load(order, signal), /proposal differs/);
+  } finally { restarted.close(); }
+});
+
+test('a lost payment response and fresh device reuse the recorded order without another approval', async t => {
+  const { db, open, close } = await database(t);
+  const { accountFile, accountId, advance, chain, drafts, guardian, guardianApi, network, now,
+    openDevice, owner, request, requestedToken } = await createGuardianFixture(t);
+  const payer = await openDevice(chain, accountFile);
+  const create = t.mock.method(MidenClient, 'create', async () => payer);
+  const openWallet = MidenPilotWallet.open;
+  t.mock.method(MidenPilotWallet, 'open', (...args: Parameters<typeof openWallet>) => {
+    args[0] = network;
+    return openWallet(...args);
+  });
+  t.mock.method(payer, 'feeFaucetId', async () => requestedToken.id());
+  t.mock.method(globalThis, 'fetch', () => assert.fail('The payment must remain on the mock chain'));
+  const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
+  const store = sqliteOrders(db, 'customer');
+  const order = { id: 'checkout-1', accountId, recipient: (await payer.accounts.create()).id().toString(), usdcx: '0.000005' };
+  const signal = new AbortController().signal;
+  let signatures = 0;
+  const wallet = fromTypedDataSigner({ address: signer.address, async signTypedData(data) {
+    if (data.primaryType === 'MidenTransaction') {
+      assert.equal((await store.load(order, signal) as OperationHandle).proposalId, review.id);
+      signatures++;
+    }
+    return signer.signTypedData(data);
+  } });
+  const opts = { wallet, signal, order, store };
+  assert.deepEqual(await payOrCheckOrder(opts), { status: 'not_started' });
+  assert.equal(create.mock.callCount(), 0);
+  const broken = new Error('Reservation refused');
+  for (const choice of ['decline', 'unavailable']) {
+    const temporary = await openDevice(chain, accountFile);
+    create.mock.mockImplementation(async () => temporary);
+    t.mock.method(temporary, 'feeFaucetId', async () => requestedToken.id());
+    const pay = payOrCheckOrder({ ...opts, confirm: async () => choice !== 'decline',
+      store: { ...store, async reserve() { throw broken; } } });
+    if (choice === 'decline') assert.deepEqual(await pay, { status: 'declined' });
+    else await assert.rejects(pay, error => error === broken);
+    assert.equal(await store.load(order, signal), null);
+    assert.equal(signatures, 0);
+  }
+  create.mock.mockImplementation(async () => payer);
+  let review: Review;
+  const ack = new EcdsaSigner(guardian);
+  t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({ accountId, nonce: delta.nonce,
+    ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) }));
+  useLocalProver(t, payer);
+  const reference = (await payer.transactions.captureAnchor(request)).blockHeader();
+  const authorize = MidenPilotWallet.prototype.authorize;
+  const lost = new Error('Lost response after submission');
+  let block: number | undefined;
+  const drop = t.mock.method(MidenPilotWallet.prototype, 'authorize', async function (
+    this: MidenPilotWallet, ...args: Parameters<typeof authorize>
+  ) {
+    await authorize.apply(this, args);
+    // Record what the network accepted before the browser session is destroyed.
+    const saved = await store.load(order, signal) as OperationHandle;
+    assert.ok(saved.txId);
+    await advance(payer);
+    const tx = (await payer.transactions.list()).find(item => item.id().toHex() === saved.txId)!;
+    block = tx.transactionStatus().getBlockNum()!;
+    const tip = (await payer.transactions.captureAnchor(request)).blockHeader();
+    const canonical = { ...drafts.get(saved.proposalId)!, newCommitment: tx.finalAccountState().toHex(),
+      status: { status: 'canonical' as const, timestamp: now } };
+    t.mock.method(guardianApi, 'getDelta', async () => canonical);
+    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (height?: number) => height === reference.blockNum() ? reference : tip);
+    t.mock.method(RpcClient.prototype, 'syncTransactions', async () => [
+      { id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => block },
+    ]);
+    throw lost;
+  });
+  const confirm = t.mock.fn(async (value: Review) => { review = value; return true; });
+  await assert.rejects(payOrCheckOrder({ ...opts, confirm }), error => error === lost);
+  drop.mock.restore();
+  const operation = await store.load(order, signal) as OperationHandle;
+  assert.ok(operation.txId);
+  close();
+  assert.ok(block);
+  const recovered = await openDevice(chain, accountFile);
+  create.mock.mockImplementation(async () => recovered);
+  t.mock.method(recovered, 'feeFaucetId', async () => requestedToken.id());
+  const reopened = open();
+  try {
+    const secondWallet = fromEip1193({ address: signer.address, provider: {
+      async request(request) {
+        if (request.method === 'eth_accounts') return [signer.address];
+        const data = JSON.parse(request.params[1]);
+        assert.notEqual(data.primaryType, 'MidenTransaction', 'Recovery must never request another payment');
+        return signer.signTypedData(data);
+      },
+    } });
+    const result = await payOrCheckOrder({ ...opts, wallet: secondWallet, store: sqliteOrders(reopened, 'customer'), confirm });
+    assert.deepEqual(result, { status: 'included', receipt: { proposalId: operation.proposalId, txId: operation.txId, block } });
+    assert.equal(signatures, 1);
+    assert.equal(confirm.mock.callCount(), 1);
+  } finally { reopened.close(); }
+});

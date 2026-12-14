@@ -13,7 +13,7 @@ test('a clean consumer compiles the installed guides and public types', { timeou
   t.after(() => rm(dir, { recursive: true, force: true }));
   await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
   await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
-  const guides = ['first-payment.ts'];
+  const guides = ['first-payment.ts', 'durable-payment.ts'];
   for (const guide of guides) await copyFile(join(dir, 'node_modules/@gotty/miden/guides', guide), join(dir, guide));
   for (const [module, resolution] of [['esnext', 'bundler'], ['nodenext', 'nodenext']]) {
     await t.test('strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
