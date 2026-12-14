@@ -50,6 +50,30 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     assert.equal(history.mock.callCount(), 3);
   });
 
+  await t.test('decimal and base-unit send overloads review the same terms without signing', async t => {
+    const payer = await openDevice(chain, accountFile);
+    t.mock.method(MidenClient, 'create', async () => payer);
+    t.mock.method(payer, 'feeFaucetId', async () => requestedToken.id());
+    const signer = new EcdsaSigner(owner);
+    const signature = t.mock.method(signer, 'signCommitment');
+    const wallet = await MidenPilotWallet.open(network, signer, () => {});
+    t.after(() => wallet.close());
+    const to = maker.id().toString();
+    const decimal = await wallet.prepareSend(to, '0.000005');
+    wallet.cancelReview(decimal.id);
+    const units = await wallet.prepareSend({ to, amount: 5n });
+    wallet.cancelReview(units.id);
+    assert.ok(decimal.kind === 'send' && units.kind === 'send');
+    assert.equal(decimal.recipient, units.recipient);
+    assert.equal(decimal.amount, 5n);
+    assert.equal(decimal.amount, units.amount);
+    assert.equal(decimal.faucetId, pay.faucetId);
+    assert.equal(units.faucetId, pay.faucetId);
+    assert.equal(decimal.visibility, 'public');
+    assert.equal(units.visibility, 'public');
+    assert.equal(signature.mock.callCount(), 0);
+  });
+
   await t.test('a checkpoint that awaits the same session fails promptly before signing', async t => {
     const payer = await openDevice(chain, accountFile);
     t.mock.method(MidenClient, 'create', async () => payer);

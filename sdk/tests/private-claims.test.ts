@@ -163,7 +163,14 @@ test('a recovered session scopes private reads and publishes only authorized rev
     const scalarWallet = await openWallet();
     const options = { noteId: secondId, noteBytes: bytes, reusePendingProposal: true, confirmDisclosure: () => true };
     const credit = { faucetId: offeredToken.id().toString(), amount: 1n };
-    const scalar = await scalarWallet.preparePrivateClaim({ ...options, ...credit });
+    const claim = {
+      ...options, ...credit, noteBytes: Uint8Array.from(bytes), calls: 0,
+      confirmDisclosure() { this.calls++; return true; },
+    };
+    const preparing = scalarWallet.preparePrivateClaim(claim);
+    claim.noteBytes.fill(0);
+    const scalar = await preparing;
+    assert.equal(claim.calls, 1);
     assert.equal(scalar.id, otherDraft.id);
     scalarWallet.cancelReview(scalar.id);
 

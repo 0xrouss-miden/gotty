@@ -22,8 +22,9 @@ test('private send reviews preserve consent, backups and publication state', asy
     t.mock.method(RpcClient.prototype, 'getNotesById', async () => [rpcNote]);
     const before = listings.mock.callCount();
     const grant = new AbortController();
-    const order = { noteId, noteBytes: full, confirmDisclosure: () => true, signal: grant.signal, reusePendingProposal: false };
+    const order = { noteId, noteBytes: Uint8Array.from(full), confirmDisclosure: () => true, signal: grant.signal, reusePendingProposal: false };
     const preparing = wallet.prepareSwapFill(order);
+    order.noteBytes.fill(0);
     order.reusePendingProposal = true;
     const purchase = await preparing;
     assert.equal(listings.mock.callCount(), before);
