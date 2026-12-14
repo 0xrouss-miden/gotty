@@ -107,7 +107,7 @@ function service(tx: Transition) {
 
 test('expired candidate inspection reconciles the signed window against the guarded account and its queue', async t => {
   const { all: [creation, next], owner } = await transitions(t);
-  await t.test('candidate request cancellation follows the HTTP dispatch boundary', async t => {
+  await t.test('candidate recovery scopes reviews, acknowledgements and cancellation to the open session', async t => {
     const { sources } = service(creation);
     const { handle } = creation;
     const guardian = GuardianHttpClient.prototype;
@@ -136,6 +136,34 @@ test('expired candidate inspection reconciles the signed window against the guar
       assert.ok(read.status === 'eligible');
       return { session, review: read.review, approval };
     }
+    await t.test('only the issuing session can consume its latest review or remember an acknowledgement', async t => {
+      const first = await openSession(t);
+      const second = await openSession(t);
+      const dispatch = t.mock.method(globalThis, 'fetch', async () => Response.json({
+        account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
+        state: 'pending', abandon_requested_at: terminal,
+      }, { status: 202 }));
+      const saved: string[] = [];
+      const options = { acceptDependentOperationRisk: true, saveCheckpoint: async ({ phase }: { phase: string }) => { saved.push(phase); } } as const;
+      const stale = /Inspect the current candidate/;
+      await assert.rejects(second.session.requestCandidateAbandonment(first.review, options), stale);
+      const refreshed = await first.session.inspectExpiredCandidate(handle);
+      assert.ok(refreshed.status === 'eligible');
+      assert.ok(Object.isFrozen(refreshed.review));
+      await assert.rejects(first.session.requestCandidateAbandonment(first.review, options), stale);
+      await assert.rejects(first.session.requestCandidateAbandonment({ ...refreshed.review }, options), stale);
+      const request = first.session.requestCandidateAbandonment(refreshed.review, options);
+      await assert.rejects(first.session.requestCandidateAbandonment(refreshed.review, options), stale);
+      const result = await request;
+      assert.equal(result.status, 'acknowledged');
+      assert.deepEqual(saved, ['prepared', 'acknowledged']);
+      const checkpoint = structuredClone(result.checkpoint);
+      assert.deepEqual(await first.session.getCandidateAbandonment(checkpoint), { status: 'waiting' });
+      assert.deepEqual(await second.session.getCandidateAbandonment(checkpoint), { status: 'requestUnconfirmed' });
+      assert.equal(first.approval.mock.callCount(), 1);
+      assert.equal(second.approval.mock.callCount(), 0);
+      assert.equal(dispatch.mock.callCount(), 1);
+    });
     for (const phase of ['queued', 'before the signature', 'after the signature'] as const) {
       await t.test('cancels promptly while ' + phase, async t => {
         const { session, review, approval } = await openSession(t);
