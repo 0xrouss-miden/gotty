@@ -61,3 +61,23 @@ test('lightweight package entries leave Miden, proving and optional wallets behi
     }
   }
 });
+
+// A type re-export through a runtime module can pull the native client into a
+// strict TypeScript consumer even when the JS entry point stays lightweight.
+test('application declarations stay independent of native client and optional wallet types', () => {
+  for (const entry of ['.', './operations', './dapp', './miden', './miden/amount', './miden/errors']) {
+    const pending = new Set([resolve(sdk, manifest.exports[entry].replace(/\.js$/, '.d.ts'))]);
+    for (const file of pending) {
+      for (const { fileName } of ts.preProcessFile(readFileSync(file, 'utf8')).importedFiles) {
+        if (fileName.startsWith('.')) {
+          const target = ts.resolveModuleName(fileName, file, { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
+          assert.ok(target, 'Missing declaration for ' + fileName + ' in ' + file);
+          pending.add(target.resolvedFileName);
+        } else {
+          assert.ok(fileName === 'viem' || fileName === '@openzeppelin/guardian-client',
+            entry + ' imports ' + fileName + ' through ' + file);
+        }
+      }
+    }
+  }
+});

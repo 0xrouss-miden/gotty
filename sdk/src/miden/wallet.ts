@@ -9,10 +9,11 @@ import { openAccount } from './account/open.ts';
 import { AccountState } from './account/state.ts';
 import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, WatchAccountOptions } from './account/types.ts';
 import { accountId, testnetAddress } from './address.ts';
-import {
-  CandidateRecovery, type CandidateAbandonmentCheckpoint, type CandidateAbandonmentOptions, type CandidateAbandonmentRequest,
-  type CandidateAbandonmentStatus, type ExpiredCandidateInspection, type ExpiredCandidateReview,
+import type {
+  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
+  ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './candidate-recovery/index.ts';
+import { CandidateRecovery } from './candidate-recovery/recovery.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
 import { guardGuardianRead, guardNotePreparation } from './guardian/client-compat.ts';
