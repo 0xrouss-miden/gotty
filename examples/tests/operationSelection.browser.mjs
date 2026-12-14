@@ -156,6 +156,25 @@ test('operation selection and portable originals in Chromium', async t => {
     return page.getByRole('region', { name: 'Review swap fill' });
   }
 
+  async function reviewRestoredOffer(page) {
+    const { txId, txExpiresAt, ...approval } = imported;
+    await upload(page, 'Maker recovery file', makerBackup(approval));
+    await page.getByRole('button', { name: 'Restore signed creation' }).click();
+    return page.getByRole('region', { name: 'Review private offer creation' });
+  }
+
+  async function checkDeadlineOnly(page, review) {
+    await review.waitFor();
+    const reads = await page.evaluate(() => window.selection.journalReads);
+    await page.evaluate(() => { window.selection.height = 131; });
+    await page.getByRole('button', { name: 'Check status', exact: true }).click();
+    const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
+    await alert.waitFor();
+    assert.equal(await page.evaluate(() => window.selection.journalReads), reads);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    return alert;
+  }
+
   await t.test('a previous swap can settle while a different unsigned review is open', async test => {
     const page = await open(test, 'wallet-signed', first);
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
@@ -176,6 +195,26 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 1);
   });
 
+  await t.test('a review of the tracked proposal checks the deadline without resolving itself', async test => {
+    const { txId, txExpiresAt, ...approval } = imported;
+    const page = await open(test, 'wallet', approval);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const review = await reviewFill(page);
+    const alert = await checkDeadlineOnly(page, review);
+    assert.match(await alert.innerText(), /Cancel the review and check the account/);
+    assert.equal(await review.getByRole('button', { name: 'Authorize with wallet' }).isDisabled(), true);
+  });
+
+  await t.test('a restored approval only checks its deadline before any replacement decision', async test => {
+    const page = await open(test, 'wallet-restored', first);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const review = await reviewRestoredOffer(page);
+    const alert = await checkDeadlineOnly(page, review);
+    assert.equal(await alert.locator('code').innerText(), imported.proposalId);
+    assert.equal(await review.getByRole('button', { name: 'Resume signed approval' }).isDisabled(), true);
+    assert.equal(await review.getByRole('button', { name: 'Replace and authorize' }).count(), 0);
+  });
+
   for (const restored of [false, true]) {
     const kind = restored ? 'restored offer' : 'new fill';
     await t.test('checking a replacement deadline keeps the original swap and never authorizes the ' + kind, async test => {
@@ -183,10 +222,8 @@ test('operation selection and portable originals in Chromium', async t => {
       await page.getByRole('button', { name: 'Connect to Miden' }).click();
       let review;
       if (restored) {
-        const { txId, txExpiresAt, ...approval } = imported;
-        await upload(page, 'Maker recovery file', makerBackup(approval));
-        await page.getByRole('button', { name: 'Restore signed creation' }).click();
-        review = page.getByRole('region', { name: 'Review private offer creation' });
+        review = await reviewRestoredOffer(page);
+        await review.getByRole('status').filter({ hasText: 'Resume to continue' }).waitFor();
         await review.getByRole('button', { name: 'Resume signed approval' }).click();
       } else {
         review = await reviewFill(page);
@@ -195,10 +232,12 @@ test('operation selection and portable originals in Chromium', async t => {
       const replace = review.getByRole('button', { name: 'Replace and authorize' });
       await replace.waitFor();
       assert.equal(await replace.isEnabled(), true);
-      await page.evaluate(() => { window.selection.height = 131; });
-      await page.getByRole('button', { name: 'Check status', exact: true }).click();
-      const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
-      await alert.waitFor();
+      if (restored) {
+        const status = review.getByRole('status').filter({ hasText: 'Guardian has the recorded approval' });
+        assert.equal(await status.locator('code').innerText(), imported.proposalId);
+        assert.doesNotMatch(await status.innerText(), /Resume to continue/);
+      }
+      const alert = await checkDeadlineOnly(page, review);
       assert.match(await alert.innerText(), /Keep the previous swap and check its status/);
       assert.equal(await replace.isDisabled(), true);
       await review.getByRole('button', { name: 'Keep previous swap' }).click();

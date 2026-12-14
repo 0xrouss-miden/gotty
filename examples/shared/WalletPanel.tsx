@@ -833,8 +833,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <p><DownloadOperationHandle handle={review.operation} accountId={session.id}>Download reviewed operation handle</DownloadOperationHandle></p>
         {review.kind === 'swap-offer' && !resumeApproval && <p>Save and verify your private maker backup before your wallet signs.</p>}
         {resumeApproval && !stale && (view.restoredApprovalId === review.id
-          ? <p role="status">Guardian has the recorded approval for <code>{review.id}</code>. Resume to continue with the existing signature.</p>
-          : <p role="status">Your wallet signed proposal <code>{review.id}</code>. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>)}
+          ? <p role="status">Guardian has the recorded approval for <code>{review.id}</code>.{!replacement && ' Resume to continue with the existing signature.'}</p>
+          : <p role="status">Your wallet signed proposal <code>{review.id}</code>. Guardian has not confirmed that it received the approval.{!replacement && ' Resume to continue with the same signature.'}</p>)}
         {replacement ? <div role="group" aria-labelledby="replace-swap-title">
           <h3 id="replace-swap-title">Replace saved swap tracking?</h3>
           <p>This tab tracks one swap. Authorizing this offer replaces the saved lookup for proposal <code>{replacement.proposalId}</code>.</p>
