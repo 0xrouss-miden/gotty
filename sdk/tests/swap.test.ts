@@ -8,7 +8,7 @@ import {
   buildConsumeNotesTransactionRequestFromNotes, executeForSummaryAtTip,
 } from '@openzeppelin/miden-multisig-client';
 import { inspectCheckoutSwap } from '../src/miden/swaps/checkout.ts';
-import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swaps/offer.ts';
+import { authenticateSwapOffer, reviewSwapEffects } from '../src/miden/swaps/offer.ts';
 import type { SwapFillOptions } from '../src/miden/swaps/types.ts';
 import { createSwapChain } from './helpers/swap-fixture.ts';
 
@@ -40,7 +40,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     },
   };
   function prepare(bytes: Uint8Array, confirmDisclosure: SwapFillOptions['confirmDisclosure'], id = noteId, device = fresh) {
-    return prepareSwapOffer(device, rpc, services, accountId,
+    return authenticateSwapOffer(device, rpc, services, accountId,
       { noteBytes: Uint8Array.from(bytes), noteId: id, confirmDisclosure }, new AbortController().signal);
   }
 

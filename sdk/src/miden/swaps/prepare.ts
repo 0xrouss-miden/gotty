@@ -1,0 +1,111 @@
+import { sessionSignal, whileActive } from '../../lifetime.ts';
+import { readBalance } from '../account/assets.ts';
+import { AccountConflictError, PilotError } from '../errors.ts';
+import { readCreationApproval, restoreCreation } from '../proposals/creation.ts';
+import { operationFor, proposalFor, type Preparation } from '../proposals/preparation.ts';
+import { verifyInputProposal, type MakerSource } from '../proposals/selection.ts';
+import type { ProvingMode } from '../proving/policy.ts';
+import { verifyPaymentAccount } from '../transactions/account-effects.ts';
+import { copyOfferFiles, swapAsset } from './files.ts';
+import { buildSwapOfferProposal, restoreSwapOfferProposal } from './maker.ts';
+import { authenticateSwapOffer, reviewSwapEffects } from './offer.ts';
+import { readSwapBackupTerms } from './return.ts';
+import type {
+  RestoreSwapOfferOptions, SwapAsset, SwapFillOptions, SwapFillReview, SwapOfferOptions, SwapOfferReview,
+} from './types.ts';
+
+export async function prepareSwapOffer<Mode extends ProvingMode>(io: Preparation<Mode>,
+  options: SwapOfferOptions<Mode>): Promise<SwapOfferReview> {
+  const offer = swapAsset(options.offer), request = swapAsset(options.request);
+  const { saveOfferFiles, confirmDisclosure } = options;
+  return io.prepareReview(() => io.authority.readOnly(async () => {
+    if (typeof saveOfferFiles !== 'function') throw new PilotError('Choose where to save the offer and its return before signing.');
+    await confirmOffer(io, offer, request, confirmDisclosure);
+    const built = await io.accountState.withReadyAccount(io.authority.signal, ({ nonce, local }) =>
+      buildSwapOfferProposal(io.client, io.account, local, nonce + 1, offer, request, io.tokenId));
+    return stageOffer(io, built, { restored: false, saveOfferFiles });
+  }));
+}
+
+export async function restoreSwapOffer<Mode extends ProvingMode>(io: Preparation<Mode>,
+  options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
+  const operation = readCreationApproval(io, options.operation);
+  const files = copyOfferFiles(options.files);
+  const { confirmDisclosure } = options;
+  return io.prepareReview(() => io.authority.readOnly(async () => {
+    if (files.makerId !== io.id || files.proposalId !== operation.proposalId) {
+      throw new PilotError('The offer backup does not match the maker account or proposal. Choose the original maker backup for this offer.');
+    }
+    const { offer, request } = readSwapBackupTerms(io.id, files, operation.scanFrom);
+    await confirmOffer(io, offer, request, confirmDisclosure);
+    return io.accountState.withReadyAccount(io.authority.signal, async ({ nonce, local }) => {
+      const built = await restoreCreation(io, operation, nonce + 1, io.authority.signal, summary =>
+        restoreSwapOfferProposal(io.client, io.account, local, operation.nonce, files, summary, io.tokenId));
+      return stageOffer(io, built, { restored: true });
+    });
+  }));
+}
+
+async function confirmOffer<Mode extends ProvingMode>(io: Preparation<Mode>, offer: SwapAsset, request: SwapAsset, confirm: SwapOfferOptions<Mode>['confirmDisclosure']) {
+  if (offer.faucetId === request.faucetId) throw new PilotError('Choose two different fungible assets for the swap.');
+  if (typeof confirm !== 'function' || await whileActive(io.authority.signal, () => confirm({
+    action: 'swap-offer', accountId: io.id, offer, request,
+    guardian: { url: io.config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
+    rpc: { url: io.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
+    prover: { ...io.config.prover }, validators: { receives: 'transaction-inputs' },
+  }, io.authority.signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
+  io.check();
+}
+
+function stageOffer(io: Preparation, built: Awaited<ReturnType<typeof buildSwapOfferProposal>>, source: MakerSource): SwapOfferReview {
+  io.check();
+  const { draft, files, requestBytes, boundBlock, expiresAt, fee } = built;
+  const operation = operationFor(io, draft.proposal, boundBlock, expiresAt);
+  const review: SwapOfferReview = Object.freeze({ kind: 'swap-offer', id: draft.proposal.id, operation, makerId: io.id,
+    noteId: files.noteId, offer: files.offer, request: files.request, fee, feeFaucetId: io.tokenId, expiresAt });
+  io.approvals.stage({ draft, review, intent: { kind: 'swap-offer', files, requestBytes, ...source } });
+  return review;
+}
+
+export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<Mode>,
+  { noteId, noteBytes, confirmDisclosure, signal: caller, reusePendingProposal = true }: SwapFillOptions<Mode>): Promise<SwapFillReview> {
+  const signal = sessionSignal(io.authority.signal, caller);
+  const scoped = caller !== undefined || !reusePendingProposal;
+  const check = () => io.check(signal);
+  check();
+  const options = { noteId, noteBytes: Uint8Array.from(noteBytes), confirmDisclosure };
+  const prepare = async () => {
+    check();
+    // Reconcile an earlier attempt with its own handle, outside a new order's disclosure.
+    if (scoped && (io.transactions.pending || io.approvals.retained)) throw new AccountConflictError('account_busy');
+    const offer = await authenticateSwapOffer(io.client, io.rpc, io.config, io.id, options, signal);
+    check();
+    const intent = { kind: 'swap-fill', offer } as const;
+    return io.accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
+      if (readBalance(local, offer.pay.faucetId) < offer.pay.amount) {
+        throw new PilotError('Insufficient balance for the requested swap asset.');
+      }
+      const { draft, summary } = await proposalFor(io, intent, nonce, localCommitment, reusePendingProposal, signal);
+      try {
+        check();
+        const { proposal } = draft;
+        const { boundBlockNum, expiresAt } = await verifyInputProposal(io.client, io.authority.signer, offer.noteId, proposal, summary, check);
+        check();
+        verifyPaymentAccount(summary, local, 'swap-fill');
+        const fee = reviewSwapEffects(summary, io.id, io.tokenId, offer);
+        const nativeChange = (offer.receive.faucetId === io.tokenId ? offer.receive.amount : 0n) -
+          (offer.pay.faucetId === io.tokenId ? offer.pay.amount : 0n);
+        if (readBalance(local, io.tokenId) + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
+        const operation = operationFor(io, proposal, boundBlockNum, expiresAt);
+        const review: SwapFillReview = Object.freeze({
+          kind: 'swap-fill', id: proposal.id, operation, noteId: offer.noteId, makerId: offer.makerId,
+          pay: offer.pay, receive: offer.receive, paybackNoteId: offer.paybackNoteId, paybackVisibility: 'private',
+          fee, feeFaucetId: io.tokenId, expiresAt,
+        });
+        io.approvals.stage({ draft, review, intent }, caller);
+        return review;
+      } finally { summary.free?.(); }
+    });
+  };
+  return io.prepareNote(signal, prepare, scoped);
+}

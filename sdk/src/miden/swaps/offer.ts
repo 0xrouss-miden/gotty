@@ -73,7 +73,7 @@ export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: Acco
 }
 
 /** Decode locally. Look up only the selected ID after consent and authenticate the offer before sharing it with Guardian. */
-export async function prepareSwapOffer<Mode extends ProvingMode>(
+export async function authenticateSwapOffer<Mode extends ProvingMode>(
   client: MidenClient, rpc: Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber'>, network: ProvingServices<Mode>,
   accountId: string, { noteBytes, noteId: originalId, confirmDisclosure }: SwapFillOptions<Mode>, signal: AbortSignal,
 ): Promise<VerifiedSwapOffer> {
