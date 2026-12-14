@@ -33,8 +33,8 @@ On 14 December 2026 the pilot sandbox started with MFA enabled and signing verif
 A signing challenge can use email for someone without an enrolled authenticator. To verify a second factor, use an embedded test wallet with an enrolled authenticator app. The console administrator’s email check and the app’s login code do not establish signing MFA. [Dynamic signing scopes](https://www.dynamic.xyz/docs/auth/step-up-auth) · [Authenticator apps](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/totp)
 
 1. Keep any interrupted claim open in its original tab. Open the demo in a fresh tab after the policy change. Sign in with the same test account if prompted.
-2. Choose **Connect to Miden**. At **Verify with Dynamic**, record the method and close the first prompt. Confirm that the connection stops. Retry and complete verification in the demo. No payment is needed for this check.
-3. Record **Signing verification prompts** in **Pilot diagnostics**. A recent verification can cover more than one signature. Record the step that actually showed a challenge. Keep all codes private.
+2. Choose **Connect to Miden**. If **Verify with Dynamic** appears, note the method, close the prompt and confirm that the connection stops. Record this canceled prompt separately. Then connect again and complete verification in the demo. Keep all codes private.
+3. Once connected, open **Pilot diagnostics** and record **Signing verification prompts**. The count resets when the demo starts identifying the signer for each connection attempt. If no challenge appeared, record that outcome. A recent verification can cover several signatures. No payment is needed for this check.
 4. Resolve any [interrupted claim](#checking-an-interrupted-claim) before a new spending test. A confirmed claim under this policy, including cancellation, delay and recovery, remains to be verified.
 
 ## Acceptance walkthrough
@@ -48,7 +48,7 @@ A signing challenge can use email for someone without an enrolled authenticator.
 
 To pay with another token, select its issuer under **Available balance**, then open **Send**. Enter the amount in whole base units. Check the issuer and the separate USDCx fee in the review. For a private transfer, save the note file before authorizing and deliver it to the recipient through your chosen private channel. The recipient opens **Receive**, selects the file, confirms the expected token issuer and selects **Verify and import**. They can then review and authorize the claim. Older USDCx note files can use the native issuer shown in the form.
 
-**Pilot diagnostics** records time to account recovery and first confirmation, wallet signatures, signing verification prompts, authorization clicks, errors by stage, proof mode and time in the most recent proving and submission stages. Each stage duration includes the work between the SDK's progress events. It can include network and storage time. The counters stay in memory. Record them before reloading or signing out.
+**Pilot diagnostics** records time to account recovery and first confirmation, wallet signatures, signing verification prompts, authorization clicks, errors by stage, proof mode and time in the most recent proving and submission stages. Each stage duration includes the work between the SDK's progress events. It can include network and storage time. Record the results before reconnecting, reloading or signing out. Reconnecting clears the signing prompt count and the most recent proof and submission times.
 
 ### Checking an interrupted claim
 
