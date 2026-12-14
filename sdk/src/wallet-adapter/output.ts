@@ -1,7 +1,7 @@
 import type { Note } from '@miden-sdk/miden-sdk';
-import type { PublicPaymentOutput } from './dapp/client.ts';
-import { whileActive } from './lifetime.ts';
-import { noteAssetCount, withNoteHandles } from './miden/notes/handles.ts';
+import type { PublicPaymentOutput } from '../dapp/client.ts';
+import { whileActive } from '../lifetime.ts';
+import { noteAssetCount, withNoteHandles } from '../miden/notes/handles.ts';
 
 /** Load the merchant's WASM only after the wallet has returned the output of this invoice. */
 export async function deserializePaymentOutput(output: PublicPaymentOutput,

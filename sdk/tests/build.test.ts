@@ -25,7 +25,12 @@ test('the SDK build retires only obsolete flat modules and preserves unknown out
   const stray = ['unknown.d.ts', 'unknown.js', 'swap.js', 'assets.d.ts', 'unexpected.txt'];
   for (const name of [...stray, 'candidate-request.js', 'candidate-request.d.ts']) writeFileSync(join(dist, name), '');
 
+  for (const name of ['wallet-output', 'accounts', 'extra']) {
+    for (const ext of ['.js', '.d.ts']) writeFileSync(join(dir, 'dist', name + ext), '');
+  }
+
   const path = [join(sdk, '../node_modules/.bin'), process.env.PATH].join(delimiter);
   execFileSync('npm', ['run', 'build'], { cwd: dir, env: { ...process.env, PATH: path } });
+  assert.deepEqual(readdirSync(join(dir, 'dist')).sort(), ['accounts.d.ts', 'accounts.js', 'extra.d.ts', 'extra.js', 'miden']);
   assert.deepEqual(readdirSync(dist).sort(), [...stray, 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());
 });
