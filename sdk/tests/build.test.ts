@@ -29,11 +29,17 @@ test('the SDK build retires only known obsolete modules and preserves unknown ou
     for (const ext of ['.js', '.d.ts']) writeFileSync(join(dir, 'dist', name + ext), '');
   }
 
-  // Only one of these modules moved out of each folder. The names alone are insufficient.
-  for (const folder of ['account', 'notes']) {
+  // A name retired in one folder must survive in the other.
+  const nested = [
+    ['account', 'notifications', 'handles'],
+    ['notes', 'handles', 'notifications'],
+    ['payments', 'recall-types', 'return-types'],
+    ['swaps', 'return-types', 'recall-types'],
+  ];
+  for (const [folder, retired, kept] of nested) {
     mkdirSync(join(src, folder));
     mkdirSync(join(dist, folder));
-    for (const name of ['notifications', 'handles']) {
+    for (const name of [retired, kept]) {
       for (const ext of ['.js', '.d.ts']) writeFileSync(join(dist, folder, name + ext), '');
     }
   }
@@ -41,7 +47,9 @@ test('the SDK build retires only known obsolete modules and preserves unknown ou
   const path = [join(sdk, '../node_modules/.bin'), process.env.PATH].join(delimiter);
   execFileSync('npm', ['run', 'build'], { cwd: dir, env: { ...process.env, PATH: path } });
   assert.deepEqual(readdirSync(join(dir, 'dist')).sort(), ['accounts.d.ts', 'accounts.js', 'extra.d.ts', 'extra.js', 'miden']);
-  assert.deepEqual(readdirSync(dist).sort(), [...stray, 'account', 'notes', 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());
-  assert.deepEqual(readdirSync(join(dist, 'account')).sort(), ['handles.d.ts', 'handles.js']);
-  assert.deepEqual(readdirSync(join(dist, 'notes')).sort(), ['notifications.d.ts', 'notifications.js']);
+  const folders = nested.map(([folder]) => folder);
+  assert.deepEqual(readdirSync(dist).sort(), [...stray, ...folders, 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());
+  for (const [folder, , kept] of nested) {
+    assert.deepEqual(readdirSync(join(dist, folder)).sort(), [kept + '.d.ts', kept + '.js'], folder);
+  }
 });
