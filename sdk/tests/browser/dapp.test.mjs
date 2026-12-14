@@ -36,6 +36,7 @@ async function bundle(dir, signal) {
   await writeFile(join(dir, 'payout-import.html'), '<!doctype html><script type="module" src="/payout-import.js"></script>');
   await writeFile(join(dir, 'host.html'), hostHtml);
   await writeFile(join(dir, 'merchant.html'), merchantHtml);
+  signal.throwIfAborted();
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
     build: { target: 'esnext', rollupOptions: { input: [join(dir, 'host.html'), join(dir, 'merchant.html'), join(dir, 'payout-import.html')] } } });
   signal.throwIfAborted();
@@ -45,6 +46,7 @@ async function bundle(dir, signal) {
     await cp(join(root, 'examples', name), join(dir, name), { recursive: true });
   }
   // The official React barrel also exports a signer provider. Keep its optional WASM lazy in this merchant build.
+  signal.throwIfAborted();
   await build({ root: dir, base: '/react/', configFile: false, logLevel: 'error', worker: { format: 'es' },
     esbuild: { jsx: 'automatic' },
     define: {
@@ -193,8 +195,7 @@ test('the installed on-device prover allows cancellation and retries the same ex
 
 test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 },
   async t => {
-    const { dir, open } = await consumerProject(t, 'gotty-dapp-browser-');
-    await bundle(dir, t.signal);
+    const { dir, open } = await consumerProject(t, 'gotty-dapp-browser-', bundle);
     const dist = join(dir, 'dist');
     const third = await open(() => serve(dist));
     const merchant = await open(() => serve(dist, third.origin));

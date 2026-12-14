@@ -8,6 +8,16 @@ import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 
 const exec = promisify(execFile);
+
+// An aborted execFile can reject before the process has closed its files.
+export async function runNode(args, options) {
+  options.signal.throwIfAborted();
+  const running = exec(process.execPath, args, options);
+  const closed = new Promise(resolve => running.child.once('close', resolve));
+  try { return await running; }
+  finally { await closed; }
+}
+
 export const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 // Always install into a fresh project outside the workspace so hoisted dependencies cannot mask missing peers.
@@ -15,26 +25,27 @@ export async function installConsumer(dir, signal, { archive, dependencies = [] 
   const npm = process.env.npm_execpath;
   if (!npm) throw new Error('Run this browser test through npm.');
   if (!archive) {
-    const { stdout } = await exec(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', dir],
+    const { stdout } = await runNode([npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', dir],
       { cwd: root, signal });
     archive = join(dir, JSON.parse(stdout)[0].filename);
   }
+  signal.throwIfAborted();
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  await exec(process.execPath, [npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
+  await runNode([npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
     '--prefer-offline', resolve(archive), ...dependencies], { cwd: dir, signal });
 }
 
-export async function serveConsumer(dir, signal, { archive, entry = 'wallet.js' } = {}) {
+async function buildConsumer(dir, signal, archive, entry) {
   await installConsumer(dir, signal, { archive });
+  signal.throwIfAborted();
   if (entry === 'package.js') {
     await copyFile(join(dir, 'node_modules/@gotty/miden/guides/first-payment.ts'), join(dir, 'first-payment.ts'));
   }
   await writeFile(join(dir, 'index.html'), `<!doctype html><script type="module" src="/${entry}"></script>`);
   await copyFile(new URL('./' + entry, import.meta.url), join(dir, entry));
+  signal.throwIfAborted();
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },
     resolve: { dedupe: ['@miden-sdk/miden-sdk'] }, build: { target: 'esnext' } });
-  signal.throwIfAborted();
-  return preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
 }
 
 export function launchChrome() {
@@ -42,10 +53,21 @@ export function launchChrome() {
   return chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' });
 }
 
-// Node can finish a test while Vite or Chrome is still starting. Close late
-// arrivals immediately. Release registered resources in reverse order.
-export async function consumerProject(t, prefix) {
-  const cleanup = [];
+// Keep ownership through setup. A timeout can run t.after before an in-process
+// build finishes writing, so transfer cleanup to the hook only after it settles.
+export async function consumerProject(t, prefix, prepare) {
+  t.signal.throwIfAborted();
+  const dir = await mkdtemp(join(await realpath(tmpdir()), prefix));
+  const remove = () => rm(dir, { recursive: true, force: true });
+  try {
+    t.signal.throwIfAborted();
+    await prepare?.(dir, t.signal);
+    t.signal.throwIfAborted();
+  } catch (error) {
+    await remove();
+    throw error;
+  }
+  const cleanup = [remove];
   t.after(async () => {
     const errors = [];
     for (const close of cleanup.reverse()) {
@@ -53,18 +75,16 @@ export async function consumerProject(t, prefix) {
     }
     if (errors.length) throw new AggregateError(errors, 'Failed to close the browser fixture');
   });
-  async function open(start, close = resource => resource.close()) {
+  async function open(start) {
     t.signal.throwIfAborted();
     const resource = await start();
     if (t.signal.aborted) {
-      await close(resource);
+      await resource.close();
       t.signal.throwIfAborted();
     }
-    cleanup.push(() => close(resource));
+    cleanup.push(() => resource.close());
     return resource;
   }
-  const dir = await open(async () => mkdtemp(join(await realpath(tmpdir()), prefix)),
-    path => rm(path, { recursive: true, force: true }));
   return { dir, open };
 }
 
@@ -77,8 +97,8 @@ export async function subtest(t, ...args) {
 }
 
 export async function launchConsumer(t, entry, archive = process.env.GOTTY_SDK_TARBALL) {
-  const { dir, open } = await consumerProject(t, 'gotty-consumer-');
-  const server = await open(() => serveConsumer(dir, t.signal, { archive, entry }));
+  const { dir, open } = await consumerProject(t, 'gotty-consumer-', (path, signal) => buildConsumer(path, signal, archive, entry));
+  const server = await open(() => preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } }));
   const browser = await open(launchChrome);
   return { dir, page: await browser.newPage(), origin: new URL(server.resolvedUrls.local[0]).origin };
 }

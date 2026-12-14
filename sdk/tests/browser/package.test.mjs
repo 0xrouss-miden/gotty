@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { copyFile, readdir } from 'node:fs/promises';
+import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { consumerProject, installConsumer, launchConsumer, root, subtest } from './consumer.mjs';
+import { consumerProject, installConsumer, launchConsumer, root, runNode, subtest } from './consumer.mjs';
 
 test('the consumer fixture closes late resources and stops using a finished project', async t => {
   const late = Promise.withResolvers();
@@ -31,15 +29,45 @@ test('the consumer fixture closes late resources and stops using a finished proj
   await assert.rejects(subtest(interrupted, 'interrupted'), error => error === parent.signal.reason);
 });
 
+test('the consumer fixture removes build outputs written after cancellation', async () => {
+  const owner = new AbortController();
+  const t = { signal: owner.signal, after: () => assert.fail('Cannot transfer a cancelled build to the test') };
+  let dir;
+  await assert.rejects(consumerProject(t, 'gotty-build-', async path => {
+    dir = path;
+    owner.abort();
+    await mkdir(join(path, 'dist'), { recursive: true });
+  }), error => error === owner.signal.reason);
+  await assert.rejects(readdir(dir), { code: 'ENOENT' });
+});
+
+test('the consumer fixture attempts every cleanup when closing Chrome fails', async () => {
+  const owner = new AbortController();
+  let finish, previewClosed = false;
+  const { dir, open } = await consumerProject({ signal: owner.signal, after: fn => { finish = fn; } }, 'gotty-close-');
+  await open(() => ({ close: () => { previewClosed = true; } }));
+  const failure = new Error('Browser close failed');
+  await open(() => ({ close: async () => { throw failure; } }));
+  owner.abort();
+  await assert.rejects(finish(), error => error instanceof AggregateError && error.errors[0] === failure);
+  assert.equal(previewClosed, true);
+  await assert.rejects(readdir(dir), { code: 'ENOENT' });
+});
+
 test('a clean consumer compiles the installed guides and public types', { timeout: 480_000 }, async t => {
-  const { dir } = await consumerProject(t, 'gotty-types-');
-  await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
-  await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
   const guides = ['first-payment.ts', 'durable-payment.ts'];
-  for (const guide of guides) await copyFile(join(dir, 'node_modules/@gotty/miden/guides', guide), join(dir, guide));
+  const { dir } = await consumerProject(t, 'gotty-types-', async (path, signal) => {
+    await installConsumer(path, signal, { archive: process.env.GOTTY_SDK_TARBALL });
+    signal.throwIfAborted();
+    await copyFile(new URL('./consumer-types.ts', import.meta.url), join(path, 'consumer-types.ts'));
+    for (const guide of guides) {
+      signal.throwIfAborted();
+      await copyFile(join(path, 'node_modules/@gotty/miden/guides', guide), join(path, guide));
+    }
+  });
   for (const [module, resolution] of [['esnext', 'bundler'], ['nodenext', 'nodenext']]) {
     await subtest(t, 'strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
-      await promisify(execFile)(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--exactOptionalPropertyTypes',
+      await runNode([join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--exactOptionalPropertyTypes',
         '--skipLibCheck', 'false', '--module', module, '--moduleResolution', resolution, '--target', 'es2022',
         '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', ...guides], { cwd: dir, signal: check.signal })
         .catch(error => { throw new Error(error.stdout || error.message, { cause: error }); });
@@ -53,7 +81,7 @@ test('a clean consumer bundles the guide and discovers the same owner through ei
     const cwd = join(dir, 'node_modules/@gotty/miden');
     for (const runtime of ['node', 'browser']) {
       const conditions = runtime === 'browser' ? ['--conditions=browser'] : [];
-      const { stdout } = await promisify(execFile)(process.execPath, [...conditions, '--input-type=module', '--eval', `
+      const { stdout } = await runNode([...conditions, '--input-type=module', '--eval', `
         const { createSessionStore } = await import('#session-store');
         const store = await createSessionStore();
         try { console.log(import.meta.resolve('#session-store')); }
@@ -62,10 +90,11 @@ test('a clean consumer bundles the guide and discovers the same owner through ei
       assert.ok(stdout.trim().endsWith('/dist/miden/account/store-' + runtime + '.js'));
     }
   });
-  const installed = await readdir(join(dir, 'node_modules'));
+  const [installed, miden] = await Promise.all([readdir(join(dir, 'node_modules')), readdir(join(dir, 'node_modules/@miden-sdk'))]);
+  t.signal.throwIfAborted();
   assert.ok(!installed.includes('@dynamic-labs-sdk'));
   assert.ok(!installed.includes('react'));
-  assert.ok(!(await readdir(join(dir, 'node_modules/@miden-sdk'))).includes('miden-wallet-adapter-base'));
+  assert.ok(!miden.includes('miden-wallet-adapter-base'));
 
   const requests = [];
   await page.route('**/*', route => {

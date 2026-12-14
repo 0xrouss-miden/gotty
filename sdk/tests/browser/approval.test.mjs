@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { privateKeyToAccount } from 'viem/accounts';
-import { launchChrome, serveConsumer, subtest } from './consumer.mjs';
+import { launchConsumer, subtest } from './consumer.mjs';
 
 test('public cancellation and failed private delivery stop wallet approval', { timeout: 240_000 }, async t => {
   const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
@@ -15,17 +12,11 @@ test('public cancellation and failed private delivery stop wallet approval', { t
   let signer;
   try { signer = privateKeyToAccount(key); }
   catch { throw new Error('GOTTY_TESTNET_SIGNER_KEY must be a valid test signer private key.'); }
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'gotty-browser-'));
-  let browser, server;
-  const stop = () => { void browser?.close().catch(() => undefined); };
+  const { page, origin } = await launchConsumer(t, 'wallet.js');
+  const stop = () => { void page.close().catch(() => undefined); };
+  t.signal.throwIfAborted();
   t.signal.addEventListener('abort', stop, { once: true });
   try {
-    server = await serveConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
-    t.signal.throwIfAborted();
-    const origin = new URL(server.resolvedUrls.local[0]).origin;
-    browser = await launchChrome();
-    t.signal.throwIfAborted();
-    const page = await browser.newPage();
     const writes = [];
     let transactionPrompts = 0;
     // Intercept the side effects even if the regression returns.
@@ -97,8 +88,5 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     await page.evaluate(() => window.fixture.close());
   } finally {
     t.signal.removeEventListener('abort', stop);
-    await browser?.close();
-    await server?.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });

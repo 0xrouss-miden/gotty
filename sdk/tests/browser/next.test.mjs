@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { preview } from 'vite';
-import { consumerProject, installConsumer, launchChrome, subtest } from './consumer.mjs';
+import { consumerProject, installConsumer, launchChrome, runNode, subtest } from './consumer.mjs';
 
 const sessionStores = page => page.evaluate(async () => (await indexedDB.databases()).map(db => db.name));
 
 const dependencies = ['next@16.4.6', 'react@19.2.7', 'react-dom@19.2.7'];
 for (const bundler of ['turbopack', 'webpack']) {
   test('Next.js App Router with ' + bundler + ' loads the packaged SDK', { timeout: 300_000 }, async t => {
-    const { dir, open } = await consumerProject(t, 'gotty-next-');
-    await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL, dependencies });
-    await cp(new URL('./next/', import.meta.url), dir, { recursive: true });
-    await promisify(execFile)(process.execPath, [join(dir, 'node_modules/next/dist/bin/next'), 'build', '--' + bundler], {
-      cwd: dir, signal: t.signal, env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
-    }).catch(error => { throw new Error([error.message, error.stdout, error.stderr].join('\n'), { cause: error }); });
+    const { dir, open } = await consumerProject(t, 'gotty-next-', async (path, signal) => {
+      await installConsumer(path, signal, { archive: process.env.GOTTY_SDK_TARBALL, dependencies });
+      signal.throwIfAborted();
+      await cp(new URL('./next/', import.meta.url), path, { recursive: true });
+      await runNode([join(path, 'node_modules/next/dist/bin/next'), 'build', '--' + bundler], {
+        cwd: path, signal, env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
+      }).catch(error => { throw new Error([error.message, error.stdout, error.stderr].join('\n'), { cause: error }); });
+    });
     const server = await open(() => preview({ root: dir, configFile: false, logLevel: 'error', build: { outDir: 'out' },
       preview: { host: '127.0.0.1', port: 0 } }));
     const origin = new URL(server.resolvedUrls.local[0]).origin;
