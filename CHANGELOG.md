@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.3
+
 - Recover a public USDCx order in another browser using the durable payment guide and the app’s stored operation. The SQLite example keeps one reservation through a server restart.
 - Keep the Miden client’s original methods during note preparation. Route Guardian maintenance requests through the same compatibility adapter as payment approvals.
 - Verify the nine package entry points against dev.1, including generic wallet modes, overloads and exact optional inputs. CI covers Node 22, 24 and 26, Vite and Next.js.
