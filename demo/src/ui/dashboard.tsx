@@ -180,8 +180,9 @@ export function ReviewDialog({ review, accountAddress, observedBlock, proving, r
   review: Review; accountAddress: string; resumeApproval: boolean; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
 }) {
   const send = review.kind === 'send';
-  const deadline = review.operation.approvalExpiresAt;
-  const stale = !resumeApproval && !stage && deadline !== undefined && observedBlock !== undefined && observedBlock > deadline;
+  // Signing stops at the deadline. Inspecting a candidate needs the next block.
+  const deadline = review.expiresAt;
+  const stale = !stage && deadline !== undefined && observedBlock !== undefined && observedBlock >= deadline;
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
     <dl className="review-details">
       <div><dt>Amount</dt><dd>{amountText(review.amount, review.faucetId)}</dd></div>
@@ -197,14 +198,16 @@ export function ReviewDialog({ review, accountAddress, observedBlock, proving, r
       {review.feeFaucetId === review.faucetId && <div><dt>{send ? 'Total debit' : 'Net balance change'}</dt>
         <dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee, review.faucetId)}</dd></div>}
     </dl>
-    {stale && <p role="alert">This approval window has closed. Cancel and open a fresh review.</p>}
-    {resumeApproval && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
+    {stale && <p role="alert">This approval window has closed. {resumeApproval
+      ? 'Your wallet already signed. Check saved operations before doing anything else.'
+      : 'Cancel and open a fresh review.'}</p>}
+    {resumeApproval && !stale && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
     {send && !resumeApproval && <p className="muted">{review.visibility === 'private'
       ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'
       : 'This transfer creates a public note for the recipient.'}</p>}
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
-      {cancel && <button className="button secondary" onClick={cancel}>Cancel</button>}
+      {cancel && <button className="button secondary" onClick={cancel}>{resumeApproval && stale ? 'Close' : 'Cancel'}</button>}
       <button className="button primary" onClick={authorize} disabled={Boolean(stage) || stale}>{stage ?? (resumeApproval ? 'Resume signed approval' : send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
     </div>
   </Modal>;

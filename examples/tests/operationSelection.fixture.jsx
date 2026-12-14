@@ -52,13 +52,14 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async requestCandidateAbandonment() { state.requests++; throw new Error('Unexpected owner request'); },
   };
   if (mode === 'review') {
-    const review = { kind: 'claim', id: original.proposalId, operation: original, visibility: 'public',
-      noteId: original.proposalId, amount: 10000n, fee: 126n, faucetId: session.tokenId, feeFaucetId: session.tokenId };
+    const { txId, txExpiresAt, ...approval } = original;
+    const review = { kind: 'claim', id: original.proposalId, operation: approval, expiresAt: original.approvalExpiresAt, visibility: 'public',
+      noteId: txId, amount: 10000n, fee: 126n, faucetId: session.tokenId, feeFaucetId: session.tokenId };
     window.showReview = (observedBlock, resumeApproval = false) => {
       root.render(<ReviewDialog review={review} accountAddress={session.address} observedBlock={observedBlock}
         resumeApproval={resumeApproval} proving="remote" cancel={() => root.render(null)} authorize={() => { state.requests++; }} />);
     };
-    window.showReview(original.approvalExpiresAt);
+    window.showReview(original.approvalExpiresAt - 1);
   } else if (mode === 'pending') {
     saveOperation(original, signal);
     window.showHeight = (syncHeight, pending = true, nonce = 1) => {

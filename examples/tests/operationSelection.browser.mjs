@@ -71,20 +71,27 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await claim.isEnabled(), true);
   });
 
-  await t.test('an unsigned stale review cannot start signing or hide a resumable approval', async test => {
+  await t.test('unsigned reviews close at the signing deadline while saved approvals keep their identity', async test => {
     const page = await open(test, 'review');
     const authorize = page.getByRole('button', { name: 'Authorize with wallet' });
     await authorize.waitFor();
     await page.getByText('Remote prover', { exact: true }).waitFor();
     await page.getByText('Block 130', { exact: true }).waitFor();
     assert.equal(await authorize.isEnabled(), true);
-    await page.evaluate(() => window.showReview(131));
+    await page.evaluate(() => window.showReview(130));
     await page.getByRole('alert').filter({ hasText: 'approval window has closed' }).waitFor();
     assert.equal(await authorize.isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: 'Cancel', exact: true }).isEnabled(), true);
-    await page.evaluate(() => window.showReview(131, true));
-    await page.getByRole('button', { name: 'Resume signed approval' }).waitFor();
+    await page.evaluate(() => window.showReview(129, true));
+    const resume = page.getByRole('button', { name: 'Resume signed approval' });
+    await resume.waitFor();
+    assert.equal(await resume.isEnabled(), true);
     assert.equal(await page.getByRole('alert').count(), 0);
+    await page.evaluate(() => window.showReview(131, true));
+    await page.getByRole('alert').filter({ hasText: 'Check saved operations' }).waitFor();
+    assert.equal(await resume.isDisabled(), true);
+    await page.getByText(first.proposalId, { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Close', exact: true }).last().isEnabled(), true);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
