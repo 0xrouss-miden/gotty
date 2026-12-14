@@ -13,6 +13,10 @@ export type OperationHandle = Readonly<{
 }>;
 
 export type Receipt = { proposalId: string; txId?: string; block?: number };
+export type PrivateSendReceipt = Readonly<{ txId: string; block: number; noteId: string }>;
+/** Serialized Miden Note for the user's public P2ID. The kernel fee is excluded. */
+export type PublicPaymentOutput = Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
+
 export type OperationStatus =
   | { status: 'confirmed'; receipt: Receipt }
   | { status: 'pending' | 'unknown' | 'replaced' | 'expired' };

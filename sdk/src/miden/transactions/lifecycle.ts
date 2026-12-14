@@ -13,8 +13,7 @@ import { inspectOperation, rpcTip } from '../operation-recovery/chain.ts';
 import { privateSendReceipt, type readPrivateSendFile } from '../operation-recovery/private-receipt.ts';
 import type { ProverDisclosure, ProvingMode } from '../proving/policy.ts';
 import type { Progress, Snapshot } from '../account/types.ts';
-import type { PrivateSendReceipt } from '../operation-recovery/receipts.ts';
-import type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from '../operation-recovery/types.ts';
+import type { OperationHandle, OperationStatus, OperationUpdate, PrivateSendReceipt, Receipt } from '../operation-recovery/types.ts';
 
 type TransactionServices = {
   client: Pick<MidenClient, 'transactions' | 'getSyncHeight' | 'notes'>;

@@ -12,8 +12,7 @@ import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile, PrivateNoteFile } from '../notes/types.ts';
-import type { PrivateSendReceipt } from './receipts.ts';
-import type { OperationHandle } from './types.ts';
+import type { OperationHandle, PrivateSendReceipt } from './types.ts';
 
 /** Snapshot all caller-owned data and bind the actual private file to the selected payer. */
 export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteFile | PrivateNonFungibleNoteFile, operation: OperationHandle) {

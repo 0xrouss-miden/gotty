@@ -9,6 +9,8 @@ const sdk = fileURLToPath(new URL('../', import.meta.url));
 const manifest: { exports: Record<string, string>; imports: { '#session-store': Record<string, string> } } =
   JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'));
 
+const isDynamic = (name: string) => name.startsWith('@dynamic-labs-sdk/') || name.startsWith('@dynamic-labs/');
+
 // Inspect static imports and re-exports in emitted JS. A type-only edge or an
 // on-demand import must not make a checkout frame pay for the account client.
 function eagerImports(file: string) {
@@ -54,7 +56,7 @@ test('lightweight package entries leave Miden, proving and optional wallets behi
     for (const file of pending) {
       for (const name of eagerImports(file)) {
         if (name.startsWith(sdk)) pending.add(name);
-        else if (name.startsWith('@dynamic-labs-sdk/')) assert.equal(entry, './dynamic', entry + ' loads Dynamic');
+        else if (isDynamic(name)) assert.equal(entry, './dynamic', entry + ' loads Dynamic');
         else if (name.startsWith('@miden-sdk/miden-wallet-adapter-base')) assert.equal(entry, './wallet-adapter', entry + ' loads the adapter');
         else if (/^(@miden-sdk\/|@openzeppelin\/|node:)/.test(name)) assert.equal(entry, './miden', entry + ' loads ' + name);
       }
@@ -64,8 +66,8 @@ test('lightweight package entries leave Miden, proving and optional wallets behi
 
 // A type re-export through a runtime module can pull the native client into a
 // strict TypeScript consumer even when the JS entry point stays lightweight.
-test('application declarations stay independent of native client and optional wallet types', () => {
-  for (const entry of ['.', './operations', './dapp', './miden', './miden/amount', './miden/errors']) {
+test('application declarations keep native and optional peer types behind their own entries', () => {
+  for (const entry of Object.keys(manifest.exports)) {
     const pending = new Set([resolve(sdk, manifest.exports[entry].replace(/\.js$/, '.d.ts'))]);
     for (const file of pending) {
       for (const { fileName } of ts.preProcessFile(readFileSync(file, 'utf8')).importedFiles) {
@@ -73,6 +75,12 @@ test('application declarations stay independent of native client and optional wa
           const target = ts.resolveModuleName(fileName, file, { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
           assert.ok(target, 'Missing declaration for ' + fileName + ' in ' + file);
           pending.add(target.resolvedFileName);
+        } else if (entry === './wallet-adapter') {
+          assert.match(fileName, /^@miden-sdk\/miden-wallet-adapter-base(?:\/|$)/, 'Adapter imports ' + fileName + ' through ' + file);
+        } else if (fileName === '@openzeppelin/miden-multisig-client') {
+          assert.equal(entry, './signer', entry + ' imports the multisig client through ' + file);
+        } else if (isDynamic(fileName)) {
+          assert.equal(entry, './dynamic', entry + ' imports Dynamic through ' + file);
         } else {
           assert.ok(fileName === 'viem' || fileName === '@openzeppelin/guardian-client',
             entry + ' imports ' + fileName + ' through ' + file);
