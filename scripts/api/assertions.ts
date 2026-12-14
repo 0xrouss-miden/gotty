@@ -6,10 +6,15 @@ type WritableKeys<T> = {
   [K in keyof T]-?: SameProperty<Pick<T, K>, Readonly<Pick<T, K>>> extends true ? never : K
 }[keyof T];
 
+// TypeScript allows any in either direction. Check the immediate parameter
+// and return types too, including callbacks on optional options.
+type HasAny<T> = 0 extends (1 & T) ? true :
+  T extends (...args: infer Args) => infer Result ? 0 extends (1 & (Args[number] | Result)) ? true : false : false;
+type AnyKeys<T> = { [K in keyof T]-?: true extends HasAny<T[K]> ? K : never }[keyof T];
+
 // keyof a union only includes shared keys. Distribute before collecting all
 // keys and writable keys, keeping each set together with its original variant.
-type AnyKeys<T> = { [K in keyof T]-?: 0 extends (1 & T[K]) ? K : never }[keyof T];
-type Shape<T> = T extends unknown ? [T, keyof T, WritableKeys<T>, AnyKeys<T>] : never;
+type Shape<T> = T extends unknown ? [T, keyof T, WritableKeys<T>, AnyKeys<T>, HasAny<T>] : never;
 export type Compatible<A, B> =
   [A] extends [B] ? [B] extends [A] ?
     [Shape<A>] extends [Shape<B>] ? [Shape<B>] extends [Shape<A>] ? true
@@ -47,3 +52,8 @@ export type ChangedInput = Assert<Compatible<CallShape<[{ id: string; onClose?: 
 export type ChangedOptional = Assert<Compatible<{ mode?: string }, { mode?: string | undefined }>>;
 // @ts-expect-error Widening a callback to any loses the contextual type for an unannotated parameter.
 export type ChangedCallback = Assert<Compatible<{ log?: (s: string) => void }, { log?: ReturnType<typeof JSON.parse> }>>;
+
+// @ts-expect-error Preserving the callback itself while widening its parameter also loses type safety.
+export type ChangedArgument = Assert<Compatible<{ log?: (s: string) => void }, { log?: (s: ReturnType<typeof JSON.parse>) => void }>>;
+// @ts-expect-error A standalone function type can lose its return type without changing any property.
+export type ChangedReturn = Assert<Compatible<() => number, () => ReturnType<typeof JSON.parse>>>;

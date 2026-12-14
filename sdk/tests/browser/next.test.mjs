@@ -32,8 +32,8 @@ for (const bundler of ['turbopack', 'webpack']) {
     for (const input of ['provider', 'signer']) {
       const context = await browser.newContext();
       const page = await context.newPage();
-      const faults = [], errors = [];
-      page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+      const faults = [];
+      page.on('console', message => { if (message.type() === 'error') faults.push(message.text()); });
       page.on('pageerror', error => faults.push(error.message));
       await context.route('**/*', route => {
         const url = new URL(route.request().url());
@@ -48,14 +48,14 @@ for (const bundler of ['turbopack', 'webpack']) {
             else await page.reload();
             await page.getByRole('button', { name: 'Open ' + input }).click({ timeout: 15_000 });
             await page.waitForFunction(() => document.querySelector('output')?.textContent.startsWith('{'), null, { timeout: 25_000 });
+            assert.deepEqual(JSON.parse(await page.locator('output').innerText()), {
+              input, code: 'wallet_request_rejected', prompts: ['Guardian Key Discovery'], retained: 0, name: 'WalletRequestError',
+            });
+            assert.deepEqual(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)), []);
           } catch (error) {
-            throw new Error([error.message, ...faults, ...errors].join('\n'), { cause: error });
+            throw new Error([error.message, ...faults].join('\n'), { cause: error });
           }
-          assert.deepEqual(JSON.parse(await page.locator('output').innerText()), {
-            input, code: 'wallet_request_rejected', prompts: ['Guardian Key Discovery'], retained: 0, name: 'WalletRequestError',
-          });
-          assert.deepEqual(faults, []);
-          assert.deepEqual(await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name)), []);
+          assert.deepEqual(faults, [], 'Unexpected Next.js browser errors or external requests');
         });
       }
       await context.close();

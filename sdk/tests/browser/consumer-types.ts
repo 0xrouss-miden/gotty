@@ -25,7 +25,11 @@ export async function connectExisting(
   const withProvider = fromEip1193({ address, provider });
   const withSigner = fromTypedDataSigner({ address, signTypedData: sign });
   const session = await connectMiden({ wallet: withProvider, signal, noteFaucets: [faucetId],
-    onProgress(stage) { stage.toUpperCase(); },
+    onProgress(stage) {
+      stage.toUpperCase();
+      // @ts-expect-error Progress stages are strings. Widening the callback argument to any must fail.
+      stage.toFixed();
+    },
   });
   const state = await session.refresh();
   const balance: bigint = state.balance;
