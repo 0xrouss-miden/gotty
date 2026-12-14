@@ -35,6 +35,22 @@ const labels = {
 };
 
 type Stage = keyof typeof labels;
+
+function signaturePurpose(stage?: Stage, review?: Review) {
+  switch (stage) {
+    case 'identity': return 'Identify your signing wallet.';
+    case 'guardian': return 'Connect your Miden account to Guardian.';
+    case 'recovery': return 'Authorize this session to recover your Miden account.';
+    case 'abandonment': return 'Ask Guardian to abandon the reviewed candidate.';
+    case 'recallable': return 'Authorize the reviewed recallable payment action.';
+    case 'signing':
+      if (review?.kind === 'claim') return 'Authorize this note claim.';
+      if (review?.kind === 'send') return 'Authorize this transfer.';
+      return 'Authorize the reviewed transaction.';
+    default: return 'Verify this wallet signature.';
+  }
+}
+
 export function newMetrics(startedAt = performance.now()) {
   return { startedAt, signatures: 0, authorizations: 0, verificationPrompts: 0,
     proofMs: undefined as number | undefined, submissionMs: undefined as number | undefined, recoveryMs: undefined as number | undefined,
@@ -47,7 +63,7 @@ function Diagnostics({ metrics, proving }: { metrics: Metrics; proving: ProvingM
   return <details className="diagnostics">
     <summary>Pilot diagnostics</summary>
     <dl>
-      <div><dt>First confirmation</dt><dd>{seconds(metrics.firstOperationMs)}</dd></div>
+      <div><dt>Time to first receipt, including pauses</dt><dd>{seconds(metrics.firstOperationMs)}</dd></div>
       <div><dt>Account recovery</dt><dd>{seconds(metrics.recoveryMs)}</dd></div>
       <div><dt>Wallet signatures</dt><dd>{metrics.signatures}</dd></div>
       <div><dt>Signing verification prompts</dt><dd>{metrics.verificationPrompts}</dd></div>
@@ -528,7 +544,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     </>}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
-    {prompt?.kind === 'verification' && <StepUp key={prompt.id} challenge={prompt.challenge} finish={prompt.finish} cancel={prompt.cancel} />}
+    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={signaturePurpose(stage, review)}
+      challenge={prompt.challenge} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>
         <button className="button secondary" key={wallet.id} onClick={() => prompt.choose(wallet)}><code>{wallet.address}</code></button>

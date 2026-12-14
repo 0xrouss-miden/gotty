@@ -28,7 +28,18 @@ const scenario = window.signing = { signatures: 0, submissions: 0, challenges: 0
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
-  onProgress('guardian');
+  if (scenario.verifyConnection) {
+    for (const stage of [undefined, 'guardian', 'recovery']) {
+      if (stage) onProgress(stage);
+      let sent = false;
+      await wallet.onStepUp({ method: 'email', async send() { sent = true; }, async verify() {
+        if (!sent) throw new Error('Expected email verification');
+      } }, signal);
+      signal.throwIfAborted();
+      wallet.onSignature();
+      scenario.signatures++;
+    }
+  } else onProgress('guardian');
   let pending = false;
   let operation;
   return {

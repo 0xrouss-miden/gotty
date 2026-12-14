@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { browserFixture } from './browserFixture.mjs';
 
-test('Dynamic demo separates late verification from a new claim and reports an interrupted submission', async t => {
+test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
   const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
   const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
     /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client)$/,
@@ -26,12 +26,42 @@ test('Dynamic demo separates late verification from a new claim and reports an i
   async function start() {
     await button('Claim').click();
     await button('Authorize with wallet').click();
+    await challenge.getByText('Authorize this note claim.').waitFor();
+    await challenge.getByLabel('Verification code from your authenticator app').waitFor();
     assert.equal(await input.inputValue(), '');
     await input.fill('000000');
     await verify.click();
   }
   const counts = () => page.evaluate(() => [window.signing.signatures, window.signing.submissions]);
+  const diagnostics = page.locator('details.diagnostics');
+  const metric = label => diagnostics.getByText(label, { exact: true }).locator('..').locator('dd').innerText();
   await page.goto(origin);
+  const connect = button('Connect to Miden');
+  await connect.waitFor();
+  await page.evaluate(() => { window.signing.verifyConnection = true; });
+  await connect.click();
+  await challenge.getByText('Identify your signing wallet.').waitFor();
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await challenge.waitFor({ state: 'detached' });
+  assert.deepEqual(await counts(), [0, 0]);
+  await connect.click();
+  for (const purpose of ['Identify your signing wallet.', 'Connect your Miden account to Guardian.', 'Authorize this session to recover your Miden account.']) {
+    await challenge.getByText(purpose).waitFor();
+    await button('Send code').click();
+    await challenge.getByLabel('Verification code from your email').waitFor();
+    assert.equal(await input.inputValue(), '');
+    await input.fill('000000');
+    await verify.click();
+  }
+  await page.getByText('Pilot diagnostics').click();
+  assert.equal(await metric('Time to first receipt, including pauses'), '—');
+  assert.equal(await metric('Signing verification prompts'), '3');
+  assert.equal(await metric('Wallet signatures'), '3');
+  assert.equal(await metric('Authorizations requested'), '0');
+  assert.deepEqual(await counts(), [3, 0]);
+
+  // A separate connection can reach claim review without any signing challenge.
+  await page.reload();
   await button('Connect to Miden').click();
   await start();
   await page.waitForFunction(() => window.signing.lateResponse);
@@ -60,8 +90,6 @@ test('Dynamic demo separates late verification from a new claim and reports an i
   assert.deepEqual(await counts(), [1, 1]);
 
   await page.getByText('Pilot diagnostics').click();
-  const diagnostics = page.locator('details.diagnostics');
-  const metric = label => diagnostics.getByText(label, { exact: true }).locator('..').locator('dd').innerText();
   assert.equal(await metric('Signing verification prompts'), '2');
   assert.equal(await metric('Wallet signatures'), '1');
   assert.equal(await metric('Authorizations requested'), '2');

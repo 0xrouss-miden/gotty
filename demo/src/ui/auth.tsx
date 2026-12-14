@@ -68,7 +68,9 @@ export function Login({ client, onStart, onError }: {
   </>;
 }
 
-export function StepUp({ challenge, finish, cancel }: { challenge: StepUpChallenge; finish: () => void; cancel: () => void }) {
+export function StepUp({ purpose, challenge, finish, cancel }: {
+  purpose: string; challenge: StepUpChallenge; finish: () => void; cancel: () => void;
+}) {
   const [sent, setSent] = useState(challenge.method !== 'email');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -93,7 +95,9 @@ export function StepUp({ challenge, finish, cancel }: { challenge: StepUpChallen
 
   return <Modal title="Verify with Dynamic" onClose={cancel}>
     <form className="form-stack" onSubmit={event => void submit(event)}>
-      {challenge.method === 'passkey' ? <p className="muted">Approve the signature with your passkey.</p> : sent ? <label>Verification code
+      <p>{purpose}</p>
+      {challenge.method === 'passkey' ? <p className="muted">Approve the signature with your passkey.</p> : sent ? <label>
+        {challenge.method === 'email' ? 'Verification code from your email' : 'Verification code from your authenticator app'}
         <input autoComplete="one-time-code" autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required value={code} onChange={e => setCode(e.target.value)} disabled={busy} />
       </label> : <p className="muted">Dynamic requires an email code to authorize the signature.</p>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
