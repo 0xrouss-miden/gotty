@@ -15,21 +15,31 @@ mkdir -p src
 cp -n node_modules/@gotty/miden/guides/first-payment.ts src/first-payment.ts
 ```
 
-3. Follow the [Vite](../../sdk/guides/wallet.md#configure-vite) or [Next.js](../../sdk/guides/wallet.md#nextjs-app-router) setup as appropriate. Start the [quickstart at Connect an existing wallet](../../sdk/README.md#connect-an-existing-wallet). Skip the repository build instructions. Choose **one** input, either your selected EIP-1193 provider or your existing typed-data signing callback.
+3. Follow the [Vite](../../sdk/guides/wallet.md#configure-vite) or [Next.js](../../sdk/guides/wallet.md#nextjs-app-router) setup as appropriate. Start the [quickstart at Connect an existing wallet](../../sdk/README.md#connect-an-existing-wallet). Skip the repository build instructions. Use only your assigned input. Team A uses `fromEip1193` with its selected provider. Team B replaces the example's wallet declaration with `fromTypedDataSigner` and its existing signing callback.
+
+## Connect and save the order
+
+On both devices use `openPayments(wallet, lifetime.signal, accountId)`. Use the funded sender's [hex Miden account ID](../../sdk/guides/wallet.md#recover-or-choose-an-account) from setup as the third argument, even if only one account is available. Show the address and spendable balance and record the elapsed time. Keep the opening balance and [account history](../../sdk/guides/account.md#read-account-history) for comparison. Stop on an unexpected account or unresolved operation.
+
+Save the order with the sender ID, recipient, issuer, amount and `review.id` before `authorize`. Keep one proposal per order. The [copied example](../../sdk/guides/first-payment.ts) uses `sessionStorage`, which disappears with the tab. Choose a way to keep [both checkpoints](../../sdk/guides/recovery.md#recover-an-operation-after-a-reload) before signing and before broadcast, including `txId` and `txExpiresAt` in the second one.
+
+- **Single writer for this trial.** Use a dedicated test profile with one app tab. Replace both `sessionStorage` calls in your copy with `localStorage`. The example merges and saves each update under `gotty/testnet/<accountId>/<proposalId>`. Keep the order separately in your private app storage.
+- **Existing shared store.** Keep the tab cache for `payments.check`. In `onOperationUpdate`, also await the store's atomic merge of each handle using `mergeOperationHandle`. [Example store contract](../../sdk/guides/durable-payment.ts)
+
+Let storage errors stop the operation.
 
 ## Record the first receipt
 
-- Show the recovered address and spendable balance. Note the elapsed time. Stop if the account is unexpected or lacks the amount plus the displayed fee.
-- Review the public recipient, issuer, amount, fee and proof mode. The example uses the remote prover by default. [What gets shared](../../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
-- Save the order and approve once. Keep the **updated operation handle** with its transaction ID and expiry for the second device. The [example](../../sdk/guides/first-payment.ts) stores it only in the current tab. Keep that tab open until you have saved the record privately.
-- Record the elapsed time at the first `included` result matching your proposal, transaction ID and block. Verify the public note's recipient, issuer and amount. Refresh the sender and check the balance fell by exactly the payment plus its fee. Keep identifiers in your own app.
+- Review the public recipient, issuer, amount, fee and proof mode. Stop if the balance cannot cover the amount plus the displayed fee. The example uses the remote prover by default. [What gets shared](../../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
+- Once the app can save both checkpoints, approve once. Keep the updated record even if the app loses the reply.
+- Record the elapsed time at the first `included` result matching your proposal, transaction ID and block. Verify the public note's recipient, issuer and amount with [the `getPublicPaymentOutput` check](../../sdk/guides/durable-payment.ts) against that same transaction and block. Refresh the sender and check the balance fell by exactly the payment plus its fee. Keep identifiers in your own app.
 
 If the reply is lost or the timer reaches 30 minutes, record where you stopped. A timeout leaves the result unknown. Check the [original operation](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) before doing anything else. Do not start a second payment.
 
 ## Recover on another device
 
-Time this separately. Use a clean browser on another physical device. Open your app, reconnect the same wallet and use the original account ID. Retrieve the saved handle through your own private order store or a private transfer of the record. A new tab cannot read the original tab's `sessionStorage`.
+Time this separately. Use a clean browser on another physical device. Open your app, reconnect the same wallet and use the original account ID. Load the latest order and handle from your own store. If your store is local, transfer that record privately between your devices. A new tab cannot read the original tab's `sessionStorage`.
 
-Use the [read-only receipt check](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) on the same order. Compare address, proposal, transaction ID, block and balance after amount and fee. Connection prompts are expected. Stop if asked to approve another spend. Close your sessions when finished.
+Use the [read-only receipt check](../../sdk/guides/recovery.md#check-for-an-exact-transaction-and-block) on the same order. Compare address, proposal, transaction ID, block and balance after amount and fee. Connection prompts are expected. Stop if asked to approve another spend. Check the sender's history and final balance for exactly one payment and fee across both devices. Report any unresolved attempt. Close your sessions when finished.
 
 Tell the observer what took the longest, where you first got stuck and what you would change. Keep wallet keys, codes, receipts, handles and account details private.

@@ -2,29 +2,40 @@
 
 Can two independent teams each add Miden to an existing EVM app, show an address and obtain a matching receipt in **30 minutes**, then recover the same order on a second device? Run both sessions on one private build. A clean install or an internal rehearsal cannot count as either team.
 
-## Before inviting anyone
+## Prepare both sessions
 
 1. Finish the [wallet checks](../../sdk/PLAN.md#first-release-decision) and decide whether to share this build privately. Keep the participant ZIP separate from the internal evidence. Preparing it sends nothing.
 2. Recruit two developers from different teams who have not worked on Gotty. Team A uses its selected EIP-1193 provider. Team B uses its existing typed-data signing callback. Each team needs its own app, a test wallet it controls, a separate receiving account and a second physical device. Never distribute a signing key.
-3. Have each team verify its own setup without seeing the exercise. Its app builds, login works, and its selected EVM account controls an idle Miden Testnet account with **spendable** USDCx for 0.01 plus fees. A note awaiting a claim is insufficient. Verify wallet access from both devices. Keep the timed integration fresh.
+3. A teammate who controls the test wallet handles setup and all wallet prompts. Keep setup private from the timed developer.
+   - Use a funded account or follow [steps 1–3 of the demo](../../demo/README.md#acceptance-walkthrough) with the same EVM account the app will use. Claim the faucet note. Confirm **spendable** USDCx for 0.01 plus fees. Use a second account for the receiving address (steps 1–2 only). Keep both idle.
+   - Retain the funded sender's hex Miden account ID and the two Miden addresses privately. The demo's **Saved operations on this device → Download operation handle** for the confirmed faucet claim contains `accountId`. Only the team needs those values. Keep the claim record out of the new order.
+   - Check that the app builds and its login reaches the same EVM account on both devices. Confirm the team can recover a private order record on the second device through its store or a private transfer. Reserve SDK integration and recovery for the session. If the signer cannot use the demo and no funded account is available, mark setup blocked.
 4. From the repository root run `sh trials/first-payment/prepare.sh`. It uses the [retained candidate](../../README.md#prepare-a-private-candidate), checks the dev.3 digest and packages the original archive, its guides and the [participant brief](./START.md). The local tools are `shasum`, `tar` and `zip`. Keep the ZIP digest and use **the same ZIP** for both teams. A version change calls for a new trial.
 
 ### Invitation draft
 
-> Would you try adding Miden Testnet to a browser app that already has EVM login? We’d like to watch you make one small test payment and check it from another device. Allow about an hour, including setup and feedback. Use a test wallet and a recipient your team controls. You’ll keep your keys and wallet screens private. We’ll record elapsed times, whether the receipt matched and where you got stuck. Please leave the exercise unopened until we start.
+> Would you try adding Miden Testnet to a browser app that already has EVM login? We’d like to watch you make one small test payment and check it from another device. Allow about an hour for the session and feedback. Please bring two physical devices and a teammate who can prepare and operate a test wallet in advance. Use a recipient your team controls. You’ll keep your keys and wallet screens private. We’ll record elapsed times, whether the receipt matched and where you got stuck. Please leave the exercise unopened until we start.
 
 ## Run each session
 
-Use a private copy of the [scorecard](./scorecard.md). Run the sessions separately. Give each developer their assigned input and the ZIP at the start. Do not coach the second team using the first team's experience.
+Use a private copy of the [scorecard](./scorecard.md). Run the sessions separately. Give each developer their assignment and the ZIP at the start. Open `START.md` first. Record yes, no or unknown for every check. Keep identifiers with the team. Do not coach the second team using the first team's experience.
 
 | When | Observer action |
 | --- | --- |
-| Developer opens `START.md` | Start one clock. Include install, prompts, proving and network waits. Record time to address and first matching receipt from this same start. |
+| Developer opens `START.md` | Start one clock. Include install, prompts, proving and network waits. Record time to address and first matching receipt from this same start. Confirm the adapter actually used matches the assignment. |
 | Developer requests help | Record the first point of confusion and the intervention. You may stop unsafe activity at any time. If you provide an integration hint, code or a fix, mark the attempt assisted. |
-| Payment appears | Have the team privately compare the saved order and receipt. Verify the exact proposal, transaction and block, the public note's intended recipient, USDCx issuer and amount, and the sender balance after fees. Record matches only. |
+| Before approval | Have the team confirm the selected account, opening balance, idle history and private order storage. Stop if the app relies on tab storage alone. |
+| Payment appears | Have the team privately compare the saved order and receipt. Verify the exact proposal, transaction and block. The public output for that same transaction and block must match the intended recipient, USDCx issuer and amount. Check the sender balance after fees. |
 | 30 minutes elapse | Freeze the timed result. A late receipt can support recovery but cannot pass the time limit. If the outcome is unclear, reconcile the same order. Never ask for another spend to complete the exercise. |
 | After inclusion | Time recovery separately. The developer opens a clean browser on a second physical device and retrieves the original order through private storage. Check the same address, receipt and balance without a second spend. A new session can require connection signatures. |
+| End of session | Check the sender's history and final balance against the opening balance. Require exactly one matching payment across both devices, one fee and no unresolved attempt. |
 
-**Pass** requires both teams independently meeting every condition, including recovery. Missing the 30-minute target, missing evidence, wrong output, a duplicate payment or integration help prevents a pass. A temporary SDK timeout can still resolve on the original order within the time limit. If a prerequisite fails, mark the session blocked and document why. Preserve first attempts and report any reruns separately. A fast result on one input cannot compensate for the other.
+### Score the first attempts
+
+- **Blocked** applies only before the developer sees the exercise. Record the missing prerequisite and reschedule once ready. No attempt has started.
+- **Pass** requires the assigned adapter, an unassisted address and matching receipt within 30 minutes, correct output, successful recovery and exactly one payment and fee. Record all required checks. A timeout can resolve on the original order within the time limit.
+- **Miss** applies if a started attempt falls short, including missing evidence. Outages count toward elapsed time. Record the cause separately and keep the original result.
+
+Both independent first attempts must pass on the same ZIP. Reruns are for diagnosis only. A rerun cannot replace a miss. Use fresh teams for a new trial.
 
 After both sessions compare first blockers, manual interventions and time spent on wallet prompts versus proving. Prioritize the smallest change that addresses the observed problem. Make a separate [distribution decision](../../sdk/PLAN.md#distribution-and-mainnet).

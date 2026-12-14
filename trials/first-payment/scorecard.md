@@ -4,24 +4,26 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 
 | Setup | A · Provider | B · Typed data |
 | --- | --- | --- |
-| Date, run number, first attempt or rerun | | |
+| Date, run number, first attempt or diagnostic rerun | | |
 | SDK version, ZIP digest | | |
 | App framework, bundler, Node and npm | | |
 | Browser, OS and wallet versions | | |
-| Existing login, distinct recipient, spendable balance and second device ready? | | |
-| Independent developer, fresh integration? | | |
+| Existing login, funded sender ID, distinct recipient, spendable balance, private order store and second device ready? | | |
+| Independent developer, fresh integration and no preview of funding setup? | | |
+| Adapter actually used and whether it matched the assignment | | |
 
 | First attempt | A | B |
 | --- | --- | --- |
 | Elapsed to address | | |
 | Elapsed to first matching receipt | | |
-| Number of discovery, lookup and session prompts | | |
-| Spending signatures, verification prompts and declines | | |
+| Count and elapsed time for each prompt type (discovery, lookup, session, spending and verification) | | |
+| Declines, retries and delays | | |
 | Proof mode, proving duration and submission duration if measured | | |
 | First confusing step and time | | |
 | Help requested, intervention, delays or failure reason | | |
-| Correct sender, recipient, issuer and 0.01 public note? | | |
+| Correct sender and both checkpoints persisted outside the tab before signing and broadcast respectively? | | |
 | Included proposal, transaction and block match? | | |
+| Public output on that exact transaction and block matches recipient, issuer and 0.01 amount? | | |
 | Sender balance fell by 0.01 plus actual send fee? | | |
 | Address and matching receipt within 30 minutes, unassisted? | | |
 
@@ -31,9 +33,10 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | Same wallet and Miden address? | | |
 | Same order, proposal, transaction and block? | | |
 | Same settled balance and no additional spend? | | |
+| Final history and balance show exactly one payment and fee across both devices, no unresolved attempt? | | |
 | What would the developer change first? | | |
-| Outcome and reason | Not run | Not run |
+| First attempt outcome and reason (blocked before opening, pass or miss) | Not run | Not run |
 
-**Joint decision** — Pending both runs. Apply the [pass criteria](./README.md#run-each-session) to each team separately.
+**Joint decision** — Pending both first attempts. Apply the [pass criteria](./README.md#score-the-first-attempts) to each team separately. Include outage time. Report diagnostic reruns separately and exclude them from this decision.
 
 **Next change and owner** — Pending observations.
