@@ -19,7 +19,7 @@ test('a clean consumer bundles the guide and discovers the same owner through ei
         try { console.log(import.meta.resolve('#session-store')); }
         finally { await store.remove(); }
       `], { cwd, signal: t.signal });
-      assert.ok(stdout.trim().endsWith('/dist/miden/store-' + runtime + '.js'));
+      assert.ok(stdout.trim().endsWith('/dist/miden/account/store-' + runtime + '.js'));
     }
   });
   const installed = await readdir(join(dir, 'node_modules'));

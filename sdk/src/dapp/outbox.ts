@@ -1,4 +1,4 @@
-import { sameReviewedOperation } from '../miden/operation-handle.ts';
+import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import type { OperationHandle, PrivateNoteFile } from '../miden/types.ts';
 import type { PaymentRequestKey } from './journal.ts';
 

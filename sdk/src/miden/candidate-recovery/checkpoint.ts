@@ -1,6 +1,6 @@
 import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import { PilotError } from '../errors.ts';
-import { readOperationHandle } from '../operation-handle.ts';
+import { readOperationHandle } from '../operation-recovery/handle.ts';
 import type { CandidateAbandonmentCheckpoint, CandidateIdentity, ExpiredCandidateReview } from './types.ts';
 import type { OperationHandle } from '../types.ts';
 

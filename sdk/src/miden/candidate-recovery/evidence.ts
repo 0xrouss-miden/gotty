@@ -2,8 +2,8 @@ import { Account, AccountId, TransactionSummary, Word, type RpcClient } from '@m
 import type { DeltaObject, GuardianHttpClient, StateObject } from '@openzeppelin/guardian-client';
 import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './types.ts';
-import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from '../note-file.ts';
-import { signedSummaryAnchor, transactionIdFromDelta } from '../transaction-id.ts';
+import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from '../notes/handles.ts';
+import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
 import type { OperationHandle } from '../types.ts';
 
 type Locator = Pick<OperationHandle, 'version' | 'network' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;

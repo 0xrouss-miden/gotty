@@ -9,11 +9,11 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import {
   buildPrivateFungibleSendProposal, copyPrivateFungibleSendFile, restorePrivateFungibleSendProposal,
-} from '../src/miden/fungible-send.ts';
+} from '../src/miden/payments/fungible-send.ts';
 import {
   buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset, restorePrivateNonFungibleSendProposal,
-} from '../src/miden/non-fungible-send.ts';
-import { inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../src/miden/private-notes.ts';
+} from '../src/miden/payments/non-fungible-send.ts';
+import { inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../src/miden/notes/private.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 
 test('fresh sender devices fund private P2IDs from the original backups', async t => {

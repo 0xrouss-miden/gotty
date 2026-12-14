@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountSelectionRequiredError } from '../src/index.ts';
-import { checkGuardianStatus, chooseAccount } from '../src/miden/accounts.ts';
+import { checkGuardianStatus, chooseAccount } from '../src/miden/account/open.ts';
 
 const first = '0x9e7fe3f8af2284c129917616534fdf';
 const second = '0xb9ed5b35ce20a1016f70b64e54aad7';

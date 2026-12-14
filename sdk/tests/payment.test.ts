@@ -5,7 +5,7 @@ import {
   NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, OutputNote,
   type AccountId, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { reviewFungibleEffects, reviewPayment } from '../src/miden/payment.ts';
+import { reviewFungibleEffects, reviewPayment } from '../src/miden/transactions/vault-effects.ts';
 
 // The bindings only deserialize transaction summaries. Compose their read interface with real
 // note commitments and assets so the test can independently vary a proposed account effect.

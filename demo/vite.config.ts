@@ -15,7 +15,7 @@ export default defineConfig(({ command }) => ({
       ? {
           '@gotty/miden': fileURLToPath(new URL('../sdk/src', import.meta.url)),
           // The packaged import map points at dist, which doesn't exist on a fresh checkout.
-          '#session-store': fileURLToPath(new URL('../sdk/src/miden/store-browser.ts', import.meta.url)),
+          '#session-store': fileURLToPath(new URL('../sdk/src/miden/account/store-browser.ts', import.meta.url)),
         }
       : undefined,
     dedupe: ['react', 'react-dom', '@gotty/miden', '@miden-sdk/miden-sdk'],

@@ -13,9 +13,9 @@
   "files": ["dist", "guides"],
   "imports": {
     "#session-store": {
-      "browser": "./dist/miden/store-browser.js",
-      "node": "./dist/miden/store-node.js",
-      "default": "./dist/miden/store-browser.js"
+      "browser": "./dist/miden/account/store-browser.js",
+      "node": "./dist/miden/account/store-node.js",
+      "default": "./dist/miden/account/store-browser.js"
     }
   },
   "exports": {

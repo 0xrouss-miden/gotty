@@ -8,7 +8,7 @@ import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-cli
 import { buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, createMultisigAccount,
   executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
 import { midenTestnet } from '../src/index.ts';
-import { readRecallableFunding } from '../src/miden/recallable-output.ts';
+import { readRecallableFunding } from '../src/miden/operation-recovery/recallable-output.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
 import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 

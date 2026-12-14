@@ -5,9 +5,9 @@ import { Eip712Signer } from '@openzeppelin/miden-multisig-client';
 import type { TypedDataDefinition } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, fromEip1193, fromTypedDataSigner } from '../src/evm.ts';
-import { AccountObserver } from '../src/miden/observer.ts';
-import { createAccountAuthority } from '../src/miden/authority.ts';
-import { guardGuardianRead } from '../src/miden/client-compat.ts';
+import { AccountObserver } from '../src/miden/account/observer.ts';
+import { createAccountAuthority } from '../src/miden/guardian/authority.ts';
+import { guardGuardianRead } from '../src/miden/guardian/client-compat.ts';
 import { requestCandidateAbandonment } from '../src/miden/candidate-recovery/abandonment.ts';
 import type { CandidateAbandonmentCheckpoint, ExpiredCandidateReview } from '../src/miden/candidate-recovery/types.ts';
 

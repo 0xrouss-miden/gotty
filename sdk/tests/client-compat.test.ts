@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
-import { guardGuardianDispatch, guardGuardianExecution, guardGuardianRead } from '../src/miden/client-compat.ts';
+import { guardGuardianDispatch, guardGuardianExecution, guardGuardianRead } from '../src/miden/guardian/client-compat.ts';
 
 const client = () => new GuardianHttpClient('https://guardian.invalid');
 const active = () => {};

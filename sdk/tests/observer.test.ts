@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { AccountConflictError } from '../src/miden/errors.ts';
-import { AccountObserver } from '../src/miden/observer.ts';
+import { AccountObserver } from '../src/miden/account/observer.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

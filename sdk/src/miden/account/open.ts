@@ -1,0 +1,150 @@
+import type { MidenClient } from '@miden-sdk/miden-sdk';
+import { SESSION_REQUEST_VERSION, type Signer, type StatusResponse } from '@openzeppelin/guardian-client';
+import { AccountInspector, type Multisig, type MultisigClient } from '@openzeppelin/miden-multisig-client';
+import { accountId } from '../address.ts';
+import type { createAccountAuthority } from '../guardian/authority.ts';
+import { withNoteHandles } from '../notes/handles.ts';
+import { AccountSelectionRequiredError, PilotError } from '../errors.ts';
+import { whileActive } from '../../lifetime.ts';
+import { notify } from './notifications.ts';
+import type { AccountSelection, Progress } from './types.ts';
+export type { AccountSelection, Progress } from './types.ts';
+
+export async function chooseAccount(
+  compatibleIds: readonly string[], { accountId, selectAccount }: AccountSelection, signal: AbortSignal,
+): Promise<string> {
+  signal.throwIfAborted();
+  if (!compatibleIds.length) throw new PilotError('This wallet has no Miden account with a compatible signing policy.');
+  const choices = Object.freeze([...compatibleIds].sort());
+  let selected = accountId;
+  if (selected === undefined) {
+    if (choices.length === 1) return choices[0];
+    if (!selectAccount) throw new AccountSelectionRequiredError(choices);
+    selected = await whileActive(signal, () => selectAccount(choices, signal));
+  }
+  signal.throwIfAborted();
+  const match = choices.find(id => id.toLowerCase() === selected?.toLowerCase());
+  if (!match) throw new PilotError('The selected Miden account is unavailable for this wallet.');
+  return match;
+}
+
+export function supportsSigner(policy: Pick<Multisig, 'threshold' | 'signers'>, signer: Signer): boolean {
+  const [approver] = policy.signers;
+  return policy.threshold === 1 && policy.signers.length === 1 && approver.scheme === signer.scheme &&
+    approver.commitment.toLowerCase() === signer.commitment.toLowerCase();
+}
+
+async function recoverAccount(
+  client: MultisigClient, signer: Signer, ids: string[], selection: AccountSelection, signal: AbortSignal,
+): Promise<Multisig> {
+  let candidates = ids;
+  if (ids.length > 1 && selection.accountId === undefined) {
+    // Lookup returns only IDs. Inspect each policy before offering a choice, and import only the chosen account.
+    const compatible = await Promise.all(ids.map(async id => {
+      const state = await client.guardianClient.getState(id);
+      try {
+        const policy = AccountInspector.fromBase64(state.stateJson.data);
+        return Boolean(policy.guardianCommitment && policy.guardianScheme) && policy.numSigners === 1 && supportsSigner(policy, signer);
+      } catch {
+        return false; // An unsupported account layout cannot authorize this session.
+      }
+    }));
+    candidates = ids.filter((_, index) => compatible[index]);
+  }
+  const id = await chooseAccount(candidates, selection, signal);
+  signal.throwIfAborted();
+  return client.load(id, signer);
+}
+
+export function checkGuardianStatus(status: Pick<StatusResponse, 'status' | 'environment' | 'version' | 'sessions'>) {
+  if (status.status !== 'ok') {
+    throw new PilotError('Guardian is unavailable. Try again.');
+  }
+  if (status.environment !== 'testnet') {
+    throw new PilotError('The configured Guardian must use Miden Testnet.');
+  }
+  const version = typeof status.version === 'string' ? status.version : 'unknown';
+  // Transactions are executed by Gotty. A 0.20 Guardian can still serve state and co-sign.
+  // Asking the server to execute a 0.19 request would require Guardian 0.21.
+  if (!/^0\.(?:20|21)\.(?:0|[1-9]\d*)$/.test(version)) {
+    throw new PilotError(`This wallet requires a stable Guardian 0.20.x or 0.21.x release. The endpoint reports ${version}.`);
+  }
+  if (status.sessions?.requestAuthVersion !== SESSION_REQUEST_VERSION) {
+    throw new PilotError(`The Guardian endpoint must support v${SESSION_REQUEST_VERSION} sessions.`);
+  }
+}
+
+/** Resolve exactly one Guardian account for this EVM identity before exposing the wallet. */
+export async function openAccount(
+  client: MidenClient, multisigs: MultisigClient, authority: ReturnType<typeof createAccountAuthority>,
+  tokenId: string, selection: AccountSelection, progress: Progress,
+) {
+  const { signer, signal, assertActive: assertSession } = authority;
+  const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded };
+  const guardian = multisigs.guardianClient;
+  notify(() => progress('guardian'));
+  // A failed Guardian request must not dispose the client while a native sync still uses its store.
+  const [service, sync] = await Promise.allSettled([guardian.getStatus(), client.syncChain()]);
+  if (sync.status === 'fulfilled') sync.value.free?.();
+  assertSession();
+  if (service.status === 'rejected') throw service.reason;
+  checkGuardianStatus(service.value);
+  if (sync.status === 'rejected') throw sync.reason;
+  const feeId = await client.feeFaucetId();
+  const feeToken = withNoteHandles(own => own(feeId).toString());
+  assertSession();
+  if (feeToken !== accountId(tokenId)) {
+    throw new PilotError('The configured token differs from the testnet fee asset.');
+  }
+  guardian.setSigner(signer);
+  const lookup = () => guardian.lookupAccountByKeyCommitment(signer.commitment);
+  const { accounts: found } = await lookup();
+  assertSession();
+
+  let account: Multisig;
+  let recovered = found.length > 0;
+  const ids = [...new Set(found.map(match => match.accountId))];
+  const requested = selection.accountId?.toLowerCase();
+  if (requested !== undefined && !ids.some(id => id.toLowerCase() === requested)) {
+    throw new PilotError('The selected Miden account is unavailable for this wallet.');
+  }
+  if (found.length) {
+    notify(() => progress('recovery'));
+    await multisigs.startSession(signer, grantOptions);
+    assertSession();
+    account = await recoverAccount(multisigs, signer, ids, selection, signal);
+  } else {
+    const { commitment } = await guardian.getPubkey(signer.scheme);
+    // The seed builds a reproducible account ID. Authorization still requires the private signer.
+    const identity = new TextEncoder().encode(`gotty:testnet:v1:${signer.commitment}:${commitment}`);
+    const seed = new Uint8Array(await crypto.subtle.digest('SHA-256', identity));
+    assertSession();
+    account = await multisigs.create({
+      threshold: 1,
+      signerCommitments: [signer.commitment],
+      guardianCommitment: commitment,
+      signatureScheme: signer.scheme,
+      storageMode: 'private',
+      seed,
+    }, signer);
+    assertSession();
+    try {
+      await account.registerOnGuardian();
+    } catch (error) {
+      assertSession();
+      const { accounts } = await lookup();
+      if (!accounts.some(match => match.accountId === account.accountId)) throw error;
+      recovered = true;
+    }
+    assertSession();
+    await multisigs.startSession(signer, grantOptions);
+    assertSession();
+    if (recovered) account = await multisigs.load(account.accountId, signer);
+  }
+
+  if (!supportsSigner(account, signer)) {
+    throw new PilotError('The selected account requires a different signing policy.');
+  }
+  assertSession();
+  return { account, recovered };
+}

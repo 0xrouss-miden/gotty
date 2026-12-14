@@ -1,5 +1,5 @@
 import { AccountId, Address, NetworkId } from '@miden-sdk/miden-sdk';
-import { withNoteHandles } from './note-file.ts';
+import { withNoteHandles } from './notes/handles.ts';
 import { PilotError } from './errors.ts';
 
 /** Miden 0.19.0 marks parse failures with a Rust context. Preserve unexpected errors from the binding. */

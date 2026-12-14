@@ -8,8 +8,8 @@ import {
 import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, GuardianSession, Multisig, MultisigClient, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, SESSION_REQUEST_VERSION } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { authenticatePrivateClaim, inspectPrivateClaim, inspectPrivateFungibleClaim } from '../src/miden/private-notes.ts';
-import { reviewFungibleEffects } from '../src/miden/payment.ts';
+import { authenticatePrivateClaim, inspectPrivateClaim, inspectPrivateFungibleClaim } from '../src/miden/notes/private.ts';
+import { reviewFungibleEffects } from '../src/miden/transactions/vault-effects.ts';
 import { PrivateClaimUnavailableError } from '../src/miden/errors.ts';
 
 test('a second device authenticates and consumes one private P2ID carrying two distinct fungibles', async t => {

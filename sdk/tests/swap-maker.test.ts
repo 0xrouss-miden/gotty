@@ -8,7 +8,7 @@ import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip, MultisigClient,
 } from '@openzeppelin/miden-multisig-client';
-import { buildSwapOfferProposal, restoreSwapOfferProposal } from '../src/miden/swap-maker.ts';
+import { buildSwapOfferProposal, restoreSwapOfferProposal } from '../src/miden/swaps/maker.ts';
 
 test('a guarded maker issues the reviewed private SWAP and claims its agreed P2ID return', async t => {
   // Guardian 0.20 frees the summary's block word in browser WASM; Node's native words are GC-owned.

@@ -1,6 +1,6 @@
 import { TransactionResult, WebClient } from '@miden-sdk/miden-sdk';
 // Vite must resolve the compiled worker and WASM from the installed consumer package.
-import { proveLocally } from './node_modules/@gotty/miden/dist/miden/local-prover.js';
+import { proveLocally } from './node_modules/@gotty/miden/dist/miden/proving/local-prover.js';
 
 let result, client, controller, completion;
 const cancel = document.createElement('button');

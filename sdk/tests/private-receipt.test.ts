@@ -8,7 +8,7 @@ import { buildP2idTransactionRequest, EcdsaSigner, executeForSummaryAtTip } from
 import type { ExecutionDelta } from '@openzeppelin/guardian-client';
 import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { transactionIdFromDelta } from '../src/miden/transaction-id.ts';
+import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 

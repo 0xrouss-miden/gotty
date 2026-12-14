@@ -4,7 +4,7 @@ import {
   FaucetType, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile,
   NoteMetadata, NoteTag, NoteType, VaultAsset, Word,
 } from '@miden-sdk/miden-sdk';
-import { importPrivateP2id, inspectPrivateClaim } from '../src/miden/private-notes.ts';
+import { importPrivateP2id, inspectPrivateClaim } from '../src/miden/notes/private.ts';
 
 test('a fresh recipient authenticates the selected faucet and claims its private note exactly once', async t => {
   const issuer = await MidenClient.createMock();

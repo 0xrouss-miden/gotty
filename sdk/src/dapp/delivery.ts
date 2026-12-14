@@ -1,4 +1,4 @@
-import { sameReviewedOperation } from '../miden/operation-handle.ts';
+import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure, Review } from '../index.ts';
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
@@ -44,7 +44,7 @@ export async function checkPrivatePayment(payment: SavedPrivatePayment, key: Pay
       payment.fingerprint !== await privateSendFingerprint(key, file.recipientId, file.faucetId, file.amount)) {
     throw new PaymentHostError('unavailable');
   }
-  const { readPrivateSendFile } = await import('../miden/private-send.ts');
+  const { readPrivateSendFile } = await import('../miden/operation-recovery/private-receipt.ts');
   const terms = readPrivateSendFile(file, operation);
   if (terms.noteId !== file.noteId || terms.faucetId !== file.faucetId) throw new PaymentHostError('unavailable');
 }

@@ -11,11 +11,11 @@ Start with the [payment example](./sdk/guides/first-payment.ts) for application 
 | [connectMiden](./sdk/src/index.ts) and [EVM binding](./sdk/src/evm.ts) | Bind the selected provider or typed-data signer to a session. End it on logout or a wallet change. |
 | [Wallet](./sdk/src/miden/wallet.ts) | Open and close the session. Route each request through the scheduler and the appropriate payment, note or swap builder. |
 | [Candidate recovery](./sdk/src/miden/candidate-recovery/index.ts) | Inspect a signed interval, consume one review and reconcile an abandonment checkpoint. Only the session that received an acknowledgement remembers it. |
-| [Account observer](./sdk/src/miden/observer.ts) | Serialize access to the native store, share reads across subscribers and drain outstanding work before disposal. |
-| [Account state](./sdk/src/miden/account-state.ts) | Compare the local account, Guardian state and chain data. Recover public notes and release scoped native handles. |
-| [Review approval](./sdk/src/miden/review-approval.ts) | Hold the reviewed intent, save required backups, recheck the proposal and obtain or resume the matching approval. |
-| [Transaction lifecycle](./sdk/src/miden/transaction-lifecycle.ts) | Own the attempt from execution through proof, submission, reconciliation and the single permitted resend. |
-| [Operation handles](./sdk/src/miden/operation-handle.ts) and [receipt reads](./sdk/src/miden/operations.ts) | Parse saved checkpoints and check the proposal and transaction against Guardian and the chain. |
+| [Account observer](./sdk/src/miden/account/observer.ts) | Serialize access to the native store, share reads across subscribers and drain outstanding work before disposal. |
+| [Account state](./sdk/src/miden/account/state.ts) | Compare the local account, Guardian state and chain data. Recover public notes and release scoped native handles. |
+| [Review approval](./sdk/src/miden/proposals/approval.ts) | Hold the reviewed intent, save required backups, recheck the proposal and obtain or resume the matching approval. |
+| [Transaction lifecycle](./sdk/src/miden/transactions/lifecycle.ts) | Own the attempt from execution through proof, submission, reconciliation and the single permitted resend. |
+| [Operation handles](./sdk/src/miden/operation-recovery/handle.ts) and [receipt reads](./sdk/src/miden/operation-recovery/chain.ts) | Parse saved checkpoints and check the proposal and transaction against Guardian and the chain. |
 | [Checkout host](./sdk/src/dapp/host.ts) and [order journal](./sdk/src/dapp/journal.ts) | Scope requests to the connected frame and keep the order tied to its original operation. |
 
 ## Two checkpoints, one purchase
@@ -28,6 +28,6 @@ A host storage callback runs while the session has reserved the account. Keep it
 
 ## Changing the implementation
 
-- Keep method overrides for the pinned Guardian and Miden clients in [client-compat.ts](./sdk/src/miden/client-compat.ts). The reservation must cover the entire override. Check [restoration and dispatch](./sdk/tests/client-compat.test.ts) and the [submission scenarios](./sdk/tests/submission-recovery.test.ts) when changing dependencies.
+- Keep method overrides for the pinned Guardian and Miden clients in [client-compat.ts](./sdk/src/miden/guardian/client-compat.ts). The reservation must cover the entire override. Check [restoration and dispatch](./sdk/tests/client-compat.test.ts) and the [submission scenarios](./sdk/tests/submission-recovery.test.ts) when changing dependencies.
 - Preserve [the package entry points](./sdk/tests/public-api.test.ts) and the versioned operation format. The [installed consumer](./sdk/tests/browser/consumer.mjs) compiles the guide against the archive. The source demo uses a development alias, so a successful demo build alone cannot validate packaging.
 - Run `npm ci` and [`npm run verify`](./README.md#develop-and-package) with Chrome. The optional `--testnet` check ends before account lookup. Funded transactions and independent app trials have [separate acceptance criteria](./sdk/PLAN.md).

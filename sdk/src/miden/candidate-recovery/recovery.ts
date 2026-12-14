@@ -1,12 +1,12 @@
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { whileActive } from '../../lifetime.ts';
-import type { AccountState } from '../account-state.ts';
-import type { createAccountAuthority } from '../authority.ts';
-import { guardGuardianRead } from '../client-compat.ts';
+import type { AccountState } from '../account/state.ts';
+import type { createAccountAuthority } from '../guardian/authority.ts';
+import { guardGuardianRead } from '../guardian/client-compat.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
-import type { AccountObserver } from '../observer.ts';
-import { readOperationHandle } from '../operation-handle.ts';
+import type { AccountObserver } from '../account/observer.ts';
+import { readOperationHandle } from '../operation-recovery/handle.ts';
 import type { OperationHandle } from '../types.ts';
 import { requestCandidateAbandonment, waitForCandidateRequest } from './abandonment.ts';
 import { candidateOperation, readCandidateCheckpoint } from './checkpoint.ts';

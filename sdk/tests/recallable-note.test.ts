@@ -10,9 +10,9 @@ import {
   EcdsaSigner, executeForSummaryAtTip, MultisigClient,
 } from '@openzeppelin/miden-multisig-client';
 import { midenTestnet } from '../src/index.ts';
-import { buildLocalProposal } from '../src/miden/local-proposal.ts';
-import { reviewFungibleEffects } from '../src/miden/payment.ts';
-import { buildRecallablePublicNote, verifyRecallableFundingOutput } from '../src/miden/recallable-note.ts';
+import { buildLocalProposal } from '../src/miden/proposals/local.ts';
+import { reviewFungibleEffects } from '../src/miden/transactions/vault-effects.ts';
+import { buildRecallablePublicNote, verifyRecallableFundingOutput } from '../src/miden/notes/recallable.ts';
 import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 
 test('Guardian rebuilds a callback-enabled public P2IDE and the first eligible account can consume it once', async t => {

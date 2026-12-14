@@ -1,4 +1,4 @@
-import { sameReviewedOperation } from '../miden/operation-handle.ts';
+import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import { accountIdHex } from './account-id.ts';
 import type { MidenSession, OperationHandle, OperationUpdate, ProvingMode, PrivateClaimDisclosure, PrivateClaimReview,
   PrivateNoteDisclosure, Review, SwapAsset, SwapFillDisclosure, SwapFillReview } from '../index.ts';
@@ -366,7 +366,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
     if (!swap || !supportsSwap()) throw new PaymentHostError('unsupported_feature');
     const { order, issuer, amount, noteId, noteBytes, accountId } = await privateOrder(requestId, 'privateSwapFill', transaction);
     return place(order, async () => {
-      const { inspectCheckoutSwap } = await import('../miden/checkout-swap.ts');
+      const { inspectCheckoutSwap } = await import('../miden/swaps/checkout.ts');
       check();
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       let terms: ReturnType<typeof inspectCheckoutSwap>;
@@ -403,7 +403,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
     const { order, issuer, invalidIssuer, amount, noteId, noteBytes, accountId } = await privateOrder(requestId, 'privateP2idClaim', transaction);
     return place(order, async () => {
       if (invalidIssuer) return rejectInvalidClaim(order);
-      const { InvalidPrivatePaymentInput, inspectPrivateClaim, matchesExpectedClaimSender } = await import('../miden/private-notes.ts');
+      const { InvalidPrivatePaymentInput, inspectPrivateClaim, matchesExpectedClaimSender } = await import('../miden/notes/private.ts');
       check();
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       let terms: ReturnType<typeof inspectPrivateClaim>;

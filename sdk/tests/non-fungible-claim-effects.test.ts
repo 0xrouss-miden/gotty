@@ -5,8 +5,8 @@ import {
   NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, OutputNote, VaultAsset, Word,
   type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { reviewNonFungibleClaimEffects } from '../src/miden/payment.ts';
-import { verifyPrivateNonFungibleOutput } from '../src/miden/private-send.ts';
+import { reviewNonFungibleClaimEffects } from '../src/miden/transactions/vault-effects.ts';
+import { verifyPrivateNonFungibleOutput } from '../src/miden/operation-recovery/private-receipt.ts';
 
 test('private NFA sends and claims reconcile every signed note and vault change', async t => {
   const chain = await MidenClient.createMock();

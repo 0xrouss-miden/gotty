@@ -1,4 +1,4 @@
-import type { ProverDisclosure, ProvingMode } from './proving.ts';
+import type { ProverDisclosure, ProvingMode } from './proving/policy.ts';
 
 export type AccountAsset =
   | { kind: 'fungible'; issuerId: string; amount: bigint }

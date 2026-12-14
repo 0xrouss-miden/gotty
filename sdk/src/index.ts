@@ -2,7 +2,7 @@ import { connectEvmSigner, type EvmWallet } from './evm.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
 import { midenTestnet, snapshotNetwork } from './miden/network.ts';
-import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving.ts';
+import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving/policy.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
 
 export {
@@ -14,7 +14,7 @@ export {
   PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError,
 } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
-export type { ProvingMode, ProverDisclosure } from './miden/proving.ts';
+export type { ProvingMode, ProverDisclosure } from './miden/proving/policy.ts';
 export type {
   AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork,
   NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review,
@@ -35,8 +35,8 @@ export type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './miden/candidate-recovery/index.ts';
-export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swap-return-types.ts';
-export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './miden/recall-types.ts';
+export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swaps/return-types.ts';
+export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './miden/payments/recall-types.ts';
 
 export { midenTestnet } from './miden/network.ts';
 

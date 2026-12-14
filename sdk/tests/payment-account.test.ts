@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountBuilder, AccountStorageMode, FaucetType, MidenClient, TransactionSummary, Word } from '@miden-sdk/miden-sdk';
 import { buildConsumeNotesTransactionRequest, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
-import { verifyPaymentAccount } from '../src/miden/payment-account.ts';
+import { verifyPaymentAccount } from '../src/miden/transactions/account-effects.ts';
 
 test('a first claim deploys exactly the registered signer policy and code', async t => {
   const client = await MidenClient.createMock();

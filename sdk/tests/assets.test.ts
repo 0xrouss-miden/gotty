@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountId, VaultAsset, Word } from '@miden-sdk/miden-sdk';
-import { describeAsset } from '../src/miden/assets.ts';
+import { describeAsset } from '../src/miden/account/assets.ts';
 
 test('vault entries retain issuer base units and complete, reconstructible NFT words', () => {
   const issuerId = '0x69817bcc6fb9f99127c2245f6979c5';

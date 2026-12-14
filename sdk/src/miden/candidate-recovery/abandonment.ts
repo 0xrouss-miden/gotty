@@ -2,11 +2,11 @@ import { GuardianHttpClient, GuardianHttpError } from '@openzeppelin/guardian-cl
 import { whileActive } from '../../lifetime.ts';
 import { preparedCheckpoint } from './checkpoint.ts';
 import { candidateTimeAtOrAfter } from './guardian-time.ts';
-import type { AccountSigner } from '../authority.ts';
+import type { AccountSigner } from '../guardian/authority.ts';
 import type {
   AcknowledgedCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
 } from './types.ts';
-import { withGuardianTransport, type GuardianTransport } from '../client-compat.ts';
+import { withGuardianTransport, type GuardianTransport } from '../guardian/client-compat.ts';
 import { PilotError } from '../errors.ts';
 
 type RequestOptions = {

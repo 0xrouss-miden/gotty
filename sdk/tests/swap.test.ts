@@ -7,8 +7,8 @@ import {
 import {
   buildConsumeNotesTransactionRequestFromNotes, executeForSummaryAtTip,
 } from '@openzeppelin/miden-multisig-client';
-import { inspectCheckoutSwap } from '../src/miden/checkout-swap.ts';
-import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swap.ts';
+import { inspectCheckoutSwap } from '../src/miden/swaps/checkout.ts';
+import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swaps/offer.ts';
 import type { SwapFillOptions } from '../src/miden/types.ts';
 import { createSwapChain } from './helpers/swap-fixture.ts';
 

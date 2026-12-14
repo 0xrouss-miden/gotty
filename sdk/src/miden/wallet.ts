@@ -13,52 +13,52 @@ import {
   CandidateRecovery, type CandidateAbandonmentCheckpoint, type CandidateAbandonmentOptions, type CandidateAbandonmentRequest,
   type CandidateAbandonmentStatus, type ExpiredCandidateInspection, type ExpiredCandidateReview,
 } from './candidate-recovery/index.ts';
-import { AccountState } from './account-state.ts';
-import { openAccount } from './accounts.ts';
+import { AccountState } from './account/state.ts';
+import { openAccount } from './account/open.ts';
 import { accountId, testnetAddress } from './address.ts';
-import { readSendOptions, type SendOptions } from './send-options.ts';
+import { readSendOptions, type SendOptions } from './payments/send-options.ts';
 import { validateAmount } from './amount.ts';
-import { listFungibleNotes, readBalance } from './assets.ts';
-import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, Review, WatchAccountOptions } from './session-types.ts';
-import { createAccountAuthority } from './authority.ts';
-import { guardGuardianRead, guardNotePreparation } from './client-compat.ts';
+import { listFungibleNotes, readBalance } from './account/assets.ts';
+import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, Review, WatchAccountOptions } from './account/types.ts';
+import { createAccountAuthority } from './guardian/authority.ts';
+import { guardGuardianRead, guardNotePreparation } from './guardian/client-compat.ts';
 import { whileActive } from '../lifetime.ts';
-import { ReviewApproval } from './review-approval.ts';
+import { ReviewApproval } from './proposals/approval.ts';
 import { AccountConflictError, PilotError, RecallUnavailableError } from './errors.ts';
 import {
   buildPrivateFungibleSendProposal, copyPrivateFungibleSendFile, normalizeFungibleSendAssets, restorePrivateFungibleSendProposal,
-} from './fungible-send.ts';
+} from './payments/fungible-send.ts';
 import {
   buildPrivateNonFungibleSendProposal, copyPrivateNonFungibleSendFile, normalizeNonFungibleSendAsset, restorePrivateNonFungibleSendProposal,
-} from './non-fungible-send.ts';
-import { AccountObserver, type ForegroundOptions } from './observer.ts';
-import { notify } from './notifications.ts';
-import { pendingPrivateP2idFile, readMakerApproval, type ReviewedProposal } from './local-proposal.ts';
-import { readOperationHandle } from './operation-handle.ts';
-import { readOperationDelta, rpcTip } from './operations.ts';
-import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './payment.ts';
-import { verifyPaymentAccount } from './payment-account.ts';
+} from './payments/non-fungible-send.ts';
+import { AccountObserver, type ForegroundOptions } from './account/observer.ts';
+import { notify } from './account/notifications.ts';
+import { pendingPrivateP2idFile, readMakerApproval, type ReviewedProposal } from './proposals/local.ts';
+import { readOperationHandle } from './operation-recovery/handle.ts';
+import { readOperationDelta, rpcTip } from './operation-recovery/chain.ts';
+import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from './transactions/vault-effects.ts';
+import { verifyPaymentAccount } from './transactions/account-effects.ts';
 import {
   authenticatePrivateClaim, authenticatePrivateNonFungibleClaim, checkPrivateClaimFileSize, importPrivateP2id,
   inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim,
-} from './private-notes.ts';
+} from './notes/private.ts';
 import {
   selectProposal, verifyInputProposal, type MakerSource, type NonFungibleClaimIntent,
   type PaymentIntent, type PrivateClaimIntent, type PrivateSendIntent, type RecallableSendIntent, type RecallIntent, type StandardIntent,
-} from './proposal-selection.ts';
-import { TransactionLifecycle } from './transaction-lifecycle.ts';
-import { assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices } from './proving.ts';
+} from './proposals/selection.ts';
+import { TransactionLifecycle } from './transactions/lifecycle.ts';
+import { assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices } from './proving/policy.ts';
 import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
-import { readPrivateSendFile } from './private-send.ts';
-import { publicPaymentOutput } from './public-output.ts';
-import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './recallable-note.ts';
-import { readRecallableFunding } from './recallable-output.ts';
-import type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './recall-types.ts';
-import { prepareSwapOffer, reviewSwapEffects } from './swap.ts';
-import { buildSwapOfferProposal, copyOfferFiles, isSwapCreation, restoreSwapOfferProposal, swapAsset } from './swap-maker.ts';
-import { importSwapReturn, readSwapBackupTerms } from './swap-return.ts';
-import type { SwapReturnImport, SwapReturnOptions } from './swap-return-types.ts';
-import { signedSummaryAnchor } from './transaction-id.ts';
+import { readPrivateSendFile } from './operation-recovery/private-receipt.ts';
+import { publicPaymentOutput } from './operation-recovery/public-output.ts';
+import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './notes/recallable.ts';
+import { readRecallableFunding } from './operation-recovery/recallable-output.ts';
+import type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './payments/recall-types.ts';
+import { prepareSwapOffer, reviewSwapEffects } from './swaps/offer.ts';
+import { buildSwapOfferProposal, copyOfferFiles, isSwapCreation, restoreSwapOfferProposal, swapAsset } from './swaps/maker.ts';
+import { importSwapReturn, readSwapBackupTerms } from './swaps/return.ts';
+import type { SwapReturnImport, SwapReturnOptions } from './swaps/return-types.ts';
+import { signedSummaryAnchor } from './transactions/id.ts';
 import type {
   ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateClaimOptions, PrivateClaimReview,
   PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateFungibleNoteFile, PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview,
@@ -74,16 +74,16 @@ export type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './candidate-recovery/index.ts';
-export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './recall-types.ts';
+export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './payments/recall-types.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
 export type { MidenNetwork } from './network.ts';
 export type MidenPilotConfig = MidenNetwork;
 
-export type { SendOptions } from './send-options.ts';
+export type { SendOptions } from './payments/send-options.ts';
 export type {
   AccountSelection, AccountSnapshot, FungibleNoteToClaim, NoteFaucets, NoteToClaim, Progress, Review, Snapshot, WatchAccountOptions,
-} from './session-types.ts';
+} from './account/types.ts';
 
 type SendTerms = Pick<PrivateFungibleNoteFile, 'assets'> | Pick<PrivateNonFungibleNoteFile, 'asset'>;
 type SendFile = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;

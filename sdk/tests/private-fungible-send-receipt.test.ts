@@ -7,7 +7,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-client';
 import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
-import { privateSendReceipt, readPrivateSendFile, verifyPrivateNonFungibleOutput } from '../src/miden/private-send.ts';
+import { privateSendReceipt, readPrivateSendFile, verifyPrivateNonFungibleOutput } from '../src/miden/operation-recovery/private-receipt.ts';
 import type { OperationHandle, PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../src/miden/types.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 

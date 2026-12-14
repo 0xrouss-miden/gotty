@@ -1,0 +1,63 @@
+import { PilotError } from '../errors.ts';
+import type { OperationHandle } from '../types.ts';
+
+const fields = new Set([
+  'version', 'network', 'accountId', 'guardianCommitment', 'proposalId', 'nonce', 'scanFrom',
+  'approvalExpiresAt', 'txId', 'txExpiresAt',
+]);
+const word = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+export const isBlock = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff;
+
+/** Capture the validated fields once. Session reads additionally bind the handle to their Guardian. */
+function snapshot(input: unknown, accountId: string, guardian?: string): OperationHandle {
+  const invalid = () => new PilotError(guardian === undefined
+    ? 'Choose an operation handle for this Miden account.'
+    : 'This operation handle is invalid or belongs to a different account, network or Guardian.');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
+  if (guardian === undefined && (!/^0x[0-9a-f]{30}$/.test(accountId) || Object.keys(input).some(key => !fields.has(key)))) {
+    throw invalid();
+  }
+  const { version, network, accountId: id, guardianCommitment, nonce, proposalId, scanFrom, approvalExpiresAt,
+    txId, txExpiresAt } = input as Partial<OperationHandle>;
+  if (version !== 1 || network !== 'testnet' || typeof id !== 'string' || id !== accountId ||
+      !word(guardianCommitment) || guardianCommitment !== guardianCommitment.toLowerCase() ||
+      (guardian !== undefined && guardianCommitment !== guardian) ||
+      !word(proposalId) || typeof nonce !== 'number' || !Number.isSafeInteger(nonce) || nonce < 1 || !isBlock(scanFrom) ||
+      (approvalExpiresAt !== undefined && (!isBlock(approvalExpiresAt) || approvalExpiresAt < scanFrom)) ||
+      (txId === undefined) !== (txExpiresAt === undefined) || (txId !== undefined && !word(txId)) ||
+      (txExpiresAt !== undefined && (!isBlock(txExpiresAt) || txExpiresAt < scanFrom))) throw invalid();
+  return Object.freeze({
+    version, network, accountId, guardianCommitment, nonce, proposalId: proposalId.toLowerCase(), scanFrom,
+    ...(approvalExpiresAt !== undefined && { approvalExpiresAt }),
+    ...(txId !== undefined && { txId: txId.toLowerCase(), txExpiresAt }),
+  });
+}
+
+export function readOperationHandle(input: OperationHandle, accountId: string, guardian: string): OperationHandle {
+  return snapshot(input, accountId, guardian.toLowerCase());
+}
+
+/** Parse a JSON checkpoint for the selected session.id. A handle alone cannot prove a payment. */
+export function parseOperationHandle(value: unknown, accountId: string): OperationHandle {
+  return snapshot(value, accountId);
+}
+
+/** The identity shared by the review and the later pre-broadcast checkpoint. */
+export function sameReviewedOperation(a: OperationHandle, b: OperationHandle): boolean {
+  return a.version === b.version && a.network === b.network && a.accountId === b.accountId &&
+    a.guardianCommitment === b.guardianCommitment && a.proposalId === b.proposalId &&
+    a.nonce === b.nonce && a.scanFrom === b.scanFrom && a.approvalExpiresAt === b.approvalExpiresAt;
+}
+
+/** Combine updates for one proposal without losing its transaction ID or accepting a different execution. */
+export function mergeOperationHandle(previous: OperationHandle | undefined, handle: OperationHandle): OperationHandle {
+  const next = parseOperationHandle(handle, handle.accountId);
+  if (previous === undefined) return next;
+  const saved = parseOperationHandle(previous, previous.accountId);
+  if (!sameReviewedOperation(saved, next) || (saved.txId && next.txId &&
+      (saved.txId !== next.txId || saved.txExpiresAt !== next.txExpiresAt))) {
+    throw new PilotError('The operation handle conflicts with the saved proposal.');
+  }
+  return saved.txId ? saved : next;
+}

@@ -6,9 +6,9 @@ import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError, midenTestnet } from '../src/index.ts';
-import { createAccountAuthority } from '../src/miden/authority.ts';
-import { guardGuardianExecution, guardGuardianDispatch } from '../src/miden/client-compat.ts';
-import { AccountObserver } from '../src/miden/observer.ts';
+import { createAccountAuthority } from '../src/miden/guardian/authority.ts';
+import { guardGuardianExecution, guardGuardianDispatch } from '../src/miden/guardian/client-compat.ts';
+import { AccountObserver } from '../src/miden/account/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
 
