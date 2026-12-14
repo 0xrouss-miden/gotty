@@ -13,7 +13,7 @@ export async function openPayments(wallet: EvmWallet, signal: AbortSignal, accou
   }
 
   const session = await connectMiden({
-    wallet, signal, accountId,
+    wallet, signal, ...(accountId !== undefined && { accountId }),
     // Called before the wallet prompt and again with the transaction ID before broadcast.
     onOperationUpdate(next, active) {
       active.throwIfAborted();

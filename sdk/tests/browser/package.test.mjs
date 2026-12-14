@@ -17,7 +17,7 @@ test('a clean consumer compiles the installed guides and public types', { timeou
   for (const guide of guides) await copyFile(join(dir, 'node_modules/@gotty/miden/guides', guide), join(dir, guide));
   for (const [module, resolution] of [['esnext', 'bundler'], ['nodenext', 'nodenext']]) {
     await t.test('strict TypeScript with ' + resolution + ' resolution', { timeout: 210_000 }, async check => {
-      await promisify(execFile)(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
+      await promisify(execFile)(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--exactOptionalPropertyTypes',
         '--skipLibCheck', 'false', '--module', module, '--moduleResolution', resolution, '--target', 'es2022',
         '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', ...guides], { cwd: dir, signal: check.signal })
         .catch(error => { throw new Error(error.stdout || error.message, { cause: error }); });

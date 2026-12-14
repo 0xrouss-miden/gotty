@@ -9,7 +9,7 @@ export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, s
   confirmPayment: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>,
   confirmApprovalRetry: (payment: PaymentApproval, signal: AbortSignal) => Promise<boolean>, privateSwapFill?: PrivateSwapFillPermission) {
   return attachPaymentFrame({ frame, expectedOrigin: 'https://checkout.example', session, journal: createPaymentJournal(), signal,
-    reviewRequest, confirmPayment, confirmApprovalRetry, privateSwapFill });
+    reviewRequest, confirmPayment, confirmApprovalRetry, ...(privateSwapFill && { privateSwapFill }) });
 }
 
 export async function fillFromMarketplace(hostOrigin: string, signal: AbortSignal, id: string, transaction: unknown) {
@@ -24,7 +24,9 @@ export async function connectExisting(
 ) {
   const withProvider = fromEip1193({ address, provider });
   const withSigner = fromTypedDataSigner({ address, signTypedData: sign });
-  const session = await connectMiden({ wallet: withProvider, signal, noteFaucets: [faucetId] });
+  const session = await connectMiden({ wallet: withProvider, signal, noteFaucets: [faucetId],
+    onProgress(stage) { stage.toUpperCase(); },
+  });
   const state = await session.refresh();
   const balance: bigint = state.balance;
   const review = await session.prepareSend({

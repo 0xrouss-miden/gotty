@@ -8,15 +8,22 @@ type WritableKeys<T> = {
 
 // keyof a union only includes shared keys. Distribute before collecting all
 // keys and writable keys, keeping each set together with its original variant.
-type Shape<T> = T extends unknown ? [T, keyof T, WritableKeys<T>] : never;
+type AnyKeys<T> = { [K in keyof T]-?: 0 extends (1 & T[K]) ? K : never }[keyof T];
+type Shape<T> = T extends unknown ? [T, keyof T, WritableKeys<T>, AnyKeys<T>] : never;
 export type Compatible<A, B> =
   [A] extends [B] ? [B] extends [A] ?
     [Shape<A>] extends [Shape<B>] ? [Shape<B>] extends [Shape<A>] ? true
-      : 'Current property names or writable keys differ from dev.1'
-      : 'A dev.1 property was removed or made readonly'
+      : 'Current property names, writability or any types differ from dev.1'
+      : 'A dev.1 property changed name, writability or any type'
     : 'Current values cannot be used by a dev.1 consumer'
     : 'A dev.1 value no longer fits the current type';
 export type Assert<T extends true> = T;
+
+// Public classes in the two packages have different private brands. Check a
+// caller's arguments independently of the instance returned by a constructor.
+export type CallShape<Args extends unknown[]> = { [K in keyof Args]: Shape<Args[K]> };
+export type StaticCall<Args extends unknown[], Result> = [CallShape<Args>, Pick<Awaited<Result>, keyof Awaited<Result>>];
+export type ConstructorShape<T> = T extends abstract new (...args: infer A) => unknown ? CallShape<A> : never;
 
 // Negative controls run in the same compiler pass as the SDK comparison.
 // @ts-expect-error An existing app may update a writable receipt.
@@ -32,3 +39,11 @@ export type ChangedAsset = Assert<Compatible<A | B, Readonly<A> | B>>;
 type C = { kind: 'token'; amount: bigint };
 // @ts-expect-error Changing which variant allows writes leaves the set of field names unchanged.
 export type MovedKey = Assert<Compatible<A | Readonly<C>, Readonly<A> | C>>;
+
+// @ts-expect-error A previously accepted option disappears behind an unchanged method signature.
+export type ChangedInput = Assert<Compatible<CallShape<[{ id: string; onClose?: () => void }]>, CallShape<[{ id: string }]>>>;
+
+// @ts-expect-error An optional property does not permit an explicit undefined under exact optional semantics.
+export type ChangedOptional = Assert<Compatible<{ mode?: string }, { mode?: string | undefined }>>;
+// @ts-expect-error Widening a callback to any loses the contextual type for an unannotated parameter.
+export type ChangedCallback = Assert<Compatible<{ log?: (s: string) => void }, { log?: ReturnType<typeof JSON.parse> }>>;

@@ -9,7 +9,7 @@ const baseline = resolve(here, 'dev.1.d.ts');
 const probe = resolve(here, 'consumer.ts');
 const manifest = JSON.parse(readFileSync(resolve(sdk, 'package.json'), 'utf8'));
 const options = {
-  strict: true, noEmit: true, allowImportingTsExtensions: true, types: [],
+  strict: true, exactOptionalPropertyTypes: true, noEmit: true, allowImportingTsExtensions: true, types: [],
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
 const roots = [baseline, ...Object.values(manifest.exports).map(file => resolve(sdk, file.replace(/\.js$/, '.d.ts')))];
@@ -77,8 +77,13 @@ function classContract(symbol) {
     bases: declaration.heritageClauses?.map(signature),
     members: members.map(signature),
     keys: [...new Set(keys)].join(' | ') || 'never',
+    staticMethods: members.filter(node => ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) &&
+      ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static).map(node => node.name.text),
   };
 }
+
+// Check every public proof mode, including the default, plus the read-only wallet adapter.
+const modes = ['', "<'local'>", "<'remote'>", "<'local' | 'remote'>"];
 
 const lines = [readFileSync(resolve(here, 'assertions.ts'), 'utf8')];
 let types = 0, names = 0;
@@ -103,8 +108,27 @@ for (const [i, entry] of entries.entries()) {
     if (old.flags & ts.SymbolFlags.Class) {
       const contract = classContract(old);
       assert.deepEqual(classContract(next), contract, label);
-      const pick = side => 'Pick<' + side + i + '.' + name + ', ' + contract.keys + '>';
-      lines.push('type Instance' + names + '_' + name + ' = Assert<Compatible<' + pick('Old') + ', ' + pick('New') + '>>; // ' + label);
+      const variants = prior.typeParameters?.[0].name.text === 'Mode' ? modes
+        : name === 'GottyWalletAdapter' ? ['', '<GottyAssetAdapterOptions>'] : [''];
+      for (const [n, variant] of variants.entries()) {
+        const pick = side => {
+          const suffix = variant.replace('GottyAssetAdapterOptions', side + i + '.GottyAssetAdapterOptions');
+          return 'Pick<' + side + i + '.' + name + suffix + ', ' + contract.keys + '>';
+        };
+        lines.push('type Instance' + names + '_' + name + n + ' = Assert<Compatible<' + pick('Old') + ', ' + pick('New') + '>>; // ' + label);
+      }
+      const constructor = side => 'ConstructorShape<typeof ' + side + i + '.' + name + '>';
+      lines.push('type Constructor' + names + '_' + name + ' = Assert<Compatible<' + constructor('Old') + ', ' + constructor('New') + '>>; // ' + label);
+      // Parameters<T> only sees the last overload. Infer all overloads together.
+      for (const method of new Set(contract.staticMethods)) {
+        const overloads = contract.staticMethods.filter(key => method === key);
+        const id = 'Static' + names + '_' + name + '_' + method;
+        const calls = overloads.map((_, n) => '(...args: infer A' + n + '): infer R' + n).join('; ');
+        const shapes = overloads.map((_, n) => 'StaticCall<A' + n + ', R' + n + '>').join(', ');
+        lines.push('type ' + id + 'Calls<T> = T extends { ' + calls + ' } ? [' + shapes + '] : never;');
+        const args = side => id + 'Calls<typeof ' + side + i + '.' + name + '.' + method + '>';
+        lines.push('type ' + id + ' = Assert<Compatible<' + args('Old') + ', ' + args('New') + '>>; // ' + label);
+      }
       continue;
     }
     if (old.flags & ts.SymbolFlags.Function) {
@@ -114,7 +138,7 @@ for (const [i, entry] of entries.entries()) {
       lines.push('type Value' + names + '_' + name + ' = Assert<Compatible<typeof Old' + i + '.' + name + ', typeof New' + i + '.' + name + '>>; // ' + label);
     }
     if (old.flags & ts.SymbolFlags.Type) {
-      const variants = prior.typeParameters?.[0].name.text === 'Mode' ? ['', "<'local'>", "<'remote'>", "<'local' | 'remote'>"] : [''];
+      const variants = prior.typeParameters?.[0].name.text === 'Mode' ? modes : [''];
       for (const mode of variants) {
         const type = '.' + name + mode;
         lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + ', New' + i + type + '>>; // ' + label);
