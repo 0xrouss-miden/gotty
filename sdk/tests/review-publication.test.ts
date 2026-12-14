@@ -65,6 +65,8 @@ test('private send reviews preserve consent, backups and publication state', asy
     const before = listings.mock.callCount();
     const preparing = session.prepareSend(payment);
     payment.amount = 11n;
+    payment.confirmDisclosure = () => assert.fail('The payment switched disclosure methods');
+    payment.saveNoteFile = async () => assert.fail('The payment switched backup writers');
     const review = await preparing;
     try {
       assert.equal(review.visibility, 'private');

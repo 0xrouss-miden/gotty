@@ -8,7 +8,7 @@ import { GuardianHttpClient, GuardianHttpError, type ExecutionDelta } from '@ope
 import {
   connectMiden, fromTypedDataSigner, type NonFungibleAsset, type PrivateFungibleNoteFile,
   type PrivateFungibleSendDisclosure, type PrivateNonFungibleNoteFile, type PrivateNonFungibleSendDisclosure,
-  type ProvingMode, type SwapOfferFiles, type SwapOfferOptions,
+  type ProvingMode, type RestoreSwapOfferOptions, type SwapOfferFiles, type SwapOfferOptions,
 } from '@gotty/miden';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
@@ -25,6 +25,7 @@ test('a second device can finish only the original approved creation', async t =
     accountFile, accountId, advance, chain, consume, controls, drafts, guardian, guardianApi, maker, network, now,
     openDevice, owner, pay, post, put, receive, session, state, taker,
   } = await createGuardianFixture(t);
+  const changedDisclosure = () => assert.fail('The disclosure method changed after the call');
 
   await t.test('a second EVM session can execute exactly the saved maker approval after the first loses the signed POST response', async t => {
     const ownerWallet = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
@@ -46,12 +47,14 @@ test('a second device can finish only the original approved creation', async t =
     t.after(() => first.close());
     const initialPosts = post.mock.callCount(), initialPuts = put.mock.callCount();
     let backup: SwapOfferFiles | undefined, canSave = false;
+    let prepareConsents = 0, restoreConsents = 0;
     const prepare = () => {
       const options: SwapOfferOptions<ProvingMode> = {
         offer: pay, request: receive,
         confirmDisclosure(details) {
           assert.equal(this, options);
           assert.deepEqual(details.prover, { mode: 'local' });
+          prepareConsents++;
           return true;
         },
         async saveOfferFiles(files) {
@@ -61,12 +64,14 @@ test('a second device can finish only the original approved creation', async t =
         },
       };
       const pending = first.prepareSwapOffer(options);
+      options.confirmDisclosure = changedDisclosure;
       options.saveOfferFiles = async () => assert.fail('The backup writer changed after preparation');
       return pending;
     };
     const canceled = await prepare();
     first.cancelReview(canceled.id);
     const review = await prepare();
+    assert.equal(prepareConsents, 2);
     assert.notEqual(review.noteId, canceled.noteId);
     await assert.rejects(first.authorize(review.id), /backup unavailable/i);
     assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [0, initialPosts, 0]);
@@ -86,14 +91,25 @@ test('a second device can finish only the original approved creation', async t =
       noteId: backup.noteId, offerFile: backup.offerFile, returnFile: backup.returnFile, calls: 0,
       confirmDisclosure() { this.calls++; return false; },
     };
-    await assert.rejects(second.importSwapReturn(delivery), /permission/i);
+    const importing = second.importSwapReturn(delivery);
+    delivery.confirmDisclosure = changedDisclosure;
+    await assert.rejects(importing, /permission/i);
     assert.equal(delivery.calls, 1);
-    const resume = (accept = true, operation = handles[0]) => second.restoreSwapOffer({ operation, files: backup!, confirmDisclosure(details) {
-      assert.equal(this.files, backup);
-      assert.deepEqual([details.offer, details.request], [pay, receive]);
-      assert.deepEqual(details.prover, { url: network.proverUrl, receives: 'transaction-witness' });
-      return accept;
-    } });
+    const resume = (accept = true, operation = handles[0]) => {
+      const options: RestoreSwapOfferOptions<ProvingMode> = {
+        operation, files: backup!,
+        confirmDisclosure(details) {
+          assert.equal(this, options);
+          assert.deepEqual([details.offer, details.request], [pay, receive]);
+          assert.deepEqual(details.prover, { url: network.proverUrl, receives: 'transaction-witness' });
+          restoreConsents++;
+          return accept;
+        },
+      };
+      const pending = second.restoreSwapOffer(options);
+      options.confirmDisclosure = changedDisclosure;
+      return pending;
+    };
     await assert.rejects(resume(false), /permission/i);
     assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [1, initialPosts + 1, 1]);
     const previous = creation.status;
@@ -149,7 +165,9 @@ test('a second device can finish only the original approved creation', async t =
     await assert.rejects(resume(), /does not hold/i);
     creation.status = previous;
     await assert.rejects(resume(true, { ...handles[0], approvalExpiresAt: review.expiresAt + 1 }), /approval window/i);
+    const beforeRestore = restoreConsents;
     const restored = await resume();
+    assert.equal(restoreConsents, beforeRestore + 1);
     assert.deepEqual(restored, review);
     acknowledged = true;
     await assert.rejects(second.authorize(restored.id), /already recorded a delta/i);
@@ -216,7 +234,6 @@ test('a second device can finish only the original approved creation', async t =
       const postsBefore = post.mock.callCount(), sync = t.mock.method(firstDevice, 'syncChain');
       const initialAsset = selected && { ...selected };
       type Backup = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;
-      const changedDisclosure = () => assert.fail('The disclosure method changed after the call');
       const prepare = (approve: boolean, saveNoteFile: (file: Backup) => Promise<void>) => {
         const options = {
           to, ...(selected ? { asset: selected } : { assets: rows }),

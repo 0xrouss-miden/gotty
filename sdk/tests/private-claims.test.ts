@@ -16,6 +16,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
     offeredToken, openDevice, otherDraft, otherFetched, otherNote, otherProof, previous, rpcNote, secondId, session,
     signer,
   } = await createGuardianFixture(t);
+  const changedDisclosure = () => assert.fail('The claim switched disclosure methods');
 
   for (const boundary of ['disclosure', 'offer lookup', 'account preflight', 'proposal listing', 'preview height', 'local preview'] as const) {
     await t.test(`ending a private fill during ${boundary} stops the review at that boundary`, async t => {
@@ -130,8 +131,11 @@ test('a recovered session scopes private reads and publishes only authorized rev
       return false;
     } }), /permission/i);
     assert.equal(lookup.mock.callCount(), 0);
-    await assert.rejects(session.preparePrivateNonFungibleClaim(options), (error: unknown) =>
+    const pending = session.preparePrivateNonFungibleClaim(options);
+    options.confirmDisclosure = changedDisclosure;
+    await assert.rejects(pending, (error: unknown) =>
       error instanceof PrivateClaimUnavailableError && error.reason === 'awaiting-inclusion' && error.noteId === input.noteId);
+    assert.equal(prompts, 1);
     assert.equal(lookup.mock.callCount(), 1);
     assert.equal(approvals.mock.callCount(), signs);
   });
@@ -172,6 +176,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
       confirmDisclosure() { this.calls++; return true; },
     };
     const preparing = scalarWallet.preparePrivateClaim(claim);
+    claim.confirmDisclosure = changedDisclosure;
     claim.noteBytes.fill(0);
     const scalar = await preparing;
     assert.equal(claim.calls, 1);
@@ -179,11 +184,19 @@ test('a recovered session scopes private reads and publishes only authorized rev
     scalarWallet.cancelReview(scalar.id);
 
     const wallet = await openWallet();
-    const bundle = { ...options, expectedAssets: [credit], calls: 0, confirmDisclosure() { this.calls++; return true; } };
-    const prepare = () => wallet.preparePrivateFungibleClaim(bundle);
+    let confirmations = 0;
+    const prepare = () => {
+      const bundle = {
+        ...options, expectedAssets: [credit],
+        confirmDisclosure() { assert.equal(this, bundle); confirmations++; return true; },
+      };
+      const pending = wallet.preparePrivateFungibleClaim(bundle);
+      bundle.confirmDisclosure = changedDisclosure;
+      return pending;
+    };
     listed = directed = canonical;
     const bundled = await prepare();
-    assert.equal(bundle.calls, 1);
+    assert.equal(confirmations, 1);
     assert.equal(bundled.id, scalar.id);
     assert.deepEqual(bundled.assets, [credit]);
     wallet.cancelReview(bundled.id);
