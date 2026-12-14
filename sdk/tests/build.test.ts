@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-test('the SDK build retires only obsolete flat modules and preserves unknown output pairs for verification', t => {
+test('the SDK build retires only known obsolete modules and preserves unknown output pairs for verification', t => {
   const dir = mkdtempSync(join(tmpdir(), 'gotty-build-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sdk = fileURLToPath(new URL('../', import.meta.url));
@@ -29,8 +29,19 @@ test('the SDK build retires only obsolete flat modules and preserves unknown out
     for (const ext of ['.js', '.d.ts']) writeFileSync(join(dir, 'dist', name + ext), '');
   }
 
+  // Only one of these modules moved out of each folder. The names alone are insufficient.
+  for (const folder of ['account', 'notes']) {
+    mkdirSync(join(src, folder));
+    mkdirSync(join(dist, folder));
+    for (const name of ['notifications', 'handles']) {
+      for (const ext of ['.js', '.d.ts']) writeFileSync(join(dist, folder, name + ext), '');
+    }
+  }
+
   const path = [join(sdk, '../node_modules/.bin'), process.env.PATH].join(delimiter);
   execFileSync('npm', ['run', 'build'], { cwd: dir, env: { ...process.env, PATH: path } });
   assert.deepEqual(readdirSync(join(dir, 'dist')).sort(), ['accounts.d.ts', 'accounts.js', 'extra.d.ts', 'extra.js', 'miden']);
-  assert.deepEqual(readdirSync(dist).sort(), [...stray, 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());
+  assert.deepEqual(readdirSync(dist).sort(), [...stray, 'account', 'notes', 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());
+  assert.deepEqual(readdirSync(join(dist, 'account')).sort(), ['handles.d.ts', 'handles.js']);
+  assert.deepEqual(readdirSync(join(dist, 'notes')).sort(), ['notifications.d.ts', 'notifications.js']);
 });

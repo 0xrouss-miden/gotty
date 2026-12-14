@@ -26,3 +26,7 @@ retire('miden', [
   'recallable-note', 'recallable-output', 'review-approval', 'send-options', 'session-types', 'store-browser',
   'store-node', 'swap', 'swap-maker', 'swap-return', 'swap-return-types', 'transaction-id', 'transaction-lifecycle', 'types',
 ]);
+
+// These helpers moved twice. A checkout built between the moves has the intermediate paths.
+retire('miden/account', ['notifications']);
+retire('miden/notes', ['handles']);
