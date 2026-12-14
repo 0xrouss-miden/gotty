@@ -3,7 +3,7 @@ import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
 import { midenTestnet, snapshotNetwork } from './miden/network.ts';
 import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving/policy.ts';
-import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/wallet.ts';
+import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/index.ts';
 
 export {
   connectEvmSigner, fromEip1193, fromTypedDataSigner,
@@ -19,24 +19,30 @@ export type {
   AccountAsset, AccountSnapshot, FungibleNoteToClaim, HistoryEntry, HistoryOptions, HistoryPage, MidenNetwork,
   NoteFaucets, NoteToClaim, OperationHandle, OperationStatus, OperationUpdate, Progress, Receipt, Review,
   SendOptions, Snapshot, WatchAccountOptions,
-} from './miden/wallet.ts';
+} from './miden/index.ts';
+export type { FungibleAmount, NonFungibleAsset } from './miden/account/types.ts';
 export type {
-  ConfirmPrivateDisclosure, FungibleAmount, PrivateClaimDisclosure, PrivateClaimOptions, PrivateClaimReview,
-  NonFungibleAsset, PrivateNonFungibleClaimDisclosure, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview,
-  PrivateFungibleClaimDisclosure, PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
-  PrivateFungibleNoteFile, PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview,
-  PrivateNonFungibleNoteFile, PrivateNonFungibleSendDisclosure, PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview,
-  RestoreSignedPrivateNonFungibleSendOptions, RestoreSignedPrivateFungibleSendOptions, PrivateSendReceipt,
-  PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, SavePrivateNoteFile,
-  RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure, SwapOfferFiles,
-  SwapOfferOptions, SwapOfferReview,
-} from './miden/types.ts';
+  ConfirmPrivateDisclosure, PrivateClaimDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimDisclosure,
+  PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateFungibleNoteFile, PrivateNonFungibleClaimDisclosure,
+  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile, PrivateNoteDisclosure,
+  PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile,
+} from './miden/notes/types.ts';
+export type {
+  PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions,
+} from './miden/operation-recovery/receipts.ts';
+export type {
+  PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview, PrivateNonFungibleSendDisclosure,
+  PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview, RecallOptions, RecallReview, RecallableSendOptions,
+  RecallableSendReview, RestoreSignedPrivateFungibleSendOptions, RestoreSignedPrivateNonFungibleSendOptions,
+} from './miden/payments/types.ts';
+export type {
+  RestoreSwapOfferOptions, SwapAsset, SwapFillDisclosure, SwapFillOptions, SwapFillReview, SwapOfferDisclosure,
+  SwapOfferFiles, SwapOfferOptions, SwapOfferReview, SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions,
+} from './miden/swaps/types.ts';
 export type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './miden/candidate-recovery/index.ts';
-export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swaps/return-types.ts';
-export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './miden/payments/recall-types.ts';
 
 export { midenTestnet } from './miden/network.ts';
 

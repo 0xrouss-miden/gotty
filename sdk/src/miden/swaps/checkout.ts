@@ -5,7 +5,7 @@ import {
 import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
 import { expectedPayback, matchesNoteFileEncoding, readTerms, withSwapHandles } from './offer.ts';
-import type { SwapAsset } from '../types.ts';
+import type { SwapAsset } from './types.ts';
 
 type Terms = ReturnType<typeof readTerms>;
 type CheckoutSwap = Readonly<{

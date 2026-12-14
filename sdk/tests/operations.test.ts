@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FaucetType, MidenClient } from '@miden-sdk/miden-sdk';
-import { readOperationHandle, resolveOperation, type OperationHandle } from '../src/miden/operation-recovery/chain.ts';
+import { resolveOperation } from '../src/miden/operation-recovery/chain.ts';
+import { readOperationHandle } from '../src/miden/operation-recovery/handle.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 
 const proposalId = '0x' + '11'.repeat(32);

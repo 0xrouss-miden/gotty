@@ -5,13 +5,10 @@ import { withNoteHandles } from '../notes/handles.ts';
 import { isBlock } from './handle.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
 
-import type { OperationHandle, OperationStatus } from '../types.ts';
-export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from '../types.ts';
+import type { OperationHandle, OperationStatus } from './types.ts';
 
 type DeltaEvidence = { proposalId: string; status: DeltaStatus['status']; txId?: string };
 type ChainEvidence = { block?: number; scannedThrough: number; tip: number };
-
-export { readOperationHandle } from './handle.ts';
 
 export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: OperationHandle,
   inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T,

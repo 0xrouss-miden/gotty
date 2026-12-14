@@ -2,11 +2,9 @@ import { whileActive } from '../../lifetime.ts';
 import { notify } from './notifications.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, GuardianSessionEndedError } from '../errors.ts';
+import type { WatchOptions } from './types.ts';
 
-import type { WatchOptions as WatchAccountOptions } from '../types.ts';
-export type { WatchOptions as WatchAccountOptions } from '../types.ts';
-
-type Listener<T> = Pick<WatchAccountOptions<T>, 'onSnapshot' | 'onError'> & {
+type Listener<T> = Pick<WatchOptions<T>, 'onSnapshot' | 'onError'> & {
   intervalMs: number;
   stop: () => void;
 };
@@ -38,7 +36,7 @@ export class AccountObserver<T> {
     authority.signal.addEventListener('abort', this.#onEnd, { once: true });
   }
 
-  watch({ onSnapshot, onError, signal, intervalMs = 10_000 }: WatchAccountOptions<T>): () => void {
+  watch({ onSnapshot, onError, signal, intervalMs = 10_000 }: WatchOptions<T>): () => void {
     this.#authority.assertActive();
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647) {
       throw new RangeError('intervalMs must be an integer between 1 and 2147483647.');

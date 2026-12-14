@@ -3,7 +3,8 @@ import type { Multisig } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import { canonicalFungibles } from '../notes/private.ts';
 import { buildPrivateSendProposal, copyPrivateSendFile, restorePrivateSendProposal } from './private-proposal.ts';
-import type { FungibleAmount, PrivateFungibleNoteFile } from '../types.ts';
+import type { FungibleAmount } from '../account/types.ts';
+import type { PrivateFungibleNoteFile } from '../notes/types.ts';
 
 export { canonicalFungibles as normalizeFungibleSendAssets } from '../notes/private.ts';
 

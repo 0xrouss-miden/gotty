@@ -1,8 +1,6 @@
 import { AccountId, NoteScript, NoteType, type Account, type MidenClient, type VaultAsset } from '@miden-sdk/miden-sdk';
 import { noteAssetCount, withNoteHandles } from '../notes/handles.ts';
-import type { FungibleNoteToClaim } from './types.ts';
-import type { AccountAsset } from '../types.ts';
-export type { AccountAsset } from '../types.ts';
+import type { AccountAsset, FungibleNoteToClaim } from './types.ts';
 
 export function describeAsset(asset: VaultAsset): AccountAsset {
   return withNoteHandles<AccountAsset>(own => {

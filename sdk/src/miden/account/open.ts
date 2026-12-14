@@ -8,7 +8,6 @@ import { AccountSelectionRequiredError, PilotError } from '../errors.ts';
 import { whileActive } from '../../lifetime.ts';
 import { notify } from './notifications.ts';
 import type { AccountSelection, Progress } from './types.ts';
-export type { AccountSelection, Progress } from './types.ts';
 
 export async function chooseAccount(
   compatibleIds: readonly string[], { accountId, selectAccount }: AccountSelection, signal: AbortSignal,

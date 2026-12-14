@@ -8,7 +8,7 @@ import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import type { ExecutionDelta } from '@openzeppelin/guardian-client';
 import { PrivateClaimUnavailableError } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('successive private P2ID claims each need consent and an exact receipt releases the first attempt', async t => {

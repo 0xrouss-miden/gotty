@@ -14,7 +14,7 @@ import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../operation-recovery/private-receipt.ts';
 import { randomNoteWord } from '../swaps/offer.ts';
-import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../types.ts';
+import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../notes/types.ts';
 
 type FileDescriptor = Omit<PrivateFungibleNoteFile, 'assets'>;
 type Terms = Pick<PrivateFungibleNoteFile, 'assets'> | Pick<PrivateNonFungibleNoteFile, 'asset'>;

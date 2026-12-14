@@ -6,7 +6,7 @@ import {
   GuardianHttpClient, GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta,
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('approval recovery rechecks the account on the issuing device', async t => {

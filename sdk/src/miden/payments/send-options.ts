@@ -1,7 +1,7 @@
 import { parseAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
 import type { ProvingMode } from '../proving/policy.ts';
-import type { ConfirmPrivateDisclosure, SavePrivateNoteFile } from '../types.ts';
+import type { ConfirmPrivateDisclosure, SavePrivateNoteFile } from '../notes/types.ts';
 
 export type SendOptions<Mode extends ProvingMode = 'remote'> = {
   to: string;

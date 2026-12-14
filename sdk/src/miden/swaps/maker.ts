@@ -14,7 +14,7 @@ import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
 import { randomNoteWord, readTerms, swapPaybackRecipient } from './offer.ts';
-import type { SwapAsset, SwapOfferFiles } from '../types.ts';
+import type { SwapAsset, SwapOfferFiles } from './types.ts';
 
 export function swapAsset(input: SwapAsset): SwapAsset {
   return Object.freeze({ faucetId: accountId(input.faucetId), amount: validateAmount(input.amount) });

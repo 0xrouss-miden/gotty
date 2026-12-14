@@ -10,11 +10,13 @@ import { notify } from '../account/notifications.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { checkClaimUnspent } from '../notes/private.ts';
 import { matchesIntent, type Intent } from './selection.ts';
-import type { RecallReview } from '../payments/recall-types.ts';
-import type { Progress, Review } from '../account/types.ts';
+import type { Progress } from '../account/types.ts';
+import type { PrivateNoteFile } from '../notes/types.ts';
+import type { OperationHandle, OperationUpdate } from '../operation-recovery/types.ts';
+import type { RecallReview, Review } from '../payments/types.ts';
+import type { SwapFillReview, SwapOfferReview } from '../swaps/types.ts';
 import { copyOfferFiles } from '../swaps/maker.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
-import type { OperationHandle, OperationUpdate, PrivateNoteFile, SwapFillReview, SwapOfferReview } from '../types.ts';
 
 type Prepared = {
   draft: ReviewedProposal;

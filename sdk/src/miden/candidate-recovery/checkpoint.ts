@@ -2,7 +2,7 @@ import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import { PilotError } from '../errors.ts';
 import { readOperationHandle } from '../operation-recovery/handle.ts';
 import type { CandidateAbandonmentCheckpoint, CandidateIdentity, ExpiredCandidateReview } from './types.ts';
-import type { OperationHandle } from '../types.ts';
+import type { OperationHandle } from '../operation-recovery/types.ts';
 
 /** The signed interval is re-derived from Guardian and Miden on every read. */
 export function candidateOperation(candidate: CandidateIdentity): OperationHandle {

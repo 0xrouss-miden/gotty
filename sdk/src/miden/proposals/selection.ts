@@ -11,10 +11,11 @@ import { AccountConflictError, PilotError } from '../errors.ts';
 import { buildLocalProposal, type ReviewedProposal } from './local.ts';
 import { noteHandleScope, withNoteHandles } from '../notes/handles.ts';
 import type { VerifiedClaimInput } from '../notes/private.ts';
-import type { FungibleNoteToClaim } from '../account/types.ts';
+import type { FungibleAmount, FungibleNoteToClaim, NonFungibleAsset } from '../account/types.ts';
+import type { SavePrivateNoteFile } from '../notes/types.ts';
+import type { SwapOfferFiles, SwapOfferOptions } from '../swaps/types.ts';
 import type { VerifiedSwapOffer } from '../swaps/offer.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
-import type { FungibleAmount, NonFungibleAsset, SavePrivateNoteFile, SwapOfferFiles, SwapOfferOptions } from '../types.ts';
 
 type AuthenticatedClaim = { kind: 'claim'; note: { id: string }; authenticated: VerifiedClaimInput };
 export type PrivateClaimIntent = AuthenticatedClaim & { assets: readonly FungibleAmount[]; requireV2: boolean };

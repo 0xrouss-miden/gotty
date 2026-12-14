@@ -9,7 +9,7 @@ import type { ExecutionDelta } from '@openzeppelin/guardian-client';
 import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('a fresh payer session proves delivery of exactly its funded P2ID backup', async t => {

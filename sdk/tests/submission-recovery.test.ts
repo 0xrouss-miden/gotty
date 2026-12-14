@@ -4,7 +4,7 @@ import { MidenClient, RpcClient, TransactionSummary, Word } from '@miden-sdk/mid
 import { EcdsaSigner, MultisigClient } from '@openzeppelin/miden-multisig-client';
 import type { DeltaObject, ExecutionDelta, Signer } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, unavailableWorker } from './helpers/swap-fixture.ts';
 
 test('a proof can only be resent under the original reservation', async t => {

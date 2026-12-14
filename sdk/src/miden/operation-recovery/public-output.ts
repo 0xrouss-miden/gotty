@@ -9,7 +9,8 @@ import { findPaymentBlock, readOperationDelta } from './chain.ts';
 import { reviewPayment } from '../transactions/vault-effects.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
-import type { OperationHandle, PublicPaymentOutput, PublicPaymentOutputOptions } from '../types.ts';
+import type { PublicPaymentOutput, PublicPaymentOutputOptions } from './receipts.ts';
+import type { OperationHandle } from './types.ts';
 
 type Terms = Pick<PublicPaymentOutputOptions, 'recipientId' | 'faucetId' | 'amount'>;
 

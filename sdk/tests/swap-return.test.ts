@@ -4,7 +4,8 @@ import {
   Endpoint, FaucetType, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteAndArgs, NoteAndArgsArray, NoteArray,
   NoteAssets, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteType, RpcClient,
 } from '@miden-sdk/miden-sdk';
-import { importSwapReturn, type SwapReturnOptions } from '../src/miden/swaps/return.ts';
+import { importSwapReturn } from '../src/miden/swaps/return.ts';
+import type { SwapReturnOptions } from '../src/miden/swaps/types.ts';
 
 test('a fresh maker recovers the private P2ID from the block that filled the saved SWAP', async t => {
   const chain = await MidenClient.createMock();

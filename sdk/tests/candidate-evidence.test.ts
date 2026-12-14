@@ -10,7 +10,7 @@ import { AccountInspector, buildConsumeNotesTransactionRequestFromNotes, createM
 import { AccountConflictError, MidenPilotWallet } from '@gotty/miden/miden';
 import { inspectCandidateEvidence, sameCandidate } from '../src/miden/candidate-recovery/evidence.ts';
 import type { CandidateIdentity } from '../src/miden/candidate-recovery/types.ts';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 
 const generation = '2026-11-26T01:00:00.100200Z', terminal = '2026-11-26T01:00:01.100200Z';
 const empty = '0x' + '0'.repeat(64);

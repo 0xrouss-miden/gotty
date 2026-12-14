@@ -19,7 +19,25 @@ import { accountId, testnetAddress } from './address.ts';
 import { readSendOptions, type SendOptions } from './payments/send-options.ts';
 import { validateAmount } from './amount.ts';
 import { listFungibleNotes, readBalance } from './account/assets.ts';
-import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, Review, WatchAccountOptions } from './account/types.ts';
+import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, WatchAccountOptions } from './account/types.ts';
+import type {
+  ConfirmPrivateDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
+  PrivateFungibleNoteFile, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile,
+  PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport,
+} from './notes/types.ts';
+import type {
+  PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions,
+} from './operation-recovery/receipts.ts';
+import type { OperationHandle, OperationStatus, OperationUpdate } from './operation-recovery/types.ts';
+import type {
+  PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview, PrivateNonFungibleSendOptions,
+  PrivateNonFungibleSendReview, RecallOptions, RecallReview, RecallableSendOptions, RecallableSendReview,
+  RestoreSignedPrivateFungibleSendOptions, RestoreSignedPrivateNonFungibleSendOptions, Review,
+} from './payments/types.ts';
+import type {
+  RestoreSwapOfferOptions, SwapAsset, SwapFillOptions, SwapFillReview, SwapOfferOptions, SwapOfferReview, SwapReturnImport,
+  SwapReturnOptions,
+} from './swaps/types.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
 import { guardGuardianRead, guardNotePreparation } from './guardian/client-compat.ts';
 import { whileActive } from '../lifetime.ts';
@@ -53,37 +71,12 @@ import { readPrivateSendFile } from './operation-recovery/private-receipt.ts';
 import { publicPaymentOutput } from './operation-recovery/public-output.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './notes/recallable.ts';
 import { readRecallableFunding } from './operation-recovery/recallable-output.ts';
-import type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './payments/recall-types.ts';
 import { prepareSwapOffer, reviewSwapEffects } from './swaps/offer.ts';
 import { buildSwapOfferProposal, copyOfferFiles, isSwapCreation, restoreSwapOfferProposal, swapAsset } from './swaps/maker.ts';
 import { importSwapReturn, readSwapBackupTerms } from './swaps/return.ts';
-import type { SwapReturnImport, SwapReturnOptions } from './swaps/return-types.ts';
 import { signedSummaryAnchor } from './transactions/id.ts';
-import type {
-  ConfirmPrivateDisclosure, OperationHandle, OperationStatus, OperationUpdate, PrivateClaimOptions, PrivateClaimReview,
-  PrivateFungibleClaimOptions, PrivateFungibleClaimReview, PrivateFungibleNoteFile, PrivateFungibleSendDisclosure, PrivateFungibleSendOptions, PrivateFungibleSendReview,
-  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile,
-  PrivateNonFungibleSendOptions, PrivateNonFungibleSendReview, PrivateNoteDisclosure, RestoreSignedPrivateFungibleSendOptions,
-  RestoreSignedPrivateNonFungibleSendOptions,
-  PrivateNoteFile, PrivateNoteImport, PrivateSendReceipt, PrivateSendReceiptOptions, PublicPaymentOutput, PublicPaymentOutputOptions, RestoreSwapOfferOptions, SwapAsset,
-  SwapFillOptions, SwapFillReview, SwapOfferOptions, SwapOfferReview,
-} from './types.ts';
 
-export type { AccountAsset, OperationHandle, OperationStatus, OperationUpdate, Receipt } from './types.ts';
-export type {
-  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
-  ExpiredCandidateInspection, ExpiredCandidateReview,
-} from './candidate-recovery/index.ts';
-export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './payments/recall-types.ts';
-export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
-
-export type { MidenNetwork } from './network.ts';
 export type MidenPilotConfig = MidenNetwork;
-
-export type { SendOptions } from './payments/send-options.ts';
-export type {
-  AccountSelection, AccountSnapshot, FungibleNoteToClaim, NoteFaucets, NoteToClaim, Progress, Review, Snapshot, WatchAccountOptions,
-} from './account/types.ts';
 
 type SendTerms = Pick<PrivateFungibleNoteFile, 'assets'> | Pick<PrivateNonFungibleNoteFile, 'asset'>;
 type SendFile = PrivateFungibleNoteFile | PrivateNonFungibleNoteFile;

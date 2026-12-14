@@ -1,5 +1,5 @@
 import { PilotError } from '../errors.ts';
-import type { OperationHandle } from '../types.ts';
+import type { OperationHandle } from './types.ts';
 
 const fields = new Set([
   'version', 'network', 'accountId', 'guardianCommitment', 'proposalId', 'nonce', 'scanFrom',

@@ -8,11 +8,11 @@ import { accountId, isMidenDecodeError } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
 import { matchesNoteFileEncoding, noteAssetCount, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './handles.ts';
+import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import type {
-  FungibleAmount, NonFungibleAsset, PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
-} from '../types.ts';
+  PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
+} from './types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
-export type { ConfirmPrivateDisclosure, PrivateNoteDisclosure, PrivateNoteFile, PrivateNoteImport, SavePrivateNoteFile } from '../types.ts';
 
 /** The payment bytes or requested terms are demonstrably invalid without consulting a service. */
 export class InvalidPrivatePaymentInput extends PilotError {}

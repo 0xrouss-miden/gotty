@@ -2,7 +2,7 @@ import { hex } from '@scure/base';
 import { AccountId, NoteTag, NoteType, type FungibleAsset, type Note, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import { PilotError } from '../errors.ts';
 import { noteAssetCount, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
-import type { NonFungibleAsset } from '../types.ts';
+import type { NonFungibleAsset } from '../account/types.ts';
 
 // miden-sdk 0.19.0, miden::standards::notes::tx_fee::main. The tag alone is caller-controlled.
 const TX_FEE_SCRIPT_ROOT = '0xc37eff1b503b0eb3630b85744a1f61b80a30f2798f5ab74b502dd4812d493999';

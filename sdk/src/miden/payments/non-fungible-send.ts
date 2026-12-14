@@ -4,7 +4,8 @@ import { accountId, isMidenDecodeError } from '../address.ts';
 import { withNoteHandles } from '../notes/handles.ts';
 import { InvalidPrivatePaymentInput } from '../notes/private.ts';
 import { buildPrivateSendProposal, copyPrivateSendFile, restorePrivateSendProposal } from './private-proposal.ts';
-import type { NonFungibleAsset, PrivateNonFungibleNoteFile } from '../types.ts';
+import type { NonFungibleAsset } from '../account/types.ts';
+import type { PrivateNonFungibleNoteFile } from '../notes/types.ts';
 
 /** Decode both words locally and snapshot the issuer and complete asset before requesting disclosure. */
 export function normalizeNonFungibleSendAsset(input: NonFungibleAsset): NonFungibleAsset {

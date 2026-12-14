@@ -11,7 +11,7 @@ import { reviewPayment } from '../transactions/vault-effects.ts';
 import type { VerifiedClaimInput } from '../notes/private.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput, type RecallableNoteTerms } from '../notes/recallable.ts';
 import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
-import type { OperationHandle } from '../types.ts';
+import type { OperationHandle } from './types.ts';
 
 type Funding = RecallableNoteTerms & Readonly<{ noteId: string; txId: string; block: number }>;
 export type RecallableFundingResult =

@@ -7,7 +7,7 @@ import { guardGuardianRead } from '../guardian/client-compat.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import type { AccountObserver } from '../account/observer.ts';
 import { readOperationHandle } from '../operation-recovery/handle.ts';
-import type { OperationHandle } from '../types.ts';
+import type { OperationHandle } from '../operation-recovery/types.ts';
 import { requestCandidateAbandonment, waitForCandidateRequest } from './abandonment.ts';
 import { candidateOperation, readCandidateCheckpoint } from './checkpoint.ts';
 import { inspectCandidateEvidence, sameCandidate } from './evidence.ts';

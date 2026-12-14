@@ -4,7 +4,7 @@ import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './types.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from '../notes/handles.ts';
 import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
-import type { OperationHandle } from '../types.ts';
+import type { OperationHandle } from '../operation-recovery/types.ts';
 
 type Locator = Pick<OperationHandle, 'version' | 'network' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;
 type CandidateSources = {

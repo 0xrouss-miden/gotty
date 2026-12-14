@@ -1,5 +1,15 @@
 import type { HistoryEntry } from '@openzeppelin/guardian-client';
-import type { AccountAsset, OperationHandle, Receipt, WatchOptions } from '../types.ts';
+import type { Receipt } from '../operation-recovery/types.ts';
+
+export type AccountAsset =
+  | { kind: 'fungible'; issuerId: string; amount: bigint }
+  | { kind: 'nonFungible'; issuerId: string; vaultKey: string; value: string };
+
+/** One non-fungible asset, identified by its issuer and complete key and value words. */
+export type NonFungibleAsset = Readonly<Omit<Extract<AccountAsset, { kind: 'nonFungible' }>, 'kind'>>;
+
+/** One fungible issuer and its gross amount in integer base units. */
+export type FungibleAmount = Readonly<{ faucetId: string; amount: bigint }>;
 
 export interface AccountSelection {
   /** Previously chosen Miden account ID, as returned by the session. */
@@ -44,18 +54,11 @@ export type AccountSnapshot = Snapshot & {
   guardian: { nonce: number; commitment: string };
 };
 
-export type WatchAccountOptions = WatchOptions<AccountSnapshot>;
+export interface WatchOptions<T> {
+  onSnapshot: (snapshot: T) => void;
+  onError?: (error: unknown) => void;
+  intervalMs?: number;
+  signal?: AbortSignal;
+}
 
-type ReviewDetails =
-  { kind: 'send'; recipient: string; visibility: 'public' } |
-  { kind: 'send'; recipient: string; visibility: 'private'; noteId: string } |
-  { kind: 'claim'; noteId: string; visibility: Visibility };
-export type Review = Readonly<{
-  id: string;
-  operation: OperationHandle;
-  amount: bigint;
-  faucetId: string;
-  fee: bigint;
-  feeFaucetId: string;
-  expiresAt: number | undefined;
-} & ReviewDetails>;
+export type WatchAccountOptions = WatchOptions<AccountSnapshot>;

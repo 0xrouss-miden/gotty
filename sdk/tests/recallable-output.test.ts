@@ -9,7 +9,7 @@ import { buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionReque
   executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
 import { midenTestnet } from '../src/index.ts';
 import { readRecallableFunding } from '../src/miden/operation-recovery/recallable-output.ts';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 
 test('a fresh payer recovers one publicly funded P2IDE and its authenticated input from the original handle', async t => {

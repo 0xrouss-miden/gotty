@@ -9,7 +9,7 @@ import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
 import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
 import { storeAuthenticatedNote } from '../notes/private.ts';
-import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from '../types.ts';
+import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from './types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 
 export { withNoteHandles as withSwapHandles, matchesNoteFileEncoding } from '../notes/handles.ts';

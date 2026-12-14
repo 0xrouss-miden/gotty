@@ -9,9 +9,10 @@ import { reviewFungibleEffects, reviewNonFungibleSendEffects } from '../transact
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
-import type {
-  FungibleAmount, NonFungibleAsset, OperationHandle, PrivateFungibleNoteFile, PrivateNonFungibleNoteFile, PrivateNoteFile, PrivateSendReceipt,
-} from '../types.ts';
+import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
+import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile, PrivateNoteFile } from '../notes/types.ts';
+import type { PrivateSendReceipt } from './receipts.ts';
+import type { OperationHandle } from './types.ts';
 
 /** An approval requires the full output. A canonical receipt may use Miden's commitment to the original note. */
 function privateOutputId(summary: TransactionSummary, note: Note, senderId: string, allowReduced: boolean): string {

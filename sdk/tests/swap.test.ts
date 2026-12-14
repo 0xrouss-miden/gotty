@@ -9,7 +9,7 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { inspectCheckoutSwap } from '../src/miden/swaps/checkout.ts';
 import { prepareSwapOffer, reviewSwapEffects } from '../src/miden/swaps/offer.ts';
-import type { SwapFillOptions } from '../src/miden/types.ts';
+import type { SwapFillOptions } from '../src/miden/swaps/types.ts';
 import { createSwapChain } from './helpers/swap-fixture.ts';
 
 test('a fresh Guardian account reviews and fills a private standard SWAP', async t => {

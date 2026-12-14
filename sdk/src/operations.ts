@@ -2,10 +2,10 @@ import type { MidenSession } from './index.ts';
 import { createReadDeadline, whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
 import { isBlock, parseOperationHandle } from './miden/operation-recovery/handle.ts';
-import type { OperationHandle, Receipt } from './miden/types.ts';
+import type { OperationHandle, Receipt } from './miden/operation-recovery/types.ts';
 
 export { mergeOperationHandle, parseOperationHandle } from './miden/operation-recovery/handle.ts';
-export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './miden/types.ts';
+export type { OperationHandle, OperationStatus, OperationUpdate, Receipt } from './miden/operation-recovery/types.ts';
 
 export type InclusionResult =
   | { status: 'included'; receipt: Required<Receipt> }

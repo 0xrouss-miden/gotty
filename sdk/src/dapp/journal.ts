@@ -1,5 +1,5 @@
 import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
-import type { OperationHandle, OperationUpdate } from '../miden/types.ts';
+import type { OperationHandle, OperationUpdate } from '../miden/operation-recovery/types.ts';
 
 export type PaymentRequestKey = Readonly<{ origin: string; network: 'testnet'; accountId: string; requestId: string }>;
 export type SavedPayment = Readonly<{ fingerprint: string; operation?: OperationHandle; denied?: true }>;

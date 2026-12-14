@@ -12,7 +12,7 @@ import { fromTypedDataSigner } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openPayments } from '../guides/first-payment.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
-import type { OperationHandle } from '../src/miden/types.ts';
+import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { captureReports } from './helpers/notification-reports.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
