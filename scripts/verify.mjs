@@ -75,6 +75,7 @@ if (!values['package-only']) {
 const dir = mkdtempSync(join(tmpdir(), 'gotty-verify-'));
 try {
   const archive = pack(join(dir, 'first'));
+  execFileSync(process.execPath, ['scripts/api/verify.mjs'], { stdio: 'inherit' });
   const rebuilt = pack(join(dir, 'second'));
   assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
   const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };

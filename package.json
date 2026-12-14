@@ -11,6 +11,7 @@
     "build": "npm run check && npm run build --workspace ./demo",
     "preview": "npm run preview --workspace ./demo --",
     "check": "tsc --noEmit",
+    "check:api": "npm run build --workspace ./sdk && node scripts/api/verify.mjs && node --experimental-strip-types --test sdk/tests/public-api.test.ts",
     "lint": "eslint . --ext .jsx --max-warnings=0",
     "test": "npm test --workspace ./sdk",
     "verify": "node scripts/verify.mjs",

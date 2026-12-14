@@ -1,0 +1,18 @@
+# Checking the public SDK contract
+
+Run `npm run check:api` from the repository root after `npm ci`. The comparison uses the local TypeScript compiler and the nine package entry points. It works without Git history, a downloaded archive or a network connection. `npm run verify` runs the type comparison alongside the package checks. The [runtime test](../../sdk/tests/public-api.test.ts) loads all nine entries.
+
+The [reference declarations](./dev.1.d.ts) come from the [dev.1 package](../../examples/README.md#development-build-0240-dev1) built at `4de250e`. Internal paths are in a separate namespace so both versions resolve the same external dependencies. These declarations are test data and never ship in the SDK.
+
+The check compares export names and kinds, signatures and overloads, and public class members. It also compiles an application against both versions, checking mutual assignability and writable keys for exported types. Generic proof options run at their defaults and with local, remote and mixed modes. A diagnostic such as `Contract23_Receipt` identifies the affected exported name. Top-level writable keys catch a new `readonly` modifier that TypeScript assignment permits. Runtime behavior, nested property modifiers and changes in external peers need separate tests.
+
+To reproduce the reference, first check the original archive against its published development checksum. From the repository root run
+
+```sh
+reference=$(mktemp -d)
+tar xzf sdk/gotty-miden-0.24.0-dev.1.tgz -C "$reference"
+node scripts/api/snapshot.mjs "$reference/package" > "$reference/observed.d.ts"
+diff -u scripts/api/dev.1.d.ts "$reference/observed.d.ts"
+```
+
+For intentional API changes, review the difference, add consumer tests, record the migration and replace the reference in a separate commit. Never regenerate it as part of CI.
