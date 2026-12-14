@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { verifyVersion } from './version.mjs';
 
 export function cleanCommit(message, root = '.') {
@@ -34,11 +35,15 @@ export function retainCandidate(archive, commit, root = '.') {
   assert.equal(digest, archive.digest, 'The tested archive changed during verification.');
   const record = {
     name: '@gotty/miden', version, commit, filename, sha256: digest, bytes: bytes.length,
-    node: process.version, command: 'npm run beta:verify', verifiedAt: new Date().toISOString(),
+    // Different zlib builds can compress an identical tar stream differently.
+    tarSha256: sha256(gunzipSync(bytes)), zlib: process.versions.zlib,
+    node: process.version, npm: process.env.npm_config_user_agent?.match(/^npm\/([\d.]+)/)?.[1],
+    platform: process.platform, arch: process.arch,
+    command: 'npm run beta:verify', verifiedAt: new Date().toISOString(),
   };
   const sums = digest + '  ' + filename + '\n';
   if (previous) {
-    for (const key of ['name', 'version', 'filename', 'sha256', 'bytes']) {
+    for (const key of ['name', 'version', 'filename', 'sha256', 'tarSha256', 'bytes']) {
       assert.equal(previous[key], record[key], 'A different candidate already exists. Preserve it and prepare another version.');
     }
     assert.equal(sha256(readFileSync(join(output, filename))), digest, 'The retained SDK archive has changed. Preserve the original evidence.');

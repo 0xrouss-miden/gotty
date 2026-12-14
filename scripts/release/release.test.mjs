@@ -4,6 +4,7 @@ import fs, { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { candidateSlot, retainCandidate } from './candidate.mjs';
 import { prepareVersion, verifyVersion } from './version.mjs';
 
@@ -90,7 +91,8 @@ test('a partial write and failed restore report both errors and still restore th
 test('only the exact tested archive can be retained and a repeat preserves manual evidence', t => {
   const { root, current, read, write } = fixture(t);
   const commit = 'a'.repeat(40);
-  const bytes = 'the bytes installed by both consumers';
+  const payload = 'the bytes installed by both consumers';
+  const bytes = gzipSync(payload);
   const digest = createHash('sha256').update(bytes).digest('hex');
   write('copy.tgz', bytes);
   const archive = { path: join(root, 'copy.tgz'), digest };
@@ -98,17 +100,28 @@ test('only the exact tested archive can be retained and a repeat preserves manua
   assert.equal(existsSync(join(root, 'artifacts')), false);
   const output = retainCandidate(archive, commit, root);
   const filename = 'gotty-miden-' + current + '.tgz';
-  assert.equal(readFileSync(join(output, filename), 'utf8'), bytes);
+  assert.deepEqual(readFileSync(join(output, filename)), bytes);
   assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), digest + '  ' + filename + '\n');
   const record = JSON.parse(read('artifacts/' + current + '/verification.json'));
   assert.equal(record.commit, commit);
   assert.equal(record.sha256, digest);
+  assert.equal(record.tarSha256, createHash('sha256').update(payload).digest('hex'));
+  assert.equal(record.zlib, process.versions.zlib);
+  assert.equal(record.node, process.version);
   assert.ok(readFileSync(join(output, 'checklist.md'), 'utf8').includes(commit));
   writeFileSync(join(output, 'checklist.md'), 'Device testing in progress');
   assert.equal(retainCandidate(archive, commit, root), output);
   assert.throws(() => candidateSlot('b'.repeat(40), root), /different candidate/);
   assert.throws(() => retainCandidate(archive, 'b'.repeat(40), root), /different candidate/);
+  // A different gzip header can wrap identical tar bytes. The exact archive still matters.
+  const repacked = Buffer.from(bytes);
+  repacked.writeUInt32LE(1, 4);
+  write('copy.tgz', repacked);
+  assert.throws(() => retainCandidate({
+    ...archive, digest: createHash('sha256').update(repacked).digest('hex'),
+  }, commit, root), /different candidate/);
   assert.equal(readFileSync(join(output, 'checklist.md'), 'utf8'), 'Device testing in progress');
+  write('copy.tgz', bytes);
   writeFileSync(join(output, filename), 'different bytes');
   assert.throws(() => retainCandidate(archive, commit, root), /retained SDK archive has changed/);
 });

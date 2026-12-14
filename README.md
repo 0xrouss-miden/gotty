@@ -88,6 +88,8 @@ npm run beta:verify
 
 The command runs full verification and a read-only live sync. It keeps the same archive that the browser consumers installed. In the resulting directory run `shasum -a 256 -c SHA256SUMS` and complete [the wallet checklist](./scripts/release/checklist.md) on that archive. Repeating the check preserves the original evidence. A different commit or digest needs a fresh output directory or a new version. The scripts never create tags, publish packages or push changes.
 
+The release checksum always identifies the exact `.tgz` installed by the tests. Different zlib builds can produce different gzip streams from identical files. For a cross-platform comparison, `verification.json` also records the toolchain and the SHA-256 of the uncompressed tar stream. From the candidate directory, run `gzip -dc gotty-miden-*.tgz | shasum -a 256` and compare with `tarSha256`. Keep using the original archive for wallet checks.
+
 Compare with the [recorded candidate results](./examples/README.md#current-private-candidate). For the historical 0.23.0 checksum, set a POSIX umask of `022` before a fresh checkout of the `sdk-v0.23.0` tag, then run `npm ci` and `npm run pack:sdk`.
 
 ### Browser regression on testnet
