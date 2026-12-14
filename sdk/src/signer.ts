@@ -1,8 +1,8 @@
 import type { Eip712Signer, Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
 import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
 import type { Address, TypedDataDefinition } from 'viem';
-import type { SignTypedData } from './evm.ts';
-export type { SignTypedData } from './evm.ts';
+import type { SignTypedData } from './evm/types.ts';
+export type { SignTypedData } from './evm/types.ts';
 
 export async function connectGuardianSigner(
   address: Address,
