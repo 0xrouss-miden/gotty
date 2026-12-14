@@ -6,17 +6,24 @@ Start with the [payment example](./sdk/guides/first-payment.ts) for application 
 
 ## Where each decision lives
 
-| Owner | Responsibility |
+The [package manifest](./sdk/package.json) defines the nine supported import paths. The files and folders below are internal. A change to the approval flow should have one implementation for the payment guide, the demo and a merchant checkout.
+
+| Code | Responsibility |
 | --- | --- |
-| [connectMiden](./sdk/src/index.ts) and [EVM binding](./sdk/src/evm.ts) | Bind the selected provider or typed-data signer to a session. End it on logout or a wallet change. |
-| [Wallet](./sdk/src/miden/wallet.ts) | Open and close the session. Route each request through the scheduler and the appropriate payment, note or swap builder. |
-| [Candidate recovery](./sdk/src/miden/candidate-recovery/index.ts) | Inspect a signed interval, consume one review and reconcile an abandonment checkpoint. Only the session that received an acknowledgement remembers it. |
-| [Account observer](./sdk/src/miden/account/observer.ts) | Serialize access to the native store, share reads across subscribers and drain outstanding work before disposal. |
-| [Account state](./sdk/src/miden/account/state.ts) | Compare the local account, Guardian state and chain data. Recover public notes and release scoped native handles. |
-| [Review approval](./sdk/src/miden/proposals/approval.ts) | Hold the reviewed intent, save required backups, recheck the proposal and obtain or resume the matching approval. |
-| [Transaction lifecycle](./sdk/src/miden/transactions/lifecycle.ts) | Own the attempt from execution through proof, submission, reconciliation and the single permitted resend. |
-| [Operation handles](./sdk/src/miden/operation-recovery/handle.ts) and [receipt reads](./sdk/src/miden/operation-recovery/chain.ts) | Parse saved checkpoints and check the proposal and transaction against Guardian and the chain. |
-| [Checkout host](./sdk/src/dapp/host.ts) and [order journal](./sdk/src/dapp/journal.ts) | Scope requests to the connected frame and keep the order tied to its original operation. |
+| [EVM session](./sdk/src/evm.ts), [provider](./sdk/src/evm/provider.ts) and [signer](./sdk/src/signer.ts) | Bind the selected account to its EIP-712 callback. Stop using that account on logout, change or disconnect. |
+| [connectMiden](./sdk/src/index.ts) and [wallet](./sdk/src/miden/wallet.ts) | Open one account, connect its services and close them together. The wallet owns the session lifetime and schedules work through the [account observer](./sdk/src/miden/account/observer.ts). |
+| [Account state](./sdk/src/miden/account/state.ts) and [Guardian](./sdk/src/miden/guardian/authority.ts) | Reconcile the local account with Guardian and the chain. Keep authenticated calls tied to the active wallet. |
+| [Payments](./sdk/src/miden/payments/index.ts), [notes](./sdk/src/miden/notes/private.ts) and [swaps](./sdk/src/miden/swaps/prepare.ts) | Copy caller inputs, validate the intended assets and prepare a review. Private sends and swap offers share [signed approval restoration](./sdk/src/miden/proposals/creation.ts). |
+| [Proposal preparation](./sdk/src/miden/proposals/preparation.ts) and [approval](./sdk/src/miden/proposals/approval.ts) | Stage the review. On approval, save required backups, recheck the proposal and obtain or resume its signature. |
+| [Transactions](./sdk/src/miden/transactions/lifecycle.ts) and [proving](./sdk/src/miden/proving/policy.ts) | Track execution, proof, submission and reconciliation. Keep the exact proof for the single permitted resend. |
+| [Operation recovery](./sdk/src/miden/operation-recovery/lookup.ts) | Bind a [saved handle](./sdk/src/miden/operation-recovery/handle.ts) to this account and Guardian. Check the proposal, transaction and receipt against the chain. |
+| [Candidate recovery](./sdk/src/miden/candidate-recovery/recovery.ts) | Inspect the signed interval of an expired proposal and consume one session's review. Another session can check a [portable checkpoint](./sdk/src/miden/candidate-recovery/checkpoint.ts) without inheriting permission to sign. |
+
+## Checkout and wallet adapters
+
+The [host](./sdk/src/dapp/host.ts) grants a frame access to selected features. [Checkout](./sdk/src/dapp/checkout.ts) matches requested terms and disclosure to the prepared review. The [order manager](./sdk/src/dapp/orders.ts) owns in-flight requests, reservations, approval retries and receipt lookup. The [journal](./sdk/src/dapp/journal.ts) ties each order to its original operation. The [outbox](./sdk/src/dapp/outbox.ts) stores the original private payment file and records the recipient’s acknowledgement.
+
+The [wallet adapter](./sdk/src/wallet-adapter/adapter.ts) uses the same [frame client](./sdk/src/dapp/client.ts). A merchant can connect and check status without loading the Miden runtime. The [output reader](./sdk/src/wallet-adapter/output.ts) loads it on demand to verify a public invoice's note.
 
 ## Two checkpoints, one purchase
 
@@ -28,6 +35,8 @@ A host storage callback runs while the session has reserved the account. Keep it
 
 ## Changing the implementation
 
+- Put a workflow and its types in the feature that owns the decision. Use named exports for the intended interface. Keep public types independent of native implementations, including when re-exporting a type. The [dependency tests](./sdk/tests/architecture.test.ts) check the emitted JavaScript and declarations separately.
+- Keep a review, its approval and a retained proof with their original session. The [candidate tests](./sdk/tests/candidate-request.test.ts) cover which data can travel to a new session. The [payment tests](./sdk/tests/first-payment.test.ts) recover receipts after a reload.
 - Keep method overrides for the pinned Guardian and Miden clients in [client-compat.ts](./sdk/src/miden/guardian/client-compat.ts). The reservation must cover the entire override. Check [restoration and dispatch](./sdk/tests/client-compat.test.ts) and the [submission scenarios](./sdk/tests/submission-recovery.test.ts) when changing dependencies.
 - Preserve [the package entry points](./sdk/tests/public-api.test.ts) and the versioned operation format. The [installed consumer](./sdk/tests/browser/consumer.mjs) compiles the guide against the archive. The source demo uses a development alias, so a successful demo build alone cannot validate packaging.
 - Run `npm ci` and [`npm run verify`](./README.md#develop-and-package) with Chrome. The optional `--testnet` check ends before account lookup. Funded transactions and independent app trials have [separate acceptance criteria](./sdk/PLAN.md).
