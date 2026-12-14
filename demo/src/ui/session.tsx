@@ -511,7 +511,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
         observedBlock={snapshot?.syncHeight} disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
       <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={journalBusy}
-        journal={journal} observedBlock={currentSnapshot?.syncHeight} runOwnerAction={runCandidateRequest} />
+        journal={journal} observedBlock={currentSnapshot?.syncHeight} canonicalNonce={currentSnapshot?.guardian.nonce} runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} proving={wallet.proving ?? proving} />
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
         refresh={() => void refresh()} importFile={(file, issuer) => void importNote(file, issuer)} busy={Boolean(stage)} error={error} />}

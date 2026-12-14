@@ -19,6 +19,8 @@ type Props = {
   wallet: string;
   session: MidenSession<ProvingMode>;
   operation?: OperationHandle;
+  canonicalNonce?: number;
+  settledOperations?: readonly OperationHandle[];
   disabled?: boolean;
   savedOperations?: readonly OperationHandle[];
   runOwnerAction?(action: () => Promise<void>): Promise<void>;
@@ -75,7 +77,8 @@ const storageUnavailable = 'This browser could not read its saved checkpoints. Y
 const requestStage = 'Requesting candidate abandonment…';
 const runDirectly = (action: () => Promise<void>) => action();
 
-export function CandidateRecovery({ wallet, session, operation: journalOperation, savedOperations = [], disabled = false, runOwnerAction = runDirectly }: Props) {
+export function CandidateRecovery({ wallet, session, operation: journalOperation, canonicalNonce, settledOperations = [],
+  savedOperations = [], disabled = false, runOwnerAction = runDirectly }: Props) {
   const [view, setView] = useState<Recovery>({});
   const [saved, setSaved] = useState<SavedCandidate[]>([]);
   const [storageError, setStorageError] = useState(false);
@@ -187,7 +190,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
 
   async function follow(checkpoint: CandidateAbandonmentCheckpoint) {
     const signal = begin('Checking candidate status…');
-    setView(previous => ({ ...previous, status: undefined }));
+    setView(previous => ({ ...previous, status: undefined, message: undefined }));
     try {
       const status = await session.getCandidateAbandonment(checkpoint, { signal });
       signal.throwIfAborted();
@@ -198,6 +201,22 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
 
   const { operation, checkpoint, inspection, status } = view;
   const target = checkpoint ?? operation;
+  // These results depend on Guardian still being at the predecessor. A newer
+  // account read or journal entry invalidates them without proving an outcome.
+  const result = inspection?.status ?? status?.status;
+  const stale = target && (result === 'eligible' || result === 'notExpired' || result === 'retained' ||
+    result === 'waiting' || result === 'requestUnconfirmed') && (
+    (canonicalNonce !== undefined && canonicalNonce >= target.nonce) ||
+    settledOperations.some(handle => handle.accountId === target.accountId && handle.guardianCommitment === target.guardianCommitment &&
+      handle.nonce === target.nonce && handle.proposalId === target.proposalId)
+  );
+  useLayoutEffect(() => {
+    if (!stale) return;
+    authorization.current = undefined;
+    setView(previous => ({ ...previous, inspection: undefined, status: undefined, acceptsDependentRisk: undefined,
+      message: 'The account has advanced. Check the candidate again for the latest result.' }));
+  }, [stale]);
+
   const previousAcknowledgement = checkpoint && saved.find(row => row.key === candidateKey(checkpoint))?.previousAcknowledgement;
   const locked = disabled || Boolean(activity) || session.signal.aborted;
   const selecting = disabled || activity === requestStage || session.signal.aborted;
@@ -225,6 +244,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
     {error && <p role="alert">{error}</p>}
     {activity && <p role="status">{activity}</p>}
     {target && <p>Selected proposal <code>{target.proposalId}</code></p>}
+    {view.message && !status && <p role="status">{view.message}</p>}
     {operation && <DownloadOperationHandle handle={operation} accountId={session.id}>Download original operation handle</DownloadOperationHandle>}
     {operation && !checkpoint && inspection?.status !== 'eligible' && <>
       <p>Inspect the original operation with Guardian and Miden RPC. Requesting abandonment requires a separate owner signature.</p>
@@ -251,7 +271,6 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
         {previousAcknowledgement.abandonRequestedAt && <> at <time dateTime={previousAcknowledgement.abandonRequestedAt}>{previousAcknowledgement.abandonRequestedAt}</time></>}.
         {' '}<a href={`data:application/json,${encodeURIComponent(JSON.stringify(previousAcknowledgement))}`}
           download={`miden-abandonment-${checkpoint.proposalId}-previous-acknowledgement.json`}>Download previous acknowledgement</a></p>}
-      {view.message && !status && <p role="status">{view.message}</p>}
       {view.unsavedAcknowledgement && <p role="status">This browser could not save the acknowledgement. Download the updated checkpoint. The pre-signature checkpoint can also track this request.</p>}
       {status && <Outcome result={status} target={checkpoint} />}
       {status?.status === 'requestUnconfirmed' && (operation

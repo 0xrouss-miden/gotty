@@ -11,7 +11,7 @@ function JournalHost({ session, wallet, snapshot }) {
     {snapshot && <Dashboard wallet={session} evmAddress={wallet} snapshot={snapshot} busy={false}
       pendingOperations={journal.pendingOperations} />}
     <SavedOperations wallet={session} evmAddress={wallet} busy={false} runOwnerAction={action => action()}
-      journal={journal} observedBlock={snapshot?.syncHeight} />
+      journal={journal} observedBlock={snapshot?.syncHeight} canonicalNonce={snapshot?.guardian.nonce} />
   </>;
 }
 
@@ -41,6 +41,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async getOperationStatus(handle) {
       state.journalReads++;
       state.lastStatus = handle;
+      if (state.replaced) return { status: 'replaced' };
       if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
       return { status: 'pending' };
     },
@@ -60,6 +61,8 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async inspectExpiredCandidate(operation, { signal: reading }) {
       state.inspections++;
       state.reading = reading;
+      if (state.replaced) return { status: 'replaced' };
+      if (state.retained) return { status: 'retained' };
       if (state.hold) await new Promise(resolve => { state.finish = resolve; });
       return { status: 'eligible', review: { ...operation, candidateTimestamp: '2026-12-01T12:00:00Z', prevCommitment: original.guardianCommitment,
         newCommitment: original.proposalId, boundBlock: operation.scanFrom, boundBlockCommitment: original.guardianCommitment,

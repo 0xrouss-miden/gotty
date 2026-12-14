@@ -49,8 +49,8 @@ window.mountCandidate = ({ wallet, accountId, identity }) => {
       return control.outcome ?? { status: acknowledged ? 'waiting' : 'requestUnconfirmed' };
     },
   };
-  window.selectJournalOperation = operation => flushSync(() => {
-    root.render(<CandidateRecovery wallet={wallet} session={session} operation={operation} />);
+  window.selectJournalOperation = (operation, canonicalNonce) => flushSync(() => {
+    root.render(<CandidateRecovery wallet={wallet} session={session} operation={operation} canonicalNonce={canonicalNonce} />);
   });
   window.selectJournalOperation();
 };

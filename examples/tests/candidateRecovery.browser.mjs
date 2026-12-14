@@ -176,6 +176,15 @@ test('owner candidate recovery in Chromium', async t => {
     assert.equal((await download(after)).phase, 'acknowledged');
     await check(after).click();
     await status(after, /during quarantine/);
+    await after.evaluate(nonce => window.selectJournalOperation(undefined, nonce), identity.nonce);
+    await status(after, /Check the candidate again/);
+    assert.equal(await after.getByText(/during quarantine/).count(), 0);
+    await status(after, /could not save the acknowledgement/);
+    assert.equal((await download(after)).phase, 'acknowledged');
+    await after.evaluate(() => { window.candidate.outcome = { status: 'replaced' }; });
+    await check(after).click();
+    await status(after, /replaced the selected proposal/);
+    assert.equal(await after.evaluate(() => window.candidate.ownerPrompts), 1);
   });
 
   for (const timing of ['before acknowledgement write', 'during acknowledgement write', 'during prepared write']) {

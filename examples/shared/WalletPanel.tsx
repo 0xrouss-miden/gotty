@@ -876,7 +876,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
       <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}
-        runOwnerAction={action => run('Requesting candidate abandonment…', active => active === session ? action() : Promise.resolve())} />
+        canonicalNonce={snapshot?.guardian.nonce} runOwnerAction={action => run('Requesting candidate abandonment…', active => active === session ? action() : Promise.resolve())} />
     </>}
   </>;
 }

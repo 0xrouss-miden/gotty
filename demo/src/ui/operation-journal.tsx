@@ -89,12 +89,13 @@ export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined
   return { ...journal, pendingOperations };
 }
 
-export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, journal, observedBlock }: {
+export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, journal, observedBlock, canonicalNonce }: {
   wallet: MidenSession<ProvingMode>; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
-  journal: Journal; observedBlock?: number;
+  journal: Journal; observedBlock?: number; canonicalNonce?: number;
 }) {
   const [selected, setSelected] = useState<{ operation: OperationHandle; revision: number }>();
   const { rows, incomplete } = journal;
+  const settled = rows.filter(({ result }) => result.status === 'confirmed' || result.status === 'replaced').map(row => row.operation);
   return <div id="saved-operations">
     {(rows.length > 0 || incomplete) && <section className="panel diagnostics"><h2>Saved operations on this device</h2>
     {incomplete && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
@@ -108,6 +109,7 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, jour
       {result.status === 'confirmed' && result.receipt.txId && <a href={`${explorerUrl}/tx/${result.receipt.txId}`} rel="noreferrer" target="_blank">View transaction</a>}
     </li>)}</ul>
     </section>}
-    <CandidateRecovery key={selected?.revision ?? 0} wallet={evmAddress} session={wallet} operation={selected?.operation} disabled={busy} runOwnerAction={runOwnerAction} />
+    <CandidateRecovery key={selected?.revision ?? 0} wallet={evmAddress} session={wallet} operation={selected?.operation}
+      canonicalNonce={canonicalNonce} settledOperations={settled} disabled={busy} runOwnerAction={runOwnerAction} />
   </div>;
 }
