@@ -3,8 +3,6 @@ import { PilotError } from '../errors.ts';
 import { withNoteHandles } from '../notes/handles.ts';
 import { assertLocalProvingAvailable } from './policy.ts';
 
-export { assertLocalProvingAvailable };
-
 async function proveInWorker(execution: TransactionExecution, txId: string, signal: AbortSignal): Promise<Uint8Array> {
   signal.throwIfAborted();
   // Keep the worker URL static so the browser bundler packages the module and its ST WASM.

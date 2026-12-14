@@ -4,7 +4,8 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
-import { expectedPayback, matchesNoteFileEncoding, readTerms, withSwapHandles } from './offer.ts';
+import { matchesNoteFileEncoding, withNoteHandles } from '../notes/handles.ts';
+import { expectedPayback, readTerms } from './offer.ts';
 import type { SwapAsset } from './types.ts';
 
 type Terms = ReturnType<typeof readTerms>;
@@ -17,7 +18,7 @@ const isNoteId = (id: unknown): id is string => typeof id === 'string' && /^0x[0
 
 /** Rebuild the Expected file's original SWAP with the maker supplied by the authenticated review. */
 function offerIdForMaker(terms: Terms, maker: AccountId): string {
-  return withSwapHandles(own => {
+  return withNoteHandles(own => {
     const storage = own(new NoteStorage(new FeltArray(terms.slots.map(slot => new Felt(slot)))));
     const recipient = own(new NoteRecipient(own(new Word(terms.serial)), own(NoteScript.swap()), storage));
     const asset = own(new FungibleAsset(own(AccountId.fromHex(terms.receive.faucetId)), terms.receive.amount));
@@ -33,7 +34,7 @@ export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, taker
   if (!isNoteId(noteId)) throw new PilotError('Supply the original swap note ID.');
   const expectedId = noteId.toLowerCase();
   const bytes = Uint8Array.from(noteBytes);
-  const { terms, known } = withSwapHandles(own => {
+  const { terms, known } = withNoteHandles(own => {
     let file: NoteFile;
     try {
       if (own(NoteId.fromHex(expectedId)).toString() !== expectedId) throw new Error();
@@ -68,7 +69,7 @@ export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, taker
         const maker = accountId(makerId);
         const payback = paybackNoteId.toLowerCase();
         if (known) return maker === known.maker && payback === known.payback;
-        return withSwapHandles(own => {
+        return withNoteHandles(own => {
           const sender = own(AccountId.fromHex(maker));
           return offerIdForMaker(terms, sender) === expectedId && expectedPayback(terms, sender, taker) === payback;
         });

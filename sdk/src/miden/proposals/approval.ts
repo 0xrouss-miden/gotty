@@ -15,7 +15,7 @@ import type { PrivateNoteFile } from '../notes/types.ts';
 import type { OperationHandle, OperationUpdate } from '../operation-recovery/types.ts';
 import type { RecallReview, Review } from '../payments/types.ts';
 import type { SwapFillReview, SwapOfferReview } from '../swaps/types.ts';
-import { copyOfferFiles } from '../swaps/maker.ts';
+import { copyOfferFiles } from '../swaps/files.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
 
 type Prepared = {

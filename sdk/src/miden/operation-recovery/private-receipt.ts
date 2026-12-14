@@ -1,58 +1,19 @@
-import { AccountId, Note, NoteFile, NoteScript, NoteTag, NoteType, Word, type RpcClient, type TransactionSummary } from '@miden-sdk/miden-sdk';
+import { Note, NoteFile, Word, type RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { withNoteHandles } from '../notes/handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
-import { reviewFungibleEffects, reviewNonFungibleSendEffects } from '../transactions/vault-effects.ts';
+import {
+  checkPrivateNonFungibleTarget, verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput,
+} from '../transactions/private-output.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
-import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile, PrivateNoteFile } from '../notes/types.ts';
 import type { PrivateSendReceipt } from './receipts.ts';
 import type { OperationHandle } from './types.ts';
-
-/** An approval requires the full output. A canonical receipt may use Miden's commitment to the original note. */
-function privateOutputId(summary: TransactionSummary, note: Note, senderId: string, allowReduced: boolean): string {
-  return withNoteHandles(own => {
-    const id = own(note.id()).toString();
-    const metadata = own(note.metadata());
-    const output = own(summary.outputNotes()).notes().map(own).find(item => own(item.id()).toString() === id);
-    if (!output || metadata.noteType() !== NoteType.Private || own(metadata.sender()).toString() !== senderId) {
-      throw new PilotError('The proposed output differs from the private payment.');
-    }
-    const full = output.intoFull();
-    if (full ? !matchesNoteFileEncoding(own(full), note.serialize()) : !allowReduced) {
-      throw new PilotError('The full private output differs from the original payment note.');
-    }
-    return id;
-  });
-}
-
-export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
-  assets: readonly FungibleAmount[], feeFaucetId: string, allowReduced = false): bigint {
-  return reviewFungibleEffects(summary, { accountId: senderId, feeFaucetId, outputId: privateOutputId(summary, note, senderId, allowReduced),
-    changes: assets.map(({ faucetId, amount }) => [faucetId, -amount]) });
-}
-
-function checkPrivateNonFungibleTarget(note: Note, own: OwnNoteHandle): void {
-  const recipient = own(note.recipient()), metadata = own(note.metadata());
-  const items = own(recipient.storage()).items().map(own);
-  if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() ||
-      items.length !== 4 || items[2].asInt() !== 0n || items[3].asInt() !== 0n || note.attachments().map(own).length ||
-      own(metadata.tag()).asU32() !== own(NoteTag.withAccountTarget(own(AccountId.fromPrefixSuffix(items[1], items[0])))).asU32()) {
-    throw new PilotError('The private output must be a standard P2ID tagged for its recipient.');
-  }
-}
-
-export function verifyPrivateNonFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
-  asset: NonFungibleAsset, feeFaucetId: string, allowReduced = false): bigint {
-  const outputId = privateOutputId(summary, note, senderId, allowReduced);
-  withNoteHandles(own => checkPrivateNonFungibleTarget(note, own));
-  return reviewNonFungibleSendEffects(summary, note, { accountId: senderId, feeFaucetId, outputId, asset });
-}
 
 /** Snapshot all caller-owned data and bind the actual private file to the selected payer. */
 export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteFile | PrivateNonFungibleNoteFile, operation: OperationHandle) {

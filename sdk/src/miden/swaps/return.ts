@@ -4,9 +4,9 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../../lifetime.ts';
 import { PilotError } from '../errors.ts';
-import { noteAssetCount } from '../notes/handles.ts';
+import { matchesNoteFileEncoding, noteAssetCount } from '../notes/handles.ts';
 import { storeAuthenticatedNote } from '../notes/private.ts';
-import { matchesNoteFileEncoding, readTerms, swapPaybackRecipient } from './offer.ts';
+import { readTerms, swapPaybackRecipient } from './offer.ts';
 import type { SwapOfferFiles, SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './types.ts';
 
 type ReturnRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight' | 'syncNotes'>;

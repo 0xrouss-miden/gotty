@@ -12,8 +12,8 @@ import { PilotError } from '../errors.ts';
 import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
-import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../operation-recovery/private-receipt.ts';
-import { randomNoteWord } from '../swaps/offer.ts';
+import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../transactions/private-output.ts';
+import { randomNoteWord } from '../notes/serial.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../notes/types.ts';
 
 type FileDescriptor = Omit<PrivateFungibleNoteFile, 'assets'>;

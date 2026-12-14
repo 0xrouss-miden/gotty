@@ -3,7 +3,8 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { noteAssetCount, withNoteHandles as withSwapHandles, type OwnNoteHandle as Own } from '../notes/handles.ts';
+import { noteAssetCount, withNoteHandles, type OwnNoteHandle as Own } from '../notes/handles.ts';
+import { GOLDILOCKS_MODULUS } from '../notes/serial.ts';
 import { whileActive } from '../../lifetime.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
@@ -11,8 +12,6 @@ import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
 import { storeAuthenticatedNote } from '../notes/private.ts';
 import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from './types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
-
-export { withNoteHandles as withSwapHandles, matchesNoteFileEncoding } from '../notes/handles.ts';
 
 type SwapTerms = { pay: SwapAsset; receive: SwapAsset };
 export type VerifiedSwapOffer = SwapTerms & {
@@ -24,7 +23,7 @@ function swapAsset(asset: FungibleAsset, own: Own): SwapAsset {
 }
 
 export function readTerms(details: Note | NoteDetails) {
-  return withSwapHandles(own => {
+  return withNoteHandles(own => {
     const recipient = own(details.recipient());
     const slots = own(recipient.storage()).items().map(own).map(item => item.asInt());
     if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.swap()).root()).toHex() || slots.length !== 16 ||
@@ -51,25 +50,16 @@ export function readTerms(details: Note | NoteDetails) {
   });
 }
 
-const GOLDILOCKS_MODULUS = 0xffffffff00000001n;
-
-export function randomNoteWord(): BigUint64Array {
-  // Reject out-of-field samples instead of reducing a uniformly random u64 modulo the field.
-  const values = new BigUint64Array(4);
-  do { crypto.getRandomValues(values); } while (values.some(value => value >= GOLDILOCKS_MODULUS));
-  return values;
-}
-
 export function swapPaybackRecipient(offerSerial: BigUint64Array, maker: AccountId): NoteRecipient {
   const serial = offerSerial.slice();
   // miden-standards 0.19.0 derives the return serial by incrementing the first Goldilocks element.
   serial[0] = (serial[0] + 1n) % GOLDILOCKS_MODULUS;
-  return withSwapHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
+  return withNoteHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
     own(new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])))));
 }
 
 export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: AccountId, takerId: string): string {
-  return withSwapHandles(own => {
+  return withNoteHandles(own => {
     const tag = own(NoteTag.withAccountTarget(maker));
     const target = own(swapPaybackRecipient(terms.serial, maker));
     if (terms.paybackDigest !== own(target.digest()).toHex() || terms.paybackTag !== BigInt(tag.asU32())) {

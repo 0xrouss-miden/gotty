@@ -6,7 +6,7 @@ import {
   type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
 import { reviewNonFungibleClaimEffects } from '../src/miden/transactions/vault-effects.ts';
-import { verifyPrivateNonFungibleOutput } from '../src/miden/operation-recovery/private-receipt.ts';
+import { verifyPrivateNonFungibleOutput } from '../src/miden/transactions/private-output.ts';
 
 test('private NFA sends and claims reconcile every signed note and vault change', async t => {
   const chain = await MidenClient.createMock();

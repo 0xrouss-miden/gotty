@@ -72,7 +72,8 @@ import { publicPaymentOutput } from './operation-recovery/public-output.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from './notes/recallable.ts';
 import { readRecallableFunding } from './operation-recovery/recallable-output.ts';
 import { prepareSwapOffer, reviewSwapEffects } from './swaps/offer.ts';
-import { buildSwapOfferProposal, copyOfferFiles, isSwapCreation, restoreSwapOfferProposal, swapAsset } from './swaps/maker.ts';
+import { copyOfferFiles, swapAsset } from './swaps/files.ts';
+import { buildSwapOfferProposal, isSwapCreation, restoreSwapOfferProposal } from './swaps/maker.ts';
 import { importSwapReturn, readSwapBackupTerms } from './swaps/return.ts';
 import { signedSummaryAnchor } from './transactions/id.ts';
 
