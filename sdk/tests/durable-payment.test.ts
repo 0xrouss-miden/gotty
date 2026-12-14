@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -11,13 +10,13 @@ import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { sqliteOrders } from '../../examples/durable-orders/sqlite.ts';
+import { openOrderDatabase, sqliteOrders } from '../examples/durable-orders/sqlite.ts';
 import { payOrCheckOrder } from '../guides/durable-payment.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 async function database(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'gotty-orders-'));
-  const open = () => new DatabaseSync(join(directory, 'orders.db'));
+  const open = () => openOrderDatabase(join(directory, 'orders.db'));
   const db = open();
   let closed = false;
   function close() {
@@ -54,6 +53,13 @@ test('one order and one proposal survive conflicting writers and a server restar
     }
     assert.equal(await sqliteOrders(other, 'another').load(order, signal), null);
     await assert.rejects(two.update(order, { ...transaction, scanFrom: 8 }, signal), /conflicts/);
+    assert.equal(other.prepare('PRAGMA busy_timeout').get()?.timeout, 250);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      await assert.rejects(two.update(order, transaction, signal), /database is locked/);
+    } finally { db.exec('ROLLBACK'); }
+    assert.deepEqual(await two.load(order, signal), handle);
+
     // Interleave the second connection after the first read but before its SQL
     // update. A sequential update would only exercise the earlier merge check.
     const winner = other.prepare('UPDATE gotty_orders SET operation = ? WHERE order_id = ?');

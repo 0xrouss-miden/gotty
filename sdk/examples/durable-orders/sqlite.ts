@@ -1,6 +1,18 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
-import type { OrderStore, PaymentOrder } from '../../sdk/guides/durable-payment.ts';
+import type { OrderStore, PaymentOrder } from '../../guides/durable-payment.ts';
+
+// Configure each connection once, outside request handlers.
+export function openOrderDatabase(filename: string): DatabaseSync {
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec('PRAGMA busy_timeout = 250');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
 
 // Run on the application server. Resolve the customer and the original invoice
 // from the authenticated request before calling these methods.

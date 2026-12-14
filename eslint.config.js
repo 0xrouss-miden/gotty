@@ -25,7 +25,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['sdk/src/**/*.ts', 'sdk/guides/**/*.ts', 'demo/src/**/*.{ts,tsx}',
+    files: ['sdk/src/**/*.ts', 'sdk/guides/**/*.ts', 'sdk/examples/**/*.ts', 'demo/src/**/*.{ts,tsx}',
       'examples/{adapter-checkout,checkout,privy,reown,shared}/**/*.{ts,tsx}'],
     languageOptions: { parserOptions: { project: ['./tsconfig.json', './examples/tsconfig.json'], tsconfigRootDir: import.meta.dirname } },
     rules: {

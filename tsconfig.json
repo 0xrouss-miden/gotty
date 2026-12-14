@@ -18,5 +18,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["demo/src", "demo/vite.config.ts", "sdk/src", "sdk/guides", "sdk/tests"]
+  "include": ["demo/src", "demo/vite.config.ts", "sdk/src", "sdk/guides", "sdk/examples", "sdk/tests"]
 }

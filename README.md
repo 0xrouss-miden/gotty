@@ -72,7 +72,7 @@ From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. 
 | `npm run build` | Compiles the SDK and builds the demo for static hosting in `demo/dist/`. |
 | `npm run verify:package` | Checks the public types and runtime exports, compares file lists and SHA-256 from two builds, then tests the same archive with Vite, Next.js and checkout apps. |
 | `npm run pack:sdk` | Builds the installable SDK archive in `sdk/`. |
-| `npm run test:orders` | Closes and reopens the SQLite store and wallet to recover the [same order](./examples/durable-orders/README.md). |
+| `npm run test:orders` | Closes and reopens the SQLite store and wallet to recover the [same order](./sdk/examples/durable-orders/README.md). |
 | `npm run beta:verify` | Verifies a clean private candidate and saves the tested archive, SHA-256, Git commit and checklist in `artifacts/<version>/`. |
 
 ### Prepare a private candidate

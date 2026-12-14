@@ -1,6 +1,6 @@
 # Recover a public payment on another device
 
-The [browser example](../../sdk/guides/durable-payment.ts) pays one testnet USDCx invoice. The [SQLite store](./sqlite.ts) keeps the order in a private database on your application server. It uses Node's built-in SQLite module and the same operation parser as the browser. It has no HTTP listener and makes no wallet calls.
+The [browser example](../../guides/durable-payment.ts) pays one testnet USDCx invoice. The [SQLite store](./sqlite.ts) keeps the order in a private database on your application server. It uses Node's built-in SQLite module and the same operation parser as the browser. It has no HTTP listener and makes no wallet calls.
 
 ## Run the example tests
 
@@ -11,12 +11,13 @@ From the repository root, install with `npm ci` and run `npm run test:orders`. T
 Copy `guides/durable-payment.ts` from the installed SDK to your client. In your server project, copy `sqlite.ts` and point its type-only import at your copy of the guide. Keep the database in a persistent directory private to the service.
 
 ```ts
-import { DatabaseSync } from 'node:sqlite'
-import { sqliteOrders } from './sqlite.ts'
+import { openOrderDatabase, sqliteOrders } from './sqlite.ts'
 
-const db = new DatabaseSync('/var/lib/my-app/orders.db')
+const db = openOrderDatabase('/var/lib/my-app/orders.db')
 const store = sqliteOrders(db, signedInCustomer.id)
 ```
+
+Open one connection per worker and close it on shutdown. SQLite waits up to 250 ms for a competing writer. This wait is synchronous, so keep busy databases off the request event loop. Never hold a transaction open while waiting for a wallet or network response. If a lock persists, check the existing reservation and reconcile the same order before taking further action.
 
 Use the app's existing authenticated routes to implement `OrderStore` on the client. For each call, look up the invoice by its original order ID and the signed-in customer. Compare the stored payer, recipient and amount to the request. Pass the server's original terms to SQLite. Reject any mismatch. Treat a storage error as a failure. Return `null` only when the order has no reservation.
 
@@ -39,6 +40,6 @@ const recovered = await payOrCheckOrder({
 - `not_started` means no reservation was visible. Refresh the same order before offering an explicit new attempt.
 - `declined` means the app review was refused before reservation.
 - A reservation happens before signing. Declining a later wallet prompt or failing to save a transaction can leave a proposal-only record. `proposal_only`, `unverified`, a timeout or a lost reply all require reconciliation.
-- Preserve expired and replaced orders for investigation. Never delete an ambiguous reservation to retry a purchase. [Recovery decisions](../../sdk/guides/recovery.md)
+- Preserve expired and replaced orders for investigation. Never delete an ambiguous reservation to retry a purchase. [Recovery decisions](../../guides/recovery.md)
 
 This example covers public USDCx. A private note needs its original file and separate confidential delivery. Keep account and order data out of shared logs.
