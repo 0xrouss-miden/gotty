@@ -5,7 +5,7 @@
   "description": "Connect an existing EVM wallet to a Guardian-backed Miden Testnet account",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/prune-dist.mjs",
     "prepack": "npm run build",
     "pretest": "npm run build",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test --test-concurrency=4 tests/*.test.ts"
