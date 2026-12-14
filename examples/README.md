@@ -319,6 +319,10 @@ If the signed approval has expired and the original proposal still holds the non
 
 ## Verification
 
+### Current private candidate
+
+Use the [versioned verification workflow](../README.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
+
 ### Development build 0.24.0-dev.2
 
 This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../README.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)

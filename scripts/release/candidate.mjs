@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { verifyVersion } from './version.mjs';
+
+export function cleanCommit(root = '.') {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  assert.equal(git('status', '--porcelain', '--untracked-files=normal'), '', 'Commit the candidate changes first.');
+  return git('rev-parse', '--verify', 'HEAD');
+}
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+// Call only after the installed consumers and read-only testnet sync pass.
+// Record the bytes just exercised, with no extra build or package operation.
+export function retainCandidate(archive, commit, root = '.') {
+  const version = verifyVersion(root);
+  assert.match(commit, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, 'Include the verified Git commit.');
+  const filename = 'gotty-miden-' + version + '.tgz';
+  const bytes = readFileSync(archive.path);
+  const digest = sha256(bytes);
+  assert.equal(digest, archive.digest, 'The tested archive changed during verification.');
+  const record = {
+    name: '@gotty/miden', version, commit, filename, sha256: digest, bytes: bytes.length,
+    node: process.version, command: 'npm run beta:verify', verifiedAt: new Date().toISOString(),
+  };
+  const output = join(root, 'artifacts', version);
+  const sums = digest + '  ' + filename + '\n';
+  if (existsSync(output)) {
+    const previous = JSON.parse(readFileSync(join(output, 'verification.json'), 'utf8'));
+    for (const key of ['name', 'version', 'filename', 'commit', 'sha256', 'bytes']) {
+      assert.equal(previous[key], record[key], 'A different candidate already exists. Preserve it and prepare another version.');
+    }
+    assert.equal(sha256(readFileSync(join(output, filename))), digest);
+    assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sums);
+    assert.ok(existsSync(join(output, 'checklist.md')), 'Keep the original release checklist with the package.');
+    return output;
+  }
+
+  mkdirSync(join(root, 'artifacts'), { recursive: true });
+  const staging = mkdtempSync(join(root, 'artifacts', '.staging-'));
+  try {
+    writeFileSync(join(staging, filename), bytes);
+    writeFileSync(join(staging, 'SHA256SUMS'), sums);
+    writeFileSync(join(staging, 'verification.json'), JSON.stringify(record, null, 2) + '\n');
+    const checklist = readFileSync(join(root, 'scripts/release/checklist.md'), 'utf8');
+    writeFileSync(join(staging, 'checklist.md'), [
+      '# @gotty/miden ' + version, '', 'Source commit `' + commit + '`', '', 'SHA-256 `' + digest + '`', '', checklist,
+    ].join('\n'));
+    renameSync(staging, output);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  return output;
+}

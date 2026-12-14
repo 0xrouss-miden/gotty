@@ -5,9 +5,11 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { cleanCommit, retainCandidate } from './release/candidate.mjs';
+import { verifyVersion } from './release/version.mjs';
 
 const { values } = parseArgs({
-  options: { 'package-only': { type: 'boolean' }, testnet: { type: 'boolean' } },
+  options: { 'package-only': { type: 'boolean' }, testnet: { type: 'boolean' }, candidate: { type: 'boolean' } },
 });
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('Run verification through npm run verify.');
@@ -62,7 +64,13 @@ function checkApi() {
   execFileSync(process.execPath, ['scripts/api/verify.mjs'], { stdio: 'inherit' });
 }
 
+if (values.candidate && (values['package-only'] || !values.testnet)) {
+  throw new Error('A candidate requires full verification and read-only testnet sync. Use npm run beta:verify.');
+}
+const commit = values.candidate ? cleanCommit() : undefined;
+verifyVersion();
 if (!values['package-only']) {
+  run(['run', 'test:release']);
   checkNodeEngines();
   // Development must work before anything builds sdk/dist.
   run(['run', 'test:demo']);
@@ -92,6 +100,10 @@ try {
   run(['run', 'test:next'], env);
   run(['run', 'test:dapp'], env);
   if (values.testnet) run(['run', 'check:testnet'], env);
+  if (commit) {
+    assert.equal(cleanCommit(), commit, 'The source changed during verification.');
+    console.log('Verified private testnet candidate in ' + retainCandidate(archive, commit));
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

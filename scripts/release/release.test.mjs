@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { retainCandidate } from './candidate.mjs';
+import { prepareVersion, verifyVersion } from './version.mjs';
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'gotty-release-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const path of ['sdk/package.json', 'demo/package.json', 'package-lock.json', 'examples/package-lock.json',
+    'sdk/README.md', 'CHANGELOG.md', 'scripts/release/checklist.md']) cpSync(path, join(root, path));
+  const read = path => readFileSync(join(root, path), 'utf8');
+  const write = (path, body) => writeFileSync(join(root, path), body);
+  const current = verifyVersion(root);
+  const [version, number] = current.split('-dev.');
+  const next = version + '-dev.' + (BigInt(number) + 1n);
+  return { root, read, write, current, next };
+}
+
+test('private version preparation updates both installs and promotes the curated release notes', t => {
+  const { root, read, write, current, next } = fixture(t);
+  const note = '- Test the new candidate.';
+  write('CHANGELOG.md', read('CHANGELOG.md').replace('## Unreleased', '## Unreleased\n\n' + note));
+  prepareVersion(next, root);
+  assert.equal(verifyVersion(root), next);
+  assert.ok(read('CHANGELOG.md').includes('## Unreleased\n\n## ' + next + '\n\n' + note));
+  assert.ok(read('CHANGELOG.md').includes('## ' + current + '\n'));
+  assert.ok(read('sdk/README.md').includes('sdk/gotty-miden-' + next + '.tgz'));
+  assert.equal(existsSync(join(root, 'artifacts')), false);
+});
+
+test('an invalid version, missing notes or drifted lock fails before writing any manifest', t => {
+  const { root, next, current, read, write } = fixture(t);
+  const before = read('sdk/package.json');
+  for (const version of [current, '0.0.0-dev.0', '1.0.0', '0.1.0-beta.1', '../private', '1.2.3-dev.01']) {
+    assert.throws(() => prepareVersion(version, root), /development version|private version/);
+  }
+  write('CHANGELOG.md', '# Changes\n\n## Unreleased\n\n## ' + current + '\n\n- Earlier release.\n');
+  assert.throws(() => prepareVersion(next, root), /release notes/);
+  write('examples/package-lock.json', read('examples/package-lock.json').replace(current, '0.0.0'));
+  assert.throws(() => prepareVersion(next, root), /examples lock/);
+  assert.equal(read('sdk/package.json'), before);
+});
+
+test('only the exact tested archive can be retained and a repeat preserves manual evidence', t => {
+  const { root, current, read, write } = fixture(t);
+  const commit = 'a'.repeat(40);
+  const bytes = 'the bytes installed by both consumers';
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  write('copy.tgz', bytes);
+  const archive = { path: join(root, 'copy.tgz'), digest };
+  assert.throws(() => retainCandidate({ ...archive, digest: 'wrong' }, commit, root), /archive changed/);
+  assert.equal(existsSync(join(root, 'artifacts')), false);
+  const output = retainCandidate(archive, commit, root);
+  const filename = 'gotty-miden-' + current + '.tgz';
+  assert.equal(readFileSync(join(output, filename), 'utf8'), bytes);
+  assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), digest + '  ' + filename + '\n');
+  const record = JSON.parse(read('artifacts/' + current + '/verification.json'));
+  assert.equal(record.commit, commit);
+  assert.equal(record.sha256, digest);
+  assert.ok(readFileSync(join(output, 'checklist.md'), 'utf8').includes(commit));
+  writeFileSync(join(output, 'checklist.md'), 'Device testing in progress');
+  assert.equal(retainCandidate(archive, commit, root), output);
+  assert.throws(() => retainCandidate(archive, 'b'.repeat(40), root), /different candidate/);
+  assert.equal(readFileSync(join(output, 'checklist.md'), 'utf8'), 'Device testing in progress');
+  writeFileSync(join(output, filename), 'different bytes');
+  assert.throws(() => retainCandidate(archive, commit, root), /strictly equal/);
+});
