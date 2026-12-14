@@ -1,7 +1,7 @@
 import { NonFungibleAsset as MidenNonFungibleAsset, Word, type Account, type MidenClient } from '@miden-sdk/miden-sdk';
 import type { Multisig } from '@openzeppelin/miden-multisig-client';
 import { accountId, isMidenDecodeError } from '../address.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { InvalidPrivatePaymentInput } from '../notes/private.ts';
 import { buildPrivateSendProposal, copyPrivateSendFile, restorePrivateSendProposal } from './private-proposal.ts';
 import type { NonFungibleAsset } from '../account/types.ts';
@@ -15,7 +15,7 @@ export function normalizeNonFungibleSendAsset(input: NonFungibleAsset): NonFungi
     throw new InvalidPrivatePaymentInput('Supply the non-fungible asset’s complete vault key and value as 32-byte hex words.');
   }
   const issuerId = accountId(suppliedIssuer);
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     let asset: MidenNonFungibleAsset;
     try {
       asset = own(MidenNonFungibleAsset.fromVaultEntry(own(Word.fromHex(vaultKey.toLowerCase())), own(Word.fromHex(value.toLowerCase()))));

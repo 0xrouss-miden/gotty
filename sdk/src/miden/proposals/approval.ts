@@ -6,7 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError } from '../errors.ts';
 import { approvalReadError, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
-import { notify } from '../account/notifications.ts';
+import { notify } from '../../notifications.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { checkClaimUnspent } from '../notes/private.ts';
 import { matchesIntent, type Intent } from './selection.ts';

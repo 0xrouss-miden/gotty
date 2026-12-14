@@ -7,7 +7,7 @@ import { whileActive } from '../../lifetime.ts';
 import { canonicalWord } from '../address.ts';
 import { PilotError } from '../errors.ts';
 import { proveLocally } from '../proving/local-prover.ts';
-import { notify } from '../account/notifications.ts';
+import { notify } from '../../notifications.ts';
 import { sameReviewedOperation } from '../operation-recovery/handle.ts';
 import { inspectOperation, rpcTip } from '../operation-recovery/chain.ts';
 import { privateSendReceipt, type readPrivateSendFile } from '../operation-recovery/private-receipt.ts';

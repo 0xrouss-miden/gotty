@@ -11,7 +11,7 @@ import {
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError } from '../errors.ts';
 import { storeAuthenticatedNote } from '../notes/private.ts';
-import { noteHandleScope, withNoteHandles } from '../notes/handles.ts';
+import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
 
@@ -33,7 +33,7 @@ export interface ReviewedProposal {
 
 /** Export the specific private output committed by the summary without a note lookup. */
 function expectedPrivateP2id(request: TransactionRequest, summary: TransactionSummary, boundBlockNum: number) {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const [note, extra] = request.expectedOutputOwnNotes().map(own);
     const id = note && own(note.id()).toString();
     const outputNotes = own(summary.outputNotes()).notes().map(own);
@@ -51,7 +51,7 @@ function expectedPrivateP2id(request: TransactionRequest, summary: TransactionSu
 /** Rebuild a previously published output under the caller’s grant, without the upstream RPC exporter’s retries. */
 export async function pendingPrivateP2idFile(client: MidenClient, sender: string, terms: Transfer,
   summary: TransactionSummary, expectedId: string, signal: AbortSignal): Promise<Uint8Array> {
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const boundBlockNum = summaryBoundBlockNum(summary);
     signal.throwIfAborted();

@@ -3,10 +3,10 @@ import { SESSION_REQUEST_VERSION, type Signer, type StatusResponse } from '@open
 import { AccountInspector, type Multisig, type MultisigClient } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { AccountSelectionRequiredError, PilotError } from '../errors.ts';
 import { whileActive } from '../../lifetime.ts';
-import { notify } from './notifications.ts';
+import { notify } from '../../notifications.ts';
 import type { AccountSelection, Progress } from './types.ts';
 
 export async function chooseAccount(
@@ -90,7 +90,7 @@ export async function openAccount(
   checkGuardianStatus(service.value);
   if (sync.status === 'rejected') throw sync.reason;
   const feeId = await client.feeFaucetId();
-  const feeToken = withNoteHandles(own => own(feeId).toString());
+  const feeToken = withNativeHandles(own => own(feeId).toString());
   assertSession();
   if (feeToken !== accountId(tokenId)) {
     throw new PilotError('The configured token differs from the testnet fee asset.');

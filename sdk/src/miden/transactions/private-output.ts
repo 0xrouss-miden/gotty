@@ -1,12 +1,12 @@
 import { AccountId, NoteScript, NoteTag, NoteType, type Note, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { matchesSerializedBytes, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { reviewFungibleEffects, reviewNonFungibleSendEffects } from './vault-effects.ts';
 
 /** An approval requires the full output. A canonical receipt may use Miden's commitment to the original note. */
 function privateOutputId(summary: TransactionSummary, note: Note, senderId: string, allowReduced: boolean): string {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const id = own(note.id()).toString();
     const metadata = own(note.metadata());
     const output = own(summary.outputNotes()).notes().map(own).find(item => own(item.id()).toString() === id);
@@ -14,7 +14,7 @@ function privateOutputId(summary: TransactionSummary, note: Note, senderId: stri
       throw new PilotError('The proposed output differs from the private payment.');
     }
     const full = output.intoFull();
-    if (full ? !matchesNoteFileEncoding(own(full), note.serialize()) : !allowReduced) {
+    if (full ? !matchesSerializedBytes(own(full), note.serialize()) : !allowReduced) {
       throw new PilotError('The full private output differs from the original payment note.');
     }
     return id;
@@ -27,7 +27,7 @@ export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: N
     changes: assets.map(({ faucetId, amount }) => [faucetId, -amount]) });
 }
 
-export function checkPrivateNonFungibleTarget(note: Note, own: OwnNoteHandle): void {
+export function checkPrivateNonFungibleTarget(note: Note, own: OwnNativeHandle): void {
   const recipient = own(note.recipient()), metadata = own(note.metadata());
   const items = own(recipient.storage()).items().map(own);
   if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() ||
@@ -40,6 +40,6 @@ export function checkPrivateNonFungibleTarget(note: Note, own: OwnNoteHandle): v
 export function verifyPrivateNonFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
   asset: NonFungibleAsset, feeFaucetId: string, allowReduced = false): bigint {
   const outputId = privateOutputId(summary, note, senderId, allowReduced);
-  withNoteHandles(own => checkPrivateNonFungibleTarget(note, own));
+  withNativeHandles(own => checkPrivateNonFungibleTarget(note, own));
   return reviewNonFungibleSendEffects(summary, note, { accountId: senderId, feeFaucetId, outputId, asset });
 }

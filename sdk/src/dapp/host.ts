@@ -2,7 +2,7 @@ import type { ProvingMode } from '../miden/proving/policy.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
 import { AccountConflictError } from '../miden/errors.ts';
-import { notify } from '../miden/account/notifications.ts';
+import { notify } from '../notifications.ts';
 import { checkoutOrders } from './checkout.ts';
 import type { CheckoutOptions } from './permissions.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,

@@ -4,7 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { noteToBase64 } from '@openzeppelin/miden-multisig-client';
-import { noteHandleScope, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { reviewPayment } from '../transactions/vault-effects.ts';
@@ -26,7 +26,7 @@ function requireMatch(condition: unknown): asserts condition {
   if (!condition) throw new Error('Inconsistent recallable payment evidence.');
 }
 
-function paymentAsset(assets: NoteAssets, feeFaucetId: string, own: OwnNoteHandle) {
+function paymentAsset(assets: NoteAssets, feeFaucetId: string, own: OwnNativeHandle) {
   const entries = assets.assets().map(own);
   requireMatch(entries.length === 1 && entries[0].kind() === 'fungible');
   const asset = own(entries[0].asFungible()), faucetId = own(asset.faucetId()).toString(), amount = asset.amount();
@@ -35,7 +35,7 @@ function paymentAsset(assets: NoteAssets, feeFaucetId: string, own: OwnNoteHandl
   return { faucetId, amount };
 }
 
-function paymentTerms(note: Note, operation: OperationHandle, feeFaucetId: string, own: OwnNoteHandle): RecallableNoteTerms {
+function paymentTerms(note: Note, operation: OperationHandle, feeFaucetId: string, own: OwnNativeHandle): RecallableNoteTerms {
   const recipient = own(note.recipient()), metadata = own(note.metadata());
   requireMatch(own(own(recipient.script()).root()).toHex() === own(own(NoteScript.p2ide()).root()).toHex() &&
     metadata.noteType() === NoteType.Public && own(metadata.sender()).toString() === operation.accountId && !note.attachments().map(own).length);
@@ -57,7 +57,7 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
   check();
   if (typeof originalNoteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(originalNoteId)) return unavailable;
   const noteId = originalNoteId.toLowerCase();
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const signed = await readOperationDelta(guardian, operation, (delta, summary, proposalId) => {
       check();
@@ -67,7 +67,7 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
       const txId = transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary);
       requireMatch(!operation.txId || txId === operation.txId);
       verifyPaymentAccount(summary, operation.accountId, 'send');
-      return withNoteHandles(keep => {
+      return withNativeHandles(keep => {
         const matching = keep(summary.outputNotes()).notes().map(keep).filter(output => keep(output.id()).toString() === noteId);
         requireMatch(matching.length === 1);
         const metadata = keep(matching[0].metadata());

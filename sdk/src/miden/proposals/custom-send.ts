@@ -2,7 +2,7 @@ import type { Account, TransactionSummary } from '@miden-sdk/miden-sdk';
 import { AccountInspector, type Multisig, type Proposal } from '@openzeppelin/miden-multisig-client';
 import { PilotError } from '../errors.ts';
 import type { ReviewedProposal } from './local.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 
 export function checkCustomSendPolicy(account: Multisig, local: Account) {
   const policy = AccountInspector.fromAccount(local);
@@ -21,7 +21,7 @@ export function checkCustomSendPolicy(account: Multisig, local: Account) {
 
 export function customSendDraft(local: Account, nonce: number, summary: TransactionSummary, boundBlock: number,
   label: 'swap_offer' | 'private_fungible_send' | 'private_non_fungible_send'): ReviewedProposal {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const common = { description: '', requiredSignatures: 1, boundBlockNum: boundBlock };
     const proposal: Proposal = { id: own(summary.toCommitment()).toHex(), accountId: own(local.id()).toString(), nonce,
       txSummary: btoa(Array.from(summary.serialize(), byte => String.fromCharCode(byte)).join('')),

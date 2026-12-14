@@ -1,5 +1,5 @@
 import { AccountId, Address, NetworkId } from '@miden-sdk/miden-sdk';
-import { withNoteHandles } from './notes/handles.ts';
+import { withNativeHandles } from './native-handles.ts';
 import { PilotError } from './errors.ts';
 
 /** Miden 0.19.0 marks parse failures with a Rust context. Preserve unexpected errors from the binding. */
@@ -31,7 +31,7 @@ export function accountId(input: string): string {
 }
 
 export function testnetAddress(id: string): string {
-  return withNoteHandles(own => own(Address.fromAccountId(own(AccountId.fromHex(id)))).toBech32(NetworkId.testnet()));
+  return withNativeHandles(own => own(Address.fromAccountId(own(AccountId.fromHex(id)))).toBech32(NetworkId.testnet()));
 }
 
 export function canonicalWord(hex: string): string {

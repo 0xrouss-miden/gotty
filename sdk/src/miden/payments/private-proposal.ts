@@ -9,7 +9,7 @@ import {
 import { accountId } from '../address.ts';
 import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { matchesSerializedBytes, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../transactions/private-output.ts';
@@ -23,14 +23,14 @@ function mismatch(): never {
   throw new PilotError('The private payment backup and signed proposal must match.');
 }
 
-function privateNote(maker: AccountId, target: AccountId, assets: NoteAssets, serial: Word, own: OwnNoteHandle) {
+function privateNote(maker: AccountId, target: AccountId, assets: NoteAssets, serial: Word, own: OwnNativeHandle) {
   // Standard P2ID storage uses suffix, prefix and two reserved zero elements.
   const storage = own(new NoteStorage(new FeltArray([target.suffix(), target.prefix(), new Felt(0n), new Felt(0n)])));
   const recipient = own(new NoteRecipient(serial, own(NoteScript.p2id()), storage));
   return own(new Note(assets, own(new NoteMetadata(maker, NoteType.Private, own(NoteTag.withAccountTarget(target)))), recipient));
 }
 
-function expectedFile(note: Note, boundBlock: number, own: OwnNoteHandle) {
+function expectedFile(note: Note, boundBlock: number, own: OwnNativeHandle) {
   const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
   return own(NoteFile.fromExpectedNote(details, own(own(note.metadata()).tag()), boundBlock));
 }
@@ -48,7 +48,7 @@ export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms
     ? inspectPrivateFungibleClaim(bytes, noteId, target, terms.assets, 'original')
     : inspectPrivateNonFungibleClaim(bytes, noteId, target, terms.asset);
   if (noteTerms.senderId !== undefined) mismatch();
-  withNoteHandles(own => {
+  withNativeHandles(own => {
     const saved = own(NoteFile.deserialize(bytes));
     const details = saved.noteDetails();
     if (!details) mismatch();
@@ -57,14 +57,14 @@ export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms
     const note = privateNote(own(AccountId.fromHex(sender)), own(AccountId.fromHex(target)), own(details.assets()), serial, own);
     const bound = saved.afterBlockNum();
     if (bound === undefined || (expectedBoundBlock !== undefined && bound !== expectedBoundBlock) || own(note.id()).toString() !== noteId ||
-        !matchesNoteFileEncoding(expectedFile(note, bound, own), bytes)) mismatch();
+        !matchesSerializedBytes(expectedFile(note, bound, own), bytes)) mismatch();
   });
   return Object.freeze<FileDescriptor & T>({ ...terms, bytes, proposalId, noteId, senderId: sender, recipientId: target });
 }
 
 type Recipe = { serial: BigUint64Array; boundBlock: number; salt: BigUint64Array };
 
-function fundedNoteAssets(vault: AssetVault, terms: Terms, own: OwnNoteHandle) {
+function fundedNoteAssets(vault: AssetVault, terms: Terms, own: OwnNativeHandle) {
   if ('assets' in terms) {
     const assets = terms.assets.map(({ faucetId, amount }) => {
       const issuer = own(AccountId.fromHex(faucetId));
@@ -88,7 +88,7 @@ function verifyOutput(summary: TransactionSummary, note: Note, senderId: string,
 
 export async function buildPrivateSendProposal<T extends Terms>(client: MidenClient, account: Multisig, local: Account, nonce: number,
   recipientId: string, terms: T, feeFaucetId: string, recipe?: Recipe) {
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const maker = own(local.id()), senderId = maker.toString();
     if (senderId !== account.accountId || !Number.isSafeInteger(nonce) || BigInt(nonce) !== own(local.nonce()).asInt() + 1n) {
@@ -127,7 +127,7 @@ export async function buildPrivateSendProposal<T extends Terms>(client: MidenCli
 export async function restorePrivateSendProposal<T extends Terms>(client: MidenClient, account: Multisig, local: Account, nonce: number,
   file: FileDescriptor, terms: T, txSummaryBase64: string, feeFaucetId: string) {
   if (file.senderId !== account.accountId) mismatch();
-  const recipe = withNoteHandles(own => {
+  const recipe = withNativeHandles(own => {
     const summary = own(TransactionSummary.deserialize(Uint8Array.from(atob(txSummaryBase64), char => char.charCodeAt(0))));
     const boundBlock = summaryBoundBlockNum(summary);
     if (own(summary.toCommitment()).toHex() !== file.proposalId || summaryApprovalExpirationBlockNum(summary) !== boundBlock + 32) mismatch();

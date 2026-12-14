@@ -4,7 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { whileActive } from '../../lifetime.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, noteAssetCount } from '../notes/handles.ts';
+import { matchesSerializedBytes, noteAssetCount } from '../native-handles.ts';
 import { storeAuthenticatedNote } from '../notes/private.ts';
 import { readTerms, swapPaybackRecipient } from './offer.ts';
 import type { SwapOfferFiles, SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './types.ts';
@@ -21,7 +21,7 @@ function readFiles(makerId: string, options: Pick<SwapReturnOptions, 'noteId' | 
     throw new PilotError('Supply the original swap offer ID and its saved offer and return files.');
   }
   // The maker can hand the saved offer bytes to the taker after inclusion. Reject fields the decoder silently discarded.
-  if (!matchesNoteFileEncoding(offerFile, options.offerFile) || !matchesNoteFileEncoding(returnFile, options.returnFile)) {
+  if (!matchesSerializedBytes(offerFile, options.offerFile) || !matchesSerializedBytes(returnFile, options.returnFile)) {
     throw new PilotError('The maker backup must contain the original encoding of both note files.');
   }
   const details = offerFile.noteDetails(), saved = returnFile.noteDetails();

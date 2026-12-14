@@ -4,7 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, noteAssetCount, withNoteHandles } from './handles.ts';
+import { matchesSerializedBytes, noteAssetCount, withNativeHandles } from '../native-handles.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
 
 export type RecallableNoteTerms = Readonly<{
@@ -24,7 +24,7 @@ export function validateReclaimAtBlock(value: unknown, boundBlock?: number): num
 /** Rebuild the public P2IDE committed by Guardian 0.20's built-in P2ID proposal. The caller owns the note. */
 export function buildRecallablePublicNote(summary: TransactionSummary, terms: RecallableNoteTerms): Note {
   const height = validateReclaimAtBlock(terms.reclaimAtBlock, signedSummaryAnchor(summary).block);
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const sender = own(AccountId.fromHex(terms.senderId)), recipient = own(AccountId.fromHex(terms.recipientId));
     if (sender.toString() === recipient.toString()) throw new PilotError('Choose a different recipient for the recallable payment.');
     const faucet = own(AccountId.fromHex(terms.faucetId));
@@ -51,7 +51,7 @@ export function buildRecallablePublicNote(summary: TransactionSummary, terms: Re
 
 /** Bind the funding output to its signed summary, including the metadata and bytes supplied by a full output. */
 export function verifyRecallableFundingOutput(summary: TransactionSummary, terms: RecallableNoteTerms): string {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const expected = own(buildRecallablePublicNote(summary, terms));
     const id = own(expected.id()).toString(), expectedMetadata = own(expected.metadata());
     const [output, extra] = own(summary.outputNotes()).notes().map(own).filter(note => own(note.id()).toString() === id);
@@ -66,7 +66,7 @@ export function verifyRecallableFundingOutput(summary: TransactionSummary, terms
     const [asset] = assets.fungibleAssets().map(own);
     if (!asset || own(asset.faucetId()).toString() !== terms.faucetId.toLowerCase() || asset.amount() !== terms.amount) return mismatch();
     const full = output.intoFull();
-    if (full && !matchesNoteFileEncoding(own(full), expected.serialize())) return mismatch();
+    if (full && !matchesSerializedBytes(own(full), expected.serialize())) return mismatch();
     return id;
   });
 }

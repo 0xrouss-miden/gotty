@@ -1,7 +1,7 @@
 import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { isBlock } from './handle.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
 
@@ -71,7 +71,7 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
   const anchor = await rpc.getBlockHeaderByNumber(operation.scanFrom);
   try {
     check();
-    if (anchor.blockNum() !== operation.scanFrom || withNoteHandles(own => own(anchor.commitment()).toHex()) !== funding.boundBlock) return null;
+    if (anchor.blockNum() !== operation.scanFrom || withNativeHandles(own => own(anchor.commitment()).toHex()) !== funding.boundBlock) return null;
   } finally { anchor.free?.(); }
   const tip = await rpcTip(rpc);
   check();
@@ -86,7 +86,7 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
     const inclusion = await rpc.getBlockHeaderByNumber(block);
     try {
       check();
-      if (inclusion.blockNum() !== block || withNoteHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
+      if (inclusion.blockNum() !== block || withNativeHandles(own => own(inclusion.noteRoot()).toHex()) !== root) return null;
     } finally { inclusion.free?.(); }
     return block;
   }

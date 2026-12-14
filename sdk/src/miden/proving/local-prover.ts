@@ -1,6 +1,6 @@
 import { TransactionProver, type TransactionExecution, type TransactionProof } from '@miden-sdk/miden-sdk';
 import { PilotError } from '../errors.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { assertLocalProvingAvailable } from './policy.ts';
 
 async function proveInWorker(execution: TransactionExecution, txId: string, signal: AbortSignal): Promise<Uint8Array> {
@@ -35,7 +35,7 @@ async function proveInWorker(execution: TransactionExecution, txId: string, sign
 export async function proveLocally(execution: TransactionExecution, signal: AbortSignal): Promise<TransactionProof> {
   signal.throwIfAborted();
   assertLocalProvingAvailable();
-  const txId = withNoteHandles(own => own(execution.id).toHex());
+  const txId = withNativeHandles(own => own(execution.id).toHex());
   let dispatched = false;
   try {
     // The callback argument is TransactionInputs in the native wire format. The bare browser
@@ -48,7 +48,7 @@ export async function proveLocally(execution: TransactionExecution, signal: Abor
     const proof = await execution.prove({ prover });
     try {
       signal.throwIfAborted();
-      if (!dispatched || withNoteHandles(own => own(proof.proof.id()).toHex()) !== txId) {
+      if (!dispatched || withNativeHandles(own => own(proof.proof.id()).toHex()) !== txId) {
         throw new PilotError('The local proof does not match the reviewed execution.');
       }
       return proof;

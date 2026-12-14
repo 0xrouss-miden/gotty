@@ -1,6 +1,6 @@
 import { FeltArray, Poseidon2, Word, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding } from '../notes/handles.ts';
+import { matchesSerializedBytes } from '../native-handles.ts';
 
 /** Read the signed Miden 0.19 reference block, checking its commitment on both WASM and native bindings. */
 export function signedSummaryAnchor(summary: TransactionSummary, bytes: Uint8Array = summary.serialize()) {
@@ -8,7 +8,7 @@ export function signedSummaryAnchor(summary: TransactionSummary, bytes: Uint8Arr
   try {
     // Summary v1 ends with the height (u32 LE), commitment, kernel expiry delta (u16) and six user-param felts.
     const offset = bytes.length - (4 + 32 + 2 + 6 * 8);
-    if (bytes[0] !== 1 || offset < 1 || !matchesNoteFileEncoding(commitment, bytes.subarray(offset + 4, offset + 36))) {
+    if (bytes[0] !== 1 || offset < 1 || !matchesSerializedBytes(commitment, bytes.subarray(offset + 4, offset + 36))) {
       throw new PilotError('The signed transaction has an unrecognized block anchor.');
     }
     return { block: new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0, true), commitment: commitment.toHex() };

@@ -3,7 +3,7 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { noteAssetCount, withNoteHandles, type OwnNoteHandle as Own } from '../notes/handles.ts';
+import { noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
 import { GOLDILOCKS_MODULUS } from '../notes/serial.ts';
 import { whileActive } from '../../lifetime.ts';
 import { validateAmount } from '../amount.ts';
@@ -23,7 +23,7 @@ function swapAsset(asset: FungibleAsset, own: Own): SwapAsset {
 }
 
 export function readTerms(details: Note | NoteDetails) {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const recipient = own(details.recipient());
     const slots = own(recipient.storage()).items().map(own).map(item => item.asInt());
     if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.swap()).root()).toHex() || slots.length !== 16 ||
@@ -54,12 +54,12 @@ export function swapPaybackRecipient(offerSerial: BigUint64Array, maker: Account
   const serial = offerSerial.slice();
   // miden-standards 0.19.0 derives the return serial by incrementing the first Goldilocks element.
   serial[0] = (serial[0] + 1n) % GOLDILOCKS_MODULUS;
-  return withNoteHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
+  return withNativeHandles(own => new NoteRecipient(own(new Word(serial)), own(NoteScript.p2id()),
     own(new NoteStorage(new FeltArray([maker.suffix(), maker.prefix(), new Felt(0n), new Felt(0n)])))));
 }
 
 export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: AccountId, takerId: string): string {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const tag = own(NoteTag.withAccountTarget(maker));
     const target = own(swapPaybackRecipient(terms.serial, maker));
     if (terms.paybackDigest !== own(target.digest()).toHex() || terms.paybackTag !== BigInt(tag.asU32())) {

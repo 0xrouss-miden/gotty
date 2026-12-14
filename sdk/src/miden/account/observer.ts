@@ -1,5 +1,5 @@
 import { whileActive } from '../../lifetime.ts';
-import { notify } from './notifications.ts';
+import { notify } from '../../notifications.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, GuardianSessionEndedError } from '../errors.ts';
 import type { WatchOptions } from './types.ts';

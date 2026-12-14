@@ -9,7 +9,7 @@ import {
 import { canonicalWord } from '../address.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import { buildLocalProposal, type ReviewedProposal } from './local.ts';
-import { noteHandleScope, withNoteHandles } from '../notes/handles.ts';
+import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import type { VerifiedClaimInput } from '../notes/private.ts';
 import type { FungibleAmount, FungibleNoteToClaim, NonFungibleAsset } from '../account/types.ts';
 import type { SavePrivateNoteFile } from '../notes/types.ts';
@@ -136,7 +136,7 @@ export async function selectProposal(
       continue;
     }
     const data = delta.deltaPayload.txSummary.data;
-    const id = withNoteHandles(own => {
+    const id = withNativeHandles(own => {
       const candidate = own(summaryFrom(data));
       const expiry = summaryApprovalExpirationBlockNum(candidate);
       if ((expiry ?? Infinity) <= height + 2 ||
@@ -163,7 +163,7 @@ export async function selectProposal(
   const summary = summaryFrom(proposal.txSummary);
   try {
     if (proposal.nonce !== nonce + 1 || proposal.accountId !== account.accountId ||
-        withNoteHandles(own => own(summary.toCommitment()).toHex()) !== proposal.id || !matchesIntent(proposal.metadata, intent)) {
+        withNativeHandles(own => own(summary.toCommitment()).toHex()) !== proposal.id || !matchesIntent(proposal.metadata, intent)) {
       throw new PilotError('Guardian returned a different proposal for this transaction.');
     }
     check();
@@ -183,7 +183,7 @@ export async function verifyInputProposal(
   if (expiresAt === undefined || expiresAt <= boundBlockNum || expiresAt > boundBlockNum + 32) {
     throw new PilotError('The approval has an unexpected expiry.');
   }
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const record = await client.notes.get(noteId);
     if (record) own(record);

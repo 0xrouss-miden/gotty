@@ -1,9 +1,9 @@
 import { MidenClient, TransactionProver, TransactionResult, WebClient } from '@miden-sdk/miden-sdk/lazy';
-import { noteHandleScope } from '../notes/handles.ts';
+import { nativeHandleScope } from '../native-handles.ts';
 
 self.onmessage = async ({ data }: MessageEvent<{ txId: string; result: Uint8Array }>) => {
   self.onmessage = null;
-  const { own, close } = noteHandleScope();
+  const { own, close } = nativeHandleScope();
   try {
     await MidenClient.ready();
     // An explicit prover makes this bare WebClient a computation-only handle. Do not initialize

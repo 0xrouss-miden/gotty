@@ -1,7 +1,7 @@
 import { hex } from '@scure/base';
 import { AccountId, NoteTag, NoteType, type FungibleAsset, type Note, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import { PilotError } from '../errors.ts';
-import { noteAssetCount, withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { noteAssetCount, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { NonFungibleAsset } from '../account/types.ts';
 
 // miden-sdk 0.19.0, miden::standards::notes::tx_fee::main. The tag alone is caller-controlled.
@@ -35,7 +35,7 @@ type ExpectedNotes = {
   inclusion?: { block: number; index: number };
 };
 
-function reviewNotes(summary: TransactionSummary, expected: ExpectedNotes, own: OwnNoteHandle) {
+function reviewNotes(summary: TransactionSummary, expected: ExpectedNotes, own: OwnNativeHandle) {
   const inputs = own(summary.inputNotes());
   if (Number(inputs.numNotes()) !== (expected.inputId ? 1 : 0)) mismatch();
   const input = expected.inputId ? own(inputs.getNote(0)) : undefined;
@@ -87,7 +87,7 @@ export function reviewFungibleEffects(summary: TransactionSummary, expected: {
   inclusion?: { block: number; index: number };
   changes: readonly (readonly [string, bigint])[];
 }): bigint {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const fee = reviewNotes(summary, expected, own).feeAsset?.amount() ?? 0n;
     const vault = own(own(summary.accountDelta()).vault());
     const added = vault.addedFungibleAssets().map(own);
@@ -114,7 +114,7 @@ export function reviewNonFungibleClaimEffects(summary: TransactionSummary, expec
   accountId: string; feeFaucetId: string; inputId: string; inclusion: { block: number; index: number };
   asset: NonFungibleAsset;
 }): bigint {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const { input, feeAsset } = reviewNotes(summary, { ...expected, outputId: undefined }, own);
     if (!input || !expected.inclusion) mismatch();
     const note = own(input.note());
@@ -131,7 +131,7 @@ export function reviewNonFungibleClaimEffects(summary: TransactionSummary, expec
 export function reviewNonFungibleSendEffects(summary: TransactionSummary, note: Note, expected: {
   accountId: string; feeFaucetId: string; outputId: string; asset: NonFungibleAsset;
 }): bigint {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const { feeAsset } = reviewNotes(summary, expected, own);
     return reviewNonFungibleVault(summary, note, expected, feeAsset, 'send', own);
   });
@@ -139,7 +139,7 @@ export function reviewNonFungibleSendEffects(summary: TransactionSummary, note: 
 
 function reviewNonFungibleVault(summary: TransactionSummary, note: Note,
   expected: { accountId: string; feeFaucetId: string; asset: NonFungibleAsset },
-  feeAsset: FungibleAsset | undefined, kind: 'claim' | 'send', own: OwnNoteHandle): bigint {
+  feeAsset: FungibleAsset | undefined, kind: 'claim' | 'send', own: OwnNativeHandle): bigint {
   const assets = own(note.assets());
   const [asset] = assets.nonFungibleAssets().map(own);
   if (!asset || noteAssetCount(assets) !== 1) mismatch();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { notify } from '../src/miden/account/notifications.ts';
+import { notify } from '../src/notifications.ts';
 
 test('notifications isolate errors, including rejected thenables and a failing host reporter', async t => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'reportError');

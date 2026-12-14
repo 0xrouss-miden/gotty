@@ -2,7 +2,7 @@ import { Account, AccountId, TransactionSummary, Word, type RpcClient } from '@m
 import type { DeltaObject, GuardianHttpClient, StateObject } from '@openzeppelin/guardian-client';
 import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './types.ts';
-import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from '../notes/handles.ts';
+import { matchesSerializedBytes, nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
 
@@ -28,7 +28,7 @@ function requireEvidence(ok: unknown): asserts ok {
 
 function word(value: unknown): string {
   requireEvidence(typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value));
-  const canonical = withNoteHandles(own => own(Word.fromHex(value.toLowerCase())).toHex());
+  const canonical = withNativeHandles(own => own(Word.fromHex(value.toLowerCase())).toHex());
   requireEvidence(canonical === value.toLowerCase());
   return canonical;
 }
@@ -52,9 +52,9 @@ function readDelta(row: DeltaObject, handle: Locator) {
   const prevCommitment = word(row.prevCommitment), newCommitment = word(row.newCommitment);
   requireEvidence(prevCommitment !== newCommitment && newCommitment !== emptyWord);
   const bytes = Uint8Array.from(atob(row.deltaPayload.txSummary.data), ch => ch.charCodeAt(0));
-  const identity: CandidateIdentity = withNoteHandles(own => {
+  const identity: CandidateIdentity = withNativeHandles(own => {
     const summary = own(TransactionSummary.deserialize(bytes));
-    requireEvidence(matchesNoteFileEncoding(summary, bytes));
+    requireEvidence(matchesSerializedBytes(summary, bytes));
     const delta = own(summary.accountDelta());
     requireEvidence(own(delta.id()).toString() === handle.accountId && own(delta.nonceDelta()).asInt() === 1n);
 
@@ -75,9 +75,9 @@ function readDelta(row: DeltaObject, handle: Locator) {
 function matchesAccount(state: StateObject, id: string, nonce: number, commitment: string, check?: (account: Account) => boolean) {
   if (state.accountId !== id || word(state.commitment) !== commitment) return false;
   const bytes = Uint8Array.from(atob(state.stateJson.data), ch => ch.charCodeAt(0));
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const account = own(Account.deserialize(bytes));
-    return matchesNoteFileEncoding(account, bytes) && own(account.id()).toString() === id &&
+    return matchesSerializedBytes(account, bytes) && own(account.id()).toString() === id &&
       own(account.nonce()).asInt() === BigInt(nonce) && own(account.to_commitment()).toHex() === commitment && (!check || check(account));
   });
 }
@@ -102,7 +102,7 @@ async function queueAcceptsSubmissions({ guardian, check }: CandidateSources, ca
 
 async function blockHeader({ rpc, check }: CandidateSources, height?: number) {
   const header = await rpc.getBlockHeaderByNumber(height);
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     own(header);
     check();
     const number = header.blockNum();
@@ -112,7 +112,7 @@ async function blockHeader({ rpc, check }: CandidateSources, height?: number) {
 }
 
 async function accountCommitment({ rpc, check }: CandidateSources, accountId: string, height: number) {
-  const scope = noteHandleScope();
+  const scope = nativeHandleScope();
   try {
     const id = scope.own(AccountId.fromHex(accountId));
     const proof = scope.own(await rpc.getAccountProof(id, undefined, height));
@@ -128,7 +128,7 @@ async function scan({ rpc, check }: CandidateSources, candidate: CandidateIdenti
     const last = Math.min(first + pageSize - 1, through);
     // The RPC collects all response pages. Its web binding consumes the account argument.
     const records = await rpc.syncTransactions(first, last, [AccountId.fromHex(candidate.accountId)]);
-    withNoteHandles(own => {
+    withNativeHandles(own => {
       const rows = records.map(own);
       check();
       for (const row of rows) {

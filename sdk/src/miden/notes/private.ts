@@ -7,7 +7,7 @@ import { whileActive } from '../../lifetime.ts';
 import { accountId, isMidenDecodeError } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
-import { matchesNoteFileEncoding, noteAssetCount, noteHandleScope, withNoteHandles, type OwnNoteHandle } from './handles.ts';
+import { matchesSerializedBytes, noteAssetCount, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import type {
   PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
@@ -17,7 +17,7 @@ import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 /** The payment bytes or requested terms are demonstrably invalid without consulting a service. */
 export class InvalidPrivatePaymentInput extends PilotError {}
 
-function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boolean) {
+function paymentSource(bytes: Uint8Array, own: OwnNativeHandle, allowBareNote: boolean) {
   // Protocol 0.19 serializes a Note starting with the u8 metadata version 1. A v1 NoteFile
   // starts with protobuf field 1, wire type 2 (0x0a). 0x01 is not a valid protobuf field key.
   if (allowBareNote && bytes[0] === 1) {
@@ -33,9 +33,9 @@ function paymentSource(bytes: Uint8Array, own: OwnNoteHandle, allowBareNote: boo
 }
 
 function readPrivateP2id<T extends object>(
-  bytes: Uint8Array, expectedNoteId: string, recipientId: string, exact: boolean, readAssets: (assets: NoteAssets, own: OwnNoteHandle) => T,
+  bytes: Uint8Array, expectedNoteId: string, recipientId: string, exact: boolean, readAssets: (assets: NoteAssets, own: OwnNativeHandle) => T,
 ) {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     let source: ReturnType<typeof paymentSource>, id: NoteId;
     try {
       source = paymentSource(bytes, own, exact);
@@ -47,7 +47,7 @@ function readPrivateP2id<T extends object>(
     }
     const noteId = id.toString();
     const { file, full, details } = source;
-    if (exact && (expectedNoteId.toLowerCase() !== noteId || !matchesNoteFileEncoding(source.encoding, bytes))) {
+    if (exact && (expectedNoteId.toLowerCase() !== noteId || !matchesSerializedBytes(source.encoding, bytes))) {
       throw new InvalidPrivatePaymentInput('The note ID or supplied bytes differ from their canonical encoding.');
     }
     const account = own(AccountId.fromHex(recipientId));
@@ -168,12 +168,12 @@ export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string
   });
 }
 
-function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, own: OwnNoteHandle) {
+function noteWithMetadata(details: Note | NoteDetails, metadata: NoteMetadata, own: OwnNativeHandle) {
   return own(new Note(own(details.assets()), metadata, own(details.recipient())));
 }
 
 /** An Expected P2ID contains its details. The selected sender and target supply its standard metadata. */
-export function expectedPrivatePaymentNote(details: Note | NoteDetails, recipientId: string, senderId: string, own: OwnNoteHandle): Note {
+export function expectedPrivatePaymentNote(details: Note | NoteDetails, recipientId: string, senderId: string, own: OwnNativeHandle): Note {
   const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
   const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
   return noteWithMetadata(details, metadata, own);
@@ -181,14 +181,14 @@ export function expectedPrivatePaymentNote(details: Note | NoteDetails, recipien
 
 /** Rebuild an Expected payout with the creator shown in the host's approval sheet. */
 export function matchesExpectedClaimSender(bytes: Uint8Array, noteId: string, recipientId: string, senderId: string): boolean {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const { details } = paymentSource(bytes, own, false);
     const note = expectedPrivatePaymentNote(details, recipientId, senderId, own);
     return own(note.id()).toString() === noteId;
   });
 }
 
-function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fetched: FetchedNote, own: OwnNoteHandle, allowBareNote: boolean) {
+function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fetched: FetchedNote, own: OwnNativeHandle, allowBareNote: boolean) {
   const metadata = own(fetched.metadata);
   const targetTag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId)))).asU32();
   if (own(fetched.noteId).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
@@ -210,7 +210,7 @@ export async function importPrivateP2id(
   bytes: Uint8Array, expectedNoteId: string, signal: AbortSignal,
 ): Promise<PrivateNoteImport> {
   const { noteId } = readPayment(bytes, expectedNoteId, recipientId, faucetId);
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     signal.throwIfAborted();
     // The browser RPC takes ownership of the NoteId wrappers in the array.
@@ -266,7 +266,7 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
     throw new PilotError('Permission is required before looking up this private note.');
   }
   signal.throwIfAborted();
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const [fetched, extra] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();
@@ -304,7 +304,7 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
 export async function storeAuthenticatedNote(
   client: MidenClient, note: Note, proof: NoteInclusionProof, signal: AbortSignal,
 ): Promise<PrivateNoteImport> {
-  const scope = noteHandleScope(), { own } = scope;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const noteId = own(note.id()).toString();
     signal.throwIfAborted();

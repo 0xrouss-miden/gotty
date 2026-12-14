@@ -1,7 +1,7 @@
 import type { Note } from '@miden-sdk/miden-sdk';
 import type { PublicPaymentOutput } from '../dapp/client.ts';
 import { whileActive } from '../lifetime.ts';
-import { noteAssetCount, withNoteHandles } from '../miden/notes/handles.ts';
+import { noteAssetCount, withNativeHandles } from '../miden/native-handles.ts';
 
 /** Load the merchant's WASM only after the wallet has returned the output of this invoice. */
 export async function deserializePaymentOutput(output: PublicPaymentOutput,
@@ -13,7 +13,7 @@ export async function deserializePaymentOutput(output: PublicPaymentOutput,
   check();
   const note = miden.Note.deserialize(output.bytes);
   try {
-    const matches = withNoteHandles(own => {
+    const matches = withNativeHandles(own => {
       const metadata = own(note.metadata());
       const recipient = own(note.recipient());
       const account = own(miden.AccountId.fromHex(terms.recipient));

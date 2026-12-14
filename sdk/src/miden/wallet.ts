@@ -3,7 +3,7 @@ import { Endpoint, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
 import { MultisigClient, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal, whileActive } from '../lifetime.ts';
-import { notify } from './account/notifications.ts';
+import { notify } from '../notifications.ts';
 import { AccountObserver, type ForegroundOptions } from './account/observer.ts';
 import { openAccount } from './account/open.ts';
 import { AccountState } from './account/state.ts';

@@ -1,9 +1,9 @@
 import { AccountId, NoteScript, NoteType, type Account, type MidenClient, type VaultAsset } from '@miden-sdk/miden-sdk';
-import { noteAssetCount, withNoteHandles } from '../notes/handles.ts';
+import { noteAssetCount, withNativeHandles } from '../native-handles.ts';
 import type { AccountAsset, FungibleNoteToClaim } from './types.ts';
 
 export function describeAsset(asset: VaultAsset): AccountAsset {
-  return withNoteHandles<AccountAsset>(own => {
+  return withNativeHandles<AccountAsset>(own => {
     const issuerId = own(asset.faucetId()).toString();
     if (asset.kind() === 'fungible') return { kind: 'fungible', issuerId, amount: own(asset.asFungible()).amount() };
     return { kind: 'nonFungible', issuerId, vaultKey: own(asset.vaultKey()).toHex(), value: own(asset.intoWord()).toHex() };
@@ -11,12 +11,12 @@ export function describeAsset(asset: VaultAsset): AccountAsset {
 }
 
 export function readBalance(account: Account, faucetId: string): bigint {
-  return withNoteHandles(own => own(account.vault()).getBalance(own(AccountId.fromHex(faucetId))));
+  return withNativeHandles(own => own(account.vault()).getBalance(own(AccountId.fromHex(faucetId))));
 }
 
 /** Project a synced vault to plain data before the next asynchronous read. */
 export function readVault(account: Account, tokenId: string) {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const vault = own(account.vault());
     const assets = vault.assets().map(own).map(describeAsset);
     return { assets, nonce: own(account.nonce()).asInt(), balance: vault.getBalance(own(AccountId.fromHex(tokenId))) };
@@ -26,13 +26,13 @@ export function readVault(account: Account, tokenId: string) {
 /** The inbox is for the recipient. A P2IDE sender can also have a consumable note after the recovery block. */
 export async function listFungibleNotes(client: MidenClient, accountId: string): Promise<FungibleNoteToClaim[]> {
   const records = await client.notes.listAvailable({ account: accountId });
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     records.forEach(own);
     const p2id = own(own(NoteScript.p2id()).root()).toHex();
     const p2ide = own(own(NoteScript.p2ide()).root()).toHex();
     const account = own(AccountId.fromHex(accountId));
     const suffix = own(account.suffix()).asInt(), prefix = own(account.prefix()).asInt();
-    return records.flatMap(record => withNoteHandles<FungibleNoteToClaim[]>(keep => {
+    return records.flatMap(record => withNativeHandles<FungibleNoteToClaim[]>(keep => {
       const id = record.id();
       if (!id) return [];
       keep(id);

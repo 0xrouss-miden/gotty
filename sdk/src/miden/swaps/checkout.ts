@@ -4,7 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
-import { matchesNoteFileEncoding, withNoteHandles } from '../notes/handles.ts';
+import { matchesSerializedBytes, withNativeHandles } from '../native-handles.ts';
 import { expectedPayback, readTerms } from './offer.ts';
 import type { SwapAsset } from './types.ts';
 
@@ -18,7 +18,7 @@ const isNoteId = (id: unknown): id is string => typeof id === 'string' && /^0x[0
 
 /** Rebuild the Expected file's original SWAP with the maker supplied by the authenticated review. */
 function offerIdForMaker(terms: Terms, maker: AccountId): string {
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const storage = own(new NoteStorage(new FeltArray(terms.slots.map(slot => new Felt(slot)))));
     const recipient = own(new NoteRecipient(own(new Word(terms.serial)), own(NoteScript.swap()), storage));
     const asset = own(new FungibleAsset(own(AccountId.fromHex(terms.receive.faucetId)), terms.receive.amount));
@@ -34,13 +34,13 @@ export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, taker
   if (!isNoteId(noteId)) throw new PilotError('Supply the original swap note ID.');
   const expectedId = noteId.toLowerCase();
   const bytes = Uint8Array.from(noteBytes);
-  const { terms, known } = withNoteHandles(own => {
+  const { terms, known } = withNativeHandles(own => {
     let file: NoteFile;
     try {
       if (own(NoteId.fromHex(expectedId)).toString() !== expectedId) throw new Error();
       file = own(NoteFile.deserialize(bytes));
     } catch { throw new PilotError('Supply the original swap note file and ID.'); }
-    if (!matchesNoteFileEncoding(file, bytes)) throw new PilotError('The swap file contains data outside its canonical encoding.');
+    if (!matchesSerializedBytes(file, bytes)) throw new PilotError('The swap file contains data outside its canonical encoding.');
     const full = file.note();
     const details = full ?? file.noteDetails();
     if (!details) throw new PilotError('The swap file has no offer details.');
@@ -69,7 +69,7 @@ export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, taker
         const maker = accountId(makerId);
         const payback = paybackNoteId.toLowerCase();
         if (known) return maker === known.maker && payback === known.payback;
-        return withNoteHandles(own => {
+        return withNativeHandles(own => {
           const sender = own(AccountId.fromHex(maker));
           return offerIdForMaker(terms, sender) === expectedId && expectedPayback(terms, sender, taker) === payback;
         });

@@ -4,7 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum, summarySalt } from '@openzeppelin/miden-multisig-client';
-import { withNoteHandles, type OwnNoteHandle } from '../notes/handles.ts';
+import { withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
 import { reviewPayment } from '../transactions/vault-effects.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
@@ -17,7 +17,7 @@ type Terms = Pick<PublicPaymentOutputOptions, 'recipientId' | 'faucetId' | 'amou
 // The checkout accepts one standard P2ID with one fungible asset and no attachments.
 const maxNoteBytes = 64 * 1024;
 
-function expectedPublicNote(summary: TransactionSummary, senderId: string, terms: Terms, own: OwnNoteHandle): Note {
+function expectedPublicNote(summary: TransactionSummary, senderId: string, terms: Terms, own: OwnNativeHandle): Note {
   const sender = own(AccountId.fromHex(senderId));
   const recipient = own(AccountId.fromHex(terms.recipientId));
   const asset = own(new FungibleAsset(own(AccountId.fromHex(terms.faucetId)), terms.amount));
@@ -41,7 +41,7 @@ export async function publicPaymentOutput(guardian: GuardianHttpClient, rpc: Rpc
     if (operation.approvalExpiresAt !== undefined && approvalExpiresAt !== operation.approvalExpiresAt) return null;
     const txId = transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary);
     if (txId !== operation.txId) return null;
-    return withNoteHandles(own => {
+    return withNativeHandles(own => {
       const expected = expectedPublicNote(summary, operation.accountId, sale, own);
       const noteId = own(expected.id()).toString();
       const outputs = own(summary.outputNotes()).notes().map(own);

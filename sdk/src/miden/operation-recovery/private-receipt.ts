@@ -3,7 +3,7 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
-import { withNoteHandles } from '../notes/handles.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
 import {
   checkPrivateNonFungibleTarget, verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput,
@@ -30,7 +30,7 @@ export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteF
     ? inspectPrivateNonFungibleClaim(bytes, noteId, recipientId, file.asset)
     : inspectPrivateFungibleClaim(bytes, noteId, recipientId,
       'assets' in file ? file.assets : [{ faucetId: file.faucetId, amount: file.amount }], 'original');
-  return withNoteHandles(own => {
+  return withNativeHandles(own => {
     const backup = own(NoteFile.deserialize(bytes));
     const full = backup.note();
     const details = full ? undefined : backup.noteDetails();
@@ -70,7 +70,7 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
     const approvalExpiresAt = summaryApprovalExpirationBlockNum(summary);
     if (operation.approvalExpiresAt !== undefined && approvalExpiresAt !== operation.approvalExpiresAt) return null;
     verifyPaymentAccount(summary, operation.accountId, 'send');
-    withNoteHandles(own => {
+    withNativeHandles(own => {
       const note = own(Note.deserialize(file.noteBytes));
       if ('asset' in file) verifyPrivateNonFungibleOutput(summary, note, operation.accountId, file.asset, feeFaucetId, true);
       else verifyPrivateFungibleOutput(summary, note, operation.accountId, file.assets, feeFaucetId, true);
@@ -78,7 +78,7 @@ export async function privateSendReceipt(guardian: GuardianHttpClient, rpc: RpcC
     return {
       txId: transactionIdFromDelta(delta.nonce, delta.prevCommitment, delta.newCommitment, summary),
       approvalExpiresAt,
-      boundBlock: withNoteHandles(own => own(summary.blockCommitment()).toHex()),
+      boundBlock: withNativeHandles(own => own(summary.blockCommitment()).toHex()),
     };
   }, 'ignore');
   check();

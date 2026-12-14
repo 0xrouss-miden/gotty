@@ -6,7 +6,7 @@ import { canonicalWord } from '../address.ts';
 import { listFungibleNotes, readVault } from './assets.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
-import { noteHandleScope, withNoteHandles } from '../notes/handles.ts';
+import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import type { AccountSnapshot } from './types.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
 
@@ -46,14 +46,14 @@ export class AccountState {
     this.#io = io;
     const { account } = io;
     this.#id = account.accountId;
-    this.#openingCommitment = withNoteHandles(own => own(account.account.to_commitment()).toHex());
+    this.#openingCommitment = withNativeHandles(own => own(account.account.to_commitment()).toHex());
     this.guardianCommitment = canonicalWord(account.guardianCommitment);
     this.#guardianScheme = account.guardianScheme;
   }
 
   matchesCandidateAccount(account: Account): boolean {
     return account.isPrivate() && this.#matchesSigningPolicy(account) &&
-      withNoteHandles(own => own(account.nonce()).asInt() !== 0n || own(account.to_commitment()).toHex() === this.#openingCommitment);
+      withNativeHandles(own => own(account.nonce()).asInt() !== 0n || own(account.to_commitment()).toHex() === this.#openingCommitment);
   }
 
   #matchesSigningPolicy(account: Account): boolean {
@@ -71,7 +71,7 @@ export class AccountState {
     const changed = () => new AccountConflictError('account_state_changed');
     if (head.accountId !== this.#id || !Number.isSafeInteger(head.nonce) || head.nonce < 0) throw changed();
     const nonce = BigInt(head.nonce), commitment = canonicalWord(head.commitment);
-    const scope = noteHandleScope(), { own } = scope;
+    const scope = nativeHandleScope(), { own } = scope;
     try {
       let account = await this.#io.client.accounts.get(this.#id);
       if (account) own(account);
@@ -156,7 +156,7 @@ export class AccountState {
     read: (state: SyncedState, local?: Account) => T | Promise<T>,
   ): Promise<T> {
     const summary = await (fetchPrivateNotes ? this.#io.client.sync() : this.#io.client.syncChain());
-    const syncHeight = withNoteHandles(own => own(summary).blockNum());
+    const syncHeight = withNativeHandles(own => own(summary).blockNum());
     signal.throwIfAborted();
     await this.#io.account.syncState();
     signal.throwIfAborted();
@@ -168,8 +168,8 @@ export class AccountState {
     const local = await this.#io.client.accounts.get(this.#id);
     try {
       signal.throwIfAborted();
-      const localNonce = local ? withNoteHandles(own => Number(own(local.nonce()).asInt())) : undefined;
-      const localCommitment = local ? withNoteHandles(own => own(local.to_commitment()).toHex()) : undefined;
+      const localNonce = local ? withNativeHandles(own => Number(own(local.nonce()).asInt())) : undefined;
+      const localCommitment = local ? withNativeHandles(own => own(local.to_commitment()).toHex()) : undefined;
       // An empty tail is the canonical state. A matching commitment binds the nonce too.
       const matchesTail = fetchPrivateNotes && !tail.queue.length && localNonce !== undefined &&
         Number.isSafeInteger(localNonce) && localCommitment === canonicalWord(tail.state.commitment);
