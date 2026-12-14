@@ -89,7 +89,10 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     saveOperation(original, signal);
     root.render(<JournalHost session={session} wallet={wallet} />);
   } else {
-    if (swap) sessionStorage.setItem(`gotty.example.swap-fill.v1.${wallet}.${session.id}`, JSON.stringify(swap));
+    const swapKey = `gotty.example.swap-fill.v1.${wallet.toLowerCase()}.${session.id}`;
+    window.saveFixtureSwap = handle => sessionStorage.setItem(swapKey, JSON.stringify(handle));
+    window.readFixtureSwap = () => JSON.parse(sessionStorage.getItem(swapKey));
+    if (swap) window.saveFixtureSwap(swap);
     window.connectFixtureSession = async ({ onOperationUpdate }) => {
       window.recordFixtureOperation = handle => onOperationUpdate(handle, signal);
       return session;

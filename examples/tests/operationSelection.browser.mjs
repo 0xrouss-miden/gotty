@@ -248,16 +248,16 @@ test('operation selection and portable originals in Chromium', async t => {
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
     const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' });
     await confirmed.waitFor();
-    // The saved swap becomes available after the initial account read.
-    const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
-    await page.evaluate(({ key, handle }) => sessionStorage.setItem(key, JSON.stringify(handle)), { key, handle: first });
+    // The proposal matches, but this saved transaction cannot inherit the old block.
+    const saved = { ...first, txId: word(777) };
+    await page.evaluate(handle => window.saveFixtureSwap(handle), saved);
     await keepSavedSwap(page);
     const { review } = await reviewTransfer(page);
     assert.equal(await confirmed.isVisible(), true);
     await page.evaluate(() => { window.selection.height = 129; });
     await page.getByRole('button', { name: 'Check status', exact: true }).click();
     await page.getByText('Your last swap fill is pending.').waitFor();
-    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), saved);
     assert.equal(await confirmed.count(), 0);
     assert.equal(await review.isVisible(), true);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
@@ -316,8 +316,7 @@ test('operation selection and portable originals in Chromium', async t => {
       await page.getByText('Your last swap fill is pending.').waitFor();
       assert.equal(await page.evaluate(() => window.selection.journalReads), reads + 1);
       assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
-      const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
-      assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), key), first);
+      assert.deepEqual(await page.evaluate(() => window.readFixtureSwap()), first);
       assert.equal(await page.evaluate(() => window.selection.requests), 0);
     });
   }
