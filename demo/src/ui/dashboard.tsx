@@ -1,4 +1,4 @@
-import { PendingUpdate } from '../../../examples/shared/PendingUpdate.tsx';
+import { PendingUpdate, signingClosed } from '../../../examples/shared/ApprovalWindow.tsx';
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
@@ -180,9 +180,8 @@ export function ReviewDialog({ review, accountAddress, observedBlock, proving, r
   review: Review; accountAddress: string; resumeApproval: boolean; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
 }) {
   const send = review.kind === 'send';
-  // Signing stops at the deadline. Inspecting a candidate needs the next block.
   const deadline = review.expiresAt;
-  const stale = !stage && deadline !== undefined && observedBlock !== undefined && observedBlock >= deadline;
+  const stale = !stage && signingClosed(deadline, observedBlock);
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
     <dl className="review-details">
       <div><dt>Amount</dt><dd>{amountText(review.amount, review.faucetId)}</dd></div>

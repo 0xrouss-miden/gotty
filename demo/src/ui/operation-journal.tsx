@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode } from '@gotty/miden';
+import { pastApprovalWindow } from '../../../examples/shared/ApprovalWindow.tsx';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
 import { parseOperationHandle } from '@gotty/miden/operations';
@@ -99,8 +100,7 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, jour
     {incomplete && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
     <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row saved-operation">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
-        {result.status === 'pending' && operation.approvalExpiresAt !== undefined && observedBlock !== undefined &&
-          observedBlock > operation.approvalExpiresAt && <small>Approval window closed. Select this operation and inspect its status.</small>}
+        {result.status === 'pending' && pastApprovalWindow(operation.approvalExpiresAt, observedBlock) && <small>Approval window closed. Select this operation and inspect its status.</small>}
         <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
       {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}
         onClick={() => setSelected(previous => ({ operation, revision: (previous?.revision ?? 0) + 1 }))}>Select for candidate recovery</button>}

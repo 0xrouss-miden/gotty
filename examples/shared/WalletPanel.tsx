@@ -12,7 +12,7 @@ import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } f
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
-import { PendingUpdate } from './PendingUpdate';
+import { PendingUpdate, signingClosed } from './ApprovalWindow';
 import { CandidateRecovery } from './CandidateRecovery';
 import { RecallablePayments } from './RecallablePayments';
 import { createRecallJournal, type RecallJournal } from './recallablePaymentRecord';
@@ -722,6 +722,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       ? { noteId: view.checkedReturn.terms.noteId, offerFile: view.checkedReturn.files.offerFile } : undefined
     : view.savedMaker && view.swapReceipt?.proposalId === view.savedMaker.proposalId && view.swapReceipt.block !== undefined ? view.savedMaker : undefined;
   const busy = Boolean(stage) || recallActive;
+  const stale = signingClosed(review?.expiresAt, snapshot?.syncHeight);
+  const approvalDisabled = busy || stale || (!resumeApproval && snapshot?.pending);
   const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
   return <>
     <section>
@@ -778,7 +780,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <h2>Your Miden account</h2>
         <p><code>{session.address}</code></p>
         <p>{snapshot ? units(snapshot.balance) : 'Balance unavailable'}</p>
-        <div className="actions"><button className="secondary" disabled={busy || Boolean(review)} onClick={refresh}>Check status</button>
+        <div className="actions"><button className="secondary" disabled={busy || resumeApproval || Boolean(replacement)} onClick={refresh}>Check status</button>
           <button className="secondary" disabled={busy || Boolean(review)} onClick={() => setView(v => ({ ...v, checkoutOpen: true }))}>Open merchant checkout</button>
           <a href="https://faucet.testnet.miden.io" target="_blank" rel="noreferrer">Testnet faucet</a></div>
         {view.swapRejected && <p role="status">This wallet declined approval.{!view.swapReceipt && ' Another signer can complete a proposal that was already on Guardian. Check status for that result.'}</p>}
@@ -793,7 +795,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
               await s.retrySubmission(resubmission.txId, current.lifetime.signal);
             })}>Resend this transaction</button>
           </div>
-          : snapshot?.retryProof ? <p>Proof pending. <button disabled={busy} onClick={() => void run('Retrying proof…', async (s, current) => {
+          : snapshot?.retryProof ? <p>Proof pending. <button disabled={busy || Boolean(review)} onClick={() => void run('Retrying proof…', async (s, current) => {
             update(current, { checkStatus: true });
             await s.retryProof(current.lifetime.signal);
           })}>Retry proof</button></p>
@@ -813,18 +815,23 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
           <h2 id="operation-review-title">{review.kind === 'send' ? 'Review public transfer' : 'Review note claim'}</h2>
           <dl><dt>Amount</dt><dd><AssetAmount asset={{ faucetId: review.faucetId, amount: review.amount }} tokenId={session.tokenId} /></dd><dt>Recipient</dt><dd><code>{review.kind === 'send' ? review.recipient : session.address}</code></dd>
           {review.kind === 'claim' && <><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></>}
-          <dt>Fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={session.tokenId} /></dd></dl></>}
+          <dt>Fee</dt><dd><AssetAmount asset={{ faucetId: review.feeFaucetId, amount: review.fee }} tokenId={session.tokenId} /></dd>
+          <dt>Proving</dt><dd>{(session.proving ?? proving) === 'local' ? 'This browser' : 'Remote prover'}</dd>
+          {review.expiresAt !== undefined && <><dt>Approval expires at block</dt><dd>{review.expiresAt}</dd></>}</dl></>}
+        {stale && <p role="alert">This approval window has closed. {resumeApproval
+          ? <>Close the review and check the status of signed proposal <code>{review.id}</code>.</>
+          : 'Cancel the review and check the account before continuing.'}</p>}
         <p><DownloadOperationHandle handle={review.operation} accountId={session.id}>Download reviewed operation handle</DownloadOperationHandle></p>
         {review.kind === 'swap-offer' && !resumeApproval && <p>Save and verify your private maker backup before your wallet signs.</p>}
-        {resumeApproval && (view.restoredApprovalId === review.id
+        {resumeApproval && !stale && (view.restoredApprovalId === review.id
           ? <p role="status">Guardian has the recorded approval for <code>{review.id}</code>. Resume to continue with the existing signature.</p>
           : <p role="status">Your wallet signed proposal <code>{review.id}</code>. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>)}
         {replacement ? <div role="group" aria-labelledby="replace-swap-title">
           <h3 id="replace-swap-title">Replace saved swap tracking?</h3>
           <p>This tab tracks one swap. Authorizing this offer replaces the saved lookup for proposal <code>{replacement.proposalId}</code>.</p>
           <div className="actions"><button className="secondary" disabled={busy} onClick={() => keepPreviousSwap(review, replacement)}>Keep previous swap</button>
-            <button disabled={busy} onClick={() => authorize(review, replacement.proposalId)}>Replace and authorize</button></div>
-        </div> : <div className="actions"><button disabled={busy} onClick={() => authorize(review)}>{resumeApproval ? 'Resume signed approval' : 'Authorize with wallet'}</button>
+            <button disabled={approvalDisabled} onClick={() => authorize(review, replacement.proposalId)}>Replace and authorize</button></div>
+        </div> : <div className="actions"><button disabled={approvalDisabled} onClick={() => authorize(review)}>{resumeApproval ? 'Resume signed approval' : 'Authorize with wallet'}</button>
           <button className="secondary" disabled={busy} onClick={() => {
             session.cancelReview(review.id);
             setView(v => ({ ...v, review: undefined, signedReviewId: undefined, restoredApprovalId: undefined }));

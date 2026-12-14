@@ -1,5 +1,15 @@
 import type { AccountSnapshot, OperationHandle } from '@gotty/miden';
 
+// SDK preflight requires a block strictly before expiry. An already signed
+// operation can still land in the deadline block, so inspection waits for the next.
+export function signingClosed(deadline: number | undefined, height: number | undefined): boolean {
+  return deadline !== undefined && height !== undefined && height >= deadline;
+}
+
+export function pastApprovalWindow(deadline: number | undefined, height: number | undefined): boolean {
+  return deadline !== undefined && height !== undefined && height > deadline;
+}
+
 // A pending account can reflect a Guardian queue, an unsynced balance or an
 // unconfirmed submission. Block height alone never establishes the outcome.
 export function PendingUpdate({ snapshot, operations = [], journal = false }: {
@@ -10,7 +20,7 @@ export function PendingUpdate({ snapshot, operations = [], journal = false }: {
   const deadline = candidates.length === 1 ? candidates[0].approvalExpiresAt : undefined;
   const height = snapshot.syncHeight;
   return <span>
-    {deadline !== undefined && height > deadline
+    {pastApprovalWindow(deadline, height)
       ? <>The saved approval window closed at block {deadline}. The outcome is still unconfirmed.</>
       : <>Account update pending.{deadline !== undefined && <> Approval deadline is block {deadline}.</>}</>}
     {' '}Last synced block {height}.{' '}

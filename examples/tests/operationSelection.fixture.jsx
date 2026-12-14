@@ -21,16 +21,17 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
   const session = {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
-      return { balance: 0n, history: [], notes: [], syncHeight: 90,
+      return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
         guardian: { nonce: 1, commitment: original.guardianCommitment } };
     },
     async close() {},
     async prepareSend({ to, amount }) {
-      return { kind: 'send', id: payment.proposalId, operation: payment, recipient: to, amount,
+      return { kind: 'send', id: payment.proposalId, operation: payment, recipient: to, amount, expiresAt: payment.approvalExpiresAt,
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
     cancelReview() {},
+    async authorize() { state.requests++; throw new Error('Unexpected signing request'); },
     async getOperationStatus(handle) {
       state.journalReads++;
       state.lastStatus = handle;
@@ -74,7 +75,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     saveOperation(original, signal);
     root.render(<JournalHost session={session} wallet={wallet} />);
   } else {
-    sessionStorage.setItem(`gotty.example.swap-fill.v1.${wallet}.${session.id}`, JSON.stringify(swap));
+    if (swap) sessionStorage.setItem(`gotty.example.swap-fill.v1.${wallet}.${session.id}`, JSON.stringify(swap));
     window.connectFixtureSession = async ({ onOperationUpdate }) => {
       window.recordFixtureOperation = handle => onOperationUpdate(handle, signal);
       return session;
