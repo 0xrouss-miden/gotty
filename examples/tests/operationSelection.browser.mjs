@@ -69,7 +69,8 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await request.isEnabled(), true);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
     const beforeSettlement = await page.evaluate(() => window.selection.journalReads);
-    await page.evaluate(() => window.showHeight(132, false, 2));
+    // The journal confirms before the account snapshot advances its nonce.
+    await page.evaluate(() => window.showHeight(132, false));
     await pending.waitFor({ state: 'detached' });
     await page.waitForFunction(before => window.selection.journalReads > before, beforeSettlement);
     await page.getByRole('listitem').filter({ hasText: 'Confirmed' }).getByRole('link', { name: 'View transaction' }).waitFor();
