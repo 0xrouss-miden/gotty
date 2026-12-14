@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { cleanCommit, retainCandidate } from './release/candidate.mjs';
+import { candidateSlot, cleanCommit, retainCandidate } from './release/candidate.mjs';
 import { verifyVersion } from './release/version.mjs';
 
 const { values } = parseArgs({
@@ -67,8 +67,9 @@ function checkApi() {
 if (values.candidate && (values['package-only'] || !values.testnet)) {
   throw new Error('A candidate requires full verification and read-only testnet sync. Use npm run beta:verify.');
 }
-const commit = values.candidate ? cleanCommit() : undefined;
-verifyVersion();
+const commit = values.candidate ? cleanCommit('Commit the candidate changes first.') : undefined;
+if (commit) candidateSlot(commit);
+else verifyVersion();
 if (!values['package-only']) {
   run(['run', 'test:release']);
   checkNodeEngines();
@@ -101,7 +102,7 @@ try {
   run(['run', 'test:dapp'], env);
   if (values.testnet) run(['run', 'check:testnet'], env);
   if (commit) {
-    assert.equal(cleanCommit(), commit, 'The source changed during verification.');
+    assert.equal(cleanCommit('The checkout changed during verification.'), commit, 'HEAD changed during verification.');
     console.log('Verified private testnet candidate in ' + retainCandidate(archive, commit));
   }
 } finally {

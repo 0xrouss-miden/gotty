@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { join } from 'node:path';
 
 const sdk = '@gotty/miden';
 const heading = '## Unreleased';
-const read = (root, path) => readFileSync(join(root, path), 'utf8');
+const read = (root, path) => fs.readFileSync(join(root, path), 'utf8');
 
 function parts(version) {
   assert.match(version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-dev\.(?:0|[1-9]\d*)$/,
@@ -66,15 +66,27 @@ export function prepareVersion(next, root = '.') {
     return text.replace(/^## Unreleased$/m, heading + '\n\n## ' + next);
   });
 
-  const written = [];
+  // A failed write may have truncated its target. Include it in rollback.
+  const attempted = [];
   try {
     for (const entry of edits) {
-      written.push(entry);
-      writeFileSync(entry.path, entry.result);
+      attempted.push(entry);
+      fs.writeFileSync(entry.path, entry.result);
     }
     assert.equal(verifyVersion(root), next);
   } catch (error) {
-    for (const { path, source } of written.reverse()) writeFileSync(path, source);
+    const failures = [];
+    for (const { path, source } of attempted.reverse()) {
+      try {
+        if (fs.readFileSync(path, 'utf8') !== source) fs.writeFileSync(path, source);
+      } catch (failure) {
+        // A broken file must not stop restoration of the other manifests.
+        failures.push(failure);
+      }
+    }
+    if (failures.length) {
+      throw new AggregateError([error, ...failures], 'Version preparation failed and some files could not be restored.', { cause: error });
+    }
     throw error;
   }
 }

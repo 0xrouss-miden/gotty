@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { retainCandidate } from './candidate.mjs';
+import { candidateSlot, retainCandidate } from './candidate.mjs';
 import { prepareVersion, verifyVersion } from './version.mjs';
 
 function fixture(t) {
@@ -45,6 +45,46 @@ test('an invalid version, missing notes or drifted lock fails before writing any
   assert.equal(read('sdk/package.json'), before);
 });
 
+test('an unwritable changelog rolls back every earlier version edit', t => {
+  const { root, read, write, next, current } = fixture(t);
+  write('CHANGELOG.md', read('CHANGELOG.md').replace('## Unreleased', '## Unreleased\n\n- Test rollback.'));
+  const paths = ['sdk/package.json', 'demo/package.json', 'package-lock.json', 'examples/package-lock.json',
+    'sdk/README.md', 'CHANGELOG.md'];
+  const before = paths.map(read);
+  const denied = new Error('Read-only changelog');
+  t.mock.method(fs, 'writeFileSync', (path, body) => {
+    if (path === join(root, 'CHANGELOG.md')) throw denied;
+    writeFileSync(path, body);
+  });
+  assert.throws(() => prepareVersion(next, root), error => error === denied);
+  assert.deepEqual(paths.map(read), before);
+  assert.equal(verifyVersion(root), current);
+});
+
+test('a partial write and failed restore report both errors and still restore the other files', t => {
+  const { root, read, write, next, current } = fixture(t);
+  write('CHANGELOG.md', read('CHANGELOG.md').replace('## Unreleased', '## Unreleased\n\n- Test rollback.'));
+  const failure = new Error('Disk full');
+  const rollback = new Error('Restore failed');
+  let damaged = false;
+  t.mock.method(fs, 'writeFileSync', (path, body) => {
+    if (path !== join(root, 'sdk/README.md')) return writeFileSync(path, body);
+    if (damaged) throw rollback;
+    damaged = true;
+    writeFileSync(path, body.slice(0, 10));
+    throw failure;
+  });
+  assert.throws(() => prepareVersion(next, root), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [failure, rollback]);
+    return true;
+  });
+  for (const path of ['sdk/package.json', 'demo/package.json', 'package-lock.json', 'examples/package-lock.json']) {
+    assert.ok(read(path).includes(current));
+    assert.ok(!read(path).includes(next));
+  }
+});
+
 test('only the exact tested archive can be retained and a repeat preserves manual evidence', t => {
   const { root, current, read, write } = fixture(t);
   const commit = 'a'.repeat(40);
@@ -64,8 +104,9 @@ test('only the exact tested archive can be retained and a repeat preserves manua
   assert.ok(readFileSync(join(output, 'checklist.md'), 'utf8').includes(commit));
   writeFileSync(join(output, 'checklist.md'), 'Device testing in progress');
   assert.equal(retainCandidate(archive, commit, root), output);
+  assert.throws(() => candidateSlot('b'.repeat(40), root), /different candidate/);
   assert.throws(() => retainCandidate(archive, 'b'.repeat(40), root), /different candidate/);
   assert.equal(readFileSync(join(output, 'checklist.md'), 'utf8'), 'Device testing in progress');
   writeFileSync(join(output, filename), 'different bytes');
-  assert.throws(() => retainCandidate(archive, commit, root), /strictly equal/);
+  assert.throws(() => retainCandidate(archive, commit, root), /retained SDK archive has changed/);
 });

@@ -5,20 +5,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import { verifyVersion } from './version.mjs';
 
-export function cleanCommit(root = '.') {
+export function cleanCommit(message, root = '.') {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-  assert.equal(git('status', '--porcelain', '--untracked-files=normal'), '', 'Commit the candidate changes first.');
+  assert.equal(git('status', '--porcelain', '--untracked-files=normal'), '', message);
   return git('rev-parse', '--verify', 'HEAD');
 }
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// Call only after the installed consumers and read-only testnet sync pass.
-// Record the bytes just exercised, with no extra build or package operation.
-export function retainCandidate(archive, commit, root = '.') {
+// Check for a previous candidate both before spending time on builds and again
+// at retention. A second process could have filled the slot in the meantime.
+export function candidateSlot(commit, root = '.') {
   const version = verifyVersion(root);
   assert.match(commit, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, 'Include the verified Git commit.');
   const filename = 'gotty-miden-' + version + '.tgz';
+  const output = join(root, 'artifacts', version);
+  if (!existsSync(output)) return { version, filename, output };
+  const previous = JSON.parse(readFileSync(join(output, 'verification.json'), 'utf8'));
+  assert.equal(previous.commit, commit, 'A different candidate already exists. Preserve it and prepare another version.');
+  return { version, filename, output, previous };
+}
+
+// Retain only the bytes exercised by the installed consumers and live sync.
+export function retainCandidate(archive, commit, root = '.') {
+  const { version, filename, output, previous } = candidateSlot(commit, root);
   const bytes = readFileSync(archive.path);
   const digest = sha256(bytes);
   assert.equal(digest, archive.digest, 'The tested archive changed during verification.');
@@ -26,15 +36,13 @@ export function retainCandidate(archive, commit, root = '.') {
     name: '@gotty/miden', version, commit, filename, sha256: digest, bytes: bytes.length,
     node: process.version, command: 'npm run beta:verify', verifiedAt: new Date().toISOString(),
   };
-  const output = join(root, 'artifacts', version);
   const sums = digest + '  ' + filename + '\n';
-  if (existsSync(output)) {
-    const previous = JSON.parse(readFileSync(join(output, 'verification.json'), 'utf8'));
-    for (const key of ['name', 'version', 'filename', 'commit', 'sha256', 'bytes']) {
+  if (previous) {
+    for (const key of ['name', 'version', 'filename', 'sha256', 'bytes']) {
       assert.equal(previous[key], record[key], 'A different candidate already exists. Preserve it and prepare another version.');
     }
-    assert.equal(sha256(readFileSync(join(output, filename))), digest);
-    assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sums);
+    assert.equal(sha256(readFileSync(join(output, filename))), digest, 'The retained SDK archive has changed. Preserve the original evidence.');
+    assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sums, 'The retained checksum file no longer matches this candidate.');
     assert.ok(existsSync(join(output, 'checklist.md')), 'Keep the original release checklist with the package.');
     return output;
   }
