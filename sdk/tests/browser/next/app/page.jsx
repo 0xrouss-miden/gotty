@@ -42,7 +42,9 @@ export default function Page() {
       await session.close();
       setStatus(JSON.stringify({ unexpected: 'connected' }));
     } catch (error) {
-      setStatus(JSON.stringify({ input, code: error.code, prompts, retained: listeners.size, name: error.name }));
+      const expected = error?.name === 'WalletRequestError' && error.code === 'wallet_request_rejected';
+      setStatus(JSON.stringify({ input, code: error?.code, prompts, retained: listeners.size, name: error?.name,
+        ...(!expected && { unexpected: String(error) }) }));
     } finally { lifetime.abort(); }
   }
 
