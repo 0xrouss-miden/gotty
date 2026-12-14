@@ -104,16 +104,22 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
+  async function reviewTransfer(page) {
+    const send = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Send USDCx', exact: true }) });
+    await send.getByLabel('Recipient Miden address').fill(accountId);
+    await send.getByLabel('Amount in USDCx').fill('0.01');
+    await send.getByRole('button', { name: 'Review transfer' }).click();
+    const review = page.getByRole('region', { name: 'Review public transfer' });
+    await review.waitFor();
+    return { send, review };
+  }
+
   for (const signed of [false, true]) {
     const state = signed ? 'signed' : 'unsigned';
     await t.test('the shared wallet checks the ' + state + ' review deadline without an extra signature', async test => {
       const page = await open(test, signed ? 'wallet-signed' : 'wallet');
       await page.getByRole('button', { name: 'Connect to Miden' }).click();
-      const send = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Send USDCx', exact: true }) });
-      await send.getByLabel('Recipient Miden address').fill(accountId);
-      await send.getByLabel('Amount in USDCx').fill('0.01');
-      await send.getByRole('button', { name: 'Review transfer' }).click();
-      const review = page.getByRole('region', { name: 'Review public transfer' });
+      const { send, review } = await reviewTransfer(page);
       await review.getByText('Remote prover', { exact: true }).waitFor();
       await review.getByText('130', { exact: true }).waitFor();
       const authorize = review.getByRole('button', { name: 'Authorize with wallet' });
@@ -193,6 +199,34 @@ test('operation selection and portable originals in Chromium', async t => {
     await authorize.click();
     await review.getByRole('button', { name: 'Resume signed approval' }).waitFor();
     assert.equal(await page.evaluate(() => window.selection.requests), 1);
+  });
+
+  await t.test('a pending earlier swap does not hide a confirmed transfer during a new review', async test => {
+    const saved = operation(1);
+    const page = await open(test, 'wallet', saved);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const check = page.getByRole('button', { name: 'Check status', exact: true });
+    await check.waitFor();
+    await page.evaluate(handle => window.recordFixtureOperation(handle), first);
+    await check.click();
+    const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' });
+    await confirmed.waitFor();
+
+    const fill = await reviewFill(page);
+    await fill.getByRole('button', { name: 'Authorize with wallet' }).click();
+    await fill.getByRole('button', { name: 'Keep previous swap' }).click();
+    await fill.waitFor({ state: 'detached' });
+    assert.equal(await confirmed.isVisible(), true);
+
+    const { review } = await reviewTransfer(page);
+    await page.evaluate(() => { window.selection.height = 129; });
+    await check.click();
+    await page.getByText('Your last swap fill is pending.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), saved);
+    assert.equal(await confirmed.isVisible(), true);
+    assert.equal(await confirmed.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + first.txId);
+    assert.deepEqual(await download(review.getByRole('link', { name: 'Download reviewed operation handle' })), imported);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
   await t.test('a review of the tracked proposal checks the deadline without resolving itself', async test => {

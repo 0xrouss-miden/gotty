@@ -349,8 +349,11 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
       if (handle.txId && receipt.txId === handle.txId && receipt.block !== undefined) payment.receipt = receipt;
       else payment.receipt ??= { proposalId: handle.proposalId };
     }
+    // Rechecking a swap during a review must not erase an unrelated transfer.
+    const previous = view.review ? view.snapshot?.receipt : undefined;
+    const transferReceipt = previous?.proposalId === handle.proposalId ? undefined : previous;
     update(current, {
-      ...(account.status === 'fulfilled' && { snapshot: { ...account.value, receipt: undefined } }),
+      ...(account.status === 'fulfilled' && { snapshot: { ...account.value, receipt: transferReceipt } }),
       swapReceipt: payment.receipt, checkStatus: false,
       ...(payment.receipt ? { restoredSwap: 'confirmed' } : result && !wrongProposal && { restoredSwap: result.status }),
     });
