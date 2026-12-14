@@ -263,6 +263,31 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
+  await t.test('a swap needs its own transaction ID before showing a block or explorer link', async test => {
+    const saved = { ...first, txId: word(777) };
+    const page = await open(test, 'wallet', saved);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const { review } = await reviewTransfer(page);
+    const check = page.getByRole('button', { name: 'Check status', exact: true });
+
+    // The account reports the same proposal with a different transaction in block 89.
+    await check.click();
+    const guardian = page.getByRole('status').filter({ hasText: 'Confirmed by Guardian.' });
+    await guardian.waitFor();
+    assert.equal(await page.getByText('Confirmed in block 89.').count(), 0);
+    assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), saved);
+
+    await page.evaluate(() => { window.selection.height = 129; window.selection.settled = true; });
+    await check.click();
+    const receipt = page.getByRole('status').filter({ hasText: 'Confirmed in block 128.' });
+    await receipt.waitFor();
+    assert.equal(await receipt.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + saved.txId);
+    assert.equal(await guardian.count(), 0);
+    assert.equal(await review.isVisible(), true);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+  });
+
   await t.test('a review of the tracked proposal checks the deadline without resolving itself', async test => {
     const { txId, txExpiresAt, ...approval } = imported;
     const page = await open(test, 'wallet', approval);
