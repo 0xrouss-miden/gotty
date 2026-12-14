@@ -85,7 +85,9 @@ test('operation selection and portable originals in Chromium', async t => {
     await page.getByText('Block 130', { exact: true }).waitFor();
     assert.equal(await authorize.isEnabled(), true);
     await page.evaluate(() => window.showReview(130));
-    await page.getByRole('alert').filter({ hasText: 'approval window has closed' }).waitFor();
+    const alert = dialog.getByRole('alert').filter({ hasText: 'approval window has closed' });
+    await alert.waitFor();
+    assert.match(await alert.innerText(), /Cancel and open a fresh review/);
     assert.equal(await authorize.isDisabled(), true);
     assert.equal(await actions.getByRole('button', { name: 'Cancel', exact: true }).isEnabled(), true);
     await page.evaluate(() => window.showReview(129, true));
@@ -122,7 +124,14 @@ test('operation selection and portable originals in Chromium', async t => {
       }
       await page.evaluate(() => { window.selection.height = 130; });
       await page.getByRole('button', { name: 'Check status', exact: true }).click();
-      await review.getByRole('alert').filter({ hasText: /approval window has closed/i }).waitFor();
+      const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
+      await alert.waitFor();
+      if (signed) {
+        assert.match(await alert.innerText(), /Close the review and check the status of signed proposal/);
+        assert.equal(await alert.locator('code').innerText(), imported.proposalId);
+      } else {
+        assert.match(await alert.innerText(), /Cancel the review and check the account/);
+      }
       const active = signed ? review.getByRole('button', { name: 'Resume signed approval' }) : authorize;
       assert.equal(await active.isDisabled(), true);
       await review.getByRole('button', { name: signed ? 'Close' : 'Cancel', exact: true }).click();
@@ -153,7 +162,9 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await replace.isEnabled(), true);
     await page.evaluate(() => { window.selection.height = 131; });
     await page.getByRole('button', { name: 'Check status', exact: true }).click();
-    await review.getByRole('alert').filter({ hasText: /approval window has closed/i }).waitFor();
+    const alert = review.getByRole('alert').filter({ hasText: /approval window has closed/i });
+    await alert.waitFor();
+    assert.match(await alert.innerText(), /Keep the previous swap and check its status/);
     assert.equal(await replace.isDisabled(), true);
     await review.getByRole('button', { name: 'Keep previous swap' }).click();
     const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
