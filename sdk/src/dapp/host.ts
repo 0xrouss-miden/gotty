@@ -3,13 +3,11 @@ import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
 import { AccountConflictError } from '../miden/errors.ts';
 import { notify } from '../miden/account/notifications.ts';
-import { checkoutOrders, type CheckoutOptions } from './orders.ts';
+import { checkoutOrders } from './checkout.ts';
+import type { CheckoutOptions } from './permissions.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
   privateAckReply, privateFileReply, publicOutputReply, readPaymentRequest, type GrantedFeatures, type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
 
-export type { PaymentApproval, RequestedPayment, PrivateSwapFillPermission, RequestedSwapDisclosure, SwapFillApproval,
-  PrivateClaimApproval, RequestedClaimDisclosure, PrivateClaimPermission } from './orders.ts';
-export type { RequestedAssetDisclosure, FungibleAssetsPermission } from './assets.ts';
 type FrameOptions = {
   frame: HTMLIFrameElement;
   expectedOrigin: string;
