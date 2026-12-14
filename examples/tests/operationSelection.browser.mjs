@@ -201,6 +201,13 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 1);
   });
 
+  async function keepSavedSwap(page) {
+    const fill = await reviewFill(page);
+    await fill.getByRole('button', { name: 'Authorize with wallet' }).click();
+    await fill.getByRole('button', { name: 'Keep previous swap' }).click();
+    await fill.waitFor({ state: 'detached' });
+  }
+
   await t.test('a pending earlier swap does not hide a confirmed transfer during a new review', async test => {
     const saved = operation(1);
     const page = await open(test, 'wallet', saved);
@@ -212,10 +219,7 @@ test('operation selection and portable originals in Chromium', async t => {
     const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' });
     await confirmed.waitFor();
 
-    const fill = await reviewFill(page);
-    await fill.getByRole('button', { name: 'Authorize with wallet' }).click();
-    await fill.getByRole('button', { name: 'Keep previous swap' }).click();
-    await fill.waitFor({ state: 'detached' });
+    await keepSavedSwap(page);
     assert.equal(await confirmed.isVisible(), true);
 
     const { review } = await reviewTransfer(page);
@@ -226,6 +230,36 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await confirmed.isVisible(), true);
     assert.equal(await confirmed.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + first.txId);
     assert.deepEqual(await download(review.getByRole('link', { name: 'Download reviewed operation handle' })), imported);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+
+    await review.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await review.waitFor({ state: 'detached' });
+    assert.equal(await confirmed.isVisible(), true);
+    const reads = await page.evaluate(() => window.selection.journalReads);
+    await check.click();
+    await confirmed.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.selection.journalReads), reads + 1);
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), saved);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+  });
+
+  await t.test('a swap receipt is not kept as a separate transfer confirmation', async test => {
+    const page = await open(test, 'wallet');
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' });
+    await confirmed.waitFor();
+    // The saved swap becomes available after the initial account read.
+    const key = `gotty.example.swap-fill.v1.${wallet}.${accountId}`;
+    await page.evaluate(({ key, handle }) => sessionStorage.setItem(key, JSON.stringify(handle)), { key, handle: first });
+    await keepSavedSwap(page);
+    const { review } = await reviewTransfer(page);
+    assert.equal(await confirmed.isVisible(), true);
+    await page.evaluate(() => { window.selection.height = 129; });
+    await page.getByRole('button', { name: 'Check status', exact: true }).click();
+    await page.getByText('Your last swap fill is pending.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), first);
+    assert.equal(await confirmed.count(), 0);
+    assert.equal(await review.isVisible(), true);
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
