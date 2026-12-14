@@ -20,7 +20,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
   const stop = () => { void browser?.close().catch(() => undefined); };
   t.signal.addEventListener('abort', stop, { once: true });
   try {
-    server = await serveConsumer(dir, t.signal);
+    server = await serveConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
     t.signal.throwIfAborted();
     const origin = new URL(server.resolvedUrls.local[0]).origin;
     browser = await launchChrome();
@@ -28,7 +28,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
     const writes = [];
     let transactionPrompts = 0;
     // Intercept the side effects even if the regression returns.
-    await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProvenTx\b/, async route => {
+    await page.route(/guardian-testnet\.openzeppelin\.com\/delta\/proposal|tx-prover\.testnet\.miden\.io|\/SubmitProven(?:Transaction|Tx)\b/, async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       // A new proposal can carry the wallet approval in the initial POST.
