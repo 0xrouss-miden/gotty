@@ -19,6 +19,7 @@
     "test:examples": "node --test examples/tests/*.browser.mjs",
     "test:demo": "node --test demo/tests/*.test.mjs",
     "check:testnet": "node --test sdk/tests/browser/testnet.test.mjs",
+    "test:next": "node --test sdk/tests/browser/next.test.mjs",
     "test:package": "node --test sdk/tests/browser/package.test.mjs",
     "test:browser": "node --test sdk/tests/browser/approval.test.mjs",
     "test:dapp": "node --test sdk/tests/browser/dapp.test.mjs",

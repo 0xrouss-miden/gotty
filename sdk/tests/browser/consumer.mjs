@@ -28,10 +28,14 @@ export async function serveConsumer(dir, signal, { archive, entry = 'wallet.js' 
   await installConsumer(dir, signal, { archive });
   await copyFile(new URL('./consumer-types.ts', import.meta.url), join(dir, 'consumer-types.ts'));
   await copyFile(join(dir, 'node_modules/@gotty/miden/guides/first-payment.ts'), join(dir, 'first-payment.ts'));
-  await exec(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
-    '--skipLibCheck', 'false', '--module', 'esnext', '--moduleResolution', 'bundler', '--target', 'es2022',
-    '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', 'first-payment.ts'], { cwd: dir, signal })
-    .catch(error => { throw new Error(error.stdout || error.message, { cause: error }); });
+  const compilers = [['esnext', 'bundler']];
+  if (entry === 'package.js') compilers.push(['nodenext', 'nodenext']);
+  for (const [module, resolution] of compilers) {
+    await exec(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
+      '--skipLibCheck', 'false', '--module', module, '--moduleResolution', resolution, '--target', 'es2022',
+      '--lib', 'ESNext,DOM,DOM.Iterable', 'consumer-types.ts', 'first-payment.ts'], { cwd: dir, signal })
+      .catch(error => { throw new Error(error.stdout || error.message, { cause: error }); });
+  }
   await writeFile(join(dir, 'index.html'), `<!doctype html><script type="module" src="/${entry}"></script>`);
   await copyFile(new URL('./' + entry, import.meta.url), join(dir, entry));
   await build({ root: dir, configFile: false, logLevel: 'error', worker: { format: 'es' },

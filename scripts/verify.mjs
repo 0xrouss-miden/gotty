@@ -80,6 +80,7 @@ try {
   assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
   const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };
   run(['run', 'test:package'], env);
+  run(['run', 'test:next'], env);
   run(['run', 'test:dapp'], env);
   if (values.testnet) run(['run', 'check:testnet'], env);
 } finally {

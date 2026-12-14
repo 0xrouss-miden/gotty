@@ -55,14 +55,15 @@ npm run dev -- --host localhost --port 5173
 
 The [architecture guide](./ARCHITECTURE.md) traces a payment from the host wallet to an exact receipt and maps each step to its tests.
 
-From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. This runs the same checks as [CI](./.github/workflows/sdk.yml), including a fresh install of the examples. Set `GOTTY_CHROME_PATH` if Chrome is in a custom location. To include the public read-only network check, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** when starting the workflow manually.
+From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. This runs the [full CI job](./.github/workflows/sdk.yml), including a fresh install of the examples, Vite and both Next.js bundlers. CI also runs the SDK and API checks on the minimum Node 22.13.0, Node 24 and Node 26. Set `GOTTY_CHROME_PATH` if Chrome is in a custom location. To include the public read-only network check, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** when starting the workflow manually.
 
 | Command | Result |
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run check:api` | Compares the nine public entry points with the [dev.1 declarations](./scripts/api/README.md) and checks runtime exports. |
 | `npm run check:testnet` | Opens the installed SDK in Chrome and checks live Guardian status, Miden sync, the fee asset and temporary store cleanup. Stops before account lookup. |
-| `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
+| `npm run test:next` | Builds an independent Next.js App Router app with Turbopack and webpack. Chrome checks prompt refusal and cleanup for both wallet inputs before and after a reload. |
+| `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript with Bundler and NodeNext and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
 | `npm run test:dapp` | Installs the SDK archive in a local browser checkout and verifies origin permissions, duplicate requests and recovery in two wallet tabs. |
 | `npm run test:examples` | After `npm ci --prefix examples`, checks sender backup recovery, partial browser-store failures and candidate recovery across wallet profiles in Chromium. |
 | `npm run lint` | Checks the SDK, demo, examples and tests with ESLint, including promise handling in the browser SDK. |
@@ -79,7 +80,7 @@ npm ci && npm run build && npm test && npm run pack:sdk
 export GOTTY_SDK_TARBALL="$PWD/sdk/gotty-miden-0.24.0-dev.2.tgz"
 export GOTTY_DAPP_TARBALL="$GOTTY_SDK_TARBALL"
 shasum -a 256 "$GOTTY_SDK_TARBALL"
-npm run test:package && npm run test:dapp && npm run check:testnet
+npm run test:package && npm run test:next && npm run test:dapp && npm run check:testnet
 ```
 
 Compare the checksum with the [development build results](./examples/README.md#development-build-0240-dev2). For the historical 0.23.0 checksum, set a POSIX umask of `022` before a fresh checkout of the `sdk-v0.23.0` tag, then run `npm ci` and `npm run pack:sdk`.
