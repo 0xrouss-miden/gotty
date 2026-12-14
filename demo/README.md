@@ -39,16 +39,16 @@ To test an embedded wallet's extra verification, enable the signing action in th
 
 To pay with another token, select its issuer under **Available balance**, then open **Send**. Enter the amount in whole base units. Check the issuer and the separate USDCx fee in the review. For a private transfer, save the note file before authorizing and deliver it to the recipient through your chosen private channel. The recipient opens **Receive**, selects the file, confirms the expected token issuer and selects **Verify and import**. They can then review and authorize the claim. Older USDCx note files can use the native issuer shown in the form.
 
-**Pilot diagnostics** records time to account recovery and first confirmation, wallet signatures, signing verification prompts, authorization clicks, proof mode, and time in the most recent proving and submission stages. Each stage duration includes the work between the SDK's progress events. It can include network and storage time. The counters stay in memory. Record them before reloading or signing out.
+**Pilot diagnostics** records time to account recovery and first confirmation, wallet signatures, signing verification prompts, authorization clicks, errors by stage, proof mode and time in the most recent proving and submission stages. Each stage duration includes the work between the SDK's progress events. It can include network and storage time. The counters stay in memory. Record them before reloading or signing out.
 
 ### Checking an interrupted claim
 
 On 14 December 2026 a live embedded-wallet claim failed during submission. Guardian still held the candidate after the approval expired. [Candidate evidence](../examples/README.md#development-build-0240-dev3)
 
 1. Choose **Refresh**. Check the last synced block, the approval deadline and **Saved operations on this device**. A closed signing window alone cannot tell you whether a transaction landed.
-2. Select the original operation, then **Inspect candidate**. A transaction matching the original ID and block settles the claim. If the result is uncertain, preserve the operation handle and check again. Avoid another payment or claim.
-3. Only the owner should decide on abandonment. Check for dependent operations on every device first. Guardian may retain or discard them. If you accept that risk and inspection shows the exact eligible candidate, review the request and authorize it once.
-4. Keep the saved checkpoint. Choose **Check candidate status** until Guardian gives a definite result. If the transaction landed, stop. If Guardian confirms abandonment, refresh and verify the account is unblocked and the original note is still available before reviewing a new claim.
+2. On the original operation, choose **Select for candidate recovery**, then **Inspect candidate**. A transaction matching the original ID and block settles the claim. If the result is uncertain, preserve the operation handle and check again. Avoid another payment or claim.
+3. Only the owner should decide on abandonment. Check for dependent operations on every device first. Guardian may retain or discard them. If inspection shows the exact eligible candidate and you accept that risk, check the consent box, choose **Request abandonment with owner wallet** and authorize once.
+4. Keep the saved checkpoint. Use **Download candidate checkpoint** to back it up. Choose **Check candidate status** until Guardian gives a definite result. If the transaction landed, stop. If Guardian confirms abandonment, refresh and verify the account is unblocked and the original note is still available before reviewing a new claim.
 
 Email login and a signing challenge are separate events. Record whether a signing challenge actually appeared without recording any code.
 
