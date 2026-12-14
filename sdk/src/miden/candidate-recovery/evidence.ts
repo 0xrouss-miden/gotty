@@ -1,10 +1,10 @@
 import { Account, AccountId, TransactionSummary, Word, type RpcClient } from '@miden-sdk/miden-sdk';
 import type { DeltaObject, GuardianHttpClient, StateObject } from '@openzeppelin/guardian-client';
-import { candidateTimeAtOrAfter, guardianTime } from './candidate-time.ts';
-import type { CandidateIdentity, ExpiredCandidateInspection } from './candidate-types.ts';
-import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from './note-file.ts';
-import { signedSummaryAnchor, transactionIdFromDelta } from './transaction-id.ts';
-import type { OperationHandle } from './types.ts';
+import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
+import type { CandidateIdentity, ExpiredCandidateInspection } from './types.ts';
+import { matchesNoteFileEncoding, noteHandleScope, withNoteHandles } from '../note-file.ts';
+import { signedSummaryAnchor, transactionIdFromDelta } from '../transaction-id.ts';
+import type { OperationHandle } from '../types.ts';
 
 type Locator = Pick<OperationHandle, 'version' | 'network' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;
 type CandidateSources = {

@@ -1,12 +1,13 @@
 import { GuardianHttpClient, GuardianHttpError } from '@openzeppelin/guardian-client';
-import { whileActive } from '../lifetime.ts';
-import { candidateTimeAtOrAfter } from './candidate-time.ts';
-import type { AccountSigner } from './authority.ts';
+import { whileActive } from '../../lifetime.ts';
+import { preparedCheckpoint } from './checkpoint.ts';
+import { candidateTimeAtOrAfter } from './guardian-time.ts';
+import type { AccountSigner } from '../authority.ts';
 import type {
-  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
-} from './candidate-types.ts';
-import { withGuardianTransport, type GuardianTransport } from './client-compat.ts';
-import { PilotError } from './errors.ts';
+  AcknowledgedCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, ExpiredCandidateReview,
+} from './types.ts';
+import { withGuardianTransport, type GuardianTransport } from '../client-compat.ts';
+import { PilotError } from '../errors.ts';
 
 type RequestOptions = {
   guardianUrl: string;
@@ -28,13 +29,6 @@ export function waitForCandidateRequest(signal: AbortSignal,
   const stopFollowing = () => signal.removeEventListener('abort', cancel);
   signal.addEventListener('abort', cancel, { once: true });
   return whileActive(pending.signal, () => reserve(stopFollowing)).finally(stopFollowing);
-}
-
-function preparedCheckpoint(review: ExpiredCandidateReview) {
-  const { version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment, newCommitment,
-    boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp } = review;
-  return Object.freeze({ version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment,
-    newCommitment, boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp, phase: 'prepared' } as const);
 }
 
 /** Request maintenance for one session-reviewed candidate using the owner's HTTP signer. */
@@ -98,7 +92,7 @@ export async function requestCandidateAbandonment({
     }
   };
 
-  let checkpoint: Extract<CandidateAbandonmentCheckpoint, { phase: 'acknowledged' }>;
+  let checkpoint: AcknowledgedCheckpoint;
   try {
     const reply = await withGuardianTransport(guardian, guardDispatch, async () => {
       await whileActive(signal, () => saveCheckpoint(prepared, signal));

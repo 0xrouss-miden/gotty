@@ -9,13 +9,10 @@ import {
   MultisigClient, summaryApprovalExpirationBlockNum, type Multisig, type Proposal,
 } from '@openzeppelin/miden-multisig-client';
 import { createSessionStore } from '#session-store';
-import { inspectCandidateEvidence, sameCandidate } from './candidate-evidence.ts';
-import { readCandidateCheckpoint, candidateOperation } from './candidate-checkpoint.ts';
-import { requestCandidateAbandonment, waitForCandidateRequest } from './candidate-request.ts';
-import type {
-  CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
-  CandidateIdentity, ExpiredCandidateInspection, ExpiredCandidateReview,
-} from './candidate-types.ts';
+import {
+  CandidateRecovery, type CandidateAbandonmentCheckpoint, type CandidateAbandonmentOptions, type CandidateAbandonmentRequest,
+  type CandidateAbandonmentStatus, type ExpiredCandidateInspection, type ExpiredCandidateReview,
+} from './candidate-recovery/index.ts';
 import { AccountState } from './account-state.ts';
 import { openAccount } from './accounts.ts';
 import { accountId, testnetAddress } from './address.ts';
@@ -76,7 +73,7 @@ export type { AccountAsset, OperationHandle, OperationStatus, OperationUpdate, R
 export type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
-} from './candidate-types.ts';
+} from './candidate-recovery/index.ts';
 export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './recall-types.ts';
 export type { HistoryEntry, HistoryOptions, HistoryPage } from '@openzeppelin/guardian-client';
 
@@ -121,8 +118,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   readonly address: string;
   readonly tokenId: string;
   readonly #approvals: ReviewApproval;
-  #candidateReview?: ExpiredCandidateReview;
-  #acknowledgedCandidate?: Extract<CandidateAbandonmentCheckpoint, { phase: 'acknowledged' }>;
+  readonly #candidateRecovery: CandidateRecovery;
   readonly #transactions: TransactionLifecycle;
   readonly #observer: AccountObserver<AccountSnapshot>;
   #closing?: Promise<void>;
@@ -160,6 +156,11 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       transactions: this.#transactions, sync: signal => this.#accountState.sync({ signal }), check: signal => this.#active(signal),
     });
     this.#observer = new AccountObserver(authority, () => this.#accountState.snapshot());
+    this.#candidateRecovery = new CandidateRecovery({
+      accountId: this.id, accountState: this.#accountState, authority, guardian: multisigs.guardianClient,
+      guardianUrl: config.guardianUrl, rpc: this.#rpc, check: signal => this.#active(signal),
+      read: action => this.#observer.read(action), exclusive: (action, options) => this.#exclusive(action, options),
+    });
   }
 
   get signal(): AbortSignal { return this.authority.signal; }
@@ -229,8 +230,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
-    this.#candidateReview = undefined;
-    this.#acknowledgedCandidate = undefined;
+    this.#candidateRecovery.close();
     this.#transactions.close();
     this.signal.removeEventListener('abort', this.#onAbort);
     this.#closing = (async () => {
@@ -286,69 +286,18 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   /** Inspect the original proposal, including from a handle saved on an earlier device. */
-  inspectExpiredCandidate(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
-    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
-    const operation = this.#readOperation(saved);
-    return whileActive(signal, () => this.#observer.read(async () => {
-      const result = await this.#inspectCandidate(operation, signal);
-      this.#active(signal);
-      this.#candidateReview = result.status === 'eligible' ? Object.freeze(result.review) : undefined;
-      return result;
-    }));
+  inspectExpiredCandidate(saved: OperationHandle, options: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
+    return this.#candidateRecovery.inspect(saved, options);
   }
 
   /** The wallet owner can request quarantine once for a review issued by this session. */
-  async requestCandidateAbandonment(review: ExpiredCandidateReview, options: CandidateAbandonmentOptions): Promise<CandidateAbandonmentRequest> {
-    const { signal: caller, saveCheckpoint } = options;
-    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
-    this.#active(signal);
-    if (!review || review !== this.#candidateReview) throw new PilotError('Inspect the current candidate before requesting its abandonment.');
-    if (options.acceptDependentOperationRisk !== true) {
-      throw new PilotError('Confirm that a dependent operation added by another device could lose its previous account state.');
-    }
-    if (typeof saveCheckpoint !== 'function') throw new TypeError('Supply a durable checkpoint writer for this request.');
-    this.#candidateReview = undefined;
-    const operation = candidateOperation(review);
-    return waitForCandidateRequest(signal, onDispatch => this.#exclusive(async () => {
-      const check = () => this.#active(signal);
-      const revalidate = async () => {
-        check();
-        const current = await this.authority.readOnly(() => this.#inspectCandidate(operation, signal, review));
-        check();
-        if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
-      };
-      const result = await requestCandidateAbandonment({
-        guardianUrl: this.#config.guardianUrl, signer: this.authority.signer, review, signal, saveCheckpoint, revalidate, check, onDispatch,
-      });
-      if (result.status === 'acknowledged' && !this.signal.aborted) this.#acknowledgedCandidate = result.checkpoint;
-      return result;
-    }, { preserveOutcomeOnClose: true, drainOnAbort: signal }));
+  requestCandidateAbandonment(review: ExpiredCandidateReview, options: CandidateAbandonmentOptions): Promise<CandidateAbandonmentRequest> {
+    return this.#candidateRecovery.requestAbandonment(review, options);
   }
 
   /** Check a portable request without obtaining another owner signature. */
-  getCandidateAbandonment(saved: CandidateAbandonmentCheckpoint, { signal: caller }: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
-    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
-    const checkpoint = readCandidateCheckpoint(saved, this.id, this.#accountState.guardianCommitment);
-    const operation = candidateOperation(checkpoint);
-    return whileActive(signal, () => this.#observer.read(async () => {
-      const result = await this.#inspectCandidate(operation, signal, checkpoint);
-      this.#active(signal);
-      if (result.status === 'notExpired') return { status: 'inconclusive', reason: 'The chain tip has not passed the signed expiry.' };
-      if (result.status !== 'eligible') return result;
-      const acknowledged = this.#acknowledgedCandidate;
-      if (!acknowledged || !sameCandidate(acknowledged, result.review)) return { status: 'requestUnconfirmed' };
-      if (acknowledged.guardianState !== 'pending') return { status: 'inconclusive', reason: 'Guardian returned a resolved request but still lists its candidate.' };
-      return { status: 'waiting' };
-    }));
-  }
-
-  #inspectCandidate(operation: OperationHandle, signal: AbortSignal, expected?: CandidateIdentity): Promise<ExpiredCandidateInspection> {
-    const check = () => this.#active(signal);
-    check();
-    const guardian = this.multisigs.guardianClient;
-    return guardGuardianRead(guardian, check, () => inspectCandidateEvidence({
-      guardian, rpc: this.#rpc, checkAccount: account => this.#accountState.matchesCandidateAccount(account), check,
-    }, operation, expected));
+  getCandidateAbandonment(saved: CandidateAbandonmentCheckpoint, options: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
+    return this.#candidateRecovery.status(saved, options);
   }
 
   /** Return the public P2ID from this payer's exact included transaction, including after its recipient claims it. */

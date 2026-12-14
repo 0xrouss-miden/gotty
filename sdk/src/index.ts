@@ -34,7 +34,7 @@ export type {
 export type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
-} from './miden/candidate-types.ts';
+} from './miden/candidate-recovery/index.ts';
 export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from './miden/swap-return-types.ts';
 export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from './miden/recall-types.ts';
 

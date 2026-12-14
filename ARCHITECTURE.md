@@ -10,6 +10,7 @@ Start with the [payment example](./sdk/guides/first-payment.ts) for application 
 | --- | --- |
 | [connectMiden](./sdk/src/index.ts) and [EVM binding](./sdk/src/evm.ts) | Bind the selected provider or typed-data signer to a session. End it on logout or a wallet change. |
 | [Wallet](./sdk/src/miden/wallet.ts) | Open and close the session. Route each request through the scheduler and the appropriate payment, note or swap builder. |
+| [Candidate recovery](./sdk/src/miden/candidate-recovery/index.ts) | Inspect a signed interval, consume one review and reconcile an abandonment checkpoint. Only the session that received an acknowledgement remembers it. |
 | [Account observer](./sdk/src/miden/observer.ts) | Serialize access to the native store, share reads across subscribers and drain outstanding work before disposal. |
 | [Account state](./sdk/src/miden/account-state.ts) | Compare the local account, Guardian state and chain data. Recover public notes and release scoped native handles. |
 | [Review approval](./sdk/src/miden/review-approval.ts) | Hold the reviewed intent, save required backups, recheck the proposal and obtain or resume the matching approval. |

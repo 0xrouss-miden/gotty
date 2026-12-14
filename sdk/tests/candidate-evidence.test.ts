@@ -8,8 +8,8 @@ import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type Sta
 import { AccountInspector, buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner,
   executeForSummaryAtTip, Multisig, MultisigClient } from '@openzeppelin/miden-multisig-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { inspectCandidateEvidence, sameCandidate } from '../src/miden/candidate-evidence.ts';
-import type { CandidateIdentity } from '../src/miden/candidate-types.ts';
+import { inspectCandidateEvidence, sameCandidate } from '../src/miden/candidate-recovery/evidence.ts';
+import type { CandidateIdentity } from '../src/miden/candidate-recovery/types.ts';
 import type { OperationHandle } from '../src/miden/types.ts';
 
 const generation = '2026-11-26T01:00:00.100200Z', terminal = '2026-11-26T01:00:01.100200Z';
@@ -162,7 +162,35 @@ test('expired candidate inspection reconciles the signed window against the guar
       assert.deepEqual(await second.session.getCandidateAbandonment(checkpoint), { status: 'requestUnconfirmed' });
       assert.equal(first.approval.mock.callCount(), 1);
       assert.equal(second.approval.mock.callCount(), 0);
+      await first.session.close();
+      await second.session.close();
+      const reopened = await openSession(t);
+      assert.deepEqual(await reopened.session.getCandidateAbandonment(checkpoint), { status: 'requestUnconfirmed' });
+      assert.equal(reopened.approval.mock.callCount(), 0);
       assert.equal(dispatch.mock.callCount(), 1);
+    });
+    await t.test('closing during the last save preserves the result without waiting for host storage', async t => {
+      const { session, review } = await openSession(t);
+      t.mock.method(globalThis, 'fetch', async () => Response.json({
+        account_id: handle.accountId, nonce: handle.nonce, commitment: creation.after.commitment,
+        state: 'pending', abandon_requested_at: terminal,
+      }, { status: 202 }));
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const result = await session.requestCandidateAbandonment(review, {
+        acceptDependentOperationRisk: true,
+        saveCheckpoint: async checkpoint => {
+          if (checkpoint.phase === 'acknowledged') {
+            void session.close();
+            await pending;
+          }
+        },
+      });
+      assert.equal(result.status, 'acknowledged');
+      assert.equal(result.persisted, false);
+      await session.close();
+      finish();
+      await assert.rejects(async () => session.getCandidateAbandonment(result.checkpoint), { name: 'AbortError' });
     });
     for (const phase of ['queued', 'before the signature', 'after the signature'] as const) {
       await t.test('cancels promptly while ' + phase, async t => {

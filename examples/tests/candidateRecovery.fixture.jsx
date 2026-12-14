@@ -2,7 +2,7 @@ import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { CandidateRecovery } from '../shared/CandidateRecovery';
-import { requestCandidateAbandonment as sendCandidateRequest } from '../../sdk/src/miden/candidate-request';
+import { requestCandidateAbandonment as sendCandidateRequest } from '../../sdk/src/miden/candidate-recovery/abandonment';
 
 const root = createRoot(document.getElementById('root'));
 let lifetime;

@@ -36,7 +36,7 @@ export type ExpiredCandidateInspection =
   | Readonly<{ status: 'inconclusive'; reason: string }>;
 
 type PreparedCheckpoint = CandidateIdentity & Readonly<{ phase: 'prepared' }>;
-type AcknowledgedCheckpoint = CandidateIdentity & Readonly<{
+export type AcknowledgedCheckpoint = CandidateIdentity & Readonly<{
   phase: 'acknowledged';
   guardianState: 'pending' | 'abandoned' | 'retained';
   /** The service includes the time it recorded the request while quarantine is pending. */

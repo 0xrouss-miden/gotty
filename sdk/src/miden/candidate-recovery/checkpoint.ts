@@ -1,8 +1,8 @@
-import { candidateTimeAtOrAfter, guardianTime } from './candidate-time.ts';
-import { PilotError } from './errors.ts';
-import { readOperationHandle } from './operations.ts';
-import type { CandidateAbandonmentCheckpoint, CandidateIdentity } from './candidate-types.ts';
-import type { OperationHandle } from './types.ts';
+import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
+import { PilotError } from '../errors.ts';
+import { readOperationHandle } from '../operation-handle.ts';
+import type { CandidateAbandonmentCheckpoint, CandidateIdentity, ExpiredCandidateReview } from './types.ts';
+import type { OperationHandle } from '../types.ts';
 
 /** The signed interval is re-derived from Guardian and Miden on every read. */
 export function candidateOperation(candidate: CandidateIdentity): OperationHandle {
@@ -11,6 +11,13 @@ export function candidateOperation(candidate: CandidateIdentity): OperationHandl
     guardianCommitment: candidate.guardianCommitment, nonce: candidate.nonce, proposalId: candidate.proposalId,
     scanFrom: candidate.boundBlock, approvalExpiresAt: candidate.approvalExpiresAt,
   };
+}
+
+export function preparedCheckpoint(review: ExpiredCandidateReview) {
+  const { version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment, newCommitment,
+    boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp } = review;
+  return Object.freeze({ version, network, guardianCommitment, accountId, nonce, proposalId, txId, prevCommitment,
+    newCommitment, boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp, phase: 'prepared' } as const);
 }
 
 const word = /^0x[0-9a-f]{64}$/;
