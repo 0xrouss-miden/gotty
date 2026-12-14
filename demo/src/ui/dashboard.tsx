@@ -1,7 +1,8 @@
+import { PendingUpdate } from '../../../examples/shared/PendingUpdate.tsx';
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
-import type { AccountSnapshot, MidenSession, ProvingMode, Review } from '@gotty/miden';
+import type { AccountSnapshot, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
 import { ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
@@ -23,6 +24,7 @@ type DashboardProps = {
   wallet: MidenSession<ProvingMode>;
   evmAddress: string;
   snapshot?: AccountSnapshot;
+  pendingOperations: readonly OperationHandle[];
   busy: boolean;
   status?: string;
   error?: string;
@@ -35,7 +37,7 @@ type DashboardProps = {
   claim: (id: string, faucetId: string) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
   const balances = new Map([[wallet.tokenId, snapshot?.balance ?? 0n]]);
@@ -68,13 +70,15 @@ export function Dashboard({ wallet, evmAddress, snapshot, busy, status, error, n
     {noteNotice && <p className="notice info" role="status">{noteNotice}</p>}
     {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
     {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
-    {snapshot?.expired && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
+    {snapshot?.expired && !snapshot.pending && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
     {resubmission ? <div className="notice info" role="status"><Clock3 size={18} />
       <span>Delivery unconfirmed for <code>{resubmission.txId}</code>. Expires at block {resubmission.txExpiresAt}.</span>
       <button className="button secondary small notice-link" onClick={() => retrySubmission(resubmission.txId)} disabled={busy}>Resend this transaction</button>
     </div> : snapshot?.retryProof ? <div className="notice info" role="status"><Clock3 size={18} /> Proof pending.
       <button className="button secondary small notice-link" onClick={retryProof} disabled={busy}>Retry proof</button>
-    </div> : snapshot?.pending && <div className="notice info" role="status"><Clock3 size={18} /> Transaction pending on Miden.</div>}
+    </div> : snapshot?.pending && <div className="notice info" role="status"><Clock3 size={18} />
+      <PendingUpdate snapshot={snapshot} operations={pendingOperations} journal />
+    </div>}
     {snapshot?.receipt && <div className="notice success" role="status"><CircleCheck size={18} />
       <span>Transaction confirmed on Miden{snapshot.receipt.block !== undefined ? ` · Block ${snapshot.receipt.block}` : ''}.</span>
       {snapshot.receipt.txId && <a className="notice-link" href={`${explorerUrl}/tx/${snapshot.receipt.txId}`} target="_blank" rel="noreferrer">View transaction <ExternalLink size={14} /></a>}
@@ -171,10 +175,13 @@ export function SendDialog({ faucetId, close, prepare, busy, error }: {
   </Modal>;
 }
 
-export function ReviewDialog({ review, accountAddress, resumeApproval, stage, authorize, cancel, error }: {
+export function ReviewDialog({ review, accountAddress, observedBlock, proving, resumeApproval, stage, authorize, cancel, error }: {
+  observedBlock?: number; proving: ProvingMode;
   review: Review; accountAddress: string; resumeApproval: boolean; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
 }) {
   const send = review.kind === 'send';
+  const deadline = review.operation.approvalExpiresAt;
+  const stale = !resumeApproval && !stage && deadline !== undefined && observedBlock !== undefined && observedBlock > deadline;
   return <Modal title={send ? 'Review transfer' : 'Claim note'} onClose={cancel}>
     <dl className="review-details">
       <div><dt>Amount</dt><dd>{amountText(review.amount, review.faucetId)}</dd></div>
@@ -182,12 +189,15 @@ export function ReviewDialog({ review, accountAddress, resumeApproval, stage, au
       <div className="long-detail"><dt>Recipient</dt><dd><code>{send ? review.recipient : accountAddress}</code></dd></div>
       {!send && <div className="long-detail"><dt>Note ID</dt><dd><code>{review.noteId}</code></dd></div>}
       {resumeApproval && <div className="long-detail"><dt>Signed proposal ID</dt><dd><code>{review.id}</code></dd></div>}
+      <div><dt>Proving</dt><dd>{proving === 'local' ? 'This browser' : 'Remote prover'}</dd></div>
+      {deadline !== undefined && <div><dt>Approval deadline</dt><dd>Block {deadline}</dd></div>}
       <div><dt>Network fee</dt><dd>{amountText(review.fee, review.feeFaucetId)}</dd></div>
       {!isUsdcx(review.feeFaucetId) && review.feeFaucetId !== review.faucetId &&
         <div className="long-detail"><dt>Fee asset issuer</dt><dd><code>{review.feeFaucetId}</code></dd></div>}
       {review.feeFaucetId === review.faucetId && <div><dt>{send ? 'Total debit' : 'Net balance change'}</dt>
         <dd>{amountText(send ? review.amount + review.fee : review.amount - review.fee, review.faucetId)}</dd></div>}
     </dl>
+    {stale && <p role="alert">This approval window has closed. Cancel and open a fresh review.</p>}
     {resumeApproval && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
     {send && !resumeApproval && <p className="muted">{review.visibility === 'private'
       ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'
@@ -195,7 +205,7 @@ export function ReviewDialog({ review, accountAddress, resumeApproval, stage, au
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
       {cancel && <button className="button secondary" onClick={cancel}>Cancel</button>}
-      <button className="button primary" onClick={authorize} disabled={Boolean(stage)}>{stage ?? (resumeApproval ? 'Resume signed approval' : send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
+      <button className="button primary" onClick={authorize} disabled={Boolean(stage) || stale}>{stage ?? (resumeApproval ? 'Resume signed approval' : send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
     </div>
   </Modal>;
 }

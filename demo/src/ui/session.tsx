@@ -8,7 +8,7 @@ import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '..
 import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
-import { saveOperation, SavedOperations } from './operation-journal.tsx';
+import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
@@ -36,12 +36,13 @@ const labels = {
 
 type Stage = keyof typeof labels;
 export function newMetrics(startedAt = performance.now()) {
-  return { startedAt, signatures: 0, authorizations: 0, recoveryMs: undefined as number | undefined,
+  return { startedAt, signatures: 0, authorizations: 0, verificationPrompts: 0,
+    proofMs: undefined as number | undefined, submissionMs: undefined as number | undefined, recoveryMs: undefined as number | undefined,
     firstOperationMs: undefined as number | undefined, errors: {} as Record<string, number> };
 }
 type Metrics = ReturnType<typeof newMetrics>;
 
-function Diagnostics({ metrics }: { metrics: Metrics }) {
+function Diagnostics({ metrics, proving }: { metrics: Metrics; proving: ProvingMode }) {
   const seconds = (ms?: number) => ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`;
   return <details className="diagnostics">
     <summary>Pilot diagnostics</summary>
@@ -49,6 +50,10 @@ function Diagnostics({ metrics }: { metrics: Metrics }) {
       <div><dt>First confirmation</dt><dd>{seconds(metrics.firstOperationMs)}</dd></div>
       <div><dt>Account recovery</dt><dd>{seconds(metrics.recoveryMs)}</dd></div>
       <div><dt>Wallet signatures</dt><dd>{metrics.signatures}</dd></div>
+      <div><dt>Signing verification prompts</dt><dd>{metrics.verificationPrompts}</dd></div>
+      <div><dt>Transaction proving</dt><dd>{proving === 'local' ? 'This browser' : 'Remote prover'}</dd></div>
+      <div><dt>Last proof stage</dt><dd>{seconds(metrics.proofMs)}</dd></div>
+      <div><dt>Last submission stage</dt><dd>{seconds(metrics.submissionMs)}</dd></div>
       <div><dt>Authorizations requested</dt><dd>{metrics.authorizations}</dd></div>
       {Object.entries(metrics.errors).map(([stage, count]) => <div key={stage}><dt>Errors · {stage}</dt><dd>{count}</dd></div>)}
     </dl>
@@ -102,10 +107,17 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [reconnect, setReconnect] = useState<Reconnect>();
   const [noteNotice, setNoteNotice] = useState<string>();
 
+  const stageStarted = useRef(0);
   const changeStage = useCallback((next?: Stage) => {
+    const previous = activeStage.current;
+    if (previous === next) return;
+    const now = performance.now();
+    if (previous === 'proving') metrics.proofMs = now - stageStarted.current;
+    if (previous === 'submitting') metrics.submissionMs = now - stageStarted.current;
+    stageStarted.current = now;
     activeStage.current = next;
     setStage(next);
-  }, []);
+  }, [metrics]);
   const trackRecallablePayment = useCallback((active: boolean) => {
     if (active) changeStage('recallable');
     else if (activeStage.current === 'recallable') changeStage();
@@ -269,12 +281,17 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         throw new PilotError('This EVM wallet is no longer available. Select a verified wallet to connect again.');
       }
       current.identity = identity;
+      metrics.proofMs = undefined;
+      metrics.submissionMs = undefined;
+      metrics.verificationPrompts = 0;
       setEvmAddress(selected.address);
       changeStage('identity');
       const evmWallet = fromDynamicWallet({
         client, wallet: selected,
-        onStepUp: (challenge, lifetime) => requestInput<void>(AbortSignal.any([signal, lifetime]),
-          (finish, cancel) => ({ kind: 'verification', id: ++challengeId.current, challenge, finish, cancel })),
+        onStepUp: (challenge, lifetime) => requestInput<void>(AbortSignal.any([signal, lifetime]), (finish, cancel) => {
+          metrics.verificationPrompts += 1;
+          return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel };
+        }),
         onSignature: () => { if (binding.current === current && !operation.current?.signal.aborted) metrics.signatures += 1; },
       });
       let recoveryStarted = performance.now();
@@ -463,6 +480,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const currentSnapshot = snapshot?.receipt && authorization && snapshot.receipt.proposalId !== authorization.id
     ? { ...snapshot, receipt: undefined } : snapshot;
 
+  const journalBusy = Boolean(stage || panel || review);
+  const journal = useSavedOperations(wallet, journalBusy, currentSnapshot?.pending);
+
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
     {deviceRequired || !wallet ? <AccessLayout>
@@ -482,6 +502,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
       <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)}
+        pendingOperations={journal.pendingOperations}
         status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()}
         retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
@@ -489,9 +510,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
       {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
         observedBlock={snapshot?.syncHeight} disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
-      <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={Boolean(stage || panel || review)}
-        runOwnerAction={runCandidateRequest} />
-      <Diagnostics metrics={metrics} />
+      <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={journalBusy}
+        journal={journal} observedBlock={currentSnapshot?.syncHeight} runOwnerAction={runCandidateRequest} />
+      <Diagnostics metrics={metrics} proving={wallet.proving ?? proving} />
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
         refresh={() => void refresh()} importFile={(file, issuer) => void importNote(file, issuer)} busy={Boolean(stage)} error={error} />}
       {panel?.kind === 'send' && <SendDialog faucetId={panel.faucetId} close={() => { setPanel(undefined); setError(undefined); }}
@@ -501,7 +522,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
             ? connected.prepareSend({ ...payment, visibility, confirmDisclosure, saveNoteFile })
             : connected.prepareSend(payment);
         })} busy={Boolean(stage)} error={error} />}
-      {review && <ReviewDialog review={review} accountAddress={wallet.address} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
+      {review && <ReviewDialog review={review} accountAddress={wallet.address} observedBlock={currentSnapshot?.syncHeight}
+        proving={wallet.proving ?? proving} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
         error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}

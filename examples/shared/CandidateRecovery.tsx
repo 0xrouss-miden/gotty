@@ -201,7 +201,7 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
   const previousAcknowledgement = checkpoint && saved.find(row => row.key === candidateKey(checkpoint))?.previousAcknowledgement;
   const locked = disabled || Boolean(activity) || session.signal.aborted;
   const selecting = disabled || activity === requestStage || session.signal.aborted;
-  return <section><details ref={details}><summary>Recover an expired Guardian candidate</summary>
+  return <section><details id="candidate-recovery" ref={details}><summary>Recover an expired Guardian candidate</summary>
     {savedOperations.length > 0 && <ul>{savedOperations.map(handle => <li key={handle.proposalId + (handle.txId ?? '')}>
       Proposal <code>{handle.proposalId}</code>{handle.txId && <> · Transaction <code>{handle.txId}</code></>}
       <div className="actions"><button type="button" className="secondary" disabled={selecting} onClick={() => {

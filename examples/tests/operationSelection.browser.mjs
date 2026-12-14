@@ -39,6 +39,55 @@ test('operation selection and portable originals in Chromium', async t => {
     return page;
   }
 
+  await t.test('an unresolved claim past its approval window points to recovery without another signature', async test => {
+    const page = await open(test, 'pending');
+    const claim = page.getByRole('button', { name: 'Claim', exact: true });
+    const pending = page.locator('main.dashboard').getByRole('status');
+    await page.getByRole('button', { name: 'Select for candidate recovery' }).waitFor();
+    assert.equal(await claim.isDisabled(), true);
+    assert.match(await pending.innerText(), /Approval deadline.*130/);
+    assert.doesNotMatch(await pending.innerText(), /window closed|expired/i);
+    const reads = await page.evaluate(() => window.selection.journalReads);
+    await page.evaluate(() => window.showHeight(131, true, 2));
+    await pending.filter({ hasText: 'Last synced block 131' }).waitFor();
+    assert.doesNotMatch(await pending.innerText(), /window closed|deadline/i);
+    await page.evaluate(() => window.showHeight(131));
+    await pending.filter({ hasText: 'approval window closed at block 130' }).waitFor();
+    assert.match(await pending.innerText(), /unconfirmed/i);
+    assert.equal(await claim.isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.selection.journalReads), reads);
+    await pending.getByRole('link', { name: 'Review saved operations' }).click();
+    await page.getByRole('button', { name: 'Select for candidate recovery' }).click();
+    const inspect = page.getByRole('button', { name: 'Inspect candidate', exact: true });
+    await inspect.waitFor();
+    assert.equal(await page.evaluate(() => window.selection.inspections + window.selection.requests), 0);
+    await inspect.click();
+    const request = page.getByRole('button', { name: 'Request abandonment with owner wallet' });
+    await request.waitFor();
+    assert.equal(await request.isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    await page.evaluate(() => window.showHeight(132, false));
+    await pending.waitFor({ state: 'detached' });
+    assert.equal(await claim.isEnabled(), true);
+  });
+
+  await t.test('an unsigned stale review cannot start signing or hide a resumable approval', async test => {
+    const page = await open(test, 'review');
+    const authorize = page.getByRole('button', { name: 'Authorize with wallet' });
+    await authorize.waitFor();
+    await page.getByText('Remote prover', { exact: true }).waitFor();
+    await page.getByText('Block 130', { exact: true }).waitFor();
+    assert.equal(await authorize.isEnabled(), true);
+    await page.evaluate(() => window.showReview(131));
+    await page.getByRole('alert').filter({ hasText: 'approval window has closed' }).waitFor();
+    assert.equal(await authorize.isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Cancel', exact: true }).isEnabled(), true);
+    await page.evaluate(() => window.showReview(131, true));
+    await page.getByRole('button', { name: 'Resume signed approval' }).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+  });
+
   await t.test('selecting the same journal row retires the imported review and its consent', async test => {
     const page = await open(test, 'journal');
     const choose = page.getByRole('button', { name: 'Select for candidate recovery' });

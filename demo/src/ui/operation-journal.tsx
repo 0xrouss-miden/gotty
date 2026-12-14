@@ -49,14 +49,15 @@ async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal
   return { rows, incomplete };
 }
 
-export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
-  wallet: MidenSession<ProvingMode>; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
-}) {
-  const [selected, setSelected] = useState<{ operation: OperationHandle; revision: number }>();
-  const [rows, setRows] = useState<Row[]>([]);
-  const [error, setError] = useState(false);
+type Journal = Awaited<ReturnType<typeof checkSaved>>;
+
+// Recheck when the account settles, without querying every operation on each block.
+export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined, busy: boolean, pending?: boolean) {
+  const [read, setRead] = useState<{ signal: AbortSignal; journal: Journal }>();
   useEffect(() => {
+    if (!wallet) { setRead(undefined); return; }
     if (busy) return;
+    const session = wallet;
     const life = new AbortController();
     const signal = AbortSignal.any([life.signal, wallet.signal]);
     let reading = false, again = false;
@@ -67,9 +68,11 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
       do {
         again = false;
         try {
-          const checked = await checkSaved(wallet, signal);
-          if (!signal.aborted) { setRows(checked.rows); setError(checked.incomplete); }
-        } catch { if (!signal.aborted) setError(true); }
+          const journal = await checkSaved(session, signal);
+          if (!signal.aborted) setRead({ signal: session.signal, journal });
+        } catch {
+          if (!signal.aborted) setRead({ signal: session.signal, journal: { rows: [], incomplete: true } });
+        }
       } while (again && !signal.aborted);
       reading = false;
     }
@@ -79,12 +82,25 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
     document.addEventListener('visibilitychange', requestCheck, { signal });
     window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(prefix(wallet.id))) void check(); }, { signal });
     return () => life.abort();
-  }, [wallet, busy]);
-  return <>
-    {(rows.length > 0 || error) && <section className="panel diagnostics"><h2>Saved operations on this device</h2>
-    {error && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
-    <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row">
+  }, [wallet, busy, pending]);
+  const journal = read && read.signal === wallet?.signal && !read.signal.aborted ? read.journal : { rows: [], incomplete: false };
+  const pendingOperations = journal.rows.filter(row => row.result.status === 'pending').map(row => row.operation);
+  return { ...journal, pendingOperations };
+}
+
+export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, journal, observedBlock }: {
+  wallet: MidenSession<ProvingMode>; evmAddress: string; busy: boolean; runOwnerAction: (action: () => Promise<void>) => Promise<void>;
+  journal: Journal; observedBlock?: number;
+}) {
+  const [selected, setSelected] = useState<{ operation: OperationHandle; revision: number }>();
+  const { rows, incomplete } = journal;
+  return <div id="saved-operations">
+    {(rows.length > 0 || incomplete) && <section className="panel diagnostics"><h2>Saved operations on this device</h2>
+    {incomplete && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
+    <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row saved-operation">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
+        {result.status === 'pending' && operation.approvalExpiresAt !== undefined && observedBlock !== undefined &&
+          observedBlock > operation.approvalExpiresAt && <small>Approval window closed. Select this operation and inspect its status.</small>}
         <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
       {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}
         onClick={() => setSelected(previous => ({ operation, revision: (previous?.revision ?? 0) + 1 }))}>Select for candidate recovery</button>}
@@ -93,5 +109,5 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction }: {
     </li>)}</ul>
     </section>}
     <CandidateRecovery key={selected?.revision ?? 0} wallet={evmAddress} session={wallet} operation={selected?.operation} disabled={busy} runOwnerAction={runOwnerAction} />
-  </>;
+  </div>;
 }

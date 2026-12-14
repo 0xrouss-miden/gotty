@@ -12,6 +12,7 @@ import { FungibleClaimForm, PrivateAssetClaimConsent, PrivateAssetClaimTerms } f
 import { NonFungibleClaimForm, type PieceClaimInput } from './NonFungibleClaim';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { FungibleClaimStatus, mergeClaimHandle, readClaimHandles, saveClaimHandles } from './FungibleClaimStatus';
+import { PendingUpdate } from './PendingUpdate';
 import { CandidateRecovery } from './CandidateRecovery';
 import { RecallablePayments } from './RecallablePayments';
 import { createRecallJournal, type RecallJournal } from './recallablePaymentRecord';
@@ -796,7 +797,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
             update(current, { checkStatus: true });
             await s.retryProof(current.lifetime.signal);
           })}>Retry proof</button></p>
-          : snapshot?.pending ? <p role="status">Account update pending.</p>
+          : snapshot?.pending ? <p role="status"><PendingUpdate snapshot={snapshot} operations={view.originalOperations} /></p>
           : snapshot?.expired ? <p role="status">Transaction expired.</p>
           : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
         {snapshot?.recoveryIncomplete && <p>Note recovery is incomplete. Check status again.</p>}

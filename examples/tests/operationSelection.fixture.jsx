@@ -1,7 +1,18 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { saveOperation, SavedOperations } from '../../demo/src/ui/operation-journal';
+import { saveOperation, SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
+import { Dashboard, ReviewDialog } from '../../demo/src/ui/dashboard';
 import { WalletPanel } from '../shared/WalletPanel';
+
+function JournalHost({ session, wallet, snapshot }) {
+  const journal = useSavedOperations(session, false, snapshot?.pending);
+  return <>
+    {snapshot && <Dashboard wallet={session} evmAddress={wallet} snapshot={snapshot} busy={false}
+      pendingOperations={journal.pendingOperations} />}
+    <SavedOperations wallet={session} evmAddress={wallet} busy={false} runOwnerAction={action => action()}
+      journal={journal} observedBlock={snapshot?.syncHeight} />
+  </>;
+}
 
 window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
   const root = createRoot(document.getElementById('root'));
@@ -40,9 +51,25 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     },
     async requestCandidateAbandonment() { state.requests++; throw new Error('Unexpected owner request'); },
   };
-  if (mode === 'journal') {
+  if (mode === 'review') {
+    const review = { kind: 'claim', id: original.proposalId, operation: original, visibility: 'public',
+      noteId: original.proposalId, amount: 10000n, fee: 126n, faucetId: session.tokenId, feeFaucetId: session.tokenId };
+    window.showReview = (observedBlock, resumeApproval = false) => {
+      root.render(<ReviewDialog review={review} accountAddress={session.address} observedBlock={observedBlock}
+        resumeApproval={resumeApproval} proving="remote" cancel={() => root.render(null)} authorize={() => { state.requests++; }} />);
+    };
+    window.showReview(original.approvalExpiresAt);
+  } else if (mode === 'pending') {
     saveOperation(original, signal);
-    root.render(<SavedOperations wallet={session} evmAddress={wallet} busy={false} runOwnerAction={action => action()} />);
+    window.showHeight = (syncHeight, pending = true, nonce = 1) => {
+      const snapshot = { syncHeight, pending, guardian: { nonce }, account: { id: original.accountId, assets: [] },
+        balance: 0n, history: [], notes: [{ id: 'test-note', amount: 10000n, sender: original.accountId }] };
+      root.render(<JournalHost session={session} wallet={wallet} snapshot={snapshot} />);
+    };
+    window.showHeight(original.approvalExpiresAt);
+  } else if (mode === 'journal') {
+    saveOperation(original, signal);
+    root.render(<JournalHost session={session} wallet={wallet} />);
   } else {
     sessionStorage.setItem(`gotty.example.swap-fill.v1.${wallet}.${session.id}`, JSON.stringify(swap));
     window.connectFixtureSession = async ({ onOperationUpdate }) => {
