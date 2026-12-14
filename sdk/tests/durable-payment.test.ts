@@ -8,7 +8,7 @@ import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
-import type { ExecutionDelta } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { sqliteOrders } from '../../examples/durable-orders/sqlite.ts';
@@ -54,6 +54,23 @@ test('one order and one proposal survive conflicting writers and a server restar
     }
     assert.equal(await sqliteOrders(other, 'another').load(order, signal), null);
     await assert.rejects(two.update(order, { ...transaction, scanFrom: 8 }, signal), /conflicts/);
+    // Interleave the second connection after the first read but before its SQL
+    // update. A sequential update would only exercise the earlier merge check.
+    const winner = other.prepare('UPDATE gotty_orders SET operation = ? WHERE order_id = ?');
+    let competed = false;
+    const stale = {
+      ...transaction,
+      get txId() {
+        if (!competed) {
+          competed = true;
+          assert.equal(winner.run(JSON.stringify(transaction), order.id).changes, 1);
+        }
+        return '0x' + '77'.repeat(32);
+      },
+    };
+    await assert.rejects(one.update(order, stale, signal), /Another device updated/);
+    assert.ok(competed);
+    assert.deepEqual(await two.load(order, signal), transaction);
     await two.update(order, transaction, signal);
     await one.update(order, handle, signal);
     await assert.rejects(one.update(order, { ...transaction, txId: '0x' + '77'.repeat(32) }, signal), /conflicts/);
@@ -95,11 +112,15 @@ test('a lost payment response and fresh device reuse the recorded order without 
   const opts = { wallet, signal, order, store };
   assert.deepEqual(await payOrCheckOrder(opts), { status: 'not_started' });
   assert.equal(create.mock.callCount(), 0);
+  async function onFreshDevice() {
+    const device = await openDevice(chain, accountFile);
+    create.mock.mockImplementation(async () => device);
+    t.mock.method(device, 'feeFaucetId', async () => requestedToken.id());
+  }
+
   const broken = new Error('Reservation refused');
   for (const choice of ['decline', 'unavailable']) {
-    const temporary = await openDevice(chain, accountFile);
-    create.mock.mockImplementation(async () => temporary);
-    t.mock.method(temporary, 'feeFaucetId', async () => requestedToken.id());
+    await onFreshDevice();
     const pay = payOrCheckOrder({ ...opts, confirm: async () => choice !== 'decline',
       store: { ...store, async reserve() { throw broken; } } });
     if (choice === 'decline') assert.deepEqual(await pay, { status: 'declined' });
@@ -107,6 +128,32 @@ test('a lost payment response and fresh device reuse the recorded order without 
     assert.equal(await store.load(order, signal), null);
     assert.equal(signatures, 0);
   }
+  await t.test('a refused spending signature leaves the reservation read-only on another device', async t => {
+    await onFreshDevice();
+    const invoice = { ...order, id: 'wallet-refused' };
+    const refusal = Object.assign(new Error('Refused'), { code: 4001 });
+    const declining = fromTypedDataSigner({ address: signer.address, async signTypedData(data) {
+      if (data.primaryType === 'MidenTransaction') throw refusal;
+      return signer.signTypedData(data);
+    } });
+    const confirm = t.mock.fn(async () => true);
+    await assert.rejects(payOrCheckOrder({ ...opts, order: invoice, wallet: declining, confirm }),
+      { code: 'wallet_request_rejected' });
+    const reservation = await store.load(invoice, signal) as OperationHandle;
+    assert.ok(reservation.proposalId);
+    assert.equal(reservation.txId, undefined);
+    await onFreshDevice();
+    t.mock.method(guardianApi, 'getDelta', async () => {
+      throw new GuardianHttpError(404, 'Not found', JSON.stringify({
+        code: 'delta_not_found', message: 'No delta', meta: { retryable: false },
+      }));
+    });
+    const outcome = await payOrCheckOrder({ ...opts, order: invoice, confirm });
+    assert.equal(outcome.status, 'proposal_only');
+    assert.equal(confirm.mock.callCount(), 1);
+    assert.equal(signatures, 0);
+  });
+
   create.mock.mockImplementation(async () => payer);
   let review: Review;
   const ack = new EcdsaSigner(guardian);
@@ -144,9 +191,6 @@ test('a lost payment response and fresh device reuse the recorded order without 
   assert.ok(operation.txId);
   close();
   assert.ok(block);
-  const recovered = await openDevice(chain, accountFile);
-  create.mock.mockImplementation(async () => recovered);
-  t.mock.method(recovered, 'feeFaucetId', async () => requestedToken.id());
   const reopened = open();
   try {
     const secondWallet = fromEip1193({ address: signer.address, provider: {
@@ -157,7 +201,14 @@ test('a lost payment response and fresh device reuse the recorded order without 
         return signer.signTypedData(data);
       },
     } });
-    const result = await payOrCheckOrder({ ...opts, wallet: secondWallet, store: sqliteOrders(reopened, 'customer'), confirm });
+    const resume = { ...opts, wallet: secondWallet, store: sqliteOrders(reopened, 'customer'), confirm };
+    await t.test('an included transaction alone cannot verify payment of the invoice', async t => {
+      await onFreshDevice();
+      t.mock.method(MidenPilotWallet.prototype, 'getPublicPaymentOutput', async () => null);
+      assert.deepEqual(await payOrCheckOrder(resume), { status: 'unverified' });
+    });
+    await onFreshDevice();
+    const result = await payOrCheckOrder(resume);
     assert.deepEqual(result, { status: 'included', receipt: { proposalId: operation.proposalId, txId: operation.txId, block } });
     assert.equal(signatures, 1);
     assert.equal(confirm.mock.callCount(), 1);
