@@ -116,19 +116,26 @@ test('operation selection and portable originals in Chromium', async t => {
     assert.equal(await page.evaluate(() => window.selection.requests), 0);
   });
 
-  await t.test('settling one saved row leaves a later imported proposal alone', async test => {
-    const page = await open(test, 'pending');
-    await page.getByRole('button', { name: 'Select for candidate recovery' }).click();
-    await upload(page, 'Operation handle or candidate checkpoint', imported);
-    await page.getByRole('button', { name: 'Inspect candidate', exact: true }).click();
-    const accepted = page.getByRole('checkbox', { name: /retain or discard dependent/ });
-    await accepted.check();
-    await page.evaluate(() => window.showHeight(132, false, 2));
-    await page.getByRole('listitem').filter({ hasText: 'Confirmed' }).waitFor();
-    assert.equal(await accepted.isChecked(), true);
-    assert.deepEqual(await download(page.getByRole('link', { name: 'Download original operation handle' })), imported);
-    assert.equal(await page.evaluate(() => window.selection.requests), 0);
-  });
+  for (const [nonce, retire] of [[1, true], [2, true], [3, false]]) {
+    await t.test(`a confirmed journal entry at nonce 2 ${retire ? 'retires' : 'keeps'} consent for an import at nonce ${nonce}`, async test => {
+      const page = await open(test, 'journal');
+      const handle = { ...imported, nonce };
+      await page.getByRole('button', { name: 'Select for candidate recovery' }).click();
+      await upload(page, 'Operation handle or candidate checkpoint', handle);
+      await page.getByRole('button', { name: 'Inspect candidate', exact: true }).click();
+      const accepted = page.getByRole('checkbox', { name: /retain or discard dependent/ });
+      await accepted.check();
+      await page.evaluate(() => { window.selection.settled = true; window.dispatchEvent(new Event('focus')); });
+      await page.getByRole('listitem').filter({ hasText: 'Confirmed' }).waitFor();
+      if (retire) {
+        await page.getByRole('status').filter({ hasText: 'Check the candidate again' }).waitFor();
+        assert.equal(await accepted.count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Request abandonment with owner wallet' }).count(), 0);
+      } else assert.equal(await accepted.isChecked(), true);
+      assert.deepEqual(await download(page.getByRole('link', { name: 'Download original operation handle' })), handle);
+      assert.deepEqual(await page.evaluate(() => [window.selection.inspections, window.selection.requests]), [1, 0]);
+    });
+  }
 
   await t.test('unsigned reviews close at the signing deadline while saved approvals keep their identity', async test => {
     const page = await open(test, 'review');

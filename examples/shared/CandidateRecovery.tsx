@@ -201,14 +201,14 @@ export function CandidateRecovery({ wallet, session, operation: journalOperation
 
   const { operation, checkpoint, inspection, status } = view;
   const target = checkpoint ?? operation;
-  // These results depend on Guardian still being at the predecessor. A newer
-  // account read or journal entry invalidates them without proving an outcome.
+  // These results require the predecessor. A settled nonce rules it out even
+  // when another proposal won. Only a fresh inspection can identify the outcome.
   const result = inspection?.status ?? status?.status;
   const stale = target && (result === 'eligible' || result === 'notExpired' || result === 'retained' ||
     result === 'waiting' || result === 'requestUnconfirmed') && (
     (canonicalNonce !== undefined && canonicalNonce >= target.nonce) ||
-    settledOperations.some(handle => handle.accountId === target.accountId && handle.guardianCommitment === target.guardianCommitment &&
-      handle.nonce === target.nonce && handle.proposalId === target.proposalId)
+    settledOperations.some(handle => handle.accountId === target.accountId &&
+      handle.guardianCommitment === target.guardianCommitment && handle.nonce >= target.nonce)
   );
   useLayoutEffect(() => {
     if (!stale) return;
