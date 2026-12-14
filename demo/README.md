@@ -26,7 +26,16 @@ The demo runs at `http://localhost:5173`. `npm run build` generates `demo/dist/`
 
 The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian compatibility and testnet sync](../sdk/guides/wallet.md#upgrade-from-0230) · [Miden Testnet services](https://status.testnet.miden.io/)
 
-To test an embedded wallet's extra verification, enable the signing action in the sandbox's MFA policy. On 14 December 2026, the pilot sandbox reported `mfa.enabled: true` and `wallet.waas.sign.required: false`. Verification of a mandatory challenge during signing remains pending. [Dynamic step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)
+### Check signing verification
+
+On 14 December 2026 the pilot sandbox started with MFA enabled and signing verification optional. After the interrupted claim, we enabled **Account Security → Protected Actions → Wallet Sign** in Sandbox. The console and the public SDK settings then agreed on `wallet.waas.sign.required: true`. The minimum API version was already `2026_04_01`. Authenticator apps remain enabled and enrollment remains optional.
+
+A signing challenge can use email for someone without an enrolled authenticator. To verify a second factor, use an embedded test wallet with an enrolled authenticator app. The console administrator’s email check and the app’s login code do not establish signing MFA. [Dynamic signing scopes](https://www.dynamic.xyz/docs/auth/step-up-auth) · [Authenticator apps](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/totp)
+
+1. Keep any interrupted claim open in its original tab. Open the demo in a fresh tab after the policy change. Sign in with the same test account if prompted.
+2. Choose **Connect to Miden**. At **Verify with Dynamic**, record the method and close the first prompt. Confirm that the connection stops. Retry and complete verification in the demo. No payment is needed for this check.
+3. Record **Signing verification prompts** in **Pilot diagnostics**. A recent verification can cover more than one signature. Record the step that actually showed a challenge. Keep all codes private.
+4. Resolve any [interrupted claim](#checking-an-interrupted-claim) before a new spending test. A confirmed claim under this policy, including cancellation, delay and recovery, remains to be verified.
 
 ## Acceptance walkthrough
 
