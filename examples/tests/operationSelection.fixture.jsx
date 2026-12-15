@@ -1,5 +1,5 @@
 import React from 'react';
-import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createRoot } from 'react-dom/client';
 import { saveOperation, SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
 import { Dashboard, ReviewDialog } from '../../demo/src/ui/dashboard';
@@ -22,6 +22,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
   const session = {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
+      if (state.refreshFailed) throw new Error('Status unavailable');
       return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90,
         receipt: state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
@@ -36,6 +37,8 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async authorize(proposalId) {
       state.requests++;
       if (mode === 'wallet-signed') throw new ApprovalPublicationError(proposalId, new Error('Lost approval response'));
+      if (mode === 'wallet-unknown') throw { message: 'private fixture detail' };
+      if (mode === 'wallet-rejected') throw new WalletRequestError('wallet_request_rejected', 4001, new Error('private fixture detail'));
       throw new Error('Unexpected signing request');
     },
     async getOperationStatus(handle) {

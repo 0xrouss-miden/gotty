@@ -688,6 +688,11 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         if (resuming && error instanceof SwapSaveError && error.beforeApproval) {
           throw new Error('The tab could not save the checkpoint for this signed approval. Check its status.', { cause: error });
         }
+        // An untyped provider response doesn't tell us whether the owner declined.
+        // Keep the status check in place even if the wallet prompt has closed.
+        if (!resuming && !isSwap(review) && !(error instanceof Error)) {
+          throw new Error('We couldn’t confirm the result. The wallet request may have been declined or interrupted.', { cause: error });
+        }
         if (isSwap(review) && (current.payment?.handle.proposalId !== review.id || (error instanceof SwapSaveError && error.beforeApproval))) {
           current.swapProposalId = previousSwap;
           current.swapKind = previousKind;

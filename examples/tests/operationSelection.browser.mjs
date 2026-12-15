@@ -176,6 +176,36 @@ test('operation selection and portable originals in Chromium', async t => {
     return { send, review };
   }
 
+  for (const [response, expected] of [
+    ['unknown', 'We couldn’t confirm the result. The wallet request may have been declined or interrupted.'],
+    ['rejected', 'Wallet request canceled.'],
+  ]) await t.test('the wallet distinguishes a response of ' + response + ' and waits for a successful status check', async test => {
+    const page = await open(test, 'wallet-' + response);
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const { send, review } = await reviewTransfer(page);
+    await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+    await review.waitFor({ state: 'detached' });
+    const alert = page.getByRole('alert');
+    assert.equal(await alert.innerText(), expected);
+    await page.getByText('Check the transaction status before making another payment.').waitFor();
+    const retry = send.getByRole('button', { name: 'Review transfer' });
+    assert.equal(await retry.isDisabled(), true);
+    assert.equal(await page.getByText('private fixture detail').count(), 0);
+    assert.deepEqual(await page.evaluate(() => [window.selection.cancelledProposal, window.selection.requests]), [imported.proposalId, 1]);
+    const check = page.getByRole('button', { name: 'Check status', exact: true });
+    await page.evaluate(() => { window.selection.refreshFailed = true; });
+    await check.click();
+    await alert.filter({ hasText: 'Status unavailable' }).waitFor();
+    assert.equal(await retry.isDisabled(), true);
+    await page.evaluate(() => { window.selection.refreshFailed = false; });
+    await check.click();
+    await page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' }).waitFor();
+    assert.equal(await alert.count(), 0);
+    assert.equal(await retry.isEnabled(), true);
+    await reviewTransfer(page);
+    assert.equal(await page.evaluate(() => window.selection.requests), 1);
+  });
+
   for (const signed of [false, true]) {
     const state = signed ? 'signed' : 'unsigned';
     await t.test('the shared wallet checks the ' + state + ' review deadline without an extra signature', async test => {
