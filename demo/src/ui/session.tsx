@@ -21,6 +21,8 @@ const labels = {
   dynamicRefresh: 'Refreshing your Dynamic sign-in…',
   dynamicLookup: 'Checking your embedded EVM wallet…',
   dynamicCreate: 'Creating your embedded EVM wallet…',
+  chooseWallet: 'Waiting for you to choose a wallet…',
+  device: 'Checking device verification with Dynamic…',
   identity: 'Identifying your signer…',
   client: 'Starting Miden after the wallet signature…',
   guardian: 'Syncing Miden Testnet and looking up your account in Guardian…',
@@ -181,11 +183,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (expected.some(candidate => !available.some(wallet => sameWallet(wallet, candidate)))) clearWallet();
   }, [walletAccounts, user.verifiedCredentials, verifiedWallets, reconnect, prompt, clearWallet]);
 
-  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError) => {
+  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: 'transaction') => {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
-    setError(typeof fallback === 'string' ? describeError(failure, fallback) : fallback(failure, key));
+    setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key));
   }, [metrics]);
 
   function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {
@@ -280,8 +282,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     const wallets = candidates.map(({ id, address }) => ({ id, address }));
     if (!wallets.length) throw new PilotError(externalCredential
       ? 'Sign out and sign in again with an EVM wallet.'
-      : 'Dynamic returned no verified embedded EVM wallet. Check that you signed in with the right account.');
+      : 'No verified embedded EVM wallet was found during lookup. Try connecting again.');
     if (wallets.length === 1) return wallets[0];
+    changeStage('chooseWallet');
     return requestInput<EvmIdentity>(signal, (choose, cancel) => ({ kind: 'wallets', wallets, choose, cancel }));
   }
 
@@ -370,7 +373,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (!deviceRequired || activeStage.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    changeStage('sync');
+    changeStage('device');
     setError(undefined);
     try {
       const response = await refreshAuth(client);
@@ -394,7 +397,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setReview(prepared);
       setPanel(undefined);
     } catch (failure) {
-      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.');
+      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'transaction');
     } finally { if (binding.current === current) changeStage(); }
   }
 
@@ -464,7 +467,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         changeStage();
         return;
       }
-      if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.');
+      if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
     }
     if (binding.current !== current) return;
     if (privateSend && !saving.current?.saved) {

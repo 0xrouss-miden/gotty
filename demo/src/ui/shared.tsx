@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import {
-  MfaRateLimitedError, UnauthorizedError, UserNotAuthenticatedError, UserRejectedError,
+  MfaInvalidOtpError, MfaRateLimitedError, UnauthorizedError, UserNotAuthenticatedError, UserRejectedError,
   WaasLoadFailedError, WaasOnboardingIncompleteError,
 } from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
@@ -89,10 +89,12 @@ export function describeConnectionError(error: unknown, step: string): string {
   return `${where} Try connecting again. If it repeats, report this step without any wallet details.`;
 }
 
-export function describeError(error: unknown, fallback: string): string {
+export function describeError(error: unknown, fallback: string, context?: 'transaction'): string {
   const known = knownError(error);
   if (known) return known;
-  if (error instanceof Error) {
+  if (error instanceof MfaInvalidOtpError) return 'Dynamic could not verify the code. Check the current code and try again.';
+  if (error instanceof MfaRateLimitedError) return 'Too many verification attempts. Wait before trying again.';
+  if (context === 'transaction' && error instanceof Error) {
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
     if (/expir(ed|ation)|bound block.*(pruned|not found)/i.test(error.message)) return 'Authorization expired. Review the transaction again.';
     if (import.meta.env.DEV) console.debug('Gotty:', error);

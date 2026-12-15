@@ -35,13 +35,18 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   const counts = () => page.evaluate(() => [window.signing.signatures, window.signing.submissions]);
   const diagnostics = page.locator('details.diagnostics');
   const metric = label => diagnostics.getByText(label, { exact: true }).locator('..').locator('dd').innerText();
+  await page.goto(origin + '?device');
+  await page.evaluate(() => { window.signing.failure = 'device'; });
+  await button('Check device verification').click();
+  assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /Unable to verify this device/);
   await page.goto(origin);
   const connect = button('Connect to Miden');
   await connect.waitFor();
   for (const [failure, expected] of [
     ['wallet', /refreshing your dynamic sign-in.*sign in again/i],
-    ['lookup', /checking your embedded EVM wallet.*network/i],
-    ['missing', /no verified embedded EVM wallet/i],
+    ['network', /refreshing your dynamic sign-in.*network/i],
+    ['lookup', /checking your embedded EVM wallet/i],
+    ['missing', /^No verified embedded EVM wallet was found during lookup\. Try connecting again\.$/],
     ['creation', /creating your embedded EVM wallet.*required verification/i],
     ['identity', /identifying your signer.*embedded wallet/i],
     ['onboarding', /identifying your signer.*required verification/i],
@@ -60,6 +65,14 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     assert.deepEqual(await counts(), [0, 0]);
   }
   assert.equal(await page.evaluate(() => window.signing.creations), 1);
+  await page.evaluate(() => { window.signing.failure = 'multiple'; });
+  await connect.click();
+  const chooser = page.getByRole('dialog', { name: 'Choose an EVM wallet' });
+  await chooser.waitFor();
+  await page.getByText('Waiting for you to choose a wallet…', { exact: true }).waitFor({ timeout: 3000 });
+  await chooser.getByRole('button', { name: 'Close' }).click();
+  await connect.waitFor();
+  assert.deepEqual(await counts(), [0, 0]);
   await page.evaluate(() => { window.signing.failure = 'client'; });
   await connect.click();
   assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /starting miden after the wallet signature.*storage is full/i);
@@ -69,6 +82,14 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.evaluate(() => { window.signing.verifyConnection = true; });
   await connect.click();
   await challenge.getByText('Identify your signing wallet.').waitFor();
+  await page.evaluate(() => { window.signing.expiredCode = true; });
+  await button('Send code').click();
+  await input.fill('000000');
+  await verify.click();
+  const expired = await challenge.getByRole('alert').innerText({ timeout: 3000 });
+  assert.match(expired, /verification/i);
+  assert.doesNotMatch(expired, /transaction|private fixture/i);
+  await page.evaluate(() => { window.signing.expiredCode = false; });
   await challenge.getByRole('button', { name: 'Close' }).click();
   await challenge.waitFor({ state: 'detached' });
   assert.deepEqual(await counts(), [0, 0]);
@@ -88,6 +109,15 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   assert.equal(await metric('Wallet signatures'), '3');
   assert.equal(await metric('Authorizations requested'), '0');
   assert.deepEqual(await counts(), [3, 0]);
+
+  await page.evaluate(() => { window.signing.expiredReview = true; });
+  await button('Claim').click();
+  await page.getByText('Authorization expired. Review the transaction again.').waitFor();
+  await page.reload();
+  await connect.waitFor();
+  await page.evaluate(() => { window.signing.expiredSync = true; });
+  await connect.click();
+  await page.getByText(/Account connected. Select Refresh/).waitFor();
 
   // A separate connection can reach claim review without any signing challenge.
   await page.reload();

@@ -13,14 +13,20 @@ export const user = { id: 'fixture', email: 'wallet@example.invalid', verifiedCr
 const client = { user };
 export const useDynamicClient = () => client;
 export const useGetWalletAccounts = () => ({ data: selection });
-export const verifiedEvmWallets = () => scenario.failure === 'missing' ? [] : selection;
+export function verifiedEvmWallets() {
+  if (scenario.failure === 'missing') return [];
+  if (scenario.failure === 'multiple') return [...selection, { id: 'second', address: '0x' + '22'.repeat(20) }];
+  return selection;
+}
 export const isWaasWalletAccount = () => true;
 export const refreshAuth = async () => {
+  if (scenario.failure === 'network') throw new TypeError('Failed to fetch private fixture');
+  if (scenario.failure === 'device') throw new Error('expired device verification: private fixture');
   if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
   return { user };
 };
 export const getChainsMissingWaasWalletAccounts = () => {
-  if (scenario.failure === 'lookup') throw new TypeError('Failed to fetch private fixture');
+  if (scenario.failure === 'lookup') throw new Error('private fixture');
   return scenario.failure === 'creation' ? ['EVM'] : [];
 };
 export const createWaasWalletAccounts = async () => {
@@ -36,6 +42,7 @@ export { unsupported as sendEmailOTP, unsupported as verifyOTP, unsupported as W
 export class UserRejectedError extends Error {}
 export class UserNotAuthenticatedError extends Error {}
 export class UnauthorizedError extends Error {}
+export class MfaInvalidOtpError extends Error {}
 export class MfaRateLimitedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
@@ -66,6 +73,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       let sent = false;
       await wallet.onStepUp({ method: 'email', async send() { sent = true; }, async verify() {
         if (!sent) throw new Error('Expected email verification');
+        if (scenario.expiredCode) throw new Error('Verification code expired: private fixture');
       } }, signal);
       signal.throwIfAborted();
       wallet.onSignature();
@@ -78,11 +86,13 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     id, address: id, tokenId, signal, proving, recovered: true,
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
+      if (scenario.expiredSync) throw new Error('session expired: private fixture');
       return { balance: 0n, notes: [note], history: [], pending, syncHeight: pending ? 131 : 105,
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
     async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
     async prepareClaim(noteId) {
+      if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');
       if (noteId !== note.id || pending) throw new Error('Unexpected claim');
       operation = { version: 1, network: 'testnet', accountId: id, guardianCommitment: word(101),
         proposalId: word(++scenario.attempts), nonce: 2, scanFrom: 98, approvalExpiresAt: 130 };
