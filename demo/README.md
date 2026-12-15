@@ -31,9 +31,10 @@ The client checks Guardian’s environment, release line, and session protocol. 
 The private setup screen is off by default. To include it, set `VITE_DYNAMIC_AUTHENTICATOR_SETUP=true` when building the demo. The screen is available to signed-in email users only when Dynamic reports a sandbox with authenticator apps enabled. The flag does not change project settings.
 
 1. On **Connect your Miden account**, choose **Set up authenticator**. The demo checks existing methods before offering setup. Confirm the test email in the dialog. Setup cannot replace or remove a method.
-2. Stop screen sharing. Select **Show pairing QR code** only if you want to pair this account. Scan it with your authenticator app and enter its current code in **Verify pairing**. Pairing may affect future sign-ins and signatures. Closing the dialog cannot undo a request that reached Dynamic.
-3. If Dynamic asks for recovery-code acknowledgment, choose **View recovery codes**, store the codes privately, then choose **I saved my recovery codes**. Keep the QR image and all codes out of screenshots, chat and test records. If a response is interrupted, reopen setup to check the account before trying again.
-4. Close setup and choose **Connect to Miden**. Record which verification method Dynamic requests for the signature. Enrollment alone leaves the signing check open.
+2. Stop screen sharing. Select **Show pairing QR code** only if you want to pair this account. If Dynamic requires [email verification to link a credential](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview), choose **Send email code** and then **Verify email and show QR code**. This check is limited to pairing.
+3. Scan the QR code with your authenticator app and enter its current code in **Verify pairing**. Pairing may affect future sign-ins and signatures. Closing the dialog cannot undo a request that reached Dynamic.
+4. If Dynamic asks for recovery-code acknowledgment, choose **View recovery codes**, store the codes privately, then choose **I saved my recovery codes**. Keep the QR image and all codes out of screenshots, chat and test records. If a response is interrupted, reopen setup to check the account before trying again.
+5. Close setup and choose **Connect to Miden**. Record which verification method Dynamic requests for the signature. Enrollment alone leaves the signing check open.
 
 [Dynamic authenticator setup](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/totp) · [Recovery codes](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/recovery-codes)
 

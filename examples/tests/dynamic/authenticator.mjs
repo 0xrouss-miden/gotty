@@ -1,5 +1,25 @@
 // All values, methods and outcomes here are synthetic. No Dynamic service is used.
-const setup = window.setup = { registers: 0, verifies: 0, reads: 0, backups: 0, saved: 0 };
+const setup = window.setup = { registers: 0, verifies: 0, reads: 0, backups: 0, saved: 0, emails: 0, linked: false };
+
+export const TokenScope = { Credentiallink: 'credential:link' };
+export async function checkStepUpAuth({ scope }) {
+  if (scope !== 'credential:link') throw new Error('Unexpected scope');
+  if (setup.unconfirmed) return { isRequired: true, credentials: [] };
+  return { isRequired: !!setup.emailRequired && !setup.linked, credentials: [{ format: 'email' }] };
+}
+
+export async function sendEmailOTP({ email, purpose }, client) {
+  if (email !== client.user.email || purpose !== 'credential:link') throw new Error('Unexpected email verification');
+  setup.emails++;
+  return { verificationUUID: 'fixture-only' };
+}
+
+export async function verifyOTP({ otpVerification, verificationToken, requestedScopes }) {
+  if (requestedScopes.length !== 1 || requestedScopes[0] !== 'credential:link' ||
+      otpVerification.verificationUUID !== 'fixture-only' || verificationToken !== '000000') throw new Error('private fixture email');
+  if (setup.delayEmail) await new Promise(resolve => { setup.release = resolve; });
+  setup.linked = true;
+}
 
 export const refreshUser = async client => client.user;
 
@@ -17,6 +37,8 @@ export async function getMfaMethods(client) {
 
 export async function registerTotpMfaDevice() {
   setup.registers++;
+  if (setup.emailRequired && !setup.linked) throw new Error('Missing credential verification');
+  if (setup.registerFailure) throw new Error('private fixture registration');
   if (setup.delayRegistration) await new Promise(resolve => { setup.release = resolve; });
   return { id: 'test-device', type: 'totp', uri: 'otpauth://totp/fixture?secret=EXAMPLE', secret: 'EXAMPLE' };
 }

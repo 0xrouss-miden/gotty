@@ -48,8 +48,7 @@ export function requireDynamicUser(current, userId) {
 export const fromDynamicWallet = callbacks => callbacks;
 export const midenTestnet = { tokenId, proverUrl: 'https://prover.example' };
 
-function unsupported() { throw new Error('Unexpected sign-in attempt'); }
-export { unsupported as sendEmailOTP, unsupported as verifyOTP, unsupported as WalletLogin };
+export function WalletLogin() { throw new Error('Unexpected sign-in attempt'); }
 export class UserRejectedError extends Error {}
 export class UserNotAuthenticatedError extends Error {}
 export class UnauthorizedError extends Error {}

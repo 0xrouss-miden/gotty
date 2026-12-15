@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { browserFixture } from './browserFixture.mjs';
 
-test('the private Dynamic demo pairs only on request, without signing or replacing an existing method', async t => {
+async function setupFixture(t) {
   const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
   const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
     /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
@@ -34,6 +34,77 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
     return [registers, verifies, backups, saved, connections, signatures, submissions];
   });
   const untouched = [0, 0, 0, 0, 0, 0, 0];
+  t.after(() => assert.deepEqual(faults, []));
+  return { page, origin, button, open, create, input, verify, close, qr, counts, untouched };
+}
+
+test('credential verification precedes pairing when required and never authorizes a wallet action', async t => {
+  const { page, origin, button, open, create, close, qr, counts, untouched } = await setupFixture(t);
+  await page.goto(origin);
+  await open.waitFor();
+  await page.evaluate(() => { window.setup.delayInspection = true; });
+  await open.click();
+  await page.waitForFunction(() => window.setup.release);
+  await close.click();
+  const waiting = page.getByRole('status').filter({ hasText: 'Waiting for Dynamic to finish the setup request…' });
+  await waiting.waitFor();
+  assert.equal(await open.isDisabled(), true);
+  assert.equal(await button('Connect to Miden').isDisabled(), true);
+  await page.evaluate(() => window.setup.release());
+  await waiting.waitFor({ state: 'detached' });
+  assert.deepEqual(await counts(), untouched);
+
+  for (const cancel of [true, false]) {
+    await page.goto(origin);
+    await open.click();
+    await page.evaluate(value => { window.setup.emailRequired = true; window.setup.delayEmail = value; }, cancel);
+    await create.click();
+    const send = button('Send email code');
+    await send.waitFor();
+    assert.equal(await page.evaluate(() => window.setup.emails), 0);
+    assert.deepEqual(await counts(), untouched);
+    await send.click();
+    const email = page.getByLabel('Code from your email');
+    const confirm = button('Verify email and show QR code');
+    await email.fill('111111');
+    await confirm.click();
+    const alert = await page.getByRole('alert').innerText();
+    assert.match(alert, /email code/i);
+    assert.doesNotMatch(alert, /private fixture/i);
+    assert.deepEqual(await counts(), untouched);
+    await email.fill('000000');
+    await confirm.click();
+    if (cancel) {
+      await page.waitForFunction(() => window.setup.release);
+      await close.click();
+      await waiting.waitFor();
+      await page.evaluate(() => window.setup.release());
+      await waiting.waitFor({ state: 'detached' });
+      assert.equal(await qr.count(), 0);
+      assert.deepEqual(await counts(), untouched);
+    } else {
+      await qr.waitFor();
+      assert.deepEqual(await counts(), [1, 0, 0, 0, 0, 0, 0]);
+    }
+    assert.equal(await page.evaluate(() => window.setup.emails), 1);
+  }
+  for (const [flag, guidance, registrations] of [
+    ['unconfirmed', /verification method/i, 0],
+    ['registerFailure', /pairing QR code/i, 1],
+  ]) {
+    await page.goto(origin);
+    await open.click();
+    await page.evaluate(key => { window.setup[key] = true; }, flag);
+    await create.click();
+    const message = await page.getByRole('alert').innerText();
+    assert.match(message, guidance);
+    assert.doesNotMatch(message, /private fixture/);
+    assert.deepEqual(await counts(), [registrations, 0, 0, 0, 0, 0, 0]);
+  }
+});
+
+test('the private Dynamic demo pairs only on request, without signing or replacing an existing method', async t => {
+  const { page, origin, button, open, create, input, verify, close, qr, counts, untouched } = await setupFixture(t);
   for (const param of ['live', 'disabled', 'device']) {
     await page.goto(origin + '?' + param);
     await button(param === 'device' ? 'Check device verification' : 'Connect to Miden').waitFor();
@@ -157,5 +228,4 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   await showCodes.waitFor();
   assert.deepEqual(await counts(), [1, 1, 0, 0, 0, 0, 0]);
   assert.equal(await qr.count(), 0);
-  assert.deepEqual(faults, []);
 });

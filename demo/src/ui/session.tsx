@@ -13,7 +13,8 @@ import { RecallablePayments } from '../../../examples/shared/RecallablePayments.
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
 import { StepUp } from './auth.tsx';
-import { AuthenticatorSetup, supportsAuthenticator } from './authenticator.tsx';
+import { supportsAuthenticator } from '../authenticator.ts';
+import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
 
