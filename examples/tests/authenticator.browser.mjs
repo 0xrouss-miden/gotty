@@ -43,9 +43,19 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
 
   await page.goto(origin);
   await page.setViewportSize({ width: 320, height: 568 });
+  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await open.click();
   await create.waitFor();
-  await page.getByRole('dialog').getByText('wallet@example.invalid', { exact: true }).waitFor();
+  const email = page.getByRole('dialog').getByText('w'.repeat(48) + '@example.invalid', { exact: true });
+  await email.waitFor();
+  assert.equal(await email.evaluate(element => {
+    const message = element.closest('p');
+    const dialog = element.closest('dialog');
+    const bounds = dialog.getBoundingClientRect();
+    const lines = [...element.getClientRects()];
+    return dialog.scrollWidth <= dialog.clientWidth && message.scrollWidth <= message.clientWidth &&
+      lines.length > 1 && lines.every(line => line.left >= bounds.left && line.right <= bounds.right);
+  }), true, 'The full email wraps inside the pairing dialog');
   assert.deepEqual(await counts(), untouched);
   await close.click();
   await page.evaluate(() => { window.setup.other = true; });
@@ -122,11 +132,13 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
     await close.click();
     assert.equal(await open.isDisabled(), true);
     assert.equal(await button('Connect to Miden').isDisabled(), true);
-    await page.evaluate(async () => {
+    const waiting = page.getByRole('status').filter({ hasText: 'Waiting for Dynamic to finish the setup request…' });
+    await waiting.waitFor();
+    await page.evaluate(() => {
       window.setup.delayInspection = false;
       window.setup.release();
-      await new Promise(requestAnimationFrame);
     });
+    await waiting.waitFor({ state: 'detached' });
     assert.equal(await qr.count(), 0);
     assert.equal(await button('Connect to Miden').isEnabled(), true);
     assert.deepEqual(await counts(), [registrations, 0, 0, 0, 0, 0, 0]);

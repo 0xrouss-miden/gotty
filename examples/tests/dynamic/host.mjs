@@ -10,7 +10,7 @@ const tokenId = '0x' + '33'.repeat(15);
 const word = number => '0x' + number.toString(16).padStart(64, '0');
 const note = { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
 const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
-export const user = { id: 'fixture', email: 'wallet@example.invalid', verifiedCredentials: [] };
+export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
 const params = new URLSearchParams(location.search);
 const client = { user, projectSettings: {
   environmentName: params.has('live') ? 'live' : 'sandbox',
