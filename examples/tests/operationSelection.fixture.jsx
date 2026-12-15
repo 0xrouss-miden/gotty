@@ -23,8 +23,8 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
       if (state.refreshFailed) throw new Error('Status unavailable');
-      return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90,
-        receipt: mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
+      return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90, pending: Boolean(state.pending),
+        receipt: state.pending ? undefined : mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
           : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
         guardian: { nonce: 1, commitment: original.guardianCommitment } };

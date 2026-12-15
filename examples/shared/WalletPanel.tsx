@@ -379,6 +379,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         return;
       }
       const snapshot = await session.refresh();
+      // Refresh already reconciles an in-flight submission. Only a matching Guardian
+      // receipt can be enriched with a block and transaction link below.
       if (payment && snapshot.receipt?.proposalId !== payment.handle.proposalId) {
         update(current, { snapshot: { ...snapshot, receipt: payment.receipt }, checkStatus: false });
         return;
@@ -391,7 +393,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         return;
       }
       if (!payment.receipt) {
-        // Keep new payments blocked if the account refreshed but the receipt lookup failed.
+        // Show the latest balance and height even if the separate receipt lookup fails.
+        update(current, { snapshot: { ...snapshot, receipt: undefined }, checkStatus: true });
         const status = await session.getOperationStatus(payment.handle);
         if (current.payment !== payment) return;
         if (status.status === 'confirmed' && status.receipt.block !== undefined &&

@@ -226,18 +226,35 @@ test('operation selection and portable originals in Chromium', async t => {
     await page.getByText('Submission interrupted').waitFor();
     const check = page.getByRole('button', { name: 'Check status', exact: true });
     const checkout = page.getByRole('button', { name: 'Open merchant checkout' });
-    await page.evaluate(() => { window.selection.lookupFailed = true; });
+    await page.getByText('Recallable USDCx payments', { exact: true }).click();
+    const synced = page.getByText(/^Last synced Miden block/);
+    assert.equal(await synced.innerText(), 'Last synced Miden block 90.');
+    const recallable = page.getByRole('button', { name: 'Review recallable payment' });
+    // Account refresh reconciles a pending submission before it has a receipt.
+    await page.evaluate(() => Object.assign(window.selection, { pending: true, height: 94 }));
+    await check.click();
+    await page.getByText(/Account update pending.*Last synced block 94/).waitFor();
+    assert.equal(await send.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
+    assert.equal(await recallable.isDisabled(), true);
+    assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
+    assert.equal(await page.evaluate(() => window.selection.journalReads), 0);
+
+    // Once Guardian confirms, a failed lookup must not discard the new account height.
+    await page.evaluate(() => Object.assign(window.selection, { pending: false, height: 95, lookupFailed: true }));
     await check.click();
     await page.getByText('Receipt lookup unavailable').waitFor();
+    assert.equal(await synced.innerText(), 'Last synced Miden block 95.');
     assert.equal(await checkout.isDisabled(), true);
+    assert.equal(await recallable.isDisabled(), true);
     assert.equal(await send.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
     assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
-    await page.evaluate(() => Object.assign(window.selection, { lookupFailed: false, settled: true }));
+    await page.evaluate(() => Object.assign(window.selection, { height: 129, lookupFailed: false, settled: true }));
     await check.click();
     const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 128.' });
     await confirmed.waitFor();
     assert.equal(await confirmed.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + imported.txId);
     assert.equal(await checkout.isEnabled(), true);
+    assert.equal(await recallable.isEnabled(), true);
     assert.deepEqual(await page.evaluate(() => [window.selection.lastStatus, window.selection.requests]), [imported, 1]);
   });
 
@@ -307,17 +324,22 @@ test('operation selection and portable originals in Chromium', async t => {
         assert.equal(await page.getByRole('alert').innerText(), unconfirmed);
         assert.equal(await page.getByText('This wallet declined approval.', { exact: false }).count(), 0);
         assert.equal(await page.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
-        for (const failure of ['refreshFailed', 'lookupFailed']) {
+        for (const [failure, error] of [['refreshFailed', 'Status unavailable'], ['lookupFailed', 'Receipt lookup unavailable']]) {
           await page.evaluate(key => { window.selection[key] = true; }, failure);
           await page.getByRole('button', { name: 'Check status', exact: true }).click();
-          await page.getByRole('alert').filter({ hasText: /unavailable/ }).waitFor();
+          await page.getByText(error, { exact: true }).waitFor();
+          await page.getByText('Check the transaction status before making another payment.').waitFor();
           assert.equal(await page.getByRole('button', { name: 'Open merchant checkout' }).isDisabled(), true);
           assert.equal(await page.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
           await page.evaluate(key => { window.selection[key] = false; }, failure);
         }
       }
       await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      await page.getByText('Check the transaction status before making another payment.').waitFor({ state: 'detached' });
       await page.getByText('Your last swap fill is pending.').waitFor();
+      assert.equal(await page.getByRole('alert').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Open merchant checkout' }).isEnabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Review transfer' }).isEnabled(), true);
       assert.deepEqual(await page.evaluate(() => [window.selection.lastStatus, window.selection.requests]), [approval, 1]);
       assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
     });
