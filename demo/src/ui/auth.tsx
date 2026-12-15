@@ -77,8 +77,8 @@ function secondsUntilChange(previous?: number) {
   return now < previous || now >= next ? 0 : Math.ceil((next - now) / 1000);
 }
 
-export function StepUp({ purpose, challenge, previousTotpAt, finish, cancel }: {
-  purpose: string; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void;
+export function StepUp({ purpose, signIn, challenge, previousTotpAt, finish, cancel }: {
+  purpose: string; signIn: boolean; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void;
 }) {
   const [sent, setSent] = useState(challenge.method !== 'email');
   const totp = challenge.method === 'totp';
@@ -121,15 +121,16 @@ export function StepUp({ purpose, challenge, previousTotpAt, finish, cancel }: {
     }
   }
 
-  return <Modal title="Verify with Dynamic" onClose={cancel}>
+  return <Modal title="Verify with Dynamic" onClose={signIn && busy ? undefined : cancel}>
     <p>{purpose}</p>
     {waiting ? <div className="form-stack">
       <p role="status">Your last code was accepted. Wait for a new code in your authenticator app.</p>
       <span role="timer" className="muted">Next code expected in {seconds} {seconds === 1 ? 'second' : 'seconds'}.</span>
       <button type="button" className="button secondary" onClick={() => setSeconds(0)}>My code has changed</button>
     </div> : <form className="form-stack" onSubmit={event => void submit(event)}>
-      {totp && <p className="muted">Use a fresh code for each signature. If the last code is still showing, wait for it to change.</p>}
-      {challenge.method === 'passkey' ? <p className="muted">Approve the signature with your passkey.</p> : sent ? <label>
+      {totp && <p className="muted">{signIn ? 'Use a fresh code. You can connect your wallet after signing in.' :
+        'Use a fresh code for each signature. If the last code is still showing, wait for it to change.'}</p>}
+      {challenge.method === 'passkey' ? <p className="muted">{signIn ? 'Use your passkey to sign in.' : 'Approve the signature with your passkey.'}</p> : sent ? <label>
         {challenge.method === 'email' ? 'Verification code from your email' : 'Verification code from your authenticator app'}
         <input name="code" autoComplete={totp ? 'off' : 'one-time-code'} autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required disabled={busy} />
       </label> : <p className="muted">Dynamic requires an email code to authorize the signature.</p>}

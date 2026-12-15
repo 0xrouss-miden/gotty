@@ -13,6 +13,7 @@ const note = { id: word(21), visibility: 'public', amount: 10000n, faucetId: tok
 const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
 export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
 const params = new URLSearchParams(location.search);
+if (params.has('login')) user.needsMfa = true;
 const client = { user, projectSettings: {
   environmentName: params.has('live') ? 'live' : 'sandbox',
   security: { mfa: { enabled: true, methods: [{ type: 'totp', enabled: !params.has('disabled') }] } },
@@ -33,13 +34,17 @@ export const refreshAuth = async () => {
   }
   throw new Error('private fixture session refresh failed');
 };
+// Wallet lookup and authenticator setup use this same authenticated profile read.
 export const refreshUser = async current => {
   scenario.profileReads++;
   if (scenario.failure === 'network') throw new TypeError('Failed to fetch private fixture');
   if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
   if (scenario.failure === 'profile') throw new Error('private fixture profile');
-  if (scenario.failure === 'mismatch') return { ...user, id: 'other' };
+  if (scenario.failure === 'missingProfile') return undefined;
+  if (scenario.failure === 'switched') current.user = { ...user, id: 'other' };
   if (scenario.failure === 'deviceAfterRead') current.user = { ...user, deviceRequired: true };
+  if (scenario.failure === 'mfaAfterRead') current.user = { ...user, needsMfa: true };
+  if (scenario.failure === 'fieldsAfterRead') current.user = { ...user, missingFields: ['private fixture'] };
   scenario.staleWalletList = false;
   return current.user;
 };

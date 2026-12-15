@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-hooks';
-import { refreshAuth, type User } from '@dynamic-labs-sdk/client';
+import { isUserMissingMfaAuth, refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
+import { requireWalletAccess, signInChallenge } from '../sign-in.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
-import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
+import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
@@ -25,6 +26,7 @@ const labels = {
   dynamicCreate: 'Creating your embedded EVM wallet…',
   chooseWallet: 'Waiting for you to choose a wallet…',
   device: 'Checking device verification with Dynamic…',
+  signIn: 'Verifying your Dynamic sign-in…',
   identity: 'Identifying your signer…',
   client: 'Starting Miden after the wallet signature…',
   guardian: 'Syncing Miden Testnet and looking up your account in Guardian…',
@@ -44,8 +46,9 @@ const labels = {
 
 type Stage = keyof typeof labels;
 
-function signaturePurpose(stage?: Stage, review?: Review) {
+function verificationPurpose(stage?: Stage, review?: Review) {
   switch (stage) {
+    case 'signIn': return 'Finish signing in to Dynamic.';
     case 'identity': return 'Identify your signing wallet.';
     case 'guardian': return 'Connect your Miden account to Guardian.';
     case 'recovery': return 'Authorize this session to recover your Miden account.';
@@ -133,6 +136,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [pairing, setPairing] = useState(false);
   const [pairingBusy, setPairingBusy] = useState(false);
   const accessBusy = Boolean(stage || pairing || pairingBusy);
+  const needsMfa = client.user?.id === userId && isUserMissingMfaAuth(client);
+  const accessStep = deviceRequired ? 'device' : needsMfa ? 'signIn' : undefined;
   const canPair = import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP === 'true' && !wallet && !externalCredential &&
     !deviceRequired && user.email && supportsAuthenticator(client);
   const [noteNotice, setNoteNotice] = useState<string>();
@@ -184,6 +189,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   // Finishing device verification also retires any pending verification request.
   useLayoutEffect(() => { clearWallet(); }, [deviceRequired, clearWallet]);
+  useLayoutEffect(() => { if (needsMfa && wallet) clearWallet(); }, [needsMfa, wallet, clearWallet]);
   useLayoutEffect(() => { if (!canPair) setPairing(false); }, [canPair]);
   useLayoutEffect(() => {
     const identity = binding.current?.identity ?? reconnect?.identity;
@@ -301,8 +307,18 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     return requestInput<EvmIdentity>(signal, (choose, cancel) => ({ kind: 'wallets', wallets, choose, cancel }));
   }
 
+  async function verify(challenge: StepUpChallenge, signal: AbortSignal, purpose: 'signIn' | 'signature') {
+    const submittedAt = await requestInput<number>(signal, (finish, cancel) => {
+      if (purpose === 'signature') metrics.verificationPrompts += 1;
+      return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel,
+        previousTotpAt: challenge.method === 'totp' ? lastTotpAt.current : undefined };
+    });
+    // Keep only the time of a completed check, including the one just used to sign in.
+    if (challenge.method === 'totp') lastTotpAt.current = submittedAt;
+  }
+
   async function connect(target?: Reconnect) {
-    if (activeStage.current || binding.current || deviceRequired || pairing || pairingBusy) return;
+    if (activeStage.current || binding.current || accessStep || pairing || pairingBusy) return;
     setError(undefined);
     if (!target) setReconnect(undefined);
     const current: Binding = { lifetime: new AbortController(), identity: target?.identity };
@@ -312,7 +328,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     try {
       const identity = target?.identity ?? await chooseWallet(signal);
       signal.throwIfAborted();
-      requireDynamicUser(client, userId);
+      requireWalletAccess(client, userId);
       const selected = verifiedWallets().find(wallet => sameWallet(wallet, identity));
       if (!selected) {
         setReconnect(undefined);
@@ -326,15 +342,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       changeStage('identity');
       const evmWallet = fromDynamicWallet({
         client, wallet: selected,
-        onStepUp: async (challenge, lifetime) => {
-          const submittedAt = await requestInput<number>(AbortSignal.any([signal, lifetime]), (finish, cancel) => {
-            metrics.verificationPrompts += 1;
-            return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel,
-              previousTotpAt: challenge.method === 'totp' ? lastTotpAt.current : undefined };
-          });
-          // Only a completed challenge advances the timer. Keep the submission time, never the code.
-          if (challenge.method === 'totp') lastTotpAt.current = submittedAt;
-        },
+        onStepUp: (challenge, lifetime) => verify(challenge, AbortSignal.any([signal, lifetime]), 'signature'),
         onSignature: () => {
           if (binding.current !== current || operation.current?.signal.aborted) return;
           metrics.signatures += 1;
@@ -387,17 +395,26 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     } finally { if (binding.current === current) changeStage(); }
   }
 
-  async function checkDevice() {
-    if (!deviceRequired || activeStage.current) return;
+  async function verifyAccess() {
+    if (!accessStep || activeStage.current || binding.current || pairing || pairingBusy) return;
     const controller = new AbortController();
     operation.current = controller;
-    changeStage('device');
+    changeStage(accessStep);
     setError(undefined);
     try {
-      const response = await refreshAuth(client);
-      if (!response.user || response.user.id !== userId) throw new Error('Dynamic did not return the signed-in user');
+      if (accessStep === 'device') {
+        const response = await refreshAuth(client);
+        if (!response.user || response.user.id !== userId) throw new Error('Dynamic did not return the signed-in user');
+      } else {
+        const challenge = await signInChallenge(client, userId, controller.signal);
+        await verify(challenge, controller.signal, 'signIn');
+        controller.signal.throwIfAborted();
+        requireWalletAccess(client, userId);
+      }
     } catch (failure) {
-      if (operation.current === controller) report(failure, 'Unable to verify this device. Reopen the link in your email.');
+      if (operation.current === controller) report(failure, accessStep === 'device'
+        ? 'Unable to verify this device. Reopen the link in your email.'
+        : 'Dynamic could not check your sign-in method. Try verifying your sign-in again.');
     } finally {
       if (operation.current === controller) { operation.current = null; changeStage(); }
     }
@@ -532,23 +549,24 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
-    {deviceRequired || !wallet ? <AccessLayout>
+    {accessStep || !wallet ? <AccessLayout>
       <span className="section-icon">{deviceRequired ? <MonitorCheck size={24} /> : <WalletCards size={24} />}</span>
-      <h1>{deviceRequired ? 'Verify this device' : 'Connect your Miden account'}</h1>
+      <h1>{deviceRequired ? 'Verify this device' : needsMfa ? 'Finish signing in' : 'Connect your Miden account'}</h1>
       <p className="intro">{deviceRequired ? 'Open the verification link Dynamic sent to your email.' :
+        needsMfa ? 'Verify your Dynamic sign-in before connecting to Miden. This step only verifies your account.' :
         reconnect ? 'Recover your Miden account with the same EVM wallet.' : 'Use your wallet to create or recover your Miden account.'}</p>
       {reconnect && <div className="address-group"><span>EVM wallet</span><code>{reconnect.identity.address}</code>
         <span>Miden account</span><code>{reconnect.accountId}</code></div>}
-      {!deviceRequired && <ProvingChoice mode={proving} remoteUrl={midenConfig.proverUrl} disabled={Boolean(stage)} onChange={setProving} />}
+      {!accessStep && <ProvingChoice mode={proving} remoteUrl={midenConfig.proverUrl} disabled={Boolean(stage)} onChange={setProving} />}
       {stage && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{labels[stage]}</div>}
       {pairingBusy && !pairing && <div className="notice info" role="status">Waiting for Dynamic to finish the setup request…</div>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
-      <button className="button primary connect" disabled={accessBusy} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>
-        <Shield size={18} /> {deviceRequired ? 'Check device verification' : reconnect ? 'Reconnect to Miden' : 'Connect to Miden'}
+      <button className="button primary connect" disabled={accessBusy} onClick={() => void (accessStep ? verifyAccess() : connect(reconnect))}>
+        <Shield size={18} /> {deviceRequired ? 'Check device verification' : needsMfa ? 'Verify sign-in' : reconnect ? 'Reconnect to Miden' : 'Connect to Miden'}
       </button>
       {canPair && <button className="text-button setup-link" disabled={accessBusy}
         onClick={() => { setError(undefined); setPairing(true); }}>Set up authenticator</button>}
-      {reconnect && !externalCredential && verifiedWallets().length > 1 &&
+      {!accessStep && reconnect && !externalCredential && verifiedWallets().length > 1 &&
         <button className="text-button" disabled={accessBusy} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
       <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)}
@@ -580,7 +598,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setBusy={setPairingBusy} close={() => setPairing(false)} />}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
-    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={signaturePurpose(stage, review)}
+    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={verificationPurpose(stage, review)} signIn={stage === 'signIn'}
       challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>

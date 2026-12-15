@@ -25,12 +25,13 @@ export async function verifyOTP({ otpVerification, verificationToken, requestedS
   setup.linked = !setup.stillRequired;
 }
 
-export const refreshUser = async client => client.user;
-
+export const isUserMissingMfaAuth = client => Boolean(client.user.needsMfa);
+export const isDeviceRegistrationRequired = user => Boolean(user.deviceRequired);
 export async function getMfaMethods(client) {
   setup.reads++;
   if (setup.delayInspection) await new Promise(resolve => { setup.release = resolve; });
   if (setup.switchUser) client.user = { ...client.user, id: 'replacement' };
+  if (setup.switchSession) client.user = { ...client.user, sessionId: 'new-session' };
   if (setup.deviceRequired) client.user = { ...client.user, deviceRequired: true };
   if (setup.unavailable) throw new Error('private fixture response');
   return {
@@ -48,12 +49,30 @@ export async function registerTotpMfaDevice() {
   return { id: 'test-device', type: 'totp', uri: 'otpauth://totp/fixture?secret=EXAMPLE', secret: 'EXAMPLE' };
 }
 
-export async function authenticateTotpMfaDevice(params) {
+export async function authenticatePasskeyMFA(params, client) {
+  if (!client.user.needsMfa || Object.keys(params).length || !setup.other || window.signing.expectedCode !== '') {
+    throw new Error('Unexpected passkey request');
+  }
+  delete window.signing.expectedCode;
+  setup.passkeyUsed = true;
+  client.user = { ...client.user, needsMfa: false };
+  return { user: client.user };
+}
+
+export async function authenticateTotpMfaDevice(params, client) {
   setup.verifies++;
   if (Object.keys(params).sort().join() !== 'code,deviceId' || params.deviceId !== 'test-device') {
     throw new Error('Unexpected scopes or device');
   }
   if (setup.rateLimited) throw new MfaRateLimitedError('private fixture rate limit');
+  if (client.user.needsMfa && setup.paired) {
+    if (params.code !== window.signing.expectedCode) throw new Error('Unexpected sign-in input');
+    delete window.signing.expectedCode;
+    if (setup.invalid) throw new MfaInvalidOtpError('private fixture verification');
+    if (setup.delayLogin) await new Promise(resolve => { setup.release = resolve; });
+    client.user = { ...client.user, needsMfa: !!setup.stillRequired };
+    return { user: client.user };
+  }
   if (params.code !== '000000') throw new MfaInvalidOtpError('private fixture verification');
   setup.paired = true;
   setup.pending = true;

@@ -143,6 +143,83 @@ test('consecutive Dynamic signatures wait for a fresh authenticator code without
   await challenge.getByRole('button', { name: 'Close' }).click();
 });
 
+test('Dynamic sign-in MFA is separate from wallet access and carries the authenticator wait to the first signature', async t => {
+  const { page, origin, button, challenge, sign, input } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  const login = button('Verify sign-in');
+  const connect = button('Connect to Miden');
+  const walletActivity = () => page.evaluate(() => {
+    const { profileReads, lookups, creations, connections, signatures, submissions } = window.signing;
+    return [profileReads, lookups, creations, connections, signatures, submissions];
+  });
+  const idle = [0, 0, 0, 0, 0, 0];
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:24.000Z'));
+  await page.goto(origin + '?login');
+  await login.waitFor();
+  assert.equal(await connect.count(), 0);
+  await page.evaluate(() => { window.setup.paired = true; });
+  await login.click();
+  await challenge.getByText('Finish signing in to Dynamic.', { exact: true }).waitFor();
+  assert.doesNotMatch(await challenge.innerText(), /approve|signature|authorize/i);
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await login.click();
+  await page.evaluate(() => { window.setup.invalid = true; });
+  await sign();
+  assert.match(await challenge.getByRole('alert').innerText(), /wait for the code to change/i);
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(await walletActivity(), idle);
+  await page.evaluate(() => { window.setup.invalid = false; window.setup.delayLogin = true; });
+  await sign();
+  assert.equal(await challenge.getByRole('button', { name: 'Close' }).count(), 0);
+  await page.keyboard.press('Escape');
+  assert.equal(await challenge.isVisible(), true);
+  await page.evaluate(() => window.setup.release());
+  await connect.waitFor();
+  assert.deepEqual(await walletActivity(), idle);
+  assert.deepEqual(await page.evaluate(() => [window.setup.registers, window.setup.verifies, window.setup.emails]), [0, 2, 0]);
+  await page.evaluate(() => Object.assign(window.signing, { verifyConnection: true, methods: ['totp', 'passkey', 'passkey'] }));
+  await connect.click();
+  await challenge.getByText('Identify your signing wallet.').waitFor();
+  assert.equal(await challenge.getByRole('timer').innerText(), 'Next code expected in 6 seconds.');
+  assert.equal(await input.count(), 0);
+  assert.deepEqual(await walletActivity(), [1, 1, 0, 1, 0, 0]);
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:30.000Z'));
+  await sign();
+  await challenge.getByText('Connect your Miden account to Guardian.').waitFor();
+  await sign({ passkey: true });
+  await challenge.getByText('Authorize this session to recover your Miden account.').waitFor();
+  await sign({ passkey: true });
+  await page.getByText('Pilot diagnostics').click();
+  for (const label of ['Signing verification prompts', 'Wallet signatures']) {
+    assert.equal(await page.getByText(label, { exact: true }).locator('..').locator('dd').innerText(), '3');
+  }
+
+  await page.goto(origin + '?login');
+  await page.evaluate(() => { window.setup.other = true; });
+  await login.click();
+  await challenge.getByText('Use your passkey to sign in.').waitFor();
+  await sign({ passkey: true });
+  await connect.waitFor();
+  assert.equal(await page.evaluate(() => window.setup.passkeyUsed), true);
+  assert.deepEqual(await walletActivity(), idle);
+
+  await page.goto(origin + '?login');
+  await login.click();
+  assert.match(await page.getByRole('alert').innerText(), /verification method/i);
+  await page.evaluate(() => Object.assign(window.setup, { paired: true, switchSession: true }));
+  await login.click();
+  await page.getByRole('alert').filter({ hasText: 'Your sign-in changed' }).waitFor();
+  assert.equal(await challenge.count(), 0);
+  assert.equal(await page.evaluate(() => window.setup.verifies), 0);
+  await page.goto(origin + '?login');
+  await page.evaluate(() => Object.assign(window.setup, { paired: true, stillRequired: true }));
+  await login.click();
+  await sign();
+  assert.match(await page.getByRole('alert').innerText(), /sign-in verification/i);
+  assert.equal(await connect.count(), 0);
+  assert.deepEqual(await walletActivity(), idle);
+});
+
 test('Dynamic embedded wallet lookup refreshes the profile without rotating the session or reusing stale credentials', async t => {
   const { page, origin, button, challenge } = await dynamicFixture(t);
   page.setDefaultTimeout(4000);
@@ -160,15 +237,27 @@ test('Dynamic embedded wallet lookup refreshes the profile without rotating the 
   assert.deepEqual(await counts(), { ...stopped, lookups: 1, connections: 1 });
   await challenge.getByRole('button', { name: 'Close' }).click();
 
-  for (const failure of ['profile', 'mismatch', 'deviceAfterRead']) {
+  for (const failure of ['profile', 'missingProfile', 'deviceAfterRead', 'mfaAfterRead', 'fieldsAfterRead', 'backup']) {
     await page.goto(origin);
-    await page.evaluate(value => { window.signing.failure = value; }, failure);
+    await page.evaluate(value => { window.signing.failure = value; window.setup.pending = value === 'backup'; }, failure);
     await button('Connect to Miden').click();
     const message = await page.getByRole('alert').innerText();
     assert.doesNotMatch(message, /private fixture|review the transaction/i);
     if (failure === 'profile') assert.match(message, /Dynamic profile.*sign in again/i);
-    assert.deepEqual(await counts(), stopped, failure);
+    if (failure === 'missingProfile') assert.match(message, /could not confirm this account/i);
+    if (failure === 'deviceAfterRead') assert.match(message, /verify this device.*email/i);
+    if (failure === 'backup') assert.match(message, /recovery codes/i);
+    if (failure === 'fieldsAfterRead') assert.match(message, /required profile/i);
+    if (failure === 'mfaAfterRead') await button('Verify sign-in').waitFor();
+    assert.deepEqual(await counts(), { ...stopped, profileReads: failure === 'backup' ? 0 : 1 }, failure);
   }
+
+  await page.goto(origin);
+  await page.evaluate(() => { window.signing.failure = 'switched'; });
+  await button('Connect to Miden').click();
+  await page.waitForFunction(() => window.signing.profileReads === 1 && !document.querySelector('button.connect').disabled);
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(await counts(), stopped);
 });
 
 test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
