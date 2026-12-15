@@ -23,15 +23,21 @@ async function dynamicFixture(t) {
   const challenge = page.getByRole('dialog', { name: 'Verify with Dynamic' });
   const verify = challenge.getByRole('button', { name: 'Verify', exact: true });
   const input = challenge.getByLabel('Verification code');
+  async function sign(code) {
+    if (code) await input.fill(code);
+    await page.evaluate(value => { window.signing.expectedCode = value; }, code);
+    await verify.click();
+    assert.equal(await page.evaluate(() => 'expectedCode' in window.signing), false,
+      'The simulated verifier must receive exactly the current entry before the response is released');
+  }
   t.after(() => assert.deepEqual(faults, []));
-  return { page, origin, button, challenge, verify, input };
+  return { page, origin, button, challenge, verify, input, sign };
 }
 
 test('consecutive Dynamic signatures wait for a fresh authenticator code without submitting or delaying other methods', async t => {
-  const { page, origin, button, challenge, verify, input } = await dynamicFixture(t);
+  const { page, origin, button, challenge, verify, input, sign } = await dynamicFixture(t);
   page.setDefaultTimeout(4000);
   const timer = challenge.getByRole('timer');
-  const sign = async code => { await input.fill(code); await verify.click(); };
   const counts = () => page.evaluate(() => [window.signing.connectionChecks, window.signing.signatures, window.signing.submissions]);
   async function connect(methods) {
     await page.goto(origin);
@@ -72,13 +78,24 @@ test('consecutive Dynamic signatures wait for a fresh authenticator code without
   await page.getByText('Pilot diagnostics').waitFor();
   assert.deepEqual(await counts(), [4, 3, 0]);
 
+  // Recovery and payment are separate operations in the same signed-in session.
+  await button('Claim').click();
+  await button('Authorize with wallet').click();
+  await challenge.getByText('Authorize this note claim.').waitFor();
+  assert.equal((await timer.innerText()).trim(), 'Next code expected in 30 seconds.');
+  assert.equal(await input.count(), 0);
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await challenge.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => window.signing.challenges), 0);
+  assert.deepEqual(await counts(), [4, 3, 0]);
+
   await connect(['totp', 'email', 'passkey']);
   await sign('000005');
   await button('Send code').click();
   await challenge.getByLabel('Verification code from your email').waitFor();
   await sign('000006');
   await challenge.getByText('Approve the signature with your passkey.').waitFor();
-  await verify.click();
+  await sign('');
   await page.getByText('Pilot diagnostics').waitFor();
   assert.deepEqual(await counts(), [3, 3, 0]);
 
@@ -99,6 +116,14 @@ test('consecutive Dynamic signatures wait for a fresh authenticator code without
   assert.equal(await challenge.count(), 0);
   assert.deepEqual(await counts(), [2, 2, 0]);
 
+  // Canceling the next prompt does not make the last accepted code usable again.
+  await button('Connect to Miden').click();
+  await challenge.getByText('Identify your signing wallet.').waitFor();
+  assert.equal((await timer.innerText()).trim(), 'Next code expected in 29 seconds.');
+  assert.equal(await input.count(), 0);
+  assert.deepEqual(await counts(), [2, 2, 0]);
+  await challenge.getByRole('button', { name: 'Close' }).click();
+
   // An old request may resolve after cancellation. It must not finish or delay its replacement.
   await connect(['totp', 'totp', 'totp']);
   await page.evaluate(() => { window.signing.holdVerification = true; });
@@ -116,15 +141,14 @@ test('consecutive Dynamic signatures wait for a fresh authenticator code without
 });
 
 test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
-  const { page, origin, button, challenge, verify, input } = await dynamicFixture(t);
+  const { page, origin, button, challenge, input, sign } = await dynamicFixture(t);
   async function start() {
     await button('Claim').click();
     await button('Authorize with wallet').click();
     await challenge.getByText('Authorize this note claim.').waitFor();
     await challenge.getByLabel('Verification code from your authenticator app').waitFor();
     assert.equal(await input.inputValue(), '');
-    await input.fill('000000');
-    await verify.click();
+    await sign('000000');
   }
   const counts = () => page.evaluate(() => [window.signing.signatures, window.signing.submissions]);
   const diagnostics = page.locator('details.diagnostics');
@@ -197,8 +221,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     ['limited', 'Too many verification attempts. Wait before trying again.'],
   ]) {
     await page.evaluate(value => { window.signing.verificationFailure = value; }, failure);
-    await input.fill('000000');
-    await verify.click();
+    await sign('000000');
     await challenge.getByText(guidance, { exact: true }).waitFor({ timeout: 3000 });
     assert.equal((await challenge.getByRole('alert').innerText()).trim(), guidance);
     assert.equal(await input.inputValue(), '');
@@ -214,8 +237,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     await button('Send code').click();
     await challenge.getByLabel('Verification code from your email').waitFor();
     assert.equal(await input.inputValue(), '');
-    await input.fill('000000');
-    await verify.click();
+    await sign('000000');
   }
   await page.getByText('Pilot diagnostics').click();
   assert.equal(await page.getByRole('alert').count(), 0);
@@ -253,8 +275,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   assert.equal(await challenge.isVisible(), true);
   assert.deepEqual(await counts(), [0, 0]);
   assert.equal(await input.inputValue(), '');
-  await input.fill('000001');
-  await verify.click();
+  await sign('000001');
   await page.waitForFunction(() => window.signing.finishProof);
   await button('Generating the transaction proof…').waitFor();
   await page.evaluate(() => window.signing.finishProof());

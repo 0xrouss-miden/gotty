@@ -60,6 +60,11 @@ export class WaasOnboardingIncompleteError extends Error {}
 const scenario = window.signing = { connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, creations: 0 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
+function checkInput(code) {
+  if (typeof code !== 'string' || code !== scenario.expectedCode) throw new Error('Unexpected verification input');
+  delete scenario.expectedCode;
+}
+
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
   scenario.connections++;
   if (scenario.failure) {
@@ -79,12 +84,13 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     throw new Error('private fixture');
   }
   if (scenario.verifyConnection) {
-    for (const stage of [undefined, 'guardian', 'recovery']) {
+    for (const [index, stage] of [undefined, 'guardian', 'recovery'].entries()) {
       if (stage) onProgress(stage);
-      const method = scenario.methods?.[scenario.signatures] ?? 'email';
+      const method = scenario.methods?.[index] ?? 'email';
       let sent = false;
-      await wallet.onStepUp({ method, async send() { sent = true; }, async verify() {
+      await wallet.onStepUp({ method, async send() { sent = true; }, async verify(code) {
         if (method === 'email' && !sent) throw new Error('Expected email verification');
+        checkInput(code);
         scenario.connectionChecks++;
         if (scenario.holdVerification) await hold('releaseVerification');
         if (scenario.verificationFailure === 'expired') throw new Error('Verification code expired: private fixture');
@@ -118,7 +124,8 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async authorize(proposalId, lifetime, progress) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
-      await wallet.onStepUp({ method: 'totp', async verify() {
+      await wallet.onStepUp({ method: 'totp', async verify(code) {
+        checkInput(code);
         const attempt = ++scenario.challenges;
         if (attempt === 1) await hold('lateResponse');
         else if (attempt === 2) throw new PilotError('Synthetic response timeout');
