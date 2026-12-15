@@ -176,6 +176,7 @@ test('Dynamic sign-in MFA is separate from wallet access and carries the authent
   await page.evaluate(() => window.setup.release());
   await connect.waitFor();
   assert.deepEqual(await walletActivity(), idle);
+  assert.equal(await page.evaluate(() => window.signing.metrics.verificationPrompts), 0);
   assert.deepEqual(await page.evaluate(() => [window.setup.registers, window.setup.verifies, window.setup.emails]), [0, 2, 0]);
   await page.evaluate(() => Object.assign(window.signing, { verifyConnection: true, methods: ['totp', 'passkey', 'passkey'] }));
   await connect.click();
@@ -220,6 +221,83 @@ test('Dynamic sign-in MFA is separate from wallet access and carries the authent
   assert.deepEqual(await walletActivity(), idle);
 });
 
+test('a new Dynamic sign-in requirement retires an in-progress wallet choice or signature', async t => {
+  const { page, origin, button, challenge } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  for (const selecting of [true, false]) {
+    await page.goto(origin);
+    await page.evaluate(choosing => {
+      window.setup.paired = true;
+      if (choosing) window.signing.failure = 'multiple';
+      else window.signing.verifyConnection = true;
+    }, selecting);
+    await button('Connect to Miden').click();
+    const prompt = selecting ? page.getByRole('dialog', { name: 'Choose an EVM wallet' }) : challenge;
+    await prompt.waitFor();
+    await page.evaluate(() => window.signing.updateUser({ needsMfa: true }));
+    await prompt.waitFor({ state: 'detached' });
+    await button('Verify sign-in').click();
+    await challenge.getByText('Finish signing in to Dynamic.').waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions,
+      window.signing.metrics.verificationPrompts]), [0, 0, selecting ? 0 : 1]);
+    await button('Close').click();
+  }
+});
+
+test('Dynamic sign-in offers both registered methods and checks the session again on submit', async t => {
+  const { page, origin, button, challenge, sign, verify, input } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  for (const passkey of [false, true]) {
+    await page.goto(origin + '?login');
+    await page.evaluate(() => Object.assign(window.setup, { paired: true, other: true }));
+    for (const changed of [true, false]) {
+      await button('Verify sign-in').click();
+      await page.getByRole('dialog', { name: 'Choose how to sign in' }).waitFor();
+      await button(passkey ? 'Passkey' : 'Authenticator app').click();
+      await challenge.getByText('Finish signing in to Dynamic.').waitFor();
+      if (changed) {
+        await page.evaluate(() => window.signing.updateUser({ sessionId: 'replacement' }));
+        if (!passkey) await input.fill('000000');
+        await verify.click();
+        await challenge.getByRole('alert').filter({ hasText: 'Your sign-in changed' }).waitFor();
+        assert.deepEqual(await page.evaluate(() => [window.setup.verifies, !!window.setup.passkeyUsed]), [0, false]);
+        await button('Close').click();
+      } else {
+        await sign({ passkey });
+        await button('Connect to Miden').waitFor();
+        assert.deepEqual(await page.evaluate(() => [window.setup.verifies, !!window.setup.passkeyUsed, window.signing.connections,
+          window.signing.metrics.verificationPrompts]), [passkey ? 0 : 1, passkey, 0, 0]);
+      }
+    }
+  }
+});
+
+test('completed Dynamic profile steps refresh on embedded, external and reconnect paths', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  for (const path of ['embedded', 'external', 'reconnect']) {
+    for (const pending of ['fields', 'backup']) {
+      await page.goto(origin + '?' + path);
+      if (path === 'reconnect') {
+        await button('Connect to Miden').click();
+        await page.getByText('Pilot diagnostics').waitFor();
+        await page.evaluate(() => window.signing.endSession());
+        await button('Reconnect to Miden').waitFor();
+      }
+      await page.evaluate(kind => {
+        window.setup.pending = kind === 'backup';
+        window.signing.completedElsewhere = true;
+        window.signing.updateUser({ missingFields: kind === 'fields' ? ['private fixture'] : [] });
+      }, pending);
+      await button(path === 'reconnect' ? 'Reconnect to Miden' : 'Connect to Miden').click();
+      await page.getByText('Pilot diagnostics').waitFor();
+      assert.deepEqual(await page.evaluate(() => [window.signing.profileReads, window.signing.lookups, window.signing.creations,
+        window.signing.connections, window.signing.authRefreshes]),
+      [path === 'reconnect' ? 2 : 1, path === 'external' ? 0 : 1, 0, path === 'reconnect' ? 2 : 1, 0]);
+    }
+  }
+});
+
 test('Dynamic embedded wallet lookup refreshes the profile without rotating the session or reusing stale credentials', async t => {
   const { page, origin, button, challenge } = await dynamicFixture(t);
   page.setDefaultTimeout(4000);
@@ -249,7 +327,7 @@ test('Dynamic embedded wallet lookup refreshes the profile without rotating the 
     if (failure === 'backup') assert.match(message, /recovery codes/i);
     if (failure === 'fieldsAfterRead') assert.match(message, /required profile/i);
     if (failure === 'mfaAfterRead') await button('Verify sign-in').waitFor();
-    assert.deepEqual(await counts(), { ...stopped, profileReads: failure === 'backup' ? 0 : 1 }, failure);
+    assert.deepEqual(await counts(), stopped, failure);
   }
 
   await page.goto(origin);

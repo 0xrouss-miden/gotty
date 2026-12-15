@@ -1,6 +1,6 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
-import { PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { GuardianSessionEndedError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
@@ -14,18 +14,27 @@ const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
 export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
 const params = new URLSearchParams(location.search);
 if (params.has('login')) user.needsMfa = true;
+if (params.has('external')) {
+  selection[0].verifiedCredentialId = 'external';
+  user.lastVerifiedCredentialId = 'external';
+  user.verifiedCredentials = [{ id: 'external', format: 'blockchain', address: selection[0].address }];
+}
 const client = { user, projectSettings: {
   environmentName: params.has('live') ? 'live' : 'sandbox',
   security: { mfa: { enabled: true, methods: [{ type: 'totp', enabled: !params.has('disabled') }] } },
 } };
 export const useDynamicClient = () => client;
+export function updateUser(changes) {
+  client.user = { ...client.user, ...changes };
+  return client.user;
+}
 export const useGetWalletAccounts = () => ({ data: selection });
 export function verifiedEvmWallets() {
   if (scenario.failure === 'missing') return [];
   if (scenario.failure === 'multiple') return [...selection, { id: 'second', address: '0x' + '22'.repeat(20) }];
   return selection;
 }
-export const isWaasWalletAccount = () => true;
+export const isWaasWalletAccount = () => !params.has('external');
 export const refreshAuth = async () => {
   scenario.authRefreshes++;
   if (scenario.failure === 'device') {
@@ -45,6 +54,10 @@ export const refreshUser = async current => {
   if (scenario.failure === 'deviceAfterRead') current.user = { ...user, deviceRequired: true };
   if (scenario.failure === 'mfaAfterRead') current.user = { ...user, needsMfa: true };
   if (scenario.failure === 'fieldsAfterRead') current.user = { ...user, missingFields: ['private fixture'] };
+  if (scenario.completedElsewhere) {
+    window.setup.pending = false;
+    updateUser({ missingFields: [] });
+  }
   scenario.staleWalletList = false;
   return current.user;
 };
@@ -121,10 +134,12 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       scenario.signatures++;
     }
   } else onProgress('guardian');
+  const guardian = new AbortController();
+  scenario.endSession = () => guardian.abort(new GuardianSessionEndedError('expired'));
   let pending = false;
   let operation;
   return {
-    id, address: id, tokenId, signal, proving, recovered: true,
+    id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');

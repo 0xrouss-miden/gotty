@@ -4,8 +4,8 @@ import { isUserMissingMfaAuth, refreshAuth, type User } from '@dynamic-labs-sdk/
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
-import { requireWalletAccess, signInChallenge } from '../sign-in.ts';
-import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../wallets.ts';
+import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenges } from '../sign-in.ts';
+import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
@@ -96,6 +96,7 @@ function sameWallet(left: EvmIdentity, right: EvmIdentity) {
 }
 
 type WalletPrompt =
+  | { kind: 'methods'; choices: StepUpChallenge[]; choose: (choice: StepUpChallenge) => void; cancel: () => void }
   | { kind: 'verification'; id: number; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void }
   | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void }
   | { kind: 'download'; document: Blob; noteId: string; finish: () => void; cancel: () => void }
@@ -189,7 +190,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   // Finishing device verification also retires any pending verification request.
   useLayoutEffect(() => { clearWallet(); }, [deviceRequired, clearWallet]);
-  useLayoutEffect(() => { if (needsMfa && wallet) clearWallet(); }, [needsMfa, wallet, clearWallet]);
+  // The binding owns even the wallet chooser and first signing prompt. A
+  // separate sign-in verification has no binding and must remain usable.
+  useLayoutEffect(() => { if (needsMfa && binding.current) clearWallet(); }, [needsMfa, clearWallet]);
   useLayoutEffect(() => { if (!canPair) setPairing(false); }, [canPair]);
   useLayoutEffect(() => {
     const identity = binding.current?.identity ?? reconnect?.identity;
@@ -326,6 +329,13 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     const signal = current.lifetime.signal;
     changeStage('wallet');
     try {
+      // Embedded discovery always refreshes under the wallet lock. Existing
+      // selections only need a read when a cached profile step blocks access.
+      if ((target || externalCredential) && pendingProfileStep(client, userId)) {
+        changeStage('dynamicProfile');
+        await refreshWalletProfile(client, userId, signal);
+        signal.throwIfAborted();
+      }
       const identity = target?.identity ?? await chooseWallet(signal);
       signal.throwIfAborted();
       requireWalletAccess(client, userId);
@@ -406,10 +416,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         const response = await refreshAuth(client);
         if (!response.user || response.user.id !== userId) throw new Error('Dynamic did not return the signed-in user');
       } else {
-        const challenge = await signInChallenge(client, userId, controller.signal);
+        const choices = await signInChallenges(client, userId, controller.signal);
+        const challenge = choices.length === 1 ? choices[0] : await requestInput<StepUpChallenge>(
+          controller.signal, (choose, cancel) => ({ kind: 'methods', choices, choose, cancel }));
         await verify(challenge, controller.signal, 'signIn');
         controller.signal.throwIfAborted();
-        requireWalletAccess(client, userId);
+        requireSignIn(client, userId);
       }
     } catch (failure) {
       if (operation.current === controller) report(failure, accessStep === 'device'
@@ -598,6 +610,13 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setBusy={setPairingBusy} close={() => setPairing(false)} />}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
+    {prompt?.kind === 'methods' && <Modal title="Choose how to sign in" onClose={prompt.cancel}>
+      <div className="form-stack">{prompt.choices.map(choice =>
+        <button className="button secondary" key={choice.method} onClick={() => prompt.choose(choice)}>
+          {choice.method === 'passkey' ? 'Passkey' : 'Authenticator app'}
+        </button>
+      )}</div>
+    </Modal>}
     {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={verificationPurpose(stage, review)} signIn={stage === 'signIn'}
       challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
