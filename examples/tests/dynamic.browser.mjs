@@ -38,6 +38,30 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.goto(origin);
   const connect = button('Connect to Miden');
   await connect.waitFor();
+  for (const [failure, expected] of [
+    ['wallet', /preparing your Dynamic wallet.*sign in again/i],
+    ['identity', /identifying your signer.*embedded wallet/i],
+    ['onboarding', /identifying your signer.*required verification/i],
+    ['rate', /identifying your signer.*wait/i],
+    ['guardian', /Guardian.*network/i],
+    ['recovery', /recovering your Miden account/i],
+    ['rejected', /^Wallet request canceled\.$/],
+    ['known', /^Select a verified wallet\.$/],
+  ]) {
+    await page.evaluate(value => { window.signing.failure = value; }, failure);
+    await connect.click();
+    const message = (await page.getByRole('alert').innerText({ timeout: 3000 })).trim();
+    assert.match(message, expected);
+    assert.doesNotMatch(message, /private fixture|review the transaction/i);
+    assert.equal(await connect.isEnabled(), true);
+    assert.deepEqual(await counts(), [0, 0]);
+  }
+  await page.evaluate(() => { window.signing.failure = 'client'; });
+  await connect.click();
+  assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /starting miden after the wallet signature.*storage is full/i);
+  assert.deepEqual(await counts(), [1, 0]);
+  await page.reload();
+  await connect.waitFor();
   await page.evaluate(() => { window.signing.verifyConnection = true; });
   await connect.click();
   await challenge.getByText('Identify your signing wallet.').waitFor();
@@ -54,6 +78,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     await verify.click();
   }
   await page.getByText('Pilot diagnostics').click();
+  assert.equal(await page.getByRole('alert').count(), 0);
   assert.equal(await metric('Time to first receipt, including pauses'), '—');
   assert.equal(await metric('Signing verification prompts'), '3');
   assert.equal(await metric('Wallet signatures'), '3');

@@ -14,13 +14,14 @@ import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
 import { StepUp } from './auth.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
-import { AccessLayout, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
+import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
 
 const labels = {
-  wallet: 'Preparing your EVM wallet…',
+  wallet: 'Preparing your Dynamic wallet…',
   identity: 'Identifying your signer…',
-  guardian: 'Looking up your account in Guardian…',
-  recovery: 'Recovering account state and public notes…',
+  client: 'Starting Miden after the wallet signature…',
+  guardian: 'Syncing Miden Testnet and looking up your account in Guardian…',
+  recovery: 'Recovering your Miden account and public notes…',
   sync: 'Checking Miden Testnet…',
   prepare: 'Preparing transaction review…',
   saving: 'Saving the private note file…',
@@ -177,11 +178,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (expected.some(candidate => !available.some(wallet => sameWallet(wallet, candidate)))) clearWallet();
   }, [walletAccounts, user.verifiedCredentials, verifiedWallets, reconnect, prompt, clearWallet]);
 
-  const report = useCallback((failure: unknown, fallback: string) => {
+  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError) => {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
-    setError(describeError(failure, fallback));
+    setError(typeof fallback === 'string' ? describeError(failure, fallback) : fallback(failure, key));
   }, [metrics]);
 
   function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {
@@ -308,7 +309,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
           metrics.verificationPrompts += 1;
           return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel };
         }),
-        onSignature: () => { if (binding.current === current && !operation.current?.signal.aborted) metrics.signatures += 1; },
+        onSignature: () => {
+          if (binding.current !== current || operation.current?.signal.aborted) return;
+          metrics.signatures += 1;
+          if (!current.wallet && activeStage.current === 'identity') changeStage('client');
+        },
       });
       let recoveryStarted = performance.now();
       const recallJournal = createRecallJournal(selected.address);
@@ -351,7 +356,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       await readSnapshot(connected);
     } catch (failure) {
       if (binding.current !== current) return;
-      report(failure, 'Unable to connect your account. Try again.');
+      report(failure, current.wallet ? 'Account connected. Select Refresh to check your balance and notes.' : describeConnectionError);
       if (!current.wallet) { stop(); changeStage(); }
     } finally { if (binding.current === current) changeStage(); }
   }

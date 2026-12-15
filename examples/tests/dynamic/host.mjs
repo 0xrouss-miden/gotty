@@ -14,7 +14,10 @@ const client = { user };
 export const useDynamicClient = () => client;
 export const useGetWalletAccounts = () => ({ data: selection });
 export const embeddedEvmWallets = () => selection;
-export const ensureEmbeddedWallets = async () => selection;
+export const ensureEmbeddedWallets = async () => {
+  if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
+  return selection;
+};
 export const requireDynamicUser = () => user;
 export const fromDynamicWallet = callbacks => callbacks;
 export const midenTestnet = { tokenId, proverUrl: 'https://prover.example' };
@@ -23,11 +26,32 @@ function unsupported() { throw new Error('Unexpected sign-in attempt'); }
 export { unsupported as refreshAuth, unsupported as sendEmailOTP, unsupported as verifyOTP,
   unsupported as externalEvmWallet, unsupported as WalletLogin };
 export class UserRejectedError extends Error {}
+export class UserNotAuthenticatedError extends Error {}
+export class UnauthorizedError extends Error {}
+export class MfaRateLimitedError extends Error {}
+export class WaasLoadFailedError extends Error {}
+export class WaasOnboardingIncompleteError extends Error {}
 
 const scenario = window.signing = { signatures: 0, submissions: 0, challenges: 0, attempts: 0 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
+  if (scenario.failure) {
+    if (scenario.failure === 'identity') throw new WaasLoadFailedError('private fixture');
+    if (scenario.failure === 'onboarding') throw new WaasOnboardingIncompleteError('private fixture');
+    if (scenario.failure === 'client') {
+      wallet.onSignature();
+      scenario.signatures++;
+      throw new DOMException('private fixture', 'QuotaExceededError');
+    }
+    if (scenario.failure === 'rate') throw new MfaRateLimitedError('private fixture');
+    if (scenario.failure === 'rejected') throw new UserRejectedError('private fixture');
+    if (scenario.failure === 'known') throw new PilotError('Select a verified wallet.');
+    onProgress('guardian');
+    if (scenario.failure === 'guardian') throw new TypeError('Failed to fetch private fixture');
+    onProgress('recovery');
+    throw new Error('private fixture');
+  }
   if (scenario.verifyConnection) {
     for (const stage of [undefined, 'guardian', 'recovery']) {
       if (stage) onProgress(stage);

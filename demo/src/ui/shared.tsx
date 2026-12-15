@@ -1,5 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { UserRejectedError } from '@dynamic-labs-sdk/client';
+import {
+  MfaRateLimitedError, UnauthorizedError, UserNotAuthenticatedError, UserRejectedError,
+  WaasLoadFailedError, WaasOnboardingIncompleteError,
+} from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
 import { PilotError } from '@gotty/miden';
 
@@ -56,12 +59,39 @@ export function Modal({ title, onClose, children }: { title: string; onClose?: (
   </dialog>;
 }
 
-export function describeError(error: unknown, fallback: string): string {
+function knownError(error: unknown): string | undefined {
   if (error instanceof PilotError) return error.message;
   if (error instanceof DOMException && error.name === 'AbortError') return 'Action canceled.';
   if (error instanceof UserRejectedError || (typeof error === 'object' && error !== null && 'code' in error && error.code === 4001)) {
     return 'Wallet request canceled.';
   }
+}
+
+// A failed sign-in or account lookup is not an expired transaction.
+// Show the app's last step and fixed guidance, never a provider's raw response.
+export function describeConnectionError(error: unknown, step: string): string {
+  const known = knownError(error);
+  if (known) return known;
+  const where = `Connection stopped at “${step}”.`;
+  if (error instanceof UserNotAuthenticatedError || error instanceof UnauthorizedError) {
+    return `${where} Dynamic could not authorize the request. Sign in again with the same account.`;
+  }
+  if (error instanceof WaasOnboardingIncompleteError) return `${where} Finish the required verification in Dynamic before reconnecting.`;
+  if (error instanceof MfaRateLimitedError) return `${where} Too many verification attempts. Wait before requesting another code.`;
+  if (error instanceof WaasLoadFailedError) return `${where} Dynamic could not load the embedded wallet. Keep this tab in front and reconnect.`;
+  if (error instanceof Error) {
+    if (error.name === 'QuotaExceededError') return `${where} Browser storage is full. Keep your existing wallet data intact.`;
+    if (error.name === 'TimeoutError') return `${where} A request timed out. Check your connection and retry.`;
+    if (error.name === 'NetworkError' || (error instanceof TypeError && /failed to fetch|load failed|network/i.test(error.message))) {
+      return `${where} A network request failed. Check your connection and retry.`;
+    }
+  }
+  return `${where} Try connecting again. If it repeats, report this step without any wallet details.`;
+}
+
+export function describeError(error: unknown, fallback: string): string {
+  const known = knownError(error);
+  if (known) return known;
   if (error instanceof Error) {
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
     if (/expir(ed|ation)|bound block.*(pruned|not found)/i.test(error.message)) return 'Authorization expired. Review the transaction again.';
