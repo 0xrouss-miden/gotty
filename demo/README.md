@@ -53,7 +53,7 @@ When Dynamic asks for consecutive authenticator codes, use each code once. The s
 1. Keep any interrupted claim open in its original tab. Open the demo in a fresh tab after the policy change. Sign in with the same test account if prompted. Complete **Verify sign-in** if shown. The demo excludes this check from the signing prompt count.
 2. Choose **Connect to Miden**. If the account opens without a challenge, go to step 3. If **Verify with Dynamic** appears, record the purpose and method, close the prompt and confirm that the connection stops. Record the canceled prompt separately. Only after canceling, connect again and complete any verification in the demo. Keep all codes private.
 3. While connected, open **Pilot diagnostics** and record **Signing verification prompts**, including zero. The count resets when the demo starts identifying the signer for each connection attempt. A recent verification can cover several signatures. No payment is needed for this check.
-4. Resolve any [interrupted claim](#checking-an-interrupted-claim) before a new spending test. Record the method requested for the spending signature separately. On 15 December 2026 the tester confirmed an email code for the successful claim. We still need a run that requires an authenticator app during signing.
+4. Resolve any [interrupted claim](#checking-an-interrupted-claim) before a new spending test. Record the method requested for the spending signature separately. On 15 December 2026 the tester confirmed an email code for the original claim. On a [separate payment](../examples/README.md#phone-rejection-retry-and-authenticator-claim) the tester used the authenticator app for three recovery signatures and the claim itself.
 
 ## Acceptance walkthrough
 
