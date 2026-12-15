@@ -42,8 +42,10 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   }
 
   await page.goto(origin);
+  await page.setViewportSize({ width: 320, height: 568 });
   await open.click();
   await create.waitFor();
+  await page.getByRole('dialog').getByText('wallet@example.invalid', { exact: true }).waitFor();
   assert.deepEqual(await counts(), untouched);
   await close.click();
   await page.evaluate(() => { window.setup.other = true; });

@@ -137,7 +137,7 @@ export function AuthenticatorSetup({ client, userId, close }: {
     <div className="form-stack authenticator">
       {step.kind === 'checking' && <p role="status">Checking your Dynamic account…</p>}
       {step.kind === 'ready' && <>
-        <p>Add an authenticator to your signed-in Dynamic sandbox account. You may need this app for future sign-ins and wallet signatures.</p>
+        <p>Add an authenticator to the Dynamic sandbox account for <strong>{client.user?.email}</strong>. You may need it for future sign-ins and wallet signatures.</p>
         <p className="muted">Have your phone ready. Keep the QR code private and stop screen sharing before continuing.</p>
         <button className="button primary" disabled={busy} onClick={() => void run(register)}>Show pairing QR code</button>
       </>}
