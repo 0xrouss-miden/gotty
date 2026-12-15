@@ -28,6 +28,12 @@ async function setupFixture(t) {
   const verify = button('Verify pairing');
   const close = button('Close');
   const qr = page.locator('dialog canvas');
+  async function assertStopped() {
+    const dialog = page.getByRole('dialog');
+    assert.equal(await close.isVisible(), true);
+    assert.equal(await dialog.getByRole('button').count(), 1, 'Only Close remains after setup stops');
+    assert.equal(await dialog.locator('form, input, canvas').count(), 0);
+  }
   const counts = () => page.evaluate(() => {
     const { registers, verifies, backups, saved } = window.setup;
     const { connections, signatures, submissions } = window.signing;
@@ -35,11 +41,11 @@ async function setupFixture(t) {
   });
   const untouched = [0, 0, 0, 0, 0, 0, 0];
   t.after(() => assert.deepEqual(faults, []));
-  return { page, origin, button, open, create, input, verify, close, qr, counts, untouched };
+  return { page, origin, button, open, create, input, verify, close, qr, counts, untouched, assertStopped };
 }
 
 test('credential verification precedes pairing when required and never authorizes a wallet action', async t => {
-  const { page, origin, button, open, create, close, qr, counts, untouched } = await setupFixture(t);
+  const { page, origin, button, open, create, close, qr, counts, untouched, assertStopped } = await setupFixture(t);
   await page.goto(origin);
   await open.waitFor();
   await page.evaluate(() => { window.setup.delayInspection = true; });
@@ -121,8 +127,7 @@ test('credential verification precedes pairing when required and never authorize
   await button('Verify email and show QR code').click();
   assert.match(await failure.innerText(), /still requires email verification/i);
   assert.equal(await page.evaluate(() => window.setup.emails), 2);
-  assert.equal(await qr.count(), 0);
-  assert.equal(await create.count(), 0);
+  await assertStopped();
   assert.deepEqual(await counts(), untouched);
 
   for (const [flag, guidance, registrations] of [
@@ -136,12 +141,13 @@ test('credential verification precedes pairing when required and never authorize
     const message = await page.getByRole('alert').innerText();
     assert.match(message, guidance);
     assert.doesNotMatch(message, /private fixture/);
+    await assertStopped();
     assert.deepEqual(await counts(), [registrations, 0, 0, 0, 0, 0, 0]);
   }
 });
 
 test('the private Dynamic demo pairs only on request, without signing or replacing an existing method', async t => {
-  const { page, origin, button, open, create, input, verify, close, qr, counts, untouched } = await setupFixture(t);
+  const { page, origin, button, open, create, input, verify, close, qr, counts, untouched, assertStopped } = await setupFixture(t);
   for (const param of ['live', 'disabled', 'device']) {
     await page.goto(origin + '?' + param);
     await button(param === 'device' ? 'Check device verification' : 'Connect to Miden').waitFor();
@@ -196,7 +202,7 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
     const message = await page.getByRole('alert').innerText();
     assert.match(message, guidance);
     assert.doesNotMatch(message, /private fixture/);
-    assert.equal(await qr.count(), 0);
+    await assertStopped();
     assert.deepEqual(await counts(), untouched);
   }
 
@@ -206,16 +212,20 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   await qr.waitFor();
   assert.deepEqual(await counts(), [1, 0, 0, 0, 0, 0, 0]);
   assert.doesNotMatch(await page.content(), /otpauth:|secret=EXAMPLE/);
-  await input.fill('111111');
-  await verify.click();
-  await page.getByRole('alert').filter({ hasText: /check the current code/i }).waitFor();
-  await page.evaluate(() => { window.setup.rateLimited = true; });
-  await input.fill('000000');
-  await verify.click();
-  await page.getByRole('alert').filter({ hasText: /too many verification attempts/i }).waitFor();
+  const alert = page.getByRole('alert');
+  for (const [limited, code, guidance] of [
+    [false, '111111', 'Dynamic could not verify the code. Check the current code and try again.'],
+    [true, '000000', 'Too many verification attempts. Wait before trying again.'],
+  ]) {
+    await page.evaluate(value => { window.setup.rateLimited = value; }, limited);
+    await input.fill(code);
+    await verify.click();
+    await alert.filter({ hasText: guidance }).waitFor();
+    assert.equal((await alert.innerText()).trim(), guidance);
+    assert.doesNotMatch(await page.locator('body').innerText(), /private fixture/);
+    assert.equal(await input.inputValue(), '');
+  }
   await page.evaluate(() => { window.setup.rateLimited = false; });
-  assert.doesNotMatch(await page.locator('body').innerText(), /private fixture/);
-  assert.equal(await input.inputValue(), '');
   await input.fill('000000');
   await verify.click();
   const showCodes = button('View recovery codes');
