@@ -110,6 +110,11 @@ input::placeholder { color: #66776d; font-weight: 450; }
 .activity-text { min-width: 0; flex: 1; display: grid; gap: 4px; }
 .activity-text time, .activity-text code, .activity-text small { font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
 .activity-amount { max-width: 50%; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
+.activity-amount small { display: flex; justify-content: flex-end; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); }
+.activity-details summary { cursor: pointer; }
+.activity-details summary::-webkit-details-marker { display: none; }
+.activity-details[open] .activity-amount svg { transform: rotate(180deg); }
+.activity-details > code { display: block; overflow-wrap: anywhere; padding: 10px 12px; margin-bottom: 11px; background: #f6f9f4; border-radius: 8px; font-size: .82rem; line-height: 1.5; }
 .empty { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--muted); font-size: .93rem; }
 .diagnostics { width: min(1120px, calc(100% - 56px)); margin: 20px auto 38px; color: var(--muted); font-size: .875rem; }
 .diagnostics summary { width: fit-content; cursor: pointer; }
@@ -167,6 +172,10 @@ dialog form p { margin: 0; }
   .masthead .minimal { padding: 6px; font-size: .8rem; }
   .brand { gap: 7px; font-size: 1.5rem; }
   .brand-icon { width: 34px; height: 34px; }
+}
+
+@media (max-width: 360px) {
+  .activity-details .activity-icon { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) { .rotating { animation: none; } }

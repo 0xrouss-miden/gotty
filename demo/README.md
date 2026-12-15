@@ -6,6 +6,8 @@ Start Vite from the repository root. If upgrading an existing checkout, move the
 
 Once Dynamic has selected an EVM wallet, choose **This browser** under **Transaction proving** to generate proofs on the device, or use the default **Remote prover** to send the witness to the displayed service. Connect to Miden with that choice. [What each service receives](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
 
+After recovery, open a **Confirmed activity** row to see its full **Note ID**. Compare it with the sender’s note ID to distinguish payments for the same amount. The send and claim have separate transaction IDs. Use the original receipts to check their blocks and transaction links.
+
 ## Dynamic setup
 
 Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `demo/.env.local` to the public sandbox environment ID. In the Dynamic Console, enable **Email OTP**, **Embedded Wallets (WaaS)**, and EVM under **Chains & Networks**. Allow `http://localhost:5173` as an origin and add the demo’s HTTPS origin if you deploy it. Configure the step-up rules for `wallet:sign` and the device registration settings you want to test. [Dynamic quickstart](https://www.dynamic.xyz/docs/javascript/reference/react-quickstart) · [EVM setup](https://www.dynamic.xyz/docs/javascript/reference/evm/adding-evm-extensions) · [Device registration](https://www.dynamic.xyz/docs/javascript/authentication-methods/device-registration) · [Step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)

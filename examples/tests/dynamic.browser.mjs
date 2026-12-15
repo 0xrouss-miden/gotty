@@ -37,6 +37,44 @@ async function dynamicFixture(t) {
   return { page, origin, button, challenge, verify, input, sign };
 }
 
+test('recovered activity identifies equal payments by note without a transaction link or wallet request', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+  const ids = ['a', 'b', 'c'].map(value => '0x' + value.repeat(64));
+  await page.evaluate(ids => {
+    window.signing.history = ids.map((noteId, index) => {
+      const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];
+      const note = { noteId, tag: index === 1 ? 'p2ide' : 'p2id', noteType: 'public', assets };
+      return { nonce: 3 - index, status: 'canonical', timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [],
+        inputNotes: index < 2 ? [note] : [], outputNotes: index < 2 ? [] : [note] };
+    });
+  }, ids);
+  await button('Connect to Miden').click();
+  const activity = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Confirmed activity' }) });
+  await activity.getByText('Sent', { exact: true }).waitFor();
+  const rows = activity.getByRole('listitem');
+  assert.equal(await rows.count(), ids.length);
+  for (const [index, id] of ids.entries()) {
+    const row = rows.nth(index);
+    await row.getByText((index < 2 ? '+' : '−') + '0.001 USDCx', { exact: true }).waitFor();
+    const toggle = row.locator('summary').filter({ hasText: 'Note ID' });
+    const fullId = row.getByText(id, { exact: true });
+    assert.equal(await fullId.isVisible(), false);
+    await toggle.press('Enter');
+    await fullId.waitFor();
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 740 });
+      assert.equal(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth), true);
+    }
+    await toggle.press('Enter');
+    assert.equal(await fullId.isVisible(), false);
+  }
+  assert.equal(await activity.getByRole('link').count(), 0);
+  assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
+});
+
 test('consecutive Dynamic signatures wait for a fresh authenticator code without submitting or delaying other methods', async t => {
   const { page, origin, button, challenge, verify, input, sign } = await dynamicFixture(t);
   page.setDefaultTimeout(4000);
@@ -324,7 +362,7 @@ test('Dynamic embedded wallet lookup refreshes the profile without rotating the 
     if (failure === 'profile') assert.match(message, /Dynamic profile.*sign in again/i);
     if (failure === 'missingProfile') assert.match(message, /could not confirm this account/i);
     if (failure === 'deviceAfterRead') assert.match(message, /verify this device.*email/i);
-    if (failure === 'backup') assert.match(message, /recovery codes/i);
+    if (failure === 'backup') assert.match(message, /recovery codes.*if available, open Set up authenticator/i);
     if (failure === 'fieldsAfterRead') assert.match(message, /required profile/i);
     if (failure === 'mfaAfterRead') await button('Verify sign-in').waitFor();
     assert.deepEqual(await counts(), stopped, failure);

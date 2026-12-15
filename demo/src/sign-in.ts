@@ -54,7 +54,7 @@ export function requireSignIn(client: DynamicClient, userId: string) {
 export function pendingProfileStep(client: DynamicClient, userId: string) {
   const user = requireSignIn(client, userId);
   if (isPendingRecoveryCodesAcknowledgment(client)) {
-    return 'Save and confirm your recovery codes privately in Dynamic before connecting.';
+    return 'Save and confirm your recovery codes privately in Dynamic before connecting. If available, open Set up authenticator to continue.';
   }
   if (user.missingFields?.length) return 'Complete the required profile information in Dynamic before connecting.';
 }

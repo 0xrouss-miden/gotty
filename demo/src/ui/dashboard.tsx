@@ -1,6 +1,6 @@
 import { PendingUpdate, signingClosed } from '../../../examples/shared/ApprovalWindow.tsx';
 import { useState, type FormEvent } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Check, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
 import type { AccountSnapshot, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
@@ -120,12 +120,21 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
       </section>
       <section className="panel">
         <h2>Confirmed activity</h2>
-        {history.length ? <ul className="list-plain">{history.map(entry => <li className="activity-row" key={`${entry.id}-${entry.incoming}-${entry.faucetId}`}>
-          <span className="activity-icon">{entry.incoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}</span>
-          <div className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong>
-            {!isUsdcx(entry.faucetId) && <small>Issuer <code>{entry.faucetId}</code></small>}
-            <time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time></div>
-          <strong className="activity-amount">{entry.incoming ? '+' : '−'}{amountText(entry.amount, entry.faucetId)}</strong>
+        {history.length ? <ul className="list-plain">{history.map(entry => <li key={`${entry.id}-${entry.incoming}-${entry.faucetId}`}>
+          <details className="activity-details">
+            <summary className="activity-row">
+              <span className="activity-icon">{entry.incoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}</span>
+              <span className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong>
+                {!isUsdcx(entry.faucetId) && <small>Issuer <code>{entry.faucetId}</code></small>}
+                <time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
+              </span>
+              <span className="activity-amount">
+                <strong>{entry.incoming ? '+' : '−'}{amountText(entry.amount, entry.faucetId)}</strong>
+                <small>Note ID <ChevronDown size={14} /></small>
+              </span>
+            </summary>
+            <code>{entry.id}</code>
+          </details>
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
       </section>
     </div>

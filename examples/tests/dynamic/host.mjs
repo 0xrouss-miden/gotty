@@ -143,7 +143,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
-      return { balance: 0n, notes: [note], history: [], pending, syncHeight: pending ? 131 : 105,
+      return { balance: 0n, notes: [note], history: scenario.history ?? [], pending, syncHeight: pending ? 131 : 105,
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
     async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
