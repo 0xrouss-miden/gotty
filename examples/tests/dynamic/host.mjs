@@ -13,18 +13,26 @@ export const user = { id: 'fixture', email: 'wallet@example.invalid', verifiedCr
 const client = { user };
 export const useDynamicClient = () => client;
 export const useGetWalletAccounts = () => ({ data: selection });
-export const embeddedEvmWallets = () => selection;
-export const ensureEmbeddedWallets = async () => {
+export const verifiedEvmWallets = () => scenario.failure === 'missing' ? [] : selection;
+export const isWaasWalletAccount = () => true;
+export const refreshAuth = async () => {
   if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
-  return selection;
+  return { user };
+};
+export const getChainsMissingWaasWalletAccounts = () => {
+  if (scenario.failure === 'lookup') throw new TypeError('Failed to fetch private fixture');
+  return scenario.failure === 'creation' ? ['EVM'] : [];
+};
+export const createWaasWalletAccounts = async () => {
+  scenario.creations++;
+  throw new WaasOnboardingIncompleteError('private fixture');
 };
 export const requireDynamicUser = () => user;
 export const fromDynamicWallet = callbacks => callbacks;
 export const midenTestnet = { tokenId, proverUrl: 'https://prover.example' };
 
 function unsupported() { throw new Error('Unexpected sign-in attempt'); }
-export { unsupported as refreshAuth, unsupported as sendEmailOTP, unsupported as verifyOTP,
-  unsupported as externalEvmWallet, unsupported as WalletLogin };
+export { unsupported as sendEmailOTP, unsupported as verifyOTP, unsupported as WalletLogin };
 export class UserRejectedError extends Error {}
 export class UserNotAuthenticatedError extends Error {}
 export class UnauthorizedError extends Error {}
@@ -32,7 +40,7 @@ export class MfaRateLimitedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
-const scenario = window.signing = { signatures: 0, submissions: 0, challenges: 0, attempts: 0 };
+const scenario = window.signing = { signatures: 0, submissions: 0, challenges: 0, attempts: 0, creations: 0 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {

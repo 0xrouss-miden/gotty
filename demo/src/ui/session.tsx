@@ -4,7 +4,7 @@ import { refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
 import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
-import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../dynamic.ts';
+import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, requireDynamicUser, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
@@ -18,6 +18,9 @@ import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Hea
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
+  dynamicRefresh: 'Refreshing your Dynamic sign-in…',
+  dynamicLookup: 'Checking your embedded EVM wallet…',
+  dynamicCreate: 'Creating your embedded EVM wallet…',
   identity: 'Identifying your signer…',
   client: 'Starting Miden after the wallet signature…',
   guardian: 'Syncing Miden Testnet and looking up your account in Guardian…',
@@ -272,10 +275,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }
 
   async function chooseWallet(signal: AbortSignal): Promise<EvmIdentity> {
-    const candidates = externalCredential ? verifiedWallets() : await ensureEmbeddedWallets(client, userId, signal);
+    const candidates = externalCredential ? verifiedWallets() : await ensureEmbeddedWallets(client, userId, signal, changeStage);
     signal.throwIfAborted();
     const wallets = candidates.map(({ id, address }) => ({ id, address }));
-    if (!wallets.length) throw new PilotError('Sign out and sign in again with an EVM wallet.');
+    if (!wallets.length) throw new PilotError(externalCredential
+      ? 'Sign out and sign in again with an EVM wallet.'
+      : 'Dynamic returned no verified embedded EVM wallet. Check that you signed in with the right account.');
     if (wallets.length === 1) return wallets[0];
     return requestInput<EvmIdentity>(signal, (choose, cancel) => ({ kind: 'wallets', wallets, choose, cancel }));
   }

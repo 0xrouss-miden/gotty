@@ -6,8 +6,8 @@ import { browserFixture } from './browserFixture.mjs';
 test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
   const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
   const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
-    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client)$/,
-    /^\.\.\/dynamic\.ts$/, /^\.\/wallet-login\.tsx$/,
+    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
+    /^\.\/wallet-login\.tsx$/,
   ].map(find => ({ find, replacement })));
   const page = await browser.newPage();
   const faults = [];
@@ -39,7 +39,10 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   const connect = button('Connect to Miden');
   await connect.waitFor();
   for (const [failure, expected] of [
-    ['wallet', /preparing your Dynamic wallet.*sign in again/i],
+    ['wallet', /refreshing your dynamic sign-in.*sign in again/i],
+    ['lookup', /checking your embedded EVM wallet.*network/i],
+    ['missing', /no verified embedded EVM wallet/i],
+    ['creation', /creating your embedded EVM wallet.*required verification/i],
     ['identity', /identifying your signer.*embedded wallet/i],
     ['onboarding', /identifying your signer.*required verification/i],
     ['rate', /identifying your signer.*wait/i],
@@ -56,6 +59,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     assert.equal(await connect.isEnabled(), true);
     assert.deepEqual(await counts(), [0, 0]);
   }
+  assert.equal(await page.evaluate(() => window.signing.creations), 1);
   await page.evaluate(() => { window.signing.failure = 'client'; });
   await connect.click();
   assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /starting miden after the wallet signature.*storage is full/i);
