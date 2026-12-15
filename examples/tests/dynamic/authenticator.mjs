@@ -5,6 +5,7 @@ export const refreshUser = async client => client.user;
 
 export async function getMfaMethods(client) {
   setup.reads++;
+  if (setup.delayInspection) await new Promise(resolve => { setup.release = resolve; });
   if (setup.switchUser) client.user = { ...client.user, id: 'replacement' };
   if (setup.unavailable) throw new Error('private fixture response');
   return {
@@ -16,7 +17,7 @@ export async function getMfaMethods(client) {
 
 export async function registerTotpMfaDevice() {
   setup.registers++;
-  if (setup.delay) await new Promise(resolve => { setup.release = resolve; });
+  if (setup.delayRegistration) await new Promise(resolve => { setup.release = resolve; });
   return { id: 'test-device', type: 'totp', uri: 'otpauth://totp/fixture?secret=EXAMPLE', secret: 'EXAMPLE' };
 }
 

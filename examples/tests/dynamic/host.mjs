@@ -26,7 +26,10 @@ export function verifiedEvmWallets() {
 export const isWaasWalletAccount = () => true;
 export const refreshAuth = async () => {
   if (scenario.failure === 'network') throw new TypeError('Failed to fetch private fixture');
-  if (scenario.failure === 'device') throw new Error('expired device verification: private fixture');
+  if (scenario.failure === 'device') {
+    await hold('releaseDeviceCheck');
+    throw new Error('expired device verification: private fixture');
+  }
   if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
   return { user };
 };
@@ -82,7 +85,9 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       let sent = false;
       await wallet.onStepUp({ method: 'email', async send() { sent = true; }, async verify() {
         if (!sent) throw new Error('Expected email verification');
-        if (scenario.expiredCode) throw new Error('Verification code expired: private fixture');
+        if (scenario.verificationFailure === 'expired') throw new Error('Verification code expired: private fixture');
+        if (scenario.verificationFailure === 'invalid') throw new MfaInvalidOtpError('private fixture');
+        if (scenario.verificationFailure === 'limited') throw new MfaRateLimitedError('private fixture');
       } }, signal);
       signal.throwIfAborted();
       wallet.onSignature();

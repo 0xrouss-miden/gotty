@@ -112,19 +112,29 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   assert.equal(await create.count(), 0);
   assert.deepEqual(await counts(), [1, 2, 2, 1, 0, 0, 0]);
 
-  await page.goto(origin);
-  await open.click();
-  await page.evaluate(() => { window.setup.delay = true; });
-  await create.click();
-  await page.waitForFunction(() => window.setup.release);
-  await close.click();
-  await page.evaluate(async () => {
-    window.setup.release();
-    await new Promise(requestAnimationFrame);
-  });
-  assert.equal(await qr.count(), 0);
-  assert.equal(await button('Connect to Miden').isEnabled(), true);
-  assert.deepEqual(await counts(), [1, 0, 0, 0, 0, 0, 0]);
+  for (const [delay, registrations] of [['delayInspection', 0], ['delayRegistration', 1]]) {
+    await page.goto(origin);
+    await open.click();
+    await create.waitFor();
+    await page.evaluate(key => { window.setup[key] = true; }, delay);
+    await create.click();
+    await page.waitForFunction(() => window.setup.release);
+    await close.click();
+    assert.equal(await open.isDisabled(), true);
+    assert.equal(await button('Connect to Miden').isDisabled(), true);
+    await page.evaluate(async () => {
+      window.setup.delayInspection = false;
+      window.setup.release();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await qr.count(), 0);
+    assert.equal(await button('Connect to Miden').isEnabled(), true);
+    assert.deepEqual(await counts(), [registrations, 0, 0, 0, 0, 0, 0]);
+    await open.click();
+    await create.waitFor();
+    assert.deepEqual(await counts(), [registrations, 0, 0, 0, 0, 0, 0]);
+    await close.click();
+  }
 
   await page.goto(origin);
   await open.click();

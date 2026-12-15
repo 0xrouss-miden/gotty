@@ -129,6 +129,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
   const [pairing, setPairing] = useState(false);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const accessBusy = Boolean(stage || pairing || pairingBusy);
   const canPair = import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP === 'true' && !wallet && !externalCredential &&
     !deviceRequired && user.email && supportsAuthenticator(client);
   const [noteNotice, setNoteNotice] = useState<string>();
@@ -295,7 +297,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }
 
   async function connect(target?: Reconnect) {
-    if (activeStage.current || binding.current || deviceRequired || pairing) return;
+    if (activeStage.current || binding.current || deviceRequired || pairing || pairingBusy) return;
     setError(undefined);
     if (!target) setReconnect(undefined);
     const current: Binding = { lifetime: new AbortController(), identity: target?.identity };
@@ -529,14 +531,15 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         <span>Miden account</span><code>{reconnect.accountId}</code></div>}
       {!deviceRequired && <ProvingChoice mode={proving} remoteUrl={midenConfig.proverUrl} disabled={Boolean(stage)} onChange={setProving} />}
       {stage && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{labels[stage]}</div>}
+      {pairingBusy && !pairing && <div className="notice info" role="status">Waiting for Dynamic to finish the setup request…</div>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
-      <button className="button primary connect" disabled={Boolean(stage || pairing)} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>
+      <button className="button primary connect" disabled={accessBusy} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>
         <Shield size={18} /> {deviceRequired ? 'Check device verification' : reconnect ? 'Reconnect to Miden' : 'Connect to Miden'}
       </button>
-      {canPair && <button className="text-button setup-link" disabled={Boolean(stage || pairing)}
+      {canPair && <button className="text-button setup-link" disabled={accessBusy}
         onClick={() => { setError(undefined); setPairing(true); }}>Set up authenticator</button>}
       {reconnect && !externalCredential && verifiedWallets().length > 1 &&
-        <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
+        <button className="text-button" disabled={accessBusy} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
       <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)}
         pendingOperations={journal.pendingOperations}
@@ -563,7 +566,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         proving={wallet.proving ?? proving} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
         error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
-    {canPair && pairing && <AuthenticatorSetup client={client} userId={userId} close={() => setPairing(false)} />}
+    {canPair && pairing && <AuthenticatorSetup client={client} userId={userId} busy={pairingBusy}
+      setBusy={setPairingBusy} close={() => setPairing(false)} />}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={signaturePurpose(stage, review)}

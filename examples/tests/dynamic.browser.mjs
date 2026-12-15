@@ -38,6 +38,8 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.goto(origin + '?device');
   await page.evaluate(() => { window.signing.failure = 'device'; });
   await button('Check device verification').click();
+  await page.getByText('Checking device verification with Dynamic…', { exact: true }).waitFor({ timeout: 3000 });
+  await page.evaluate(() => window.signing.releaseDeviceCheck());
   assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /Unable to verify this device/);
   await page.goto(origin);
   const connect = button('Connect to Miden');
@@ -94,14 +96,20 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.evaluate(() => { window.signing.verifyConnection = true; });
   await connect.click();
   await challenge.getByText('Identify your signing wallet.').waitFor();
-  await page.evaluate(() => { window.signing.expiredCode = true; });
   await button('Send code').click();
-  await input.fill('000000');
-  await verify.click();
-  const expired = await challenge.getByRole('alert').innerText({ timeout: 3000 });
-  assert.match(expired, /verification/i);
-  assert.doesNotMatch(expired, /transaction|private fixture/i);
-  await page.evaluate(() => { window.signing.expiredCode = false; });
+  for (const [failure, guidance] of [
+    ['expired', 'Dynamic could not complete verification. Try again.'],
+    ['invalid', 'Dynamic could not verify the code. Check the current code and try again.'],
+    ['limited', 'Too many verification attempts. Wait before trying again.'],
+  ]) {
+    await page.evaluate(value => { window.signing.verificationFailure = value; }, failure);
+    await input.fill('000000');
+    await verify.click();
+    await challenge.getByText(guidance, { exact: true }).waitFor({ timeout: 3000 });
+    assert.equal((await challenge.getByRole('alert').innerText()).trim(), guidance);
+    assert.deepEqual(await counts(), [0, 0]);
+  }
+  await page.evaluate(() => { window.signing.verificationFailure = undefined; });
   await challenge.getByRole('button', { name: 'Close' }).click();
   await challenge.waitFor({ state: 'detached' });
   assert.deepEqual(await counts(), [0, 0]);

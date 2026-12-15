@@ -20,11 +20,10 @@ type Step =
   | { kind: 'codes'; codes: string[] };
 
 // This dialog only pairs a first authenticator. No wallet scope, replacement or recovery-code rotation.
-export function AuthenticatorSetup({ client, userId, close }: {
-  client: DynamicClient; userId: string; close: () => void;
+export function AuthenticatorSetup({ client, userId, busy, setBusy, close }: {
+  client: DynamicClient; userId: string; busy: boolean; setBusy: (value: boolean) => void; close: () => void;
 }) {
   const [step, setStep] = useState<Step>({ kind: 'checking' });
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const lifetime = useRef<AbortController | null>(null);
   const pending = useRef(false);
@@ -37,6 +36,7 @@ export function AuthenticatorSetup({ client, userId, close }: {
 
   async function inspect(signal: AbortSignal, deviceId?: string): Promise<Step> {
     check(signal);
+    // Dynamic 1.53 requests verifiedOnly here. A failed code leaves the pending QR available for retry.
     const methods = await getMfaMethods(client);
     check(signal);
     const paired = methods.devices.find(device => device.type === 'totp' && device.verified === true);
@@ -66,7 +66,7 @@ export function AuthenticatorSetup({ client, userId, close }: {
 
   async function run(action: (signal: AbortSignal) => Promise<Step>) {
     const signal = lifetime.current?.signal;
-    if (!signal || pending.current) return;
+    if (!signal || busy || pending.current) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -81,7 +81,8 @@ export function AuthenticatorSetup({ client, userId, close }: {
       setError('Dynamic could not confirm this step. Close and reopen setup to check the account before trying again.');
     } finally {
       pending.current = false;
-      if (!signal.aborted) setBusy(false);
+      // Closing clears the QR immediately. The session stays busy until Dynamic settles.
+      setBusy(false);
     }
   }
 
