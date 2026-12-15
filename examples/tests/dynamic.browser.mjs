@@ -42,6 +42,8 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.goto(origin);
   const connect = button('Connect to Miden');
   await connect.waitFor();
+  const connections = () => page.evaluate(() => window.signing.connections);
+  let expectedConnections = 0;
   for (const [failure, expected] of [
     ['wallet', /refreshing your dynamic sign-in.*sign in again/i],
     ['network', /refreshing your dynamic sign-in.*network/i],
@@ -62,6 +64,8 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     assert.match(message, expected);
     assert.doesNotMatch(message, /private fixture|review the transaction/i);
     assert.equal(await connect.isEnabled(), true);
+    if (!['network', 'wallet', 'lookup', 'creation', 'missing'].includes(failure)) expectedConnections++;
+    assert.equal(await connections(), expectedConnections, failure);
     assert.deepEqual(await counts(), [0, 0]);
   }
   assert.equal(await page.evaluate(() => window.signing.creations), 1);
@@ -72,11 +76,18 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.getByText('Waiting for you to choose a wallet…', { exact: true }).waitFor({ timeout: 3000 });
   await chooser.getByRole('button', { name: 'Close' }).click();
   await connect.waitFor();
+  assert.equal(await connections(), expectedConnections);
   assert.deepEqual(await counts(), [0, 0]);
   await page.evaluate(() => { window.signing.failure = 'client'; });
   await connect.click();
   assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /starting miden after the wallet signature.*storage is full/i);
   assert.deepEqual(await counts(), [1, 0]);
+  await page.evaluate(() => { window.signing.failure = undefined; });
+  await connect.click();
+  await page.getByText('Pilot diagnostics').click();
+  assert.equal(await connections(), expectedConnections + 2);
+  assert.equal(await metric('Errors · Refreshing your Dynamic sign-in'), '2');
+  assert.equal(await metric('Errors · Starting Miden after the wallet signature'), '1');
   await page.reload();
   await connect.waitFor();
   await page.evaluate(() => { window.signing.verifyConnection = true; });

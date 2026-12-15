@@ -1,6 +1,6 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
-import { PilotError } from '@gotty/miden/miden/errors';
+import { PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
@@ -47,10 +47,11 @@ export class MfaRateLimitedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
-const scenario = window.signing = { signatures: 0, submissions: 0, challenges: 0, attempts: 0, creations: 0 };
+const scenario = window.signing = { connections: 0, signatures: 0, submissions: 0, challenges: 0, attempts: 0, creations: 0 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
+  scenario.connections++;
   if (scenario.failure) {
     if (scenario.failure === 'identity') throw new WaasLoadFailedError('private fixture');
     if (scenario.failure === 'onboarding') throw new WaasOnboardingIncompleteError('private fixture');
@@ -60,7 +61,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       throw new DOMException('private fixture', 'QuotaExceededError');
     }
     if (scenario.failure === 'rate') throw new MfaRateLimitedError('private fixture');
-    if (scenario.failure === 'rejected') throw new UserRejectedError('private fixture');
+    if (scenario.failure === 'rejected') throw new WalletRequestError('wallet_request_rejected', 4001, new UserRejectedError('private fixture'));
     if (scenario.failure === 'known') throw new PilotError('Select a verified wallet.');
     onProgress('guardian');
     if (scenario.failure === 'guardian') throw new TypeError('Failed to fetch private fixture');
