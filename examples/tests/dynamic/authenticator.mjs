@@ -11,12 +11,12 @@ export async function checkStepUpAuth({ scope }) {
 export async function sendEmailOTP({ email, purpose }, client) {
   if (email !== client.user.email || purpose !== 'credential:link') throw new Error('Unexpected email verification');
   setup.emails++;
-  return { verificationUUID: 'fixture-only' };
+  return { verificationUUID: `fixture-${setup.emails}` };
 }
 
 export async function verifyOTP({ otpVerification, verificationToken, requestedScopes }) {
   if (requestedScopes.length !== 1 || requestedScopes[0] !== 'credential:link' ||
-      otpVerification.verificationUUID !== 'fixture-only' || verificationToken !== '000000') throw new Error('private fixture email');
+      otpVerification.verificationUUID !== `fixture-${setup.emails}` || verificationToken !== '000000') throw new Error('private fixture email');
   if (setup.delayEmail) await new Promise(resolve => { setup.release = resolve; });
   setup.linked = true;
 }

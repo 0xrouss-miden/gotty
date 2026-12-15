@@ -70,7 +70,8 @@ export function AuthenticatorSetup({ client, userId, busy, setBusy, close }: {
         <p className="muted">This check only authorizes pairing. It does not sign a wallet request.</p>
         <button className="button primary" disabled={busy} onClick={() => void run(setup => setup.sendEmail())}>Send email code</button>
       </>}
-      {(step.kind === 'scan' || (step.kind === 'email' && step.verification)) && <form key={step.kind} className="form-stack" onSubmit={verify}>
+      {(step.kind === 'scan' || (step.kind === 'email' && step.verification)) && <form
+        key={step.kind === 'email' ? step.verification?.verificationUUID : step.kind} className="form-stack" onSubmit={verify}>
         {step.kind === 'scan' ? <>
           <p>Scan this QR code with your authenticator app, then enter its current six-digit code here.</p>
           <QRCodeCanvas value={step.uri} size={216} marginSize={4} title="Authenticator pairing code" className="wallet-pairing-code" />

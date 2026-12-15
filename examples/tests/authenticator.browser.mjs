@@ -72,6 +72,13 @@ test('credential verification precedes pairing when required and never authorize
     assert.match(alert, /email code/i);
     assert.doesNotMatch(alert, /private fixture/i);
     assert.deepEqual(await counts(), untouched);
+    if (!cancel) {
+      await email.fill('111');
+      await button('Resend email code').click();
+      await page.waitForFunction(() => window.setup.emails === 2 && document.querySelector('dialog input:enabled'));
+      await page.getByRole('alert').waitFor({ state: 'detached' });
+      assert.equal(await email.inputValue(), '', 'Resending clears the code tied to the prior email');
+    }
     await email.fill('000000');
     await confirm.click();
     if (cancel) {
@@ -86,7 +93,7 @@ test('credential verification precedes pairing when required and never authorize
       await qr.waitFor();
       assert.deepEqual(await counts(), [1, 0, 0, 0, 0, 0, 0]);
     }
-    assert.equal(await page.evaluate(() => window.setup.emails), 1);
+    assert.equal(await page.evaluate(() => window.setup.emails), cancel ? 1 : 2);
   }
   for (const [flag, guidance, registrations] of [
     ['unconfirmed', /verification method/i, 0],
