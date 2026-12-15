@@ -15,7 +15,7 @@ type Props = {
   journal: RecallJournal;
   observedBlock?: number;
   disabled: boolean;
-  canPrepare?: boolean;
+  canPrepare: boolean;
   onActiveChange(active: boolean): void;
 };
 const usdcx = (amount: bigint) => formatAmount(amount) + ' USDCx';
@@ -56,7 +56,7 @@ function OperationResult({ operation, status }: Checked) {
   return <p role="status">Miden included the selected transaction <code>{txId}</code> in block {block}. Proposal {proposal}.</p>;
 }
 
-export function RecallablePayments({ wallet, session, journal, observedBlock, disabled, canPrepare = true, onActiveChange }: Props) {
+export function RecallablePayments({ wallet, session, journal, observedBlock, disabled, canPrepare, onActiveChange }: Props) {
   const lifetime = useRef<AbortController | undefined>(undefined);
   const held = useRef<Held | undefined>(undefined);
   const running = useRef(false);

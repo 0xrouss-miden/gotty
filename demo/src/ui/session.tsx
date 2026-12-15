@@ -589,7 +589,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
       {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
-        observedBlock={snapshot?.syncHeight} disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
+        observedBlock={currentSnapshot?.syncHeight} canPrepare={Boolean(currentSnapshot && !currentSnapshot.pending)}
+        disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
       <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={journalBusy}
         journal={journal} observedBlock={currentSnapshot?.syncHeight} canonicalNonce={currentSnapshot?.guardian.nonce} runOwnerAction={runCandidateRequest} />
       <Diagnostics metrics={metrics} proving={wallet.proving ?? proving} />

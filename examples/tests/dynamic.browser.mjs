@@ -492,6 +492,14 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.evaluate(() => { window.signing.expiredSync = true; });
   await connect.click();
   await page.getByText(/Account connected. Select Refresh/).waitFor();
+  const recallable = button('Review recallable payment');
+  await page.getByText('Recallable USDCx payments', { exact: true }).click();
+  assert.equal(await recallable.isDisabled(), true);
+  assert.equal(await page.getByLabel('Import funding record').isEnabled(), true);
+  await page.evaluate(() => { window.signing.expiredSync = false; });
+  await button('Refresh').click();
+  await page.getByText('Last synced Miden block 105.').waitFor();
+  assert.equal(await recallable.isEnabled(), true);
 
   // A separate connection can reach claim review without any signing challenge.
   await page.reload();
@@ -518,9 +526,17 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.evaluate(() => window.signing.finishProof());
   await page.waitForFunction(() => window.signing.finishSubmission);
   await button('Submitting to Miden…').waitFor();
-  await page.evaluate(() => window.signing.finishSubmission());
+  await page.evaluate(() => { window.signing.expiredSync = true; window.signing.finishSubmission(); });
+  await page.getByText('Unable to confirm the transaction status. Select Refresh to check again.').waitFor();
+  assert.equal(await button('Claim').isDisabled(), true);
+  await page.getByText('Recallable USDCx payments', { exact: true }).click();
+  assert.equal(await recallable.isDisabled(), true);
+  assert.equal(await page.getByLabel('Import funding record').isEnabled(), true);
+  await page.evaluate(() => { window.signing.expiredSync = false; });
+  await button('Refresh').click();
   await page.getByText(/saved approval window closed at block 130/i).waitFor();
   assert.equal(await button('Claim').isDisabled(), true);
+  assert.equal(await recallable.isDisabled(), true);
   assert.deepEqual(await counts(), [1, 1]);
 
   await page.getByText('Pilot diagnostics').click();
