@@ -54,10 +54,10 @@ test('credential verification precedes pairing when required and never authorize
   await waiting.waitFor({ state: 'detached' });
   assert.deepEqual(await counts(), untouched);
 
-  for (const cancel of [true, false]) {
+  for (const outcome of ['cancel', 'already paired', 'resend']) {
     await page.goto(origin);
     await open.click();
-    await page.evaluate(value => { window.setup.emailRequired = true; window.setup.delayEmail = value; }, cancel);
+    await page.evaluate(value => { window.setup.emailRequired = true; window.setup.delayEmail = value; }, outcome !== 'resend');
     await create.click();
     const send = button('Send email code');
     await send.waitFor();
@@ -72,7 +72,7 @@ test('credential verification precedes pairing when required and never authorize
     assert.match(alert, /email code/i);
     assert.doesNotMatch(alert, /private fixture/i);
     assert.deepEqual(await counts(), untouched);
-    if (!cancel) {
+    if (outcome === 'resend') {
       await email.fill('111');
       await button('Resend email code').click();
       await page.waitForFunction(() => window.setup.emails === 2 && document.querySelector('dialog input:enabled'));
@@ -81,7 +81,7 @@ test('credential verification precedes pairing when required and never authorize
     }
     await email.fill('000000');
     await confirm.click();
-    if (cancel) {
+    if (outcome === 'cancel') {
       await page.waitForFunction(() => window.setup.release);
       await close.click();
       await waiting.waitFor();
@@ -89,15 +89,45 @@ test('credential verification precedes pairing when required and never authorize
       await waiting.waitFor({ state: 'detached' });
       assert.equal(await qr.count(), 0);
       assert.deepEqual(await counts(), untouched);
+    } else if (outcome === 'already paired') {
+      await page.waitForFunction(() => window.setup.release);
+      await page.evaluate(() => { window.setup.paired = true; window.setup.release(); });
+      await page.getByText(/already paired/i).waitFor();
+      assert.equal(await qr.count(), 0);
+      assert.deepEqual(await counts(), untouched);
     } else {
       await qr.waitFor();
       assert.deepEqual(await counts(), [1, 0, 0, 0, 0, 0, 0]);
     }
-    assert.equal(await page.evaluate(() => window.setup.emails), cancel ? 1 : 2);
+    assert.equal(await page.evaluate(() => window.setup.emails), outcome === 'resend' ? 2 : 1);
   }
+  await page.goto(origin);
+  await open.click();
+  await page.evaluate(() => Object.assign(window.setup, { emailRequired: true, sendFailure: true }));
+  await create.click();
+  const send = button('Send email code');
+  await send.click();
+  const failure = page.getByRole('alert');
+  assert.match(await failure.innerText(), /could not send the email code/i);
+  assert.doesNotMatch(await failure.innerText(), /private fixture/);
+  assert.equal(await send.isEnabled(), true);
+  assert.deepEqual(await counts(), untouched);
+  await page.evaluate(() => Object.assign(window.setup, { sendFailure: false, delaySend: true, stillRequired: true }));
+  await send.click();
+  await page.waitForFunction(() => window.setup.release);
+  assert.equal(await send.isDisabled(), true);
+  await page.evaluate(() => window.setup.release());
+  await page.getByLabel('Code from your email').fill('000000');
+  await button('Verify email and show QR code').click();
+  assert.match(await failure.innerText(), /still requires email verification/i);
+  assert.equal(await page.evaluate(() => window.setup.emails), 2);
+  assert.equal(await qr.count(), 0);
+  assert.equal(await create.count(), 0);
+  assert.deepEqual(await counts(), untouched);
+
   for (const [flag, guidance, registrations] of [
-    ['unconfirmed', /verification method/i, 0],
-    ['registerFailure', /pairing QR code/i, 1],
+    ['unconfirmed', /did not offer a supported verification method/i, 0],
+    ['registerFailure', /could not issue the pairing QR code/i, 1],
   ]) {
     await page.goto(origin);
     await open.click();
@@ -157,14 +187,18 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   assert.deepEqual(await counts(), untouched);
   await close.click();
 
-  await page.goto(origin);
-  await open.click();
-  await create.waitFor();
-  await page.evaluate(() => { window.setup.switchUser = true; });
-  await create.click();
-  await page.getByRole('alert').waitFor();
-  assert.equal(await qr.count(), 0);
-  assert.deepEqual(await counts(), untouched);
+  for (const [flag, guidance] of [['switchUser', /session changed/i], ['deviceRequired', /check your sign-in and device verification/i]]) {
+    await page.goto(origin);
+    await open.click();
+    await create.waitFor();
+    await page.evaluate(key => { window.setup[key] = true; }, flag);
+    await create.click();
+    const message = await page.getByRole('alert').innerText();
+    assert.match(message, guidance);
+    assert.doesNotMatch(message, /private fixture/);
+    assert.equal(await qr.count(), 0);
+    assert.deepEqual(await counts(), untouched);
+  }
 
   await page.goto(origin);
   await open.click();
@@ -174,7 +208,12 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   assert.doesNotMatch(await page.content(), /otpauth:|secret=EXAMPLE/);
   await input.fill('111111');
   await verify.click();
-  await page.getByRole('alert').waitFor();
+  await page.getByRole('alert').filter({ hasText: /check the current code/i }).waitFor();
+  await page.evaluate(() => { window.setup.rateLimited = true; });
+  await input.fill('000000');
+  await verify.click();
+  await page.getByRole('alert').filter({ hasText: /too many verification attempts/i }).waitFor();
+  await page.evaluate(() => { window.setup.rateLimited = false; });
   assert.doesNotMatch(await page.locator('body').innerText(), /private fixture/);
   assert.equal(await input.inputValue(), '');
   await input.fill('000000');
@@ -182,23 +221,23 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
   const showCodes = button('View recovery codes');
   await showCodes.waitFor();
   assert.equal(await qr.count(), 0);
-  assert.deepEqual(await counts(), [1, 2, 0, 0, 0, 0, 0]);
+  assert.deepEqual(await counts(), [1, 3, 0, 0, 0, 0, 0]);
   await showCodes.click();
   await page.getByText('synthetic-one').waitFor();
   await close.click();
   assert.doesNotMatch(await page.content(), /synthetic-one/);
-  assert.deepEqual(await counts(), [1, 2, 1, 0, 0, 0, 0]);
+  assert.deepEqual(await counts(), [1, 3, 1, 0, 0, 0, 0]);
   await open.click();
   await showCodes.click();
   await button('I saved my recovery codes').click();
   await page.getByText(/authenticator is paired/i).waitFor();
-  assert.deepEqual(await counts(), [1, 2, 2, 1, 0, 0, 0]);
+  assert.deepEqual(await counts(), [1, 3, 2, 1, 0, 0, 0]);
   assert.doesNotMatch(await page.content(), /synthetic-one/);
   await close.click();
   await open.click();
   await page.getByText(/already paired/i).waitFor();
   assert.equal(await create.count(), 0);
-  assert.deepEqual(await counts(), [1, 2, 2, 1, 0, 0, 0]);
+  assert.deepEqual(await counts(), [1, 3, 2, 1, 0, 0, 0]);
 
   for (const [delay, registrations] of [['delayInspection', 0], ['delayRegistration', 1]]) {
     await page.goto(origin);

@@ -28,7 +28,12 @@ export function AuthenticatorSetup({ client, userId, busy, setBusy, close }: {
     } catch (failure) {
       if (active.current !== setup) return;
       if (!(failure instanceof PairingError && failure.retry)) setStep({ kind: 'stopped' });
-      setError(failure instanceof PairingError ? failure.message : 'The Dynamic session changed. Check your sign-in before continuing.');
+      if (failure instanceof PairingError) setError(failure.message);
+      else if (failure instanceof DOMException && failure.name === 'AbortError') {
+        setError('The Dynamic session changed. Check your sign-in before continuing.');
+      } else {
+        setError('Setup stopped. Check your sign-in and device verification before reopening setup.');
+      }
     } finally {
       // The dialog can close while a request is pending. Keep the session blocked until it settles.
       if (pending.current === setup) {

@@ -1,6 +1,7 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
 import { PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
@@ -43,6 +44,7 @@ export const createWaasWalletAccounts = async () => {
 };
 export function requireDynamicUser(current, userId) {
   if (current.user.id !== userId) throw new DOMException('Session ended', 'AbortError');
+  if (current.user.deviceRequired) throw new Error('private fixture device verification');
   return current.user;
 }
 export const fromDynamicWallet = callbacks => callbacks;
@@ -52,8 +54,6 @@ export function WalletLogin() { throw new Error('Unexpected sign-in attempt'); }
 export class UserRejectedError extends Error {}
 export class UserNotAuthenticatedError extends Error {}
 export class UnauthorizedError extends Error {}
-export class MfaInvalidOtpError extends Error {}
-export class MfaRateLimitedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
