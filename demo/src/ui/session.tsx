@@ -93,7 +93,7 @@ function sameWallet(left: EvmIdentity, right: EvmIdentity) {
 }
 
 type WalletPrompt =
-  | { kind: 'verification'; id: number; challenge: StepUpChallenge; finish: () => void; cancel: () => void }
+  | { kind: 'verification'; id: number; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void }
   | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void }
   | { kind: 'download'; document: Blob; noteId: string; finish: () => void; cancel: () => void }
   | { kind: 'wallets'; wallets: readonly EvmIdentity[]; choose: (wallet: EvmIdentity) => void; cancel: () => void }
@@ -117,6 +117,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const operation = useRef<AbortController | null>(null);
   const saving = useRef<{ id: string; noteId: string; handle?: Awaited<ReturnType<typeof chooseNoteFile>>; saved: boolean }>(undefined);
   const challengeId = useRef(0);
+  const lastTotpAt = useRef<number | undefined>(undefined);
   const activeStage = useRef<Stage | undefined>(undefined);
   const [wallet, setWallet] = useState<MidenSession<ProvingMode>>();
   const [proving, setProving] = useState<ProvingMode>('remote');
@@ -322,10 +323,15 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       changeStage('identity');
       const evmWallet = fromDynamicWallet({
         client, wallet: selected,
-        onStepUp: (challenge, lifetime) => requestInput<void>(AbortSignal.any([signal, lifetime]), (finish, cancel) => {
-          metrics.verificationPrompts += 1;
-          return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel };
-        }),
+        onStepUp: async (challenge, lifetime) => {
+          const submittedAt = await requestInput<number>(AbortSignal.any([signal, lifetime]), (finish, cancel) => {
+            metrics.verificationPrompts += 1;
+            return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel,
+              previousTotpAt: challenge.method === 'totp' ? lastTotpAt.current : undefined };
+          });
+          // Only a completed challenge advances the timer. Keep the submission time, never the code.
+          if (challenge.method === 'totp') lastTotpAt.current = submittedAt;
+        },
         onSignature: () => {
           if (binding.current !== current || operation.current?.signal.aborted) return;
           metrics.signatures += 1;
@@ -572,7 +578,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={signaturePurpose(stage, review)}
-      challenge={prompt.challenge} finish={prompt.finish} cancel={prompt.cancel} />}
+      challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>
         <button className="button secondary" key={wallet.id} onClick={() => prompt.choose(wallet)}><code>{wallet.address}</code></button>

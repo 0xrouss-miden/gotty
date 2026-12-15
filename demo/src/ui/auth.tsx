@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { sendEmailOTP, verifyOTP, type DynamicClient } from '@dynamic-labs-sdk/client';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MfaInvalidOtpError, sendEmailOTP, verifyOTP, type DynamicClient } from '@dynamic-labs-sdk/client';
 import { Fingerprint, KeyRound, Shield, WalletCards } from 'lucide-react';
 import type { StepUpChallenge } from '@gotty/miden/dynamic';
 import { describeError, ErrorMessage, Modal } from './shared.tsx';
@@ -68,16 +68,36 @@ export function Login({ client, onStart, onError }: {
   </>;
 }
 
-export function StepUp({ purpose, challenge, finish, cancel }: {
-  purpose: string; challenge: StepUpChallenge; finish: () => void; cancel: () => void;
+// RFC 6238 recommends 30-second steps. Only the user's authenticator knows its actual rollover.
+function secondsUntilChange(previous?: number) {
+  if (previous === undefined) return 0;
+  const now = Date.now();
+  const period = 30_000;
+  const next = previous - previous % period + period;
+  return now < previous || now >= next ? 0 : Math.ceil((next - now) / 1000);
+}
+
+export function StepUp({ purpose, challenge, previousTotpAt, finish, cancel }: {
+  purpose: string; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void;
 }) {
   const [sent, setSent] = useState(challenge.method !== 'email');
-  const [code, setCode] = useState('');
+  const totp = challenge.method === 'totp';
+  const [seconds, setSeconds] = useState(() => secondsUntilChange(previousTotpAt));
+  const waiting = totp && seconds > 0;
+  const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => setSeconds(secondsUntilChange(previousTotpAt)), 250);
+    return () => window.clearInterval(timer);
+  }, [previousTotpAt, waiting]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (waiting || pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     try {
@@ -85,23 +105,36 @@ export function StepUp({ purpose, challenge, finish, cancel }: {
         await challenge.send();
         setSent(true);
       } else {
-        await challenge.verify(code.trim());
-        finish();
+        const code = new FormData(event.currentTarget).get('code');
+        event.currentTarget.reset();
+        const submittedAt = Date.now();
+        await challenge.verify(typeof code === 'string' ? code.trim() : '');
+        finish(submittedAt);
       }
     } catch (failure) {
-      setError(describeError(failure, 'Dynamic could not complete verification. Try again.'));
-    } finally { setBusy(false); }
+      setError(totp && failure instanceof MfaInvalidOtpError
+        ? 'Dynamic could not verify this code. If you already used it, wait for the code to change and enter the new one.'
+        : describeError(failure, 'Dynamic could not complete verification. Try again.'));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
   }
 
   return <Modal title="Verify with Dynamic" onClose={cancel}>
-    <form className="form-stack" onSubmit={event => void submit(event)}>
-      <p>{purpose}</p>
+    <p>{purpose}</p>
+    {waiting ? <div className="form-stack">
+      <p role="status">Your last code was accepted. Wait for a new code in your authenticator app.</p>
+      <span role="timer" className="muted">Next code expected in {seconds} {seconds === 1 ? 'second' : 'seconds'}.</span>
+      <button type="button" className="button secondary" onClick={() => setSeconds(0)}>My code has changed</button>
+    </div> : <form className="form-stack" onSubmit={event => void submit(event)}>
+      {totp && <p className="muted">Use a fresh code for each signature. If the last code is still showing, wait for it to change.</p>}
       {challenge.method === 'passkey' ? <p className="muted">Approve the signature with your passkey.</p> : sent ? <label>
         {challenge.method === 'email' ? 'Verification code from your email' : 'Verification code from your authenticator app'}
-        <input autoComplete="one-time-code" autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required value={code} onChange={e => setCode(e.target.value)} disabled={busy} />
+        <input name="code" autoComplete={totp ? 'off' : 'one-time-code'} autoFocus inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="000000" required disabled={busy} />
       </label> : <p className="muted">Dynamic requires an email code to authorize the signature.</p>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
       <button className="button primary" disabled={busy}>{challenge.method === 'passkey' && <Fingerprint size={18} />}{sent ? (busy ? 'Verifying…' : 'Verify') : (busy ? 'Sending code…' : 'Send code')}</button>
-    </form>
+    </form>}
   </Modal>;
 }

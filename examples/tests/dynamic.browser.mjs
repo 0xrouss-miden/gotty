@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { browserFixture } from './browserFixture.mjs';
 
-test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
+async function dynamicFixture(t) {
   const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
   const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
     /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
@@ -23,6 +23,100 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   const challenge = page.getByRole('dialog', { name: 'Verify with Dynamic' });
   const verify = challenge.getByRole('button', { name: 'Verify', exact: true });
   const input = challenge.getByLabel('Verification code');
+  t.after(() => assert.deepEqual(faults, []));
+  return { page, origin, button, challenge, verify, input };
+}
+
+test('consecutive Dynamic signatures wait for a fresh authenticator code without submitting or delaying other methods', async t => {
+  const { page, origin, button, challenge, verify, input } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  const timer = challenge.getByRole('timer');
+  const sign = async code => { await input.fill(code); await verify.click(); };
+  const counts = () => page.evaluate(() => [window.signing.connectionChecks, window.signing.signatures, window.signing.submissions]);
+  async function connect(methods) {
+    await page.goto(origin);
+    await page.evaluate(methods => Object.assign(window.signing, { verifyConnection: true, methods }), methods);
+    await button('Connect to Miden').click();
+    await challenge.getByText('Identify your signing wallet.').waitFor();
+  }
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:24.000Z'));
+  await connect(['totp', 'totp', 'totp']);
+  await challenge.getByText(/Use a fresh code for each signature/).waitFor();
+  await sign('000001');
+  await challenge.getByText('Connect your Miden account to Guardian.').waitFor();
+  assert.equal((await timer.innerText()).trim(), 'Next code expected in 6 seconds.');
+  assert.equal(await input.count(), 0);
+  assert.equal(await verify.count(), 0);
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:29.000Z'));
+  await timer.filter({ hasText: 'Next code expected in 1 second.' }).waitFor();
+  assert.equal(await input.count(), 0);
+  assert.deepEqual(await counts(), [1, 1, 0]);
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:30.000Z'));
+  await input.waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.deepEqual(await counts(), [1, 1, 0]);
+  await sign('000002');
+  await challenge.getByText('Authorize this session to recover your Miden account.').waitFor();
+  await timer.waitFor();
+  await button('My code has changed').click();
+  assert.deepEqual(await counts(), [2, 2, 0]);
+  await page.evaluate(() => { window.signing.verificationFailure = 'invalid'; });
+  await sign('000003');
+  assert.equal((await challenge.getByRole('alert').innerText()).trim(),
+    'Dynamic could not verify this code. If you already used it, wait for the code to change and enter the new one.');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await timer.count(), 0);
+  assert.deepEqual(await counts(), [3, 2, 0]);
+  await page.evaluate(() => { window.signing.verificationFailure = undefined; });
+  await sign('000004');
+  await page.getByText('Pilot diagnostics').waitFor();
+  assert.deepEqual(await counts(), [4, 3, 0]);
+
+  await connect(['totp', 'email', 'passkey']);
+  await sign('000005');
+  await button('Send code').click();
+  await challenge.getByLabel('Verification code from your email').waitFor();
+  await sign('000006');
+  await challenge.getByText('Approve the signature with your passkey.').waitFor();
+  await verify.click();
+  await page.getByText('Pilot diagnostics').waitFor();
+  assert.deepEqual(await counts(), [3, 3, 0]);
+
+  await connect(['totp', 'totp', 'totp']);
+  await page.clock.setFixedTime(new Date('2026-01-01T00:00:59.000Z'));
+  await page.evaluate(() => { window.signing.holdVerification = true; });
+  await sign('000007');
+  await page.getByRole('button', { name: 'Verifying…' }).waitFor();
+  assert.equal(await input.inputValue(), '');
+  await page.clock.setFixedTime(new Date('2026-01-01T00:01:01.000Z'));
+  await page.evaluate(() => { window.signing.holdVerification = false; window.signing.releaseVerification(); });
+  await challenge.getByText('Connect your Miden account to Guardian.').waitFor();
+  assert.equal(await timer.count(), 0);
+  await sign('000008');
+  await timer.waitFor();
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await button('Connect to Miden').waitFor();
+  assert.equal(await challenge.count(), 0);
+  assert.deepEqual(await counts(), [2, 2, 0]);
+
+  // An old request may resolve after cancellation. It must not finish or delay its replacement.
+  await connect(['totp', 'totp', 'totp']);
+  await page.evaluate(() => { window.signing.holdVerification = true; });
+  await sign('000009');
+  await page.getByRole('button', { name: 'Verifying…' }).waitFor();
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await page.evaluate(() => { window.signing.holdVerification = false; window.signing.releaseVerification(); });
+  await button('Connect to Miden').click();
+  await challenge.getByText('Identify your signing wallet.').waitFor();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await timer.count(), 0);
+  assert.deepEqual(await counts(), [1, 0, 0]);
+  await challenge.getByRole('button', { name: 'Close' }).click();
+});
+
+test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
+  const { page, origin, button, challenge, verify, input } = await dynamicFixture(t);
   async function start() {
     await button('Claim').click();
     await button('Authorize with wallet').click();
@@ -107,6 +201,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
     await verify.click();
     await challenge.getByText(guidance, { exact: true }).waitFor({ timeout: 3000 });
     assert.equal((await challenge.getByRole('alert').innerText()).trim(), guidance);
+    assert.equal(await input.inputValue(), '');
     assert.deepEqual(await counts(), [0, 0]);
   }
   await page.evaluate(() => { window.signing.verificationFailure = undefined; });
@@ -157,6 +252,8 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   });
   assert.equal(await challenge.isVisible(), true);
   assert.deepEqual(await counts(), [0, 0]);
+  assert.equal(await input.inputValue(), '');
+  await input.fill('000001');
   await verify.click();
   await page.waitForFunction(() => window.signing.finishProof);
   await button('Generating the transaction proof…').waitFor();
@@ -176,5 +273,4 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   assert.match(await metric('Last proof stage'), /^\d+\.\d s$/);
   assert.match(await metric('Last submission stage'), /^\d+\.\d s$/);
   assert.equal(await metric('Errors · Submitting to Miden'), '1');
-  assert.deepEqual(faults, []);
 });

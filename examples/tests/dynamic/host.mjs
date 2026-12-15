@@ -57,7 +57,7 @@ export class UnauthorizedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
-const scenario = window.signing = { connections: 0, signatures: 0, submissions: 0, challenges: 0, attempts: 0, creations: 0 };
+const scenario = window.signing = { connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, creations: 0 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
@@ -81,9 +81,12 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   if (scenario.verifyConnection) {
     for (const stage of [undefined, 'guardian', 'recovery']) {
       if (stage) onProgress(stage);
+      const method = scenario.methods?.[scenario.signatures] ?? 'email';
       let sent = false;
-      await wallet.onStepUp({ method: 'email', async send() { sent = true; }, async verify() {
-        if (!sent) throw new Error('Expected email verification');
+      await wallet.onStepUp({ method, async send() { sent = true; }, async verify() {
+        if (method === 'email' && !sent) throw new Error('Expected email verification');
+        scenario.connectionChecks++;
+        if (scenario.holdVerification) await hold('releaseVerification');
         if (scenario.verificationFailure === 'expired') throw new Error('Verification code expired: private fixture');
         if (scenario.verificationFailure === 'invalid') throw new MfaInvalidOtpError('private fixture');
         if (scenario.verificationFailure === 'limited') throw new MfaRateLimitedError('private fixture');
