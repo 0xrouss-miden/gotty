@@ -143,6 +143,34 @@ test('consecutive Dynamic signatures wait for a fresh authenticator code without
   await challenge.getByRole('button', { name: 'Close' }).click();
 });
 
+test('Dynamic embedded wallet lookup refreshes the profile without rotating the session or reusing stale credentials', async t => {
+  const { page, origin, button, challenge } = await dynamicFixture(t);
+  page.setDefaultTimeout(4000);
+  const counts = () => page.evaluate(() => {
+    const { authRefreshes, profileReads, lookups, creations, connections, signatures } = window.signing;
+    return { authRefreshes, profileReads, lookups, creations, connections, signatures };
+  });
+  const stopped = { authRefreshes: 0, profileReads: 1, lookups: 0, creations: 0, connections: 0, signatures: 0 };
+  // Another tab already created this wallet. A full session refresh would fail.
+  await page.goto(origin);
+  await page.evaluate(() => Object.assign(window.signing, { staleWalletList: true, verifyConnection: true, methods: ['totp'] }));
+  await button('Connect to Miden').click();
+  await challenge.getByText('Identify your signing wallet.').waitFor();
+  await challenge.getByLabel('Verification code from your authenticator app').waitFor();
+  assert.deepEqual(await counts(), { ...stopped, lookups: 1, connections: 1 });
+  await challenge.getByRole('button', { name: 'Close' }).click();
+
+  for (const failure of ['profile', 'mismatch', 'deviceAfterRead']) {
+    await page.goto(origin);
+    await page.evaluate(value => { window.signing.failure = value; }, failure);
+    await button('Connect to Miden').click();
+    const message = await page.getByRole('alert').innerText();
+    assert.doesNotMatch(message, /private fixture|review the transaction/i);
+    if (failure === 'profile') assert.match(message, /Dynamic profile.*sign in again/i);
+    assert.deepEqual(await counts(), stopped, failure);
+  }
+});
+
 test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
   const { page, origin, button, challenge, input, sign } = await dynamicFixture(t);
   async function start() {
@@ -162,6 +190,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.getByText('Checking device verification with Dynamic…', { exact: true }).waitFor({ timeout: 3000 });
   await page.evaluate(() => window.signing.releaseDeviceCheck());
   assert.match(await page.getByRole('alert').innerText({ timeout: 3000 }), /Unable to verify this device/);
+  assert.deepEqual(await page.evaluate(() => [window.signing.authRefreshes, window.signing.profileReads]), [1, 0]);
   await page.goto(origin);
   const connect = button('Connect to Miden');
   await connect.waitFor();
@@ -169,8 +198,8 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   const connections = () => page.evaluate(() => window.signing.connections);
   let expectedConnections = 0;
   for (const [failure, expected] of [
-    ['wallet', /refreshing your dynamic sign-in.*sign in again/i],
-    ['network', /refreshing your dynamic sign-in.*network/i],
+    ['wallet', /refreshing your dynamic profile.*sign in again/i],
+    ['network', /refreshing your dynamic profile.*network/i],
     ['lookup', /checking your embedded EVM wallet/i],
     ['missing', /^No verified embedded EVM wallet was found during lookup\. Try connecting again\.$/],
     ['creation', /creating your embedded EVM wallet.*required verification/i],
@@ -210,7 +239,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await connect.click();
   await page.getByText('Pilot diagnostics').click();
   assert.equal(await connections(), expectedConnections + 2);
-  assert.equal(await metric('Errors · Refreshing your Dynamic sign-in'), '2');
+  assert.equal(await metric('Errors · Refreshing your Dynamic profile'), '2');
   assert.equal(await metric('Errors · Starting Miden after the wallet signature'), '1');
   await page.reload();
   await connect.waitFor();

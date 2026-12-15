@@ -69,7 +69,8 @@ function knownError(error: unknown): string | undefined {
 
 // A failed sign-in or account lookup is not an expired transaction.
 // Show the app's last step and fixed guidance, never a provider's raw response.
-export function describeConnectionError(error: unknown, step: string): string {
+export function describeConnectionError(error: unknown, step: string,
+  guidance = 'Try connecting again. If it repeats, report this step without any wallet details.'): string {
   const known = knownError(error);
   if (known) return known;
   const where = `Connection stopped at “${step}”.`;
@@ -86,7 +87,7 @@ export function describeConnectionError(error: unknown, step: string): string {
       return `${where} A network request failed. Check your connection and retry.`;
     }
   }
-  return `${where} Try connecting again. If it repeats, report this step without any wallet details.`;
+  return `${where} ${guidance}`;
 }
 
 export function describeError(error: unknown, fallback: string, context?: 'transaction'): string {

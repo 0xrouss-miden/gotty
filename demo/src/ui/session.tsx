@@ -20,7 +20,7 @@ import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Hea
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
-  dynamicRefresh: 'Refreshing your Dynamic sign-in…',
+  dynamicProfile: 'Refreshing your Dynamic profile…',
   dynamicLookup: 'Checking your embedded EVM wallet…',
   dynamicCreate: 'Creating your embedded EVM wallet…',
   chooseWallet: 'Waiting for you to choose a wallet…',
@@ -197,7 +197,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
-    setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key));
+    const guidance = activeStage.current === 'dynamicProfile'
+      ? 'Dynamic could not load your verified wallets. Check your connection. If this continues, sign out and sign in again with the same account.'
+      : undefined;
+    setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
   }, [metrics]);
 
   function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {

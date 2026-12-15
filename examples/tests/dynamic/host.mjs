@@ -26,17 +26,27 @@ export function verifiedEvmWallets() {
 }
 export const isWaasWalletAccount = () => true;
 export const refreshAuth = async () => {
-  if (scenario.failure === 'network') throw new TypeError('Failed to fetch private fixture');
+  scenario.authRefreshes++;
   if (scenario.failure === 'device') {
     await hold('releaseDeviceCheck');
     throw new Error('expired device verification: private fixture');
   }
+  throw new Error('private fixture session refresh failed');
+};
+export const refreshUser = async current => {
+  scenario.profileReads++;
+  if (scenario.failure === 'network') throw new TypeError('Failed to fetch private fixture');
   if (scenario.failure === 'wallet') throw new UserNotAuthenticatedError('expired session: private fixture');
-  return { user };
+  if (scenario.failure === 'profile') throw new Error('private fixture profile');
+  if (scenario.failure === 'mismatch') return { ...user, id: 'other' };
+  if (scenario.failure === 'deviceAfterRead') current.user = { ...user, deviceRequired: true };
+  scenario.staleWalletList = false;
+  return current.user;
 };
 export const getChainsMissingWaasWalletAccounts = () => {
+  scenario.lookups++;
   if (scenario.failure === 'lookup') throw new Error('private fixture');
-  return scenario.failure === 'creation' ? ['EVM'] : [];
+  return scenario.staleWalletList || scenario.failure === 'creation' ? ['EVM'] : [];
 };
 export const createWaasWalletAccounts = async () => {
   scenario.creations++;
@@ -57,7 +67,10 @@ export class UnauthorizedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
-const scenario = window.signing = { connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, creations: 0 };
+const scenario = window.signing = {
+  authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
+  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0,
+};
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 // Count every call before checking its input, including a rejected call during the countdown.

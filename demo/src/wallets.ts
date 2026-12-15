@@ -1,6 +1,7 @@
-import { refreshAuth, type DynamicClient } from '@dynamic-labs-sdk/client';
+import { refreshUser, type DynamicClient } from '@dynamic-labs-sdk/client';
 import { createWaasWalletAccounts, getChainsMissingWaasWalletAccounts, isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
 import { isAddress } from 'viem';
+import { PilotError } from '@gotty/miden';
 import { requireDynamicUser, verifiedEvmWallets } from '@gotty/miden/dynamic';
 
 export function embeddedEvmWallets(client: DynamicClient) {
@@ -16,16 +17,18 @@ export function externalEvmWallet(client: DynamicClient, credentialId: string, a
 
 export async function ensureEmbeddedWallets(
   client: DynamicClient, userId: string, signal: AbortSignal,
-  onStage: (stage: 'dynamicRefresh' | 'dynamicLookup' | 'dynamicCreate') => void,
+  onStage: (stage: 'dynamicProfile' | 'dynamicLookup' | 'dynamicCreate') => void,
 ) {
   const provision = async () => {
     signal.throwIfAborted();
-    onStage('dynamicRefresh');
+    onStage('dynamicProfile');
     requireDynamicUser(client, userId);
-    // Refresh account credentials before attempting creation, including after a lost response in another tab.
-    await refreshAuth(client);
+    // Another tab may already have created the wallet. Read fresh credentials
+    // inside the lock without rotating the signed-in user's session.
+    const profile = await refreshUser(client);
     signal.throwIfAborted();
     requireDynamicUser(client, userId);
+    if (profile?.id !== userId) throw new PilotError('Dynamic could not confirm this account. Sign in again with the same account.');
     onStage('dynamicLookup');
     if (getChainsMissingWaasWalletAccounts(client).includes('EVM')) {
       onStage('dynamicCreate');
