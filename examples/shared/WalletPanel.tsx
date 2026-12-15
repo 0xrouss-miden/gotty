@@ -352,9 +352,10 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
     // Rechecking a swap during a review must not erase an unrelated transfer.
     const previous = view.review ? view.snapshot?.receipt : undefined;
     const transferReceipt = previous?.proposalId === handle.proposalId ? undefined : previous;
+    const checked = account.status === 'fulfilled' && lookup.status === 'fulfilled' && !wrongProposal;
     update(current, {
       ...(account.status === 'fulfilled' && { snapshot: { ...account.value, receipt: transferReceipt } }),
-      swapReceipt: payment.receipt, checkStatus: false,
+      swapReceipt: payment.receipt, checkStatus: view.checkStatus && !checked,
       ...(payment.receipt ? { restoredSwap: 'confirmed' } : result && !wrongProposal && { restoredSwap: result.status }),
     });
     if (wrongProposal) throw new Error('The saved swap receipt has a different proposal ID.');
@@ -389,15 +390,16 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         showSnapshot();
         return;
       }
-      showSnapshot(payment.receipt);
-      if (payment.receipt) return;
-
-      const status = await session.getOperationStatus(payment.handle);
-      if (current.payment === payment && status.status === 'confirmed' && status.receipt.block !== undefined &&
-          status.receipt.proposalId === payment.handle.proposalId && status.receipt.txId === payment.handle.txId) {
-        payment.receipt = status.receipt;
-        showSnapshot(status.receipt);
+      if (!payment.receipt) {
+        // Keep new payments blocked if the account refreshed but the receipt lookup failed.
+        const status = await session.getOperationStatus(payment.handle);
+        if (current.payment !== payment) return;
+        if (status.status === 'confirmed' && status.receipt.block !== undefined &&
+            status.receipt.proposalId === payment.handle.proposalId && status.receipt.txId === payment.handle.txId) {
+          payment.receipt = status.receipt;
+        }
       }
+      showSnapshot(payment.receipt);
     });
   }
   function send(event: FormEvent<HTMLFormElement>) {
@@ -688,15 +690,13 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         if (resuming && error instanceof SwapSaveError && error.beforeApproval) {
           throw new Error('The tab could not save the checkpoint for this signed approval. Check its status.', { cause: error });
         }
-        // An untyped provider response doesn't tell us whether the owner declined.
-        // Keep the status check in place even if the wallet prompt has closed.
-        if (!resuming && !isSwap(review) && !(error instanceof Error)) {
-          throw new Error('We couldn’t confirm the result. The wallet request may have been declined or interrupted.', { cause: error });
-        }
         if (isSwap(review) && (current.payment?.handle.proposalId !== review.id || (error instanceof SwapSaveError && error.beforeApproval))) {
           current.swapProposalId = previousSwap;
           current.swapKind = previousKind;
           update(current, { swapKind: previousKind, checkStatus: false, restoredSwap: view.restoredSwap, swapReceipt: view.swapReceipt, swapRejected: view.swapRejected });
+        } else if (!resuming && !(error instanceof Error)) {
+          // A saved proposal can outlive the prompt. Only a typed rejection establishes a refusal.
+          throw new Error('We couldn’t confirm the result. The wallet request may have been declined or interrupted.', { cause: error });
         }
         if (!isSwap(review) || !(error instanceof WalletRequestError) || error.code !== 'wallet_request_rejected') throw error;
         update(current, { checkStatus: false, swapRejected: true });
@@ -740,7 +740,8 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
   const busy = Boolean(stage) || recallActive;
   const stale = signingClosed(review?.expiresAt, snapshot?.syncHeight);
   const approvalDisabled = busy || stale || (!resumeApproval && snapshot?.pending);
-  const canPrepare = Boolean(session && snapshot && !snapshot.pending && !busy && !review && !view.checkStatus);
+  const paymentBlocked = busy || Boolean(review || view.checkStatus);
+  const canPrepare = Boolean(session && snapshot && !snapshot.pending && !paymentBlocked);
   return <>
     <section>
       <h2>Connected Ethereum wallet</h2>
@@ -797,7 +798,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         <p><code>{session.address}</code></p>
         <p>{snapshot ? units(snapshot.balance) : 'Balance unavailable'}</p>
         <div className="actions"><button className="secondary" disabled={busy} onClick={refresh}>Check status</button>
-          <button className="secondary" disabled={busy || Boolean(review)} onClick={() => setView(v => ({ ...v, checkoutOpen: true }))}>Open merchant checkout</button>
+          <button className="secondary" disabled={paymentBlocked} onClick={() => setView(v => ({ ...v, checkoutOpen: true }))}>Open merchant checkout</button>
           <a href="https://faucet.testnet.miden.io" target="_blank" rel="noreferrer">Testnet faucet</a></div>
         {view.swapRejected && <p role="status">This wallet declined approval.{!view.swapReceipt && ' Another signer can complete a proposal that was already on Guardian. Check status for that result.'}</p>}
         {view.restoredSwap && view.restoredSwap !== 'confirmed' && <p role="status">{view.swapRejected && view.restoredSwap === 'unknown'
@@ -877,7 +878,7 @@ export function WalletPanel({ address, source, getWallet, disconnect, disconnect
         </section>
       </>}
       {binding.current?.recallJournal && <RecallablePayments key={address + session.id} wallet={address} session={session} journal={binding.current.recallJournal}
-        observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)} onActiveChange={setRecallActive} />}
+        observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)} canPrepare={canPrepare} onActiveChange={setRecallActive} />}
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
       <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
       <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}

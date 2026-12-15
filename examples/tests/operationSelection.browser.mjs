@@ -176,34 +176,69 @@ test('operation selection and portable originals in Chromium', async t => {
     return { send, review };
   }
 
+  const unconfirmed = 'We couldn’t confirm the result. The wallet request may have been declined or interrupted.';
   for (const [response, expected] of [
-    ['unknown', 'We couldn’t confirm the result. The wallet request may have been declined or interrupted.'],
+    ['unknown', unconfirmed],
     ['rejected', 'Wallet request canceled.'],
   ]) await t.test('the wallet distinguishes a response of ' + response + ' and waits for a successful status check', async test => {
     const page = await open(test, 'wallet-' + response);
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const confirmation = page.getByRole('status').filter({ hasText: 'Confirmed in block' });
+    await confirmation.filter({ hasText: 'Confirmed in block 89.' }).waitFor();
     const { send, review } = await reviewTransfer(page);
     await review.getByRole('button', { name: 'Authorize with wallet' }).click();
     await review.waitFor({ state: 'detached' });
     const alert = page.getByRole('alert');
     assert.equal(await alert.innerText(), expected);
-    await page.getByText('Check the transaction status before making another payment.').waitFor();
+    const warning = page.getByText('Check the transaction status before making another payment.');
+    await warning.waitFor();
     const retry = send.getByRole('button', { name: 'Review transfer' });
-    assert.equal(await retry.isDisabled(), true);
+    await page.getByText('Recallable USDCx payments', { exact: true }).click();
+    const checkout = page.getByRole('button', { name: 'Open merchant checkout' });
+    const recallable = page.getByRole('button', { name: 'Review recallable payment' });
+    const paymentLocks = () => Promise.all([retry, checkout, recallable].map(button => button.isDisabled()));
+    assert.deepEqual(await paymentLocks(), [true, true, true]);
+    assert.equal(await page.getByLabel('Import funding record').isEnabled(), true);
     assert.equal(await page.getByText('private fixture detail').count(), 0);
     assert.deepEqual(await page.evaluate(() => [window.selection.cancelledProposal, window.selection.requests]), [imported.proposalId, 1]);
     const check = page.getByRole('button', { name: 'Check status', exact: true });
     await page.evaluate(() => { window.selection.refreshFailed = true; });
     await check.click();
     await alert.filter({ hasText: 'Status unavailable' }).waitFor();
-    assert.equal(await retry.isDisabled(), true);
+    assert.deepEqual(await paymentLocks(), [true, true, true]);
     await page.evaluate(() => { window.selection.refreshFailed = false; });
     await check.click();
-    await page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' }).waitFor();
+    await warning.waitFor({ state: 'detached' });
+    // The last account receipt belongs to the previous payment, not this request.
+    assert.equal(await confirmation.count(), 0);
+    assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
     assert.equal(await alert.count(), 0);
-    assert.equal(await retry.isEnabled(), true);
+    assert.deepEqual(await paymentLocks(), [false, false, false]);
     await reviewTransfer(page);
     assert.equal(await page.evaluate(() => window.selection.requests), 1);
+  });
+
+  await t.test('a failed transaction lookup keeps new payments blocked until the saved receipt resolves', async test => {
+    const page = await open(test, 'wallet-submitted');
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    const { send, review } = await reviewTransfer(page);
+    await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+    await page.getByText('Submission interrupted').waitFor();
+    const check = page.getByRole('button', { name: 'Check status', exact: true });
+    const checkout = page.getByRole('button', { name: 'Open merchant checkout' });
+    await page.evaluate(() => { window.selection.lookupFailed = true; });
+    await check.click();
+    await page.getByText('Receipt lookup unavailable').waitFor();
+    assert.equal(await checkout.isDisabled(), true);
+    assert.equal(await send.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
+    assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
+    await page.evaluate(() => Object.assign(window.selection, { lookupFailed: false, settled: true }));
+    await check.click();
+    const confirmed = page.getByRole('status').filter({ hasText: 'Confirmed in block 128.' });
+    await confirmed.waitFor();
+    assert.equal(await confirmed.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + imported.txId);
+    assert.equal(await checkout.isEnabled(), true);
+    assert.deepEqual(await page.evaluate(() => [window.selection.lastStatus, window.selection.requests]), [imported, 1]);
   });
 
   for (const signed of [false, true]) {
@@ -238,6 +273,7 @@ test('operation selection and portable originals in Chromium', async t => {
         await page.getByText('Check the transaction status before making another payment.').waitFor();
         assert.equal(await send.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
       } else {
+        // Canceling an unsigned preview preserves the original payment's receipt.
         await page.getByRole('status').filter({ hasText: 'Confirmed in block 89.' }).waitFor();
       }
       assert.equal(await page.evaluate(() => window.selection.requests), signed ? 1 : 0);
@@ -252,6 +288,39 @@ test('operation selection and portable originals in Chromium', async t => {
     await form.getByLabel('Original SWAP note ID').fill(word(10));
     await form.getByRole('button', { name: 'Review swap offer' }).click();
     return page.getByRole('region', { name: 'Review swap fill' });
+  }
+
+  for (const response of ['unknown', 'rejected']) {
+    await t.test('a saved swap keeps its proposal after a wallet response of ' + response, async test => {
+      const page = await open(test, 'wallet-' + response);
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      const review = await reviewFill(page);
+      await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+      await review.waitFor({ state: 'detached' });
+      const { txId, txExpiresAt, ...approval } = imported;
+      const rejected = response === 'rejected';
+      assert.deepEqual(await page.evaluate(() => window.readFixtureSwap()), rejected ? { ...approval, locallyRejected: true } : approval);
+      if (rejected) {
+        await page.getByRole('status').filter({ hasText: 'This wallet declined approval.' }).waitFor();
+        assert.equal(await page.getByRole('alert').count(), 0);
+      } else {
+        assert.equal(await page.getByRole('alert').innerText(), unconfirmed);
+        assert.equal(await page.getByText('This wallet declined approval.', { exact: false }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
+        for (const failure of ['refreshFailed', 'lookupFailed']) {
+          await page.evaluate(key => { window.selection[key] = true; }, failure);
+          await page.getByRole('button', { name: 'Check status', exact: true }).click();
+          await page.getByRole('alert').filter({ hasText: /unavailable/ }).waitFor();
+          assert.equal(await page.getByRole('button', { name: 'Open merchant checkout' }).isDisabled(), true);
+          assert.equal(await page.getByRole('button', { name: 'Review transfer' }).isDisabled(), true);
+          await page.evaluate(key => { window.selection[key] = false; }, failure);
+        }
+      }
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      await page.getByText('Your last swap fill is pending.').waitFor();
+      assert.deepEqual(await page.evaluate(() => [window.selection.lastStatus, window.selection.requests]), [approval, 1]);
+      assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
+    });
   }
 
   async function reviewRestoredOffer(page) {

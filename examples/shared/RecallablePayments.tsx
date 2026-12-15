@@ -9,7 +9,15 @@ import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, 
 
 type Review = RecallableSendReview | RecallReview;
 type Held = { review: Review; funding: FundingRecord; latest: OperationHandle; signed: boolean };
-type Props = { wallet: string; session: MidenSession<ProvingMode>; journal: RecallJournal; observedBlock?: number; disabled: boolean; onActiveChange(active: boolean): void };
+type Props = {
+  wallet: string;
+  session: MidenSession<ProvingMode>;
+  journal: RecallJournal;
+  observedBlock?: number;
+  disabled: boolean;
+  canPrepare?: boolean;
+  onActiveChange(active: boolean): void;
+};
 const usdcx = (amount: bigint) => formatAmount(amount) + ' USDCx';
 const progressText = { guardian: 'Checking Guardian…', recovery: 'Checking account…', signing: 'Waiting for your wallet…',
   proving: 'Proving the transaction…', submitting: 'Submitting to Miden…', confirming: 'Checking confirmation…' };
@@ -48,7 +56,7 @@ function OperationResult({ operation, status }: Checked) {
   return <p role="status">Miden included the selected transaction <code>{txId}</code> in block {block}. Proposal {proposal}.</p>;
 }
 
-export function RecallablePayments({ wallet, session, journal, observedBlock, disabled, onActiveChange }: Props) {
+export function RecallablePayments({ wallet, session, journal, observedBlock, disabled, canPrepare = true, onActiveChange }: Props) {
   const lifetime = useRef<AbortController | undefined>(undefined);
   const held = useRef<Held | undefined>(undefined);
   const running = useRef(false);
@@ -151,7 +159,7 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
 
   async function prepare(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (held.current) return;
+    if (held.current || !canPrepare) return;
     const form = event && new FormData(event.currentTarget);
     const signal = begin('Checking the public payment…');
     if (!signal) return;
@@ -252,6 +260,8 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
   }
 
   const locked = disabled || Boolean(activity) || session.signal.aborted;
+  // An outstanding payment check still permits importing and inspecting an existing record.
+  const reviewDisabled = locked || !canPrepare;
   const tracked = standalone ?? selected?.operation;
   return <section><details><summary>Recallable USDCx payments</summary>
     {review ? <><Terms review={review} />
@@ -260,11 +270,11 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
         <button type="button" className="secondary" disabled={locked} onClick={cancel}>{signed ? 'Close signed review' : 'Cancel review'}</button></div>
     </> : <>
       <form onSubmit={event => void prepare(event)}>
-        <label>Recipient Miden address<input name="recipient" placeholder="mtst1…" required disabled={locked} /></label>
-        <label>Amount in USDCx<input name="amount" inputMode="decimal" required disabled={locked} /></label>
-        <label>Absolute reclaim block<input name="height" inputMode="numeric" required disabled={locked} /></label>
+        <label>Recipient Miden address<input name="recipient" placeholder="mtst1…" required disabled={reviewDisabled} /></label>
+        <label>Amount in USDCx<input name="amount" inputMode="decimal" required disabled={reviewDisabled} /></label>
+        <label>Absolute reclaim block<input name="height" inputMode="numeric" required disabled={reviewDisabled} /></label>
         {observedBlock !== undefined && <p>Last synced Miden block {observedBlock}.</p>}
-        <button disabled={locked}>Review recallable payment</button>
+        <button disabled={reviewDisabled}>Review recallable payment</button>
       </form>
       <h3>Recover a sent payment</h3>
       {rows.length > 0 && <label>Saved funding record<select disabled={locked} value={savedChoice} onChange={event => void selectSaved(event.currentTarget.value)}>
@@ -275,7 +285,7 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
         const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void importFile(file, 'funding');
       }} /></label>
       {selected && <><p>Funding record note ID <code>{selected.noteId}</code>. Review sender recovery to verify its funding. A payment credit requires the receipt of the operation that consumed the note.</p>
-        <button type="button" disabled={locked} onClick={() => void prepare()}>Review sender recovery</button></>}
+        <button type="button" disabled={reviewDisabled} onClick={() => void prepare()}>Review sender recovery</button></>}
     </>}
     {selected && <p><a href={`data:application/json,${encodeURIComponent(JSON.stringify(selected))}`} download={`miden-funding-${selected.noteId}.json`}>Download funding record</a></p>}
     {review?.kind === 'recall' && <DownloadOperationHandle handle={review.operation} accountId={session.id}>Download recovery operation handle</DownloadOperationHandle>}

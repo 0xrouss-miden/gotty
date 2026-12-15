@@ -24,7 +24,8 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async refresh() {
       if (state.refreshFailed) throw new Error('Status unavailable');
       return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90,
-        receipt: state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
+        receipt: mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
+          : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
         guardian: { nonce: 1, commitment: original.guardianCommitment } };
     },
@@ -35,7 +36,16 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     },
     cancelReview(proposalId) { state.cancelledProposal = proposalId; },
     async authorize(proposalId) {
+      if (mode === 'wallet-unknown' || mode === 'wallet-rejected' || mode === 'wallet-submitted') {
+        // The SDK saves the proposal before asking the wallet. No transaction exists yet.
+        const { txId, txExpiresAt, ...approval } = payment;
+        await window.recordFixtureOperation(approval);
+      }
       state.requests++;
+      if (mode === 'wallet-submitted') {
+        await window.recordFixtureOperation(payment);
+        throw new Error('Submission interrupted');
+      }
       if (mode === 'wallet-signed') throw new ApprovalPublicationError(proposalId, new Error('Lost approval response'));
       if (mode === 'wallet-unknown') throw { message: 'private fixture detail' };
       if (mode === 'wallet-rejected') throw new WalletRequestError('wallet_request_rejected', 4001, new Error('private fixture detail'));
@@ -44,6 +54,7 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     async getOperationStatus(handle) {
       state.journalReads++;
       state.lastStatus = handle;
+      if (state.lookupFailed) throw new Error('Receipt lookup unavailable');
       if (state.replaced) return { status: 'replaced' };
       if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
       return { status: 'pending' };
