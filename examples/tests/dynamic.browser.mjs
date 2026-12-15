@@ -42,6 +42,7 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   await page.goto(origin);
   const connect = button('Connect to Miden');
   await connect.waitFor();
+  assert.equal(await button('Set up authenticator').count(), 0);
   const connections = () => page.evaluate(() => window.signing.connections);
   let expectedConnections = 0;
   for (const [failure, expected] of [

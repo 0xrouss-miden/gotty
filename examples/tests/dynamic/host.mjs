@@ -1,6 +1,7 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
 import { PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
@@ -10,7 +11,11 @@ const word = number => '0x' + number.toString(16).padStart(64, '0');
 const note = { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
 const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
 export const user = { id: 'fixture', email: 'wallet@example.invalid', verifiedCredentials: [] };
-const client = { user };
+const params = new URLSearchParams(location.search);
+const client = { user, projectSettings: {
+  environmentName: params.has('live') ? 'live' : 'sandbox',
+  security: { mfa: { enabled: true, methods: [{ type: 'totp', enabled: !params.has('disabled') }] } },
+} };
 export const useDynamicClient = () => client;
 export const useGetWalletAccounts = () => ({ data: selection });
 export function verifiedEvmWallets() {
@@ -33,7 +38,10 @@ export const createWaasWalletAccounts = async () => {
   scenario.creations++;
   throw new WaasOnboardingIncompleteError('private fixture');
 };
-export const requireDynamicUser = () => user;
+export function requireDynamicUser(current, userId) {
+  if (current.user.id !== userId) throw new DOMException('Session ended', 'AbortError');
+  return current.user;
+}
 export const fromDynamicWallet = callbacks => callbacks;
 export const midenTestnet = { tokenId, proverUrl: 'https://prover.example' };
 

@@ -26,6 +26,17 @@ The demo runs at `http://localhost:5173`. `npm run build` generates `demo/dist/`
 
 The client checks Guardian’s environment, release line, and session protocol. Miden verifies the native asset issuer during sync. [Guardian compatibility and testnet sync](../sdk/guides/wallet.md#upgrade-from-0230) · [Miden Testnet services](https://status.testnet.miden.io/)
 
+### Pair an authenticator in a private sandbox
+
+The private setup screen is off by default. To include it, set `VITE_DYNAMIC_AUTHENTICATOR_SETUP=true` when building the demo. The screen is available to signed-in email users only when Dynamic reports a sandbox with authenticator apps enabled. The flag does not change project settings.
+
+1. Confirm the test account shown on **Connect your Miden account**. Choose **Set up authenticator**. The demo checks existing methods before offering setup. It cannot replace or remove a method.
+2. Stop screen sharing. Select **Show pairing QR code** only if you want to pair this account. Scan it with your authenticator app and enter its current code in **Verify pairing**. Pairing may affect future sign-ins and signatures. Closing the dialog cannot undo a request that reached Dynamic.
+3. If Dynamic asks for recovery-code acknowledgment, choose **View recovery codes**, store the codes privately, then choose **I saved my recovery codes**. Keep the QR image and all codes out of screenshots, chat and test records. If a response is interrupted, reopen setup to check the account before trying again.
+4. Close setup and choose **Connect to Miden**. Record which verification method Dynamic requests for the signature. Enrollment alone leaves the signing check open.
+
+[Dynamic authenticator setup](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/totp) · [Recovery codes](https://www.dynamic.xyz/docs/javascript/authentication-methods/mfa/recovery-codes)
+
 ### Check signing verification
 
 On 14 December 2026 the pilot sandbox started with MFA enabled and signing verification optional. After the interrupted claim, we enabled **Account Security → Protected Actions → Wallet Sign** in Sandbox. The console and the public SDK settings then agreed on `wallet.waas.sign.required: true`. The minimum API version was already `2026_04_01`. Authenticator apps remain enabled and enrollment remains optional.

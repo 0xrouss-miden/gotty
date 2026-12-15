@@ -128,6 +128,9 @@ dialog form p { margin: 0; }
 .wallet-options img { object-fit: contain; }
 .wallet-login-address { margin-bottom: 0; }
 .wallet-pairing-code { justify-self: center; max-width: 100%; height: auto; }
+.setup-link { display: block; margin-top: 16px; }
+.authenticator p { line-height: 1.5; margin: 0; }
+.backup-codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 10px; list-style: none; padding: 14px; background: #f6f9f4; border-radius: 12px; overflow-wrap: anywhere; }
 .review-details { display: grid; gap: 9px; background: #f6f9f4; border: 1px solid var(--line); padding: 14px; border-radius: 12px; margin-bottom: 16px; }
 .review-details div { display: flex; justify-content: space-between; gap: 10px; font-size: .92rem; }
 .review-details .long-detail { flex-direction: column; gap: 5px; }

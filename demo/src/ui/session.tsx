@@ -13,6 +13,7 @@ import { RecallablePayments } from '../../../examples/shared/RecallablePayments.
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
 import { StepUp } from './auth.tsx';
+import { AuthenticatorSetup, supportsAuthenticator } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
 
@@ -127,6 +128,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
+  const [pairing, setPairing] = useState(false);
+  const canPair = import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP === 'true' && !wallet && !externalCredential &&
+    !deviceRequired && user.email && supportsAuthenticator(client);
   const [noteNotice, setNoteNotice] = useState<string>();
 
   const stageStarted = useRef(0);
@@ -171,10 +175,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setPrompt(undefined);
     setError(undefined);
     setReconnect(undefined);
+    setPairing(false);
   }, [stop, changeStage]);
 
   // Finishing device verification also retires any pending verification request.
   useLayoutEffect(() => { clearWallet(); }, [deviceRequired, clearWallet]);
+  useLayoutEffect(() => { if (!canPair) setPairing(false); }, [canPair]);
   useLayoutEffect(() => {
     const identity = binding.current?.identity ?? reconnect?.identity;
     const expected = identity ? [identity] : prompt?.kind === 'wallets' ? prompt.wallets : [];
@@ -289,7 +295,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }
 
   async function connect(target?: Reconnect) {
-    if (activeStage.current || binding.current || deviceRequired) return;
+    if (activeStage.current || binding.current || deviceRequired || pairing) return;
     setError(undefined);
     if (!target) setReconnect(undefined);
     const current: Binding = { lifetime: new AbortController(), identity: target?.identity };
@@ -524,9 +530,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       {!deviceRequired && <ProvingChoice mode={proving} remoteUrl={midenConfig.proverUrl} disabled={Boolean(stage)} onChange={setProving} />}
       {stage && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{labels[stage]}</div>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
-      <button className="button primary connect" disabled={Boolean(stage)} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>
+      <button className="button primary connect" disabled={Boolean(stage || pairing)} onClick={() => void (deviceRequired ? checkDevice() : connect(reconnect))}>
         <Shield size={18} /> {deviceRequired ? 'Check device verification' : reconnect ? 'Reconnect to Miden' : 'Connect to Miden'}
       </button>
+      {canPair && <button className="text-button setup-link" disabled={Boolean(stage || pairing)}
+        onClick={() => { setError(undefined); setPairing(true); }}>Set up authenticator</button>}
       {reconnect && !externalCredential && verifiedWallets().length > 1 &&
         <button className="text-button" disabled={Boolean(stage)} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
@@ -555,6 +563,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         proving={wallet.proving ?? proving} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
         error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
+    {canPair && pairing && <AuthenticatorSetup client={client} userId={userId} close={() => setPairing(false)} />}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
     {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={signaturePurpose(stage, review)}
