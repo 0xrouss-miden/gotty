@@ -42,7 +42,9 @@ function check(flags) {
     const file = manifest.exports[key];
     if (typeof file !== 'string' || !file.endsWith('.js') ||
         !isFile(join(root, file)) || !isFile(join(root, file.slice(0, -3) + '.d.ts'))) {
-      issues.push('Missing JS or declarations for ' + key + '. Build the SDK workspace or reinstall the verified archive.');
+      // Turn "." and "./operations" into the import paths an app uses.
+      const specifier = sdk + key.slice(1);
+      issues.push('Missing JS or declarations for ' + specifier + '. Build the SDK workspace or reinstall the verified archive.');
     }
   }
 

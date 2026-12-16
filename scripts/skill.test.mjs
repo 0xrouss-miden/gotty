@@ -81,10 +81,7 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
       const { stdout } = await runNode([path, flag], options);
       const lines = stdout.split(/\r?\n/);
       assert.deepEqual(lines.filter(line => line.includes(literal)), [literal], 'Show the literal path only on its own line.');
-      const usage = lines.find(line => line.includes('node SCRIPT'));
-      assert.ok(usage, 'Show the Node invocation with a placeholder for the script path.');
-      const flags = Array.from(usage.matchAll(/\[(--[\w-]+)\]/g), ([, option]) => option);
-      assert.deepEqual(flags.sort(), ['--dynamic', '--vite', '--wallet-adapter']);
+      assert.equal(lines[0], 'From the app directory, use node SCRIPT [--vite] [--dynamic] [--wallet-adapter]');
     }
     await assert.rejects(runNode([path], options), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
   });
@@ -151,12 +148,20 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
 
   await subtest(t, 'reports incomplete guides, missing declarations and older archives', async () => {
     const guide = join(sdk, 'guides/durable-payment.ts');
-    const declaration = join(sdk, 'dist/operations.d.ts');
     renameSync(guide, guide + '.bak');
-    renameSync(declaration, declaration + '.bak');
-    await assert.rejects(check(), { code: 1, stderr: /\.\/operations[\s\S]*durable-payment\.ts/ });
+    for (const entry of ['index', 'operations']) {
+      const declaration = join(sdk, 'dist', entry + '.d.ts');
+      renameSync(declaration, declaration + '.bak');
+    }
+    await assert.rejects(check(), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /Missing JS or declarations for @gotty\/miden\./);
+      assert.match(error.stderr, /Missing JS or declarations for @gotty\/miden\/operations\./);
+      assert.match(error.stderr, /Missing guides\/durable-payment\.ts/);
+      return true;
+    });
     delete manifest.exports['./operations'];
     writeFileSync(file, JSON.stringify(manifest));
-    await assert.rejects(check(), { code: 1, stderr: /@gotty\/miden\/operations/ });
+    await assert.rejects(check(), { code: 1, stderr: /Missing @gotty\/miden\/operations\. Check the migration guide/ });
   });
 });
