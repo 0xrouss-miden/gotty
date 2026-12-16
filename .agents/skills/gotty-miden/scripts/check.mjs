@@ -3,9 +3,9 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const usage = 'From the app directory, run node .agents/skills/gotty-miden/scripts/check.mjs [--dynamic] [--wallet-adapter]';
 const isFile = path => statSync(path, { throwIfNoEntry: false })?.isFile();
 const sdk = '@gotty/miden';
+const miden = '@miden-sdk/miden-sdk';
 const guides = ['account.md', 'checkout.md', 'durable-payment.ts', 'first-payment.ts', 'payments.md',
   'private-notes.md', 'react.md', 'recovery.md', 'swaps.md', 'wallet.md'];
 
@@ -47,16 +47,22 @@ function check(flags) {
   }
 
   // Gotty pins exact versions. A plain wallet needs neither optional adapter.
-  const peers = ['@miden-sdk/miden-sdk', '@openzeppelin/guardian-client', '@openzeppelin/miden-multisig-client'];
+  const peers = [miden, '@openzeppelin/guardian-client', '@openzeppelin/miden-multisig-client'];
   if (flags.dynamic) peers.push('@dynamic-labs-sdk/client', '@dynamic-labs-sdk/evm');
   if (flags['wallet-adapter']) peers.push('@miden-sdk/miden-wallet-adapter-base');
-  for (const name of peers) {
+  function checkPeer(start, name, label = '') {
     const expected = manifest.peerDependencies?.[name];
-    const actual = installed(root, name)?.manifest.version;
+    const peer = installed(start, name);
+    const actual = peer?.manifest.version;
     if (!expected) issues.push('Missing peer declaration for ' + name);
-    else if (actual !== expected) issues.push(name + ' requires ' + expected + ', found ' + (actual ?? 'no installation'));
-    else console.log(name + '@' + actual);
+    else if (actual !== expected) {
+      const found = peer ? actual + ' in ' + peer.root : 'no installation';
+      issues.push(label + name + ' requires ' + expected + ', found ' + found);
+    } else console.log(label + name + '@' + actual, peer.root);
   }
+  for (const name of peers) checkPeer(root, name);
+  // The documented Vite resolve.dedupe setting resolves Miden from the app root.
+  if (flags.vite) checkPeer(process.cwd(), miden, 'Vite root ');
   for (const file of ['README.md', ...guides.map(name => 'guides/' + name)]) {
     if (!isFile(join(root, file))) issues.push('Missing ' + file);
   }
@@ -66,10 +72,18 @@ function check(flags) {
 
 try {
   const { values } = parseArgs({
-    options: { help: { type: 'boolean' }, dynamic: { type: 'boolean' }, 'wallet-adapter': { type: 'boolean' } },
+    options: {
+      help: { type: 'boolean', short: 'h' }, vite: { type: 'boolean' },
+      dynamic: { type: 'boolean' }, 'wallet-adapter': { type: 'boolean' },
+    },
   });
-  if (values.help) console.log(usage);
-  else check(values);
+  if (values.help) {
+    console.log('Run from the app directory');
+    console.log('node "' + process.argv[1] + '" [--vite] [--dynamic] [--wallet-adapter]');
+    console.log('  --vite            Also check the Miden peer at the Vite app root');
+    console.log('  --dynamic         Check the Dynamic connector and its peers');
+    console.log('  --wallet-adapter  Check the checkout and wallet adapter entries and adapter peer');
+  } else check(values);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

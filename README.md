@@ -35,7 +35,7 @@ test -f "$app/package.json" &&
 
 Use the default path for [Codex](https://learn.chatgpt.com/docs/build-skills) or [GitHub Copilot](https://docs.github.com/en/copilot/concepts/customizations/agent-skills). For [Claude Code](https://code.claude.com/docs/en/skills), set `skills=.claude/skills` instead and invoke `/gotty-miden`. For other agents, give the path to the copied `SKILL.md`.
 
-The check prints the installed version and guide directory. It reads local npm files without running app code, contacting testnet or opening a wallet. Add `--dynamic` or `--wallet-adapter` to check those optional peers. See [troubleshooting](./.agents/skills/gotty-miden/references/troubleshooting.md) for build, wallet and recovery issues.
+The check prints the installed version and guide directory. It reads local npm files without running app code, contacting testnet or opening a wallet. For the [Vite setup](./sdk/guides/wallet.md#configure-vite), run it from the Vite root with `--vite` to check the Miden copy selected by `resolve.dedupe`. Add `--dynamic` or `--wallet-adapter` to check those optional peers. See [troubleshooting](./.agents/skills/gotty-miden/references/troubleshooting.md) for build, wallet and recovery issues.
 
 For an app that already sends payments, try a recovery task.
 

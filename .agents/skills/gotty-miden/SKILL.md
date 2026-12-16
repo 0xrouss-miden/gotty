@@ -11,7 +11,7 @@ Implement and test locally by default. Before opening live wallet prompts, enrol
 
 ## Locate the matching SDK
 
-1. Inspect the app's package manifest, lockfile, bundler and selected wallet interface. From the app directory, run `node .agents/skills/gotty-miden/scripts/check.mjs`. If installed elsewhere, use the path to [scripts/check.mjs](scripts/check.mjs) beside this skill. Add `--dynamic` or `--wallet-adapter` only for those entries. This checks local npm files and peer versions offline.
+1. Inspect the app's package manifest, lockfile, bundler and selected wallet interface. From the app directory, run `node .agents/skills/gotty-miden/scripts/check.mjs`. If installed elsewhere, use the path to [scripts/check.mjs](scripts/check.mjs) beside this skill. For the documented Vite `resolve.dedupe` setup run from the Vite root with `--vite`. Add `--dynamic` or `--wallet-adapter` for those entries. The checker reads local npm files and peer versions offline.
 2. If the SDK is missing, use the approved private archive, verify its SHA-256 against the supplied checksum and install the exact file from the app's `vendor/` directory. Keep it available for CI. If you only have the Gotty checkout, run `npm ci` and `npm run pack:sdk` there to build a local development archive. Rerun the check after installation. Never substitute the public registry or the historical 0.23.0 archive. Preserve saved account IDs, handles and original files during upgrades.
 3. Use the printed SDK directory for `README.md`, `package.json` and the `guides/` files below. In the Gotty repo these live in `sdk/`. Import only the manifest's public entry points. Copy a TypeScript starter into the app or adapt its logic, preserving existing app changes. Use local imports for the copied starters.
 
@@ -24,7 +24,7 @@ Implement and test locally by default. Before opening live wallet prompts, enrol
 | Accept another origin's requests | `checkout.md`, then `react.md` for WalletProvider | `@gotty/miden/dapp`, explicit origin and feature consent, one shared journal |
 | Deliver private notes, NFTs or swap files | `private-notes.md` or `swaps.md` | Await disclosure consent and required private backups before signing |
 
-For install failures, wallet prompts or unresolved orders, use the [troubleshooting guide](references/troubleshooting.md).
+Troubleshoot [install or build failures](references/troubleshooting.md#install-or-browser-build), [wallet prompts](references/troubleshooting.md#wallet-or-session) or [interrupted payments](references/troubleshooting.md#interrupted-payment).
 
 ## Bind the selected wallet
 

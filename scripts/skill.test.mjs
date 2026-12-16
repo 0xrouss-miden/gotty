@@ -1,44 +1,68 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { consumerProject, installConsumer, root, runNode, subtest } from '../sdk/tests/browser/consumer.mjs';
 
 const skill = '.agents/skills/gotty-miden';
+const miden = '@miden-sdk/miden-sdk';
+
+function writeManifest(base, name, version) {
+  const dir = join(base, 'node_modules', name);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'package.json');
+  writeFileSync(path, JSON.stringify({ name, version }));
+  return path;
+}
 
 test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t => {
-  const { dir } = await consumerProject(t, 'gotty-skill-');
-  const app = join(dir, 'browser app');
-  const script = join(app, skill, 'scripts/check.mjs');
-  await cp(join(root, skill), join(app, skill), { recursive: true });
+  const alternate = join('.claude', 'skills', 'gotty-miden');
+  const { dir } = await consumerProject(t, 'gotty-skill-', async (path, signal) => {
+    cpSync(join(root, skill), join(path, alternate), { recursive: true });
+    const workspace = join(path, 'workspace');
+    cpSync(join(root, skill), join(workspace, 'browser app', skill), { recursive: true });
+    // Finish installing before handing cleanup to t.after, even on timeout.
+    await installConsumer(workspace, signal, { archive: process.env.GOTTY_SDK_TARBALL });
+  });
+
+  const app = join(dir, 'workspace', 'browser app');
+  const folder = join(app, skill);
+  const script = join(folder, 'scripts/check.mjs');
   const check = (...args) => runNode([script, ...args], { cwd: app, signal: t.signal });
+  const sdk = join(dir, 'workspace/node_modules/@gotty/miden');
+  assert.equal(realpathSync(sdk), sdk, 'Only modify a disposable install, never a linked SDK.');
+  const file = join(sdk, 'package.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
 
-  await subtest(t, 'ships its instructions and relative references together', async () => {
-    const folder = join(app, skill);
-    const instructions = await readFile(join(folder, 'SKILL.md'), 'utf8');
-    const links = Array.from(instructions.matchAll(/\]\(([^)#]+)\)/g), match => match[1]);
-    assert.ok(links.includes('scripts/check.mjs'));
-    for (const target of links) {
-      const file = join(folder, target);
-      assert.ok((await realpath(file)).startsWith(folder + sep));
-      assert.ok((await readFile(file)).length > 0);
+  await subtest(t, 'ships its instructions and linked resources together', () => {
+    const links = new Set();
+    for (const doc of readdirSync(folder, { recursive: true }).filter(name => name.endsWith('.md'))) {
+      const source = join(folder, doc);
+      for (const [, href] of readFileSync(source, 'utf8').matchAll(/\]\(([^)]+)\)/g)) {
+        const url = new URL(href, pathToFileURL(source));
+        if (url.protocol !== 'file:') continue;
+        const target = realpathSync(url);
+        assert.ok(target.startsWith(folder + sep));
+        assert.ok(readFileSync(target).length > 0);
+        if (doc === 'SKILL.md') links.add(target);
+      }
     }
+    assert.ok(links.has(script));
+    assert.ok(links.has(join(folder, 'references/troubleshooting.md')));
   });
 
-  await subtest(t, 'reports a missing SDK without installing it', async () => {
-    await check('--help');
-    await assert.rejects(check(), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
+  await subtest(t, 'shows the actual checker path and reports a missing SDK in another app', async () => {
+    const path = join(alternate, 'scripts/check.mjs');
+    const options = { cwd: dir, signal: t.signal };
+    const { stdout } = await runNode([path, '--help'], options);
+    assert.ok(stdout.includes(path));
+    await assert.rejects(runNode([path], options), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
   });
 
-  // Use an isolated, hoisted npm install. No workspace symlinks or optional wallets.
-  await installConsumer(dir, t.signal, { archive: process.env.GOTTY_SDK_TARBALL });
-  const sdk = join(dir, 'node_modules/@gotty/miden');
-  assert.equal(await realpath(sdk), sdk, 'Only modify a disposable install, never a linked SDK.');
-  const manifest = JSON.parse(await readFile(join(sdk, 'package.json'), 'utf8'));
-
-  await subtest(t, 'locates the packed SDK and guides without loading its code', async () => {
+  await subtest(t, 'locates the hoisted SDK and guides without loading code or requiring adapters', async () => {
     assert.equal(manifest.exports['.'], './dist/index.js');
-    await writeFile(join(sdk, 'dist/index.js'), 'throw new Error("SDK was executed")');
+    writeFileSync(join(sdk, 'dist/index.js'), 'throw new Error("SDK was executed")');
     const { stdout } = await check();
     assert.ok(stdout.includes(manifest.name + '@' + manifest.version));
     assert.ok(stdout.includes(join(sdk, 'guides')));
@@ -46,25 +70,51 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     await assert.rejects(check('--wallet-adapter'), { code: 1, stderr: /miden-wallet-adapter-base/ });
   });
 
-  await subtest(t, 'reads peer pins from the installed SDK and detects an incompatible nearer peer', async () => {
-    const name = '@miden-sdk/miden-sdk';
-    const peer = join(sdk, 'node_modules', name);
-    await mkdir(peer, { recursive: true });
-    const setVersion = version => writeFile(join(peer, 'package.json'), JSON.stringify({ name, version }));
-    await setVersion('0.0.0');
+  await subtest(t, 'checks each optional entry independently of the installed peers', async () => {
+    for (const name of Object.keys(manifest.peerDependenciesMeta)) {
+      writeManifest(sdk, name, manifest.peerDependencies[name]);
+    }
+    await check('--dynamic', '--wallet-adapter');
+    for (const [flag, entry] of [['--dynamic', 'dynamic.js'], ['--wallet-adapter', 'dapp.d.ts'], ['--wallet-adapter', 'wallet-adapter.js']]) {
+      const path = join(sdk, 'dist', entry);
+      renameSync(path, path + '.bak');
+      await assert.rejects(check(flag), { code: 1, stderr: /Missing JS or declarations/ });
+      renameSync(path + '.bak', path);
+    }
+  });
+
+  await subtest(t, 'distinguishes the SDK peer from the app copy used by Vite dedupe', async () => {
+    const pin = manifest.peerDependencies[miden];
+    writeManifest(sdk, miden, '0.0.0');
     await assert.rejects(check(), { code: 1, stderr: /@miden-sdk\/miden-sdk.*0\.0\.0/ });
-    await setVersion(manifest.peerDependencies[name]);
+    writeManifest(sdk, miden, pin);
+    writeManifest(app, miden, '0.0.0');
     await check();
+    await assert.rejects(check('--vite'), { code: 1, stderr: /Vite.*@miden-sdk\/miden-sdk.*0\.0\.0/ });
+    writeManifest(app, miden, pin);
+    await check('--vite');
+  });
+
+  await subtest(t, 'rejects unreadable, mislabeled and incomplete manifests', async () => {
+    const peer = writeManifest(sdk, miden, manifest.peerDependencies[miden]);
+    writeFileSync(peer, '{');
+    await assert.rejects(check(), { code: 1, stderr: /Cannot read/ });
+    writeFileSync(peer, JSON.stringify({ name: 'other', version: '0.0.0' }));
+    await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
+    writeManifest(sdk, miden, manifest.peerDependencies[miden]);
+    writeFileSync(file, JSON.stringify({ ...manifest, peerDependencies: {} }));
+    await assert.rejects(check(), { code: 1, stderr: /Missing peer declaration/ });
+    writeFileSync(file, JSON.stringify(manifest));
   });
 
   await subtest(t, 'reports incomplete guides, missing declarations and older archives', async () => {
     const guide = join(sdk, 'guides/durable-payment.ts');
     const declaration = join(sdk, 'dist/operations.d.ts');
-    await rename(guide, guide + '.bak');
-    await rename(declaration, declaration + '.bak');
+    renameSync(guide, guide + '.bak');
+    renameSync(declaration, declaration + '.bak');
     await assert.rejects(check(), { code: 1, stderr: /\.\/operations[\s\S]*durable-payment\.ts/ });
     delete manifest.exports['./operations'];
-    await writeFile(join(sdk, 'package.json'), JSON.stringify(manifest));
+    writeFileSync(file, JSON.stringify(manifest));
     await assert.rejects(check(), { code: 1, stderr: /@gotty\/miden\/operations/ });
   });
 });
