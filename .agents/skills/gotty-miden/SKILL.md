@@ -14,12 +14,15 @@ Use mocks for development. Check for explicit permission before opening a live w
 From the app root, run the [offline checker](scripts/check.mjs).
 
 ```sh
-node .agents/skills/gotty-miden/scripts/check.mjs
+skill=.agents/skills/gotty-miden
+node "$skill/scripts/check.mjs"
 ```
 
-For other locations, use `scripts/check.mjs` relative to this skill. Add `--vite` at the Vite root to check the deduplicated Miden dependency, `--dynamic` for Dynamic or `--wallet-adapter` for checkout.
+For other locations, use `scripts/check.mjs` relative to this skill. Add `--vite` at the Vite root to check Miden deduplication. Use `--dynamic` for `@gotty/miden/dynamic` and `--wallet-adapter` for `@gotty/miden/wallet-adapter`. A checkout host using only `@gotty/miden/dapp` can omit both adapter flags.
 
-If the SDK is missing, verify the supplied private archive’s checksum and install it from the app’s `vendor/` folder. For a local build, run `npm ci` and `npm run pack:sdk` in Gotty. Keep the archive available to CI and rerun the checker. Avoid the public registry and historical 0.23.0 build.
+If the SDK is missing, verify the supplied private archive’s checksum and install it from the app’s `vendor/` folder. For a local build, run `npm ci` and `npm run pack:sdk` in Gotty. Keep the archive available to CI and rerun the checker. Avoid the public registry.
+
+For upgrades, read **Upgrade from 0.23.0** in the current private build’s `guides/wallet.md`. Preserve account IDs, operation records and original private files. Back up any Miden 0.17 IndexedDB store the app reuses before the one-way upgrade.
 
 ## Choose a starting point
 

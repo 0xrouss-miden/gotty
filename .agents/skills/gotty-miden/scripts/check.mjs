@@ -31,7 +31,7 @@ function check(flags) {
   const { root, manifest } = pkg;
   console.log(sdk + '@' + manifest.version, root);
   if (!manifest.exports?.['./operations']) {
-    throw new Error('Missing @gotty/miden/operations. Check the migration guide and use the current private build.');
+    throw new Error('Missing @gotty/miden/operations. In the current private build, see guides/wallet.md under “Upgrade from 0.23.0”.');
   }
 
   const issues = [];

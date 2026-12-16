@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 const sdk = '@gotty/miden';
 const heading = '## Unreleased';
+const installGuides = ['README.md', 'sdk/README.md'];
+const archive = version => 'gotty-miden-' + version + '.tgz';
 const read = (root, path) => fs.readFileSync(join(root, path), 'utf8');
 
 function parts(version) {
@@ -24,9 +26,12 @@ export function verifyVersion(root = '.') {
   assert.equal(lock.sdk.version, version, 'Update the SDK workspace lock.');
   assert.equal(lock.demo.dependencies[sdk], version, 'Update the demo workspace lock.');
   assert.equal(json('examples/package-lock.json').packages['node_modules/' + sdk].version, version, 'Update the examples lock.');
-  const guide = read(root, 'sdk/README.md');
-  assert.ok(guide.includes('Private development build ' + version + '.'));
-  assert.ok(guide.includes('npm install ./vendor/gotty-miden-' + version + '.tgz'), 'Update the install command.');
+  assert.ok(read(root, 'sdk/README.md').includes('Private development build ' + version + '.'));
+  for (const path of installGuides) {
+    // Join shell line continuations in the narrow-screen example.
+    const guide = read(root, path).replace(/\\\r?\n[ \t]*/g, '');
+    assert.ok(guide.includes('npm install ./vendor/' + archive(version)), 'Update the install command in ' + path);
+  }
   const sections = read(root, 'CHANGELOG.md').split(/^## /m);
   assert.equal(sections[1]?.split('\n')[0], 'Unreleased');
   assert.equal(sections[2]?.split('\n')[0], version, 'The latest changelog entry must match the SDK.');
@@ -57,9 +62,11 @@ export function prepareVersion(next, root = '.') {
       return text.replaceAll(token, JSON.stringify(next));
     });
   }
-  edit('sdk/README.md', text => text
-    .replace('Private development build ' + version + '.', 'Private development build ' + next + '.')
-    .replaceAll('gotty-miden-' + version + '.tgz', 'gotty-miden-' + next + '.tgz'));
+  for (const path of installGuides) {
+    edit(path, text => text
+      .replace('Private development build ' + version + '.', 'Private development build ' + next + '.')
+      .replaceAll(archive(version), archive(next)));
+  }
   edit('CHANGELOG.md', text => {
     const notes = text.split(/^## /m)[1];
     assert.match(notes, /^- \S/m, 'Add release notes under Unreleased before preparing a version.');

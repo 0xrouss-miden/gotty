@@ -12,7 +12,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'gotty-release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const path of ['sdk/package.json', 'demo/package.json', 'package-lock.json', 'examples/package-lock.json',
-    'sdk/README.md', 'CHANGELOG.md', 'scripts/release/checklist.md']) cpSync(path, join(root, path));
+    'README.md', 'sdk/README.md', 'CHANGELOG.md', 'scripts/release/checklist.md']) cpSync(path, join(root, path));
   const read = path => readFileSync(join(root, path), 'utf8');
   const write = (path, body) => writeFileSync(join(root, path), body);
   const current = verifyVersion(root);
@@ -30,7 +30,21 @@ test('private version preparation updates both installs and promotes the curated
   assert.ok(read('CHANGELOG.md').includes('## Unreleased\n\n## ' + next + '\n\n' + note));
   assert.ok(read('CHANGELOG.md').includes('## ' + current + '\n'));
   assert.ok(read('sdk/README.md').includes('sdk/gotty-miden-' + next + '.tgz'));
+  for (const path of ['README.md', 'sdk/README.md']) {
+    assert.ok(read(path).includes('./vendor/gotty-miden-' + next + '.tgz'), path);
+    assert.ok(!read(path).includes('./vendor/gotty-miden-' + current + '.tgz'), path);
+  }
   assert.equal(existsSync(join(root, 'artifacts')), false);
+});
+
+test('a stale installation command in either README blocks version preparation', t => {
+  const { root, next, current, read, write } = fixture(t);
+  for (const path of ['README.md', 'sdk/README.md']) {
+    const original = read(path);
+    write(path, original.replace('./vendor/gotty-miden-' + current, './vendor/gotty-miden-0.0.0'));
+    assert.throws(() => prepareVersion(next, root), /Update the install command/);
+    write(path, original);
+  }
 });
 
 test('an invalid version, missing notes or drifted lock fails before writing any manifest', t => {
@@ -52,7 +66,7 @@ test('an unwritable changelog rolls back every earlier version edit', t => {
   const { root, read, write, next, current } = fixture(t);
   write('CHANGELOG.md', read('CHANGELOG.md').replace('## Unreleased', '## Unreleased\n\n- Test rollback.'));
   const paths = ['sdk/package.json', 'demo/package.json', 'package-lock.json', 'examples/package-lock.json',
-    'sdk/README.md', 'CHANGELOG.md'];
+    'README.md', 'sdk/README.md', 'CHANGELOG.md'];
   const before = paths.map(read);
   const denied = new Error('Read-only changelog');
   t.mock.method(fs, 'writeFileSync', (path, body) => {

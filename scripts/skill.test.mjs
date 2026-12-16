@@ -34,7 +34,11 @@ function checkLinks(folder, doc) {
 }
 
 test('the repository and agent instructions link to existing files and sections', () => {
-  for (const doc of ['README.md', 'AGENTS.md', 'CONTRIBUTING.md']) checkLinks(realpathSync(root), doc);
+  const docs = [
+    'README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'demo/README.md', 'examples/README.md',
+    'sdk/HISTORY.md', 'sdk/PLAN.md', 'trials/first-payment/README.md',
+  ];
+  for (const doc of docs) checkLinks(realpathSync(root), doc);
 });
 
 function writeManifest(base, name, version) {
@@ -164,6 +168,9 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     });
     delete manifest.exports['./operations'];
     writeFileSync(file, JSON.stringify(manifest));
-    await assert.rejects(check(), { code: 1, stderr: /Missing @gotty\/miden\/operations\. Check the migration guide/ });
+    await assert.rejects(check(), {
+      code: 1, stderr: /Missing @gotty\/miden\/operations\..*current private build.*guides\/wallet\.md.*Upgrade from 0\.23\.0/,
+    });
+    assert.match(readFileSync(join(sdk, 'guides/wallet.md'), 'utf8'), /^## Upgrade from 0\.23\.0$/m);
   });
 });

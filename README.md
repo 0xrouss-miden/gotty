@@ -15,39 +15,46 @@ npm ci
 npm run pack:sdk
 ```
 
-Copy the generated `.tgz` from `sdk/` to `vendor/gotty-miden.tgz` in your app. Install it there and keep the archive available to CI.
+Copy the archive from `sdk/` to your app’s `vendor/` folder. Install it from the app root and keep it available to CI.
 
 ```sh
-npm install ./vendor/gotty-miden.tgz
+npm install \
+  ./vendor/gotty-miden-0.24.0-dev.3.tgz
 ```
 
 See the setup for [Vite](./sdk/guides/wallet.md#configure-vite) or [Next.js](./sdk/guides/wallet.md#nextjs-app-router).
 
 ## Connect a wallet
 
-In an async click handler, use the selected wallet’s EIP-1193 `provider`, Ethereum `address` and an `AbortSignal` for that wallet.
+In your async click handler, use the selected wallet’s EIP-1193 `provider`, Ethereum `address` and an `AbortSignal` for that wallet. Disable repeat clicks while connecting.
 
 ```ts
-const {
-  connectMiden,
-  fromEip1193,
-  formatAmount,
-} = await import('@gotty/miden')
+const { connectMiden, fromEip1193 } =
+  await import('@gotty/miden')
+
+const wallet = fromEip1193({
+  provider,
+  address,
+})
 
 const session = await connectMiden({
-  wallet: fromEip1193({
-    provider,
-    address,
-  }),
+  wallet,
   signal,
 })
+```
+
+Keep one `session` per selected wallet in memory. Show `session.address` to receive payments. Reuse the session for USDCx balance reads and retries.
+
+```ts
+const { formatAmount } =
+  await import('@gotty/miden')
 
 const { balance } =
   await session.refresh()
 const usdcx = formatAmount(balance)
 ```
 
-Show `session.address` for receiving payments and `usdcx` for the balance. On logout or wallet change, abort the signal and call `await session.close()`.
+On logout or wallet change, abort the signal and call `await session.close()`.
 
 [First payment](./sdk/guides/first-payment.ts) · [Recovery](./sdk/guides/recovery.md) · [All guides](./sdk/README.md#guides)
 

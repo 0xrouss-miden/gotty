@@ -17,11 +17,14 @@ From the Gotty checkout, set `app` to the target project. For Claude Code, chang
 ```sh
 app=/absolute/path/to/your-app
 skills=.agents/skills
+skill=$skills/gotty-miden
 test -f "$app/package.json" &&
   mkdir -p "$app/$skills" &&
-  mkdir "$app/$skills/gotty-miden" &&
-  cp -R .agents/skills/gotty-miden/. "$app/$skills/gotty-miden/" &&
-  (cd "$app" && node "$skills/gotty-miden/scripts/check.mjs")
+  mkdir "$app/$skill" &&
+  cp -R .agents/skills/gotty-miden/. \
+    "$app/$skill/" &&
+  (cd "$app" &&
+    node "$skill/scripts/check.mjs")
 ```
 
 The checker prints the installed SDK version and guide directory. It runs offline without loading the app or opening a wallet. For other agents, point directly to the copied `SKILL.md`.
