@@ -2,10 +2,12 @@
 
 Can two independent teams each add Miden to an existing EVM app, show an address and obtain a matching receipt in **30 minutes**, then recover the same order on a second device? Run both sessions on one private build. A clean install or an internal rehearsal cannot count as either team.
 
+**Phase 3 is ready for recruitment.** We [closed the internal dev.3 wallet checks](../../sdk/PLAN.md#first-release-decision) after recovery in Brave and skipped a second computer for that settled payment. Each team tests recovery of its own order in its own app.
+
 ## Prepare both sessions
 
-1. Finish the [wallet checks](../../sdk/PLAN.md#first-release-decision) and decide whether to share this build privately. Keep the participant ZIP separate from the internal evidence. Preparing it sends nothing.
-2. Recruit two developers from different teams who have not worked on Gotty. Team A uses its selected EIP-1193 provider. Team B uses its existing typed-data signing callback. Each team needs its own app, a test wallet it controls, a separate receiving account and a second physical device. Never distribute a signing key.
+1. Recruit two developers from different teams who have not worked on Gotty. Team A uses its selected EIP-1193 provider. Team B uses its existing typed-data signing callback. Each team needs its own app, a test wallet it controls, a separate receiving account and a second physical device. Never distribute a signing key.
+2. Confirm who may receive the private build and schedule separate one-hour sessions. Share only the participant ZIP when the session starts. Keep the scorecard, internal wallet kits and evidence private.
 3. A teammate who controls the test wallet handles setup and all wallet prompts. Keep setup private from the timed developer.
    - Use a funded account or follow [steps 1–3 of the demo](../../demo/README.md#acceptance-walkthrough) with the same EVM account the app will use. Claim the faucet note. Confirm **spendable** USDCx for 0.01 plus fees. Use a second account for the receiving address (steps 1–2 only). Keep both idle.
    - Retain the funded sender's hex Miden account ID and the two Miden addresses privately. The demo's **Saved operations on this device → Download operation handle** for the confirmed faucet claim contains `accountId`. Only the team needs those values. Keep the claim record out of the new order.

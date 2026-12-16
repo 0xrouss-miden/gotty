@@ -1,6 +1,6 @@
 # Finishing the browser SDK
 
-**Recommendation for the next private beta · 15 December 2026**
+**Private testnet beta · 16 December 2026**
 
 An app should be able to add **Use Miden** beside its existing EVM login. The app supplies the selected wallet, the user reviews a payment and signs with that wallet, and Guardian co-signs and stores the account state. The user can return from a clean browser with the same key. A new Miden wallet installation would defeat the point.
 
@@ -20,14 +20,20 @@ The [0.23.0 archive](../README.md#reproduce-the-historical-0230-release) is the 
 
 ## First release decision
 
-**Keep dev.3 private while finishing the wallet checks.** The [recorded run](../examples/README.md#development-build-0240-dev3) used the same archive for a funded send, claim, cross-version recovery, lost submission response and independent native round trip. A separate Bread payment was consumed on testnet. Fresh browser profiles on one Mac covered application recovery. The physical phone was the MetaMask signer.
+**Phase 2 closed for dev.3 with seven wallet checks passed and one skipped.** The [recorded run](../examples/README.md#development-build-0240-dev3) covered a funded send and claim, cross-version recovery, a lost submission response, an independent native round trip and a payment to Bread. [MetaMask Mobile over WalletConnect](../examples/README.md#phone-rejection-retry-and-authenticator-claim) covered reconnection, rejection and a successful retry. Brave recovered both accounts and their balances on the same Mac. We skipped repeating that order on a second physical computer. Cross-computer recovery remains unverified for this run.
 
-1. **Recover the settled order on a second physical computer.** [The phone test](../examples/README.md#phone-rejection-retry-and-authenticator-claim) covered reconnection, rejection and a successful retry with MetaMask Mobile over WalletConnect. Brave restored both accounts on the original Mac. On the second computer use fresh browser profiles, pair the same phone again and compare both addresses, the original receipts and the balances after fees. Do not send or claim again.
-2. **Keep the signing checks in the release suite.** The [initial Dynamic claim](../examples/README.md#dynamic-claim-recovery) used email. On the subsequent payment, the tester confirmed an authenticator app for the three recovery signatures and the claim. The sandbox checks also covered cancellation, delayed verification, retry and reconnection. Repeat the [signing checks](../demo/README.md#check-signing-verification) when the integration or verification policy changes.
-3. **Repeat the release checks on changed package bytes.** Preserve the [candidate archive and checklist](../README.md#prepare-a-private-candidate). Check previous receipts, cancellation, lost response, balances and fees. Require the exact order, transaction ID and block. The [durable order example](./examples/durable-orders/README.md) runs locally without funds.
-4. **Then run the [two-team trial](../trials/first-payment/README.md).** Each team prepares its own funded test wallet and recipient before its developer sees the exercise. Give both the same package and quickstart. Use a provider for one app and a typed-data signer for the other. Both first attempts must produce a Miden address and matching payment receipt without help within 30 minutes of opening the instructions, including network delays. In a clean browser on a second physical device, reopen the same order and verify the receipt, balance and single payment. [Score reruns separately](../trials/first-payment/README.md#score-the-first-attempts).
+**Phase 3 starts with [two independent teams](../trials/first-payment/README.md).** Keep dev.3 private. Agree on the participants before sharing the trial ZIP. Public distribution is a separate decision.
+
+1. **Recruit and prepare.** Choose one app with an EIP-1193 provider and another with a typed-data signer. Each team prepares its own funded test wallet and recipient before its developer sees the exercise.
+2. **Time the first integration.** Give both teams the same ZIP. Each developer has 30 minutes from opening the instructions to show a Miden address and obtain a matching receipt for one public payment of 0.01 test USDCx. Include prompts and network delays. Both first attempts must succeed without help.
+3. **Verify each team's order.** Time recovery separately in a clean browser on a second physical device. Match the address, receipt and balance after fees. Confirm a single payment and no unresolved attempts. [Score reruns separately](../trials/first-payment/README.md#score-the-first-attempts).
 
 For each run, record time to address, time to receipt, number of prompts by purpose, proof mode, proof duration, first point of confusion and any intervention. Keep identifiers and private files out of shared logs. The earlier [pilot](../demo/README.md#testnet-evidence) saw five prompts to first confirmation in one flow. Measure each connector separately. Separate key discovery, lookup and session approval from the spending signature. Reuse the live session for reads. If onboarding dominates, investigate fewer Guardian prompts before adding more signers.
+
+## When to repeat internal checks
+
+- **Signing integration or verification policy changes.** Repeat the [signing checks](../demo/README.md#check-signing-verification). The [initial Dynamic claim](../examples/README.md#dynamic-claim-recovery) used email. On the subsequent payment, the tester confirmed an authenticator app for the three recovery signatures and the claim. The sandbox checks also covered cancellation, delayed verification, retry and reconnection.
+- **Package bytes change.** Preserve the [candidate archive and checklist](../README.md#prepare-a-private-candidate). Repeat the release checks, including previous receipts, cancellation, lost response, balances and fees. Require the exact order, transaction ID and block. The [durable order example](./examples/durable-orders/README.md) runs locally without funds.
 
 ## What to build next
 

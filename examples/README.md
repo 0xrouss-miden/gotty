@@ -375,7 +375,7 @@ During earlier connection checks, the tester canceled a challenge, delayed verif
 
 An independent Miden RPC check matched the public P2ID note, inclusion proof, sender, recipient, issuer, amount and both transaction IDs. The note was consumed in the claim block. From the rejection check through block 2013500, including recovery in Brave, there was exactly one send and one claim. The combined balance fell by the two fees, 0.000252 USDCx.
 
-Brave started signed out of Dynamic but already connected to the selected Ethereum account in Reown. Dynamic recovery took 64.4 seconds with three signing prompts and zero payment authorizations. Recovery with a fresh phone pairing on a second physical computer remains open.
+Brave started signed out of Dynamic but already connected to the selected Ethereum account in Reown. Dynamic recovery took 64.4 seconds with three signing prompts and zero payment authorizations. On 16 December we [closed Phase 2 for dev.3](../sdk/PLAN.md#first-release-decision) and skipped the additional test with a fresh phone pairing on a second computer. This run establishes recovery across browsers on one Mac.
 
 #### Reproduction and limits
 
