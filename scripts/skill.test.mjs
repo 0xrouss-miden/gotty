@@ -75,10 +75,16 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
 
   await subtest(t, 'shows the actual checker path and reports a missing SDK in another app', async () => {
     const path = join(alternate, 'scripts/check.mjs');
+    const literal = join(dir, path);
     const options = { cwd: dir, signal: t.signal };
     for (const flag of ['--help', '-h']) {
       const { stdout } = await runNode([path, flag], options);
-      assert.ok(stdout.split(/\r?\n/).includes(join(dir, path)), 'Keep the literal path separate from shell syntax.');
+      const lines = stdout.split(/\r?\n/);
+      assert.deepEqual(lines.filter(line => line.includes(literal)), [literal], 'Show the literal path only on its own line.');
+      const usage = lines.find(line => line.includes('node SCRIPT'));
+      assert.ok(usage, 'Show the Node invocation with a placeholder for the script path.');
+      const flags = Array.from(usage.matchAll(/\[(--[\w-]+)\]/g), ([, option]) => option);
+      assert.deepEqual(flags.sort(), ['--dynamic', '--vite', '--wallet-adapter']);
     }
     await assert.rejects(runNode([path], options), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
   });
