@@ -1,0 +1,89 @@
+# Contributing to Gotty
+
+For an app integration, start with the [SDK quickstart](./sdk/README.md). To change Gotty itself, see [how a payment works](./ARCHITECTURE.md) and [where the tests live](./AGENTS.md#work-on-gotty).
+
+## Develop and package
+
+From the repository root, use Node.js 22.13 or later on the 22.x line, or Node.js 24 or later. Install Chrome for browser tests. If it lives in a custom location, set `GOTTY_CHROME_PATH` to its executable.
+
+```sh
+npm ci
+npm run verify
+```
+
+The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 22.23.3. It also checks the SDK and API on Node 22.13.0, 24 and 26. If TypeScript runs out of heap on a smaller machine, use the same limit as CI with `NODE_OPTIONS=--max-old-space-size=4096 npm run verify`.
+
+### Focused checks
+
+| Command | What it checks |
+| --- | --- |
+| `npm test` | SDK build, wallet signatures, sessions, payments, swaps and recovery |
+| `npm run check` | TypeScript across the demo, SDK, guides and tests |
+| `npm run lint` | ESLint across the SDK, demo, examples and tests |
+| `npm run check:api` | Public types against the [dev.1 baseline](./scripts/api/README.md) and runtime exports |
+| `npm run test:orders` | Recover the [same order](./sdk/examples/durable-orders/README.md) after reopening SQLite and the wallet |
+| `npm run test:demo` | Vite startup before the first build |
+| `npm run build` | SDK compilation and static demo build in `demo/dist/` |
+| `npm run test:examples` | Wallet prompts, backup and recovery in Chrome |
+
+The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically.
+
+### Check the installed package
+
+`npm run pack:sdk` writes a private archive to `sdk/`. Use `npm run verify:package` to check the public API, compare two builds and exercise installed consumers. You can also run each check separately.
+
+| Command | What it checks |
+| --- | --- |
+| `npm run test:skill` | Local documentation links, a copied skill and missing or incompatible dependencies |
+| `npm run test:package` | TypeScript, Vite, both wallet inputs and a local proof in Chrome |
+| `npm run test:next` | Next.js with Turbopack and webpack, reloads and browser storage cleanup |
+| `npm run test:dapp` | Checkout permissions, duplicate requests and recovery across tabs |
+| `npm run check:testnet` | Live Guardian status, Miden sync and fee asset, stopping before account lookup |
+
+To include the last check in a full run, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** in the manual GitHub workflow.
+
+## Prepare a private candidate
+
+1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, installation guide and changelog. Skip this step for an existing version.
+2. From a clean checkout with Chrome and public testnet access, run `npm ci` and `npm run beta:verify`. This includes read-only sync. It saves the archive tested by the browser consumers, its checksums, the Git commit and the checklist under `artifacts/<version>/`.
+3. From that directory run `shasum -a 256 -c SHA256SUMS`. Complete the [wallet checklist](./scripts/release/checklist.md) on that exact archive and record the [candidate results](./examples/README.md#current-private-candidate).
+
+The scripts preserve earlier evidence. A different commit or digest needs a fresh output directory or a new version. Tagging, publishing and pushing are separate steps.
+
+Different zlib builds can compress identical files differently. To compare platforms, run `gzip -dc gotty-miden-*.tgz | shasum -a 256` in the candidate directory and compare the result with `tarSha256` in `verification.json`. Keep the original archive for the wallet checks.
+
+See the [beta plan](./sdk/PLAN.md) for remaining checks and the [developer trial](./trials/first-payment/README.md) for the first-payment exercise.
+
+## Browser regression on testnet
+
+`npm run test:browser` opens a temporary Vite app in Chrome. It uses a dedicated, funded, idle testnet sender. Set these values privately in the local test environment.
+
+| Variable | Value |
+| --- | --- |
+| `GOTTY_TESTNET_SIGNER_KEY` | Test signing key, used in the Node process |
+| `GOTTY_TESTNET_ACCOUNT_ID` | Sender’s existing Miden account ID |
+| `GOTTY_TESTNET_RECIPIENT` | A different Miden Testnet address |
+| `GOTTY_SDK_TARBALL` | Optional path to a verified archive. The default packs the workspace. |
+
+The test checks failed storage, cancellation, private disclosure refusal and missing backups. The browser intercepts approval uploads, proofs and submissions. See [confirmed testnet transfers](./demo/README.md#sdk-030-with-private-notes-and-interrupted-submission) for separate live evidence.
+
+Since 0.6.0 these checks use local reviews and block proposal writes. Earlier versions could leave unsigned drafts. Guardian 0.20.0 counts expired drafts against the same account state and nonce. Our historical fixture hit its 20-proposal limit after repeated runs. If only expired drafts remain, the Guardian operator can increase the limit so the next authorized transaction can advance the nonce. See [Guardian proposal admission](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/crates/server/src/services/push_delta_proposal.rs#L383-L422).
+
+## Reproduce the historical 0.23.0 release
+
+Use this build only to reproduce the recorded pilot. It cannot sync the current testnet. For new integrations, [install the current SDK](./README.md#install-the-testnet-sdk). For existing apps, see the [upgrade notes](./sdk/guides/wallet.md#upgrade-from-0230).
+
+In a comparison app, use GitHub CLI with read access to this private repository.
+
+```sh
+mkdir -p vendor &&
+  gh release download sdk-v0.23.0 --repo 0xrouss-miden/gotty \
+    --pattern gotty-miden-0.23.0.tgz --dir vendor &&
+  printf '%s\n' '24f62d6d6acc1379214a3f0931a33ec8b93e794bbb5c170fd699bd6b5b040948  vendor/gotty-miden-0.23.0.tgz' \
+    | shasum -a 256 -c - &&
+  npm install ./vendor/gotty-miden-0.23.0.tgz
+```
+
+Commit the app lockfile and make the verified archive available at the same path in CI. A workflow in another private repository needs `Contents: read` for Gotty to download the asset. To reproduce the checksum from the `sdk-v0.23.0` tag, use `umask 022` before a fresh checkout, then run `npm ci` and `npm run pack:sdk`.
+
+[GitHub release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) · [0.23.0 guide](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/sdk/README.md) · [GitHub Actions token scope](https://docs.github.com/en/actions/concepts/security/github_token)

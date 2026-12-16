@@ -34,7 +34,7 @@ function checkLinks(folder, doc) {
 }
 
 test('the repository and agent instructions link to existing files and sections', () => {
-  for (const doc of ['README.md', 'AGENTS.md']) checkLinks(realpathSync(root), doc);
+  for (const doc of ['README.md', 'AGENTS.md', 'CONTRIBUTING.md']) checkLinks(realpathSync(root), doc);
 });
 
 function writeManifest(base, name, version) {
@@ -67,7 +67,9 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
   await subtest(t, 'ships its instructions, linked resources and troubleshooting sections together', () => {
     const links = checkLinks(folder, 'SKILL.md');
     assert.ok(links.has(script));
-    assert.ok(links.has(join(folder, 'references/troubleshooting.md')));
+    for (const guide of ['payments.md', 'troubleshooting.md']) {
+      assert.ok(links.has(join(folder, 'references', guide)), 'Link ' + guide + ' from the copied skill.');
+    }
     for (const doc of readdirSync(folder, { recursive: true })) {
       if (doc !== 'SKILL.md' && doc.endsWith('.md')) checkLinks(folder, doc);
     }

@@ -328,11 +328,11 @@ If the signed approval has expired and the original proposal still holds the non
 
 ### Current private candidate
 
-Use the [versioned verification workflow](../README.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
+Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
 
 ### Development build 0.24.0-dev.3
 
-On 14 December 2026, commit `595082d` produced the private testnet archive used below. Its 210 files occupy 186,986 bytes compressed. The SHA-256 of the exact archive is `5ebf322f6f3122ea766523c7911b5987b03b4914ed78be961f7fd7a8342c9647`. The uncompressed tar SHA-256 is `9aeb338399c6119ac39d39009af637e69b25a7035268bb5e3a2920a3341d5edf`. Use the [release checks](../README.md#prepare-a-private-candidate) to verify a copy.
+On 14 December 2026, commit `595082d` produced the private testnet archive used below. Its 210 files occupy 186,986 bytes compressed. The SHA-256 of the exact archive is `5ebf322f6f3122ea766523c7911b5987b03b4914ed78be961f7fd7a8342c9647`. The uncompressed tar SHA-256 is `9aeb338399c6119ac39d39009af637e69b25a7035268bb5e3a2920a3341d5edf`. Use the [release checks](../CONTRIBUTING.md#prepare-a-private-candidate) to verify a copy.
 
 #### Live testnet payments
 
@@ -385,7 +385,7 @@ The [order test](../sdk/examples/durable-orders/README.md) covers storage failur
 
 ### Development build 0.24.0-dev.2
 
-This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../README.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)
+This private build reorganizes the [SDK internals](../ARCHITECTURE.md). The nine public import paths, version 1 operation handles and saved note formats stay the same. [Build and verify the archive](../CONTRIBUTING.md#develop-and-package) · [Beta plan](../sdk/PLAN.md)
 
 On 14 December 2026, Node 22.23.3 and 26.12.0 produced identical archives from commit `fa42ced`. The 184,830-byte package contains 207 files. Its SHA-256 is `8f585dec6d557666d6d57a805878c462449ac2e09e3f25a671b68090f0641ad1`.
 
@@ -402,7 +402,7 @@ The [funded send, claim and recovery](#development-build-0240-dev3) used the sub
 
 ### Development build 0.24.0-dev.1
 
-This build kept the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../README.md#develop-and-package)
+This build kept the dev.0 operation format. Progress and account notifications are independent of payment results. A storage checkpoint still has to succeed before approval or submission. If your app reads the account while a payment holds it, handle `account_busy` and check again once the operation settles. [Checkpoint and recovery guide](../sdk/guides/recovery.md) · [Build and check the archive](../CONTRIBUTING.md#develop-and-package)
 
 On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,638-byte archive from commit `4de250e`. Its SHA-256 was `54f3ef9a8ec72be53d34f7a8301235cd334a4ad624ebb56217d5660c0350b3bd`. All 159 files matched after both `npm install` and `npm ci` in a separate Next.js app.
 
@@ -417,7 +417,7 @@ On 13 December 2026, Node 22.23.3 and 26.12.0 produced the same 175,638-byte arc
 
 ### Development build 0.24.0-dev.0
 
-On 12 December 2026, a clean build reproduced the same 170,037-byte archive as the working tree. Its SHA-256 was `089d3e365793b814eae5e998967e618d3f9cdd0a88c5eb70157aa990f483f79b`. All 149 package files matched after both `npm install` and `npm ci` in an external Next.js app. The eight entry points from 0.23.0 retained all their named exports. [Build and check the archive](../README.md#develop-and-package)
+On 12 December 2026, a clean build reproduced the same 170,037-byte archive as the working tree. Its SHA-256 was `089d3e365793b814eae5e998967e618d3f9cdd0a88c5eb70157aa990f483f79b`. All 149 package files matched after both `npm install` and `npm ci` in an external Next.js app. The eight entry points from 0.23.0 retained all their named exports. [Build and check the archive](../CONTRIBUTING.md#develop-and-package)
 
 | Check | Result |
 | --- | --- |
@@ -463,7 +463,7 @@ Two funded accounts each authorized a small testnet payment and deliberately sto
 
 The second case used one spending signature to create the candidate, then one separate EIP-712 maintenance signature and one request from Reown. Privy signed in with SIWE in a separate profile and reconciled both files with zero maintenance signatures or maintenance requests. An independent account proof at block 1664424 matched the original Guardian head. The queue was empty, accepted new submissions and recorded `client_abandoned`. Both cases had zero transactions in their signed intervals and paid zero on-chain fees.
 
-The installed Reown example also recognized a previously landed funding operation and a different operation whose nonce had been used, with zero spend signatures or maintenance requests. The landed operation linked to its original transaction. The SDK passed 201 tests, 50 packaged browser checks and three live cancellation and storage checks. Chromium exercised switching wallets during both IndexedDB checkpoint writes. [Original funding receipt](https://testnet.midenscan.com/tx/0xdbe1584b31675bdcbf1e6d93480109b2fa6fe25d3a79589e67a291033a7ec1ee) · [Browser checks](../README.md#browser-regression-on-testnet)
+The installed Reown example also recognized a previously landed funding operation and a different operation whose nonce had been used, with zero spend signatures or maintenance requests. The landed operation linked to its original transaction. The SDK passed 201 tests, 50 packaged browser checks and three live cancellation and storage checks. Chromium exercised switching wallets during both IndexedDB checkpoint writes. [Original funding receipt](https://testnet.midenscan.com/tx/0xdbe1584b31675bdcbf1e6d93480109b2fa6fe25d3a79589e67a291033a7ec1ee) · [Browser checks](../CONTRIBUTING.md#browser-regression-on-testnet)
 
 An empty external app downloaded the 147,038-byte archive from the private GitHub release and checked its SHA-256. All 112 installed files matched after `npm install`, a clean `npm ci` and a second clean install with the optional Miden wallet adapter. Strict TypeScript checked both EVM connector contracts and the three candidate recovery methods. The core and dapp entries loaded with Dynamic absent. All 17 Chromium example checks passed. [Private release and archive](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.21.0)
 
@@ -478,7 +478,7 @@ A sender signed in to Privy via SIWE with an external Ethereum test wallet, sele
 
 A second sender profile opened the same account through Reown and imported the portable backup. It recovered the original transaction and block and reproduced the recipient file and order byte for byte, with zero spending signatures. The recipient reopened its account and read the complete piece in its confirmed vault. Independent reads matched both Guardian account commitments against Miden RPC, verified the note's inclusion in the funding block and its consumption in the claim block. [Portable sender backup](../sdk/guides/private-notes.md#send-one-private-non-fungible-asset)
 
-The same archive passed 159 SDK tests, 50 packaged browser checks and three testnet cancellation and storage checks. Four Chromium recovery cases covered old and new browser stores, a partially unavailable store and a fallback through file import. Next.js 16.4.6 production apps built with Turbopack and webpack each recovered the same funded account on first load and reload with zero spending signatures. [Run the browser checks](../README.md#browser-regression-on-testnet)
+The same archive passed 159 SDK tests, 50 packaged browser checks and three testnet cancellation and storage checks. Four Chromium recovery cases covered old and new browser stores, a partially unavailable store and a fallback through file import. Next.js 16.4.6 production apps built with Turbopack and webpack each recovered the same funded account on first load and reload with zero spending signatures. [Run the browser checks](../CONTRIBUTING.md#browser-regression-on-testnet)
 
 An empty app downloaded the 136,498-byte archive from private GitHub and verified its SHA-256. Both `npm install` and `npm ci` reproduced all 102 files. With strict TypeScript it exercised the EIP-1193 and typed-data connection contracts, the send and claim reviews, restoration and the funding receipt. The ESM entries loaded with Dynamic absent. A separate install also loaded the optional Miden wallet adapter 0.17.8. [Private release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.20.0)
 
@@ -603,7 +603,7 @@ A merchant on a second origin used the official Miden React `WalletProvider` and
 
 The recipient signed in to Privy with an external Ethereum wallet in a separate browser profile. Each account signed one spend and retained its Guardian signer policy. The payer signed six opening messages across the initial session and reload. The recipient signed one SIWE login and three opening messages. An independent RPC read verified the account transactions, public account commitments, Merkle inclusion of the payment note and consumption in the claim block. Chromium did not retain the claim submission's HTTP or gRPC status. The chain and the recipient's authenticated vault confirmed the claim. [Account sessions on two devices](../sdk/guides/wallet.md#use-the-same-account-on-two-devices)
 
-Chromium and WebKit also exercised two identical purchases, a switch of payer during payment and a lost response using a simulated ledger. The two purchases kept distinct IDs and hashes. The checkout downloaded zero WASM bytes through payment, while the wallet downloaded Miden's 21,587,350-byte module on use. Chromium restored the original document with Back and cleared its revoked account. WebKit reloaded the page during navigation and passed the persisted-event regression separately. The SDK passed 103 tests, the packaged checkout passed 44 Chromium checks, and three browser checks on testnet verified cancellation and storage failure. Fresh Vite examples built all four routes. Next.js 16.4.6 hosts built with Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload. [Next.js integration](../sdk/guides/wallet.md#nextjs-app-router) · [Testnet browser checks](../README.md#browser-regression-on-testnet)
+Chromium and WebKit also exercised two identical purchases, a switch of payer during payment and a lost response using a simulated ledger. The two purchases kept distinct IDs and hashes. The checkout downloaded zero WASM bytes through payment, while the wallet downloaded Miden's 21,587,350-byte module on use. Chromium restored the original document with Back and cleared its revoked account. WebKit reloaded the page during navigation and passed the persisted-event regression separately. The SDK passed 103 tests, the packaged checkout passed 44 Chromium checks, and three browser checks on testnet verified cancellation and storage failure. Fresh Vite examples built all four routes. Next.js 16.4.6 hosts built with Turbopack and webpack each recovered the historical 8.999748 USDCx account on a cold visit and after reload. [Next.js integration](../sdk/guides/wallet.md#nextjs-app-router) · [Testnet browser checks](../CONTRIBUTING.md#browser-regression-on-testnet)
 
 An empty ESM app downloaded the release from private GitHub. Both `npm install` and `npm ci` reproduced all 82 files byte for byte and loaded the wallet and checkout exports. Installing the optional Miden wallet adapter peer at 0.17.8 enabled the adapter entry in Node. Its server-rendered state was `Unsupported`. [Download the private prerelease](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.12.0)
 
@@ -683,7 +683,7 @@ Two Chrome sessions recovered existing accounts on Miden testnet using the insta
 | `0xb9a2ea7ab0d467413c70651465a4f9` sends | 0.009874 | 0.008748 | 0.000126 | [Block 1637748](https://testnet.midenscan.com/tx/0x361f6fa65bb53d6a5e17a7a4f92fe8a4ee69e985529798db3d31714c4941b8a3) |
 | `0x9e7fe3f8af2284c129917616534fdf` claims | 0.999874 | 1.000748 | 0.000126 | [Block 1637776](https://testnet.midenscan.com/tx/0x63920d90a9d1b4369c96af223b4e161ec7671b0881658e374e3e8e0b4ceb617f) |
 
-Miden recorded the nullifier of note `0xa561b4d8b924260c484cbaa92bb8a719c3e958625031725240d47ff47376e16d` in the claim block. Both account nonces advanced from 1 to 2 with their existing signer policies. For each transaction Guardian 0.20.0 accepted one proposal POST containing the wallet's EIP-712 signature and returned the matching approval and metadata. One earlier wallet rejection (EIP-1193 code `4001`) produced zero proposal writes. The historical account with 20 expired drafts also passed the cancellation and failed-storage browser checks with zero proposal writes. [Runnable cancellation checks](../README.md#browser-regression-on-testnet)
+Miden recorded the nullifier of note `0xa561b4d8b924260c484cbaa92bb8a719c3e958625031725240d47ff47376e16d` in the claim block. Both account nonces advanced from 1 to 2 with their existing signer policies. For each transaction Guardian 0.20.0 accepted one proposal POST containing the wallet's EIP-712 signature and returned the matching approval and metadata. One earlier wallet rejection (EIP-1193 code `4001`) produced zero proposal writes. The historical account with 20 expired drafts also passed the cancellation and failed-storage browser checks with zero proposal writes. [Runnable cancellation checks](../CONTRIBUTING.md#browser-regression-on-testnet)
 
 Two fresh browser contexts reopened the accounts and recovered the original transaction IDs and blocks from the saved handles, with zero spend signatures or additional submissions. The live node acknowledged each original submission. The lost-response and single-resend cases were exercised separately on MockChain. [Recovery API](../sdk/guides/recovery.md#recover-an-operation-after-a-reload) · [MockChain scenarios](../sdk/tests/submission-recovery.test.ts)
 
@@ -758,7 +758,7 @@ The official MetaMask Mobile 8.24.0 simulator build (4823) requested wallet rest
 
 ### Installation and browser checks
 
-An empty EVM app downloaded `gotty-miden-0.6.0.tgz` from the private GitHub release. The downloaded SHA-256 matched the archive used for the testnet payment. Both `npm install ./vendor/gotty-miden-0.6.0.tgz` and a subsequent `npm ci` succeeded. The installed package contained all 44 original files byte-for-byte, and the app imported the EIP-1193 and typed-data entry points. [Install from the release](../README.md#install-the-testnet-sdk)
+An empty EVM app downloaded `gotty-miden-0.6.0.tgz` from the private GitHub release. The downloaded SHA-256 matched the archive used for the testnet payment. Both `npm install ./vendor/gotty-miden-0.6.0.tgz` and a subsequent `npm ci` succeeded. The installed package contained all 44 original files byte-for-byte, and the app imported the EIP-1193 and typed-data entry points. [Install the current SDK](../README.md#install-the-testnet-sdk)
 
 The 0.6.0 archive installed byte-for-byte (44 files) in the Reown and Privy Vite examples and two fresh Next.js 16.4.6 hosts. Both Vite entry points and the Dynamic demo built, and the ethers signer test passed. Chrome 158 recovered the same testnet account with 8.999748 USDCx after a cold visit and a reload under each Next.js compiler (Turbopack and webpack). These four reads submitted zero transactions. [Next.js integration](../sdk/guides/wallet.md#nextjs-app-router) · [Verified payment](#private-payment-with-local-reviews-in-060)
 

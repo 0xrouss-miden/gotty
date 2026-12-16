@@ -2,7 +2,20 @@
 
 A reference app for connecting an EVM wallet to a Miden account. Sign in with email to use a Dynamic embedded wallet, or sign in with a wallet you already use. The demo sends USDCx and other fungible tokens in public or private P2ID notes. It claims single-token P2ID and P2IDE notes and shows the native fee for each payment. Transactions require the user's ECDSA signature and authorization from Guardian.
 
-Start Vite from the repository root. If upgrading an existing checkout, move the pilot's local environment file to `demo/.env.local`. [Run the demo](../README.md#run-the-demo)
+## Run the demo
+
+From the Gotty repository root, use Node.js 22.13 or later on the 22.x line, or Node.js 24 or later.
+
+```sh
+npm ci
+cp -n demo/.env.example demo/.env.local
+```
+
+Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `demo/.env.local` to the public ID of your [Dynamic sandbox](#dynamic-setup). Start the app and open [localhost:5173](http://localhost:5173).
+
+```sh
+npm run dev -- --host localhost --port 5173
+```
 
 Once Dynamic has selected an EVM wallet, choose **This browser** under **Transaction proving** to generate proofs on the device, or use the default **Remote prover** to send the witness to the displayed service. Connect to Miden with that choice. [What each service receives](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
 
@@ -118,7 +131,7 @@ For the return payment, the browser fixture forwarded the signed submission to t
 
 A standalone Vite app installed the private SDK archive. Two isolated Chrome profiles opened the milestone 1 sender simultaneously in this app. One used an EIP-1193 provider with the sender as its second exposed account. The other used a typed-data callback. Both recovered `mtst1azu76ke4ecs2zqt0wzmyu4926uflh242`, **8.999748 USDCx** and canonical nonce **2**. The EVM wallet signed two different delegated public keys. Guardian acknowledged logout for the first profile while a balance refresh was still blocked. The second refreshed again with the same balance and nonce and zero additional EVM prompts.
 
-The browser fixture held a testnet transaction signature until the app canceled the review. The previous pilot attempted an approval upload, which the fixture intercepted before transmission. Version 0.2.1 made zero upload attempts. Two separate fault-injection checks advanced the local clock into the grant expiry margin and supplied a Guardian `session_revoked` response. Both ended the Miden session with the corresponding typed reason, left the host login active, and requested zero additional wallet signatures. [Runnable cancellation check](../README.md#browser-regression-on-testnet) · [Session API](../sdk/guides/wallet.md#use-the-same-account-on-two-devices)
+The browser fixture held a testnet transaction signature until the app canceled the review. The previous pilot attempted an approval upload, which the fixture intercepted before transmission. Version 0.2.1 made zero upload attempts. Two separate fault-injection checks advanced the local clock into the grant expiry margin and supplied a Guardian `session_revoked` response. Both ended the Miden session with the corresponding typed reason, left the host login active, and requested zero additional wallet signatures. [Runnable cancellation check](../CONTRIBUTING.md#browser-regression-on-testnet) · [Session API](../sdk/guides/wallet.md#use-the-same-account-on-two-devices)
 
 The production demo also signed in to the Dynamic sandbox with an injected EIP-6963 test wallet. After a controlled revocation response, it displayed a reconnect action without requesting a signature. Selecting **Reconnect to Miden** recovered the same account and balance. Sign-out then cleared the account and its local Miden database.
 

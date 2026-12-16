@@ -1,30 +1,39 @@
-# Working on Gotty
+# Gotty for coding agents
 
-Gotty adds Miden Testnet to an app's existing EVM wallet. The app owns login, wallet selection, consent and durable orders. The browser SDK manages a session with Guardian. Keep the integration usable without a second wallet or a specific login provider.
+Use the [Gotty skill](./.agents/skills/gotty-miden/SKILL.md) to integrate `@gotty/miden` with an app’s existing EVM wallet. It covers Miden Testnet accounts, payments and recovery. For changes to this repository, [start here](#work-on-gotty).
 
-## Choose a starting point
+## Use the skill in another app
 
-| Task | Read first |
-| --- | --- |
-| Integrate Gotty into an app or diagnose an install | [gotty-miden skill](./.agents/skills/gotty-miden/SKILL.md) and [SDK quickstart](./sdk/README.md). For another repo, [copy the skill](./README.md#use-the-skill-in-another-app) into the app. |
-| Change account, signing or transaction behavior | [Architecture and ownership](./ARCHITECTURE.md), then the relevant feature in [sdk/src](./sdk/src) and its [tests](./sdk/tests). |
-| Change a wallet UI or connector | [Dynamic demo](./demo/README.md), [Reown](./examples/reown/host.tsx), [Privy](./examples/privy/host.tsx) or [shared host code](./examples/shared). Keep provider UI out of the SDK core. |
-| Check evidence or prepare a release | [Plan](./sdk/PLAN.md), [candidate results](./examples/README.md#current-private-candidate) and [release procedure](./README.md#prepare-a-private-candidate). The [private developer trial](./trials/first-payment/README.md) has its own materials and scoring. |
+[Install the SDK](./README.md#install-the-testnet-sdk) in the app. Copy the entire [`gotty-miden` folder](./.agents/skills/gotty-miden), including its checker and references.
 
-## Verify the relevant path
+| Agent | Project folder | How to invoke |
+| --- | --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `.agents/skills/` | `$gotty-miden` |
+| [GitHub Copilot](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) | `.agents/skills/` | Ask for the Gotty skill |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | `/gotty-miden` |
 
-Use Node 22.13+ on the 22.x line or Node 24+. Run `npm ci` at the repository root. Commands below start there.
+From the Gotty checkout, set `app` to the target project. For Claude Code, change `skills` to `.claude/skills`. This stops if a copy already exists.
 
-| Change | Checks |
-| --- | --- |
-| SDK implementation or public types | `npm test` builds and runs the SDK suite. Use `npm run check:api` for the public contract and `npm run test:orders` for durable recovery. |
-| Package, starter or skill | `npm run test:skill` tests portability. `npm run test:package` checks installed TypeScript and browser consumers. The demo resolves source directly. |
-| Demo or examples | `npm run test:demo` checks cold startup. For examples, run `npm run build --workspace ./sdk`, then `npm ci --prefix examples`, then `npm run test:examples`. Refresh this separate install after SDK changes. |
-| Full verification | `npm run verify` includes lint, builds, tests, two packs and installed apps in Chrome. See the [command list](./README.md#develop-and-package) for focused checks. The optional `--testnet` flag adds live reads up to account lookup. |
+```sh
+app=/absolute/path/to/your-app
+skills=.agents/skills
+test -f "$app/package.json" &&
+  mkdir -p "$app/$skills" &&
+  mkdir "$app/$skills/gotty-miden" &&
+  cp -R .agents/skills/gotty-miden/. "$app/$skills/gotty-miden/" &&
+  (cd "$app" && node "$skills/gotty-miden/scripts/check.mjs")
+```
 
-## Preserve the contracts
+The checker prints the installed SDK version and guide directory. It runs offline without loading the app or opening a wallet. For other agents, point directly to the copied `SKILL.md`.
 
-- Use the [package exports](./sdk/package.json) from host code. Keep the browser runtime lazy. Change source files and rebuild generated output. The SDK README and guides ship in the archive, so editing them changes the candidate bytes.
-- Scope sessions to the selected wallet. Abort on switch or logout. A review, retained signature and proof belong to their original session. Persist portable handles before signing and before broadcast. A lost reply calls for [checking the original operation](./sdk/guides/recovery.md).
-- Test with local fixtures first. Get specific approval before starting live wallet actions. Leave signing and verification to the user. Keep local environment files, private records, note files, codes and candidate artifacts out of commits and shared logs.
-- Distinguish local checks, read-only sync, funded runs and independent trials in reports. Record skipped checks as skipped. Keep distribution and publishing separate from verification.
+Try asking for a recovery check in an app that already sends payments.
+
+> Use the Gotty skill to trace a reload after a payment times out. Check the original transaction and block. Add a test that fails if the app requests a second spending signature.
+
+## Work on Gotty
+
+- **SDK** — Read the [architecture](./ARCHITECTURE.md) and edit [source](./sdk/src) alongside its [tests](./sdk/tests). Import through [public exports](./sdk/package.json) in host code. Keep browser code lazy. Changes to the SDK README or guides change the package bytes.
+- **Wallet integrations** — Keep login, wallet selection and consent in the host. See [Dynamic](./demo/README.md), [Reown](./examples/reown/host.tsx), [Privy](./examples/privy/host.tsx) and [shared UI](./examples/shared).
+- **Recovery** — Scope each session to one selected wallet. Abort on switch or logout. Save the operation before signing and again before broadcast. After a lost reply, [check the original operation](./sdk/guides/recovery.md).
+- **Verification** — Start with local fixtures and the [focused checks](./CONTRIBUTING.md#focused-checks). Use `npm run test:skill` for docs and skills. Run `npm run verify` for full verification. Keep live wallet actions under user control and private records out of Git and logs.
+- **Releases** — Follow the [candidate procedure](./CONTRIBUTING.md#prepare-a-private-candidate). Report simulated checks, read-only sync, funded runs and [independent trials](./trials/first-payment/README.md) separately. Record skipped checks.

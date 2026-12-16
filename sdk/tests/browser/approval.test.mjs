@@ -7,7 +7,7 @@ test('public cancellation and failed private delivery stop wallet approval', { t
   const key = process.env.GOTTY_TESTNET_SIGNER_KEY;
   const accountId = process.env.GOTTY_TESTNET_ACCOUNT_ID;
   const recipient = process.env.GOTTY_TESTNET_RECIPIENT;
-  if (!key || !accountId || !recipient) throw new Error('Set the three GOTTY_TESTNET fixture variables listed in README.md.');
+  if (!key || !accountId || !recipient) throw new Error('Set the three GOTTY_TESTNET fixture variables listed in CONTRIBUTING.md.');
   delete process.env.GOTTY_TESTNET_SIGNER_KEY;
   let signer;
   try { signer = privateKeyToAccount(key); }
