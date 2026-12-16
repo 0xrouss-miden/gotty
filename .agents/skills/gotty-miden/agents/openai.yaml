@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gotty Miden"
+  short_description: "Add Miden Testnet to an existing EVM wallet app"
+  default_prompt: "Use $gotty-miden to inspect my app, connect the selected EVM wallet to Miden Testnet and test the integration locally without live signatures or payments."

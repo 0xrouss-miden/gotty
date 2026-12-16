@@ -17,6 +17,7 @@
     "beta:prepare": "node scripts/release/prepare.mjs",
     "beta:verify": "node scripts/verify.mjs --candidate --testnet",
     "test:release": "node --test scripts/release/release.test.mjs",
+    "test:skill": "node --test scripts/skill.test.mjs",
     "verify": "node scripts/verify.mjs",
     "verify:package": "node scripts/verify.mjs --package-only",
     "test:examples": "node --test examples/tests/*.browser.mjs",
