@@ -83,8 +83,10 @@ try {
     },
   });
   if (values.help) {
-    console.log('Run from the app directory');
-    console.log('node "' + process.argv[1] + '" [--vite] [--dynamic] [--wallet-adapter]');
+    console.log('From the app directory, use node SCRIPT [--vite] [--dynamic] [--wallet-adapter]');
+    // Keep the path literal. Shell quoting differs between platforms.
+    console.log('Pass the following path as the SCRIPT argument');
+    console.log(process.argv[1]);
     console.log('  --vite            Also check the Miden peer at the Vite app root');
     console.log('  --dynamic         Check the Dynamic connector and its peers');
     console.log('  --wallet-adapter  Check the checkout and wallet adapter entries and adapter peer');

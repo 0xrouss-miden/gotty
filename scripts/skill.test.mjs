@@ -46,7 +46,7 @@ function writeManifest(base, name, version) {
 }
 
 test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t => {
-  const alternate = join('.claude', 'skills', 'gotty-miden');
+  const alternate = join("billing$legacy's app", '.claude', 'skills', 'gotty-miden');
   const { dir } = await consumerProject(t, 'gotty-skill-', async (path, signal) => {
     cpSync(join(root, skill), join(path, alternate), { recursive: true });
     const workspace = join(path, 'workspace');
@@ -76,8 +76,10 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
   await subtest(t, 'shows the actual checker path and reports a missing SDK in another app', async () => {
     const path = join(alternate, 'scripts/check.mjs');
     const options = { cwd: dir, signal: t.signal };
-    const { stdout } = await runNode([path, '--help'], options);
-    assert.ok(stdout.includes(path));
+    for (const flag of ['--help', '-h']) {
+      const { stdout } = await runNode([path, flag], options);
+      assert.ok(stdout.split(/\r?\n/).includes(join(dir, path)), 'Keep the literal path separate from shell syntax.');
+    }
     await assert.rejects(runNode([path], options), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
   });
 
@@ -123,6 +125,10 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     writeFileSync(peer, JSON.stringify({ name: 'other', version: '0.0.0' }));
     await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
     writeManifest(sdk, miden, manifest.peerDependencies[miden]);
+    for (const version of [undefined, '', 1]) {
+      writeFileSync(file, JSON.stringify({ ...manifest, version }));
+      await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
+    }
     writeFileSync(file, JSON.stringify({ ...manifest, peerDependencies: {} }));
     await assert.rejects(check('--vite'), error => {
       assert.equal(error.code, 1);
