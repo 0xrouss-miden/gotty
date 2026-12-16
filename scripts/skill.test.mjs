@@ -104,18 +104,26 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     await assert.rejects(check('--wallet-adapter'), { code: 1, stderr: /miden-wallet-adapter-base/ });
   });
 
-  await subtest(t, 'checks both checkout host files without optional adapter peers', async () => {
-    for (const name of ['dapp.js', 'dapp.d.ts']) {
-      const path = join(sdk, 'dist', name);
+  async function checkMissingFiles(entry, ...flags) {
+    for (const suffix of ['.js', '.d.ts']) {
+      const path = join(sdk, 'dist', entry + suffix);
       renameSync(path, path + '.bak');
       try {
-        await assert.rejects(check(), {
-          code: 1, stderr: /^Missing JS or declarations for @gotty\/miden\/dapp\.[^\r\n]*\r?\n?$/,
+        if (flags.length) await check();
+        await assert.rejects(check(...flags), error => {
+          assert.equal(error.code, 1);
+          assert.equal(error.stderr.trim(),
+            `Missing JS or declarations for @gotty/miden/${entry}. Build the SDK workspace or reinstall the verified archive.`);
+          return true;
         });
       } finally {
         renameSync(path + '.bak', path);
       }
     }
+  }
+
+  await subtest(t, 'checks both checkout host files without optional adapter peers', async () => {
+    await checkMissingFiles('dapp');
     await check();
   });
 
@@ -124,12 +132,9 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
       writeManifest(sdk, name, manifest.peerDependencies[name]);
     }
     await check('--dynamic', '--wallet-adapter');
-    for (const [flag, entry] of [['--dynamic', 'dynamic.js'], ['--wallet-adapter', 'dapp.d.ts'], ['--wallet-adapter', 'wallet-adapter.js']]) {
-      const path = join(sdk, 'dist', entry);
-      renameSync(path, path + '.bak');
-      await assert.rejects(check(flag), { code: 1, stderr: /Missing JS or declarations/ });
-      renameSync(path + '.bak', path);
-    }
+    await checkMissingFiles('dynamic', '--dynamic');
+    await checkMissingFiles('wallet-adapter', '--wallet-adapter');
+    await check('--dynamic', '--wallet-adapter');
   });
 
   await subtest(t, 'distinguishes the SDK peer from the app copy used by Vite dedupe', async () => {
