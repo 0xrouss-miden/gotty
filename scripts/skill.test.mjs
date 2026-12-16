@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -7,6 +7,35 @@ import { consumerProject, installConsumer, root, runNode, subtest } from '../sdk
 
 const skill = '.agents/skills/gotty-miden';
 const miden = '@miden-sdk/miden-sdk';
+
+// These guides use inline links and plain Markdown headings. Ignore fenced examples.
+function prose(file) {
+  return readFileSync(file, 'utf8').replace(/^```[^\n]*\n[\s\S]*?^```[ \t]*$/gm, '');
+}
+
+function checkLinks(folder, doc) {
+  const source = join(folder, doc);
+  const links = new Set();
+  for (const [, href] of prose(source).matchAll(/\]\(([^)]+)\)/g)) {
+    const url = new URL(href, pathToFileURL(source));
+    if (url.protocol !== 'file:') continue;
+    const target = realpathSync(url);
+    assert.ok(target.startsWith(folder + sep), href + ' in ' + doc + ' leaves its directory tree');
+    const info = statSync(target);
+    assert.ok(info.isDirectory() || info.size > 0, href + ' in ' + doc + ' points to an empty file');
+    if (url.hash) {
+      const headings = Array.from(prose(target).matchAll(/^#{1,6} +(.+)$/gm),
+        ([, title]) => title.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replaceAll(' ', '-'));
+      assert.ok(headings.includes(decodeURIComponent(url.hash.slice(1))), href + ' in ' + doc + ' points to a missing heading');
+    }
+    links.add(target);
+  }
+  return links;
+}
+
+test('the repository and agent instructions link to existing files and sections', () => {
+  for (const doc of ['README.md', 'AGENTS.md']) checkLinks(realpathSync(root), doc);
+});
 
 function writeManifest(base, name, version) {
   const dir = join(base, 'node_modules', name);
@@ -35,21 +64,13 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
   const file = join(sdk, 'package.json');
   const manifest = JSON.parse(readFileSync(file, 'utf8'));
 
-  await subtest(t, 'ships its instructions and linked resources together', () => {
-    const links = new Set();
-    for (const doc of readdirSync(folder, { recursive: true }).filter(name => name.endsWith('.md'))) {
-      const source = join(folder, doc);
-      for (const [, href] of readFileSync(source, 'utf8').matchAll(/\]\(([^)]+)\)/g)) {
-        const url = new URL(href, pathToFileURL(source));
-        if (url.protocol !== 'file:') continue;
-        const target = realpathSync(url);
-        assert.ok(target.startsWith(folder + sep));
-        assert.ok(readFileSync(target).length > 0);
-        if (doc === 'SKILL.md') links.add(target);
-      }
-    }
+  await subtest(t, 'ships its instructions, linked resources and troubleshooting sections together', () => {
+    const links = checkLinks(folder, 'SKILL.md');
     assert.ok(links.has(script));
     assert.ok(links.has(join(folder, 'references/troubleshooting.md')));
+    for (const doc of readdirSync(folder, { recursive: true })) {
+      if (doc !== 'SKILL.md' && doc.endsWith('.md')) checkLinks(folder, doc);
+    }
   });
 
   await subtest(t, 'shows the actual checker path and reports a missing SDK in another app', async () => {
@@ -103,7 +124,11 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
     writeManifest(sdk, miden, manifest.peerDependencies[miden]);
     writeFileSync(file, JSON.stringify({ ...manifest, peerDependencies: {} }));
-    await assert.rejects(check(), { code: 1, stderr: /Missing peer declaration/ });
+    await assert.rejects(check('--vite'), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stderr.split(miden).length - 1, 1, 'Report each missing peer declaration once.');
+      return true;
+    });
     writeFileSync(file, JSON.stringify(manifest));
   });
 

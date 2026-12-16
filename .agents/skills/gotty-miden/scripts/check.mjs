@@ -50,19 +50,24 @@ function check(flags) {
   const peers = [miden, '@openzeppelin/guardian-client', '@openzeppelin/miden-multisig-client'];
   if (flags.dynamic) peers.push('@dynamic-labs-sdk/client', '@dynamic-labs-sdk/evm');
   if (flags['wallet-adapter']) peers.push('@miden-sdk/miden-wallet-adapter-base');
-  function checkPeer(start, name, label = '') {
-    const expected = manifest.peerDependencies?.[name];
+  function checkPeer(start, name, expected, label = '') {
     const peer = installed(start, name);
     const actual = peer?.manifest.version;
-    if (!expected) issues.push('Missing peer declaration for ' + name);
-    else if (actual !== expected) {
+    if (actual !== expected) {
       const found = peer ? actual + ' in ' + peer.root : 'no installation';
       issues.push(label + name + ' requires ' + expected + ', found ' + found);
     } else console.log(label + name + '@' + actual, peer.root);
   }
-  for (const name of peers) checkPeer(root, name);
-  // The documented Vite resolve.dedupe setting resolves Miden from the app root.
-  if (flags.vite) checkPeer(process.cwd(), miden, 'Vite root ');
+  for (const name of peers) {
+    const expected = manifest.peerDependencies?.[name];
+    if (!expected) {
+      issues.push('Missing peer declaration for ' + name);
+      continue;
+    }
+    checkPeer(root, name, expected);
+    // The documented Vite resolve.dedupe setting resolves Miden from the app root.
+    if (flags.vite && name === miden) checkPeer(process.cwd(), name, expected, 'Vite root ');
+  }
   for (const file of ['README.md', ...guides.map(name => 'guides/' + name)]) {
     if (!isFile(join(root, file))) issues.push('Missing ' + file);
   }
