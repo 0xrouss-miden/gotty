@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
-import { build, preview } from 'vite';
 
 const exec = promisify(execFile);
 
@@ -35,7 +33,9 @@ export async function installConsumer(dir, signal, { archive, dependencies = [] 
     '--prefer-offline', resolve(archive), ...dependencies], { cwd: dir, signal });
 }
 
+// Keep the shared install fixture usable without loading a browser or Rollup's native bindings.
 async function buildConsumer(dir, signal, archive, entry) {
+  const { build } = await import('vite');
   await installConsumer(dir, signal, { archive });
   signal.throwIfAborted();
   if (entry === 'package.js') {
@@ -48,7 +48,8 @@ async function buildConsumer(dir, signal, archive, entry) {
     resolve: { dedupe: ['@miden-sdk/miden-sdk'] }, build: { target: 'esnext' } });
 }
 
-export function launchChrome() {
+export async function launchChrome() {
+  const { chromium } = await import('playwright-core');
   const executablePath = process.env.GOTTY_CHROME_PATH;
   return chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' });
 }
@@ -98,6 +99,7 @@ export async function subtest(t, ...args) {
 
 export async function launchConsumer(t, entry, archive = process.env.GOTTY_SDK_TARBALL) {
   const { dir, open } = await consumerProject(t, 'gotty-consumer-', (path, signal) => buildConsumer(path, signal, archive, entry));
+  const { preview } = await import('vite');
   const server = await open(() => preview({ root: dir, configFile: false, logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } }));
   const browser = await open(launchChrome);
   return { dir, page: await browser.newPage(), origin: new URL(server.resolvedUrls.local[0]).origin };
