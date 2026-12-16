@@ -35,9 +35,9 @@ function check(flags) {
   }
 
   const issues = [];
-  const entries = ['.', './operations'];
+  const entries = ['.', './operations', './dapp'];
   if (flags.dynamic) entries.push('./dynamic');
-  if (flags['wallet-adapter']) entries.push('./dapp', './wallet-adapter');
+  if (flags['wallet-adapter']) entries.push('./wallet-adapter');
   for (const key of entries) {
     const file = manifest.exports[key];
     if (typeof file !== 'string' || !file.endsWith('.js') ||
@@ -89,9 +89,10 @@ try {
     // Keep the path literal. Shell quoting differs between platforms.
     console.log('Pass the following path as the SCRIPT argument');
     console.log(process.argv[1]);
+    console.log('Checks @gotty/miden, @gotty/miden/operations and @gotty/miden/dapp by default.');
     console.log('  --vite            Also check the Miden peer at the Vite app root');
     console.log('  --dynamic         Check the Dynamic connector and its peers');
-    console.log('  --wallet-adapter  Check the checkout and wallet adapter entries and adapter peer');
+    console.log('  --wallet-adapter  Check the wallet adapter entry and its peer');
   } else check(values);
 } catch (error) {
   console.error(error.message);

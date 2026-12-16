@@ -18,7 +18,7 @@ skill=.agents/skills/gotty-miden
 node "$skill/scripts/check.mjs"
 ```
 
-For other locations, use `scripts/check.mjs` relative to this skill. Add `--vite` at the Vite root to check Miden deduplication. Use `--dynamic` for `@gotty/miden/dynamic` and `--wallet-adapter` for `@gotty/miden/wallet-adapter`. A checkout host using only `@gotty/miden/dapp` can omit both adapter flags.
+For other locations, use `scripts/check.mjs` relative to this skill. The default check covers the SDK, `@gotty/miden/operations` and `@gotty/miden/dapp`. Add `--vite` at the Vite root to check Miden deduplication. Use `--dynamic` for `@gotty/miden/dynamic` and `--wallet-adapter` for `@gotty/miden/wallet-adapter`.
 
 If the SDK is missing, verify the supplied private archive’s checksum and install it from the app’s `vendor/` folder. For a local build, run `npm ci` and `npm run pack:sdk` in Gotty. Keep the archive available to CI and rerun the checker. Avoid the public registry.
 

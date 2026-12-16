@@ -88,6 +88,8 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
       const lines = stdout.split(/\r?\n/);
       assert.deepEqual(lines.filter(line => line.includes(literal)), [literal], 'Show the literal path only on its own line.');
       assert.equal(lines[0], 'From the app directory, use node SCRIPT [--vite] [--dynamic] [--wallet-adapter]');
+      assert.ok(lines.includes('Checks @gotty/miden, @gotty/miden/operations and @gotty/miden/dapp by default.'));
+      assert.ok(lines.includes('  --wallet-adapter  Check the wallet adapter entry and its peer'));
     }
     await assert.rejects(runNode([path], options), { code: 1, stderr: /@gotty\/miden.*\.tgz/ });
   });
@@ -100,6 +102,21 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     assert.ok(stdout.includes(join(sdk, 'guides')));
     await assert.rejects(check('--dynamic'), { code: 1, stderr: /@dynamic-labs-sdk\/evm/ });
     await assert.rejects(check('--wallet-adapter'), { code: 1, stderr: /miden-wallet-adapter-base/ });
+  });
+
+  await subtest(t, 'checks both checkout host files without optional adapter peers', async () => {
+    for (const name of ['dapp.js', 'dapp.d.ts']) {
+      const path = join(sdk, 'dist', name);
+      renameSync(path, path + '.bak');
+      try {
+        await assert.rejects(check(), {
+          code: 1, stderr: /^Missing JS or declarations for @gotty\/miden\/dapp\.[^\r\n]*\r?\n?$/,
+        });
+      } finally {
+        renameSync(path + '.bak', path);
+      }
+    }
+    await check();
   });
 
   await subtest(t, 'checks each optional entry independently of the installed peers', async () => {
