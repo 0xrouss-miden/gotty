@@ -5,10 +5,41 @@ Use an app's existing EVM wallet to open or recover a Miden Testnet account, rev
 | Start here | What you get |
 | --- | --- |
 | [Try the current SDK](./sdk/README.md) | A private development package, a [TypeScript payment example](./sdk/guides/first-payment.ts) and an exact receipt check. |
+| [Work with a coding agent](#work-with-a-coding-agent) | A [portable skill](./.agents/skills/gotty-miden/SKILL.md) for app integration and [repository instructions](./AGENTS.md) for SDK changes. |
 | [Upgrade from 0.23.0](./sdk/guides/wallet.md#upgrade-from-0230) | Current testnet compatibility and how to preserve account and payment records. |
 | [Check the candidate](./examples/README.md#current-private-candidate) | Archive checksum, live network checks and [tested wallets](./examples/README.md#tested-wallets-and-environments). |
 | [Prepare the developer trial](./trials/first-payment/README.md) | One private package, two wallet inputs and a scorecard for the first payment and recovery. |
 | [Finish the browser beta](./sdk/PLAN.md) | Proposed release criteria, remaining tests and the next product decisions. |
+
+## Work with a coding agent
+
+In this checkout, point your agent at [AGENTS.md](./AGENTS.md) for development or [SKILL.md](./.agents/skills/gotty-miden/SKILL.md) for integration. Try this prompt in the app that owns the wallet.
+
+> Use $gotty-miden to add a **Use Miden** button next to our existing login. Reuse the selected wallet, show the testnet receiving address and balance, and close the session on logout or wallet change. Test with mocks. Stop before any live wallet prompt.
+
+### Use the skill in another app
+
+If you received the test candidate, verify its [recorded SHA-256](./examples/README.md#current-private-candidate) before installation. Otherwise, [pack the SDK locally](./sdk/README.md#install-in-another-app). Install the private archive in your app. It contains the guides and TypeScript starters.
+
+The skill lives separately in this repository. From the Gotty checkout, set `app` to your app's directory and copy the whole skill. The command stops if the destination already exists.
+
+```sh
+app=/absolute/path/to/your-app
+skills=.agents/skills
+test -f "$app/package.json" &&
+  mkdir -p "$app/$skills" &&
+  mkdir "$app/$skills/gotty-miden" &&
+  cp -R .agents/skills/gotty-miden/. "$app/$skills/gotty-miden/" &&
+  (cd "$app" && node "$skills/gotty-miden/scripts/check.mjs")
+```
+
+Use the default path for [Codex](https://learn.chatgpt.com/docs/build-skills) or [GitHub Copilot](https://docs.github.com/en/copilot/concepts/customizations/agent-skills). For [Claude Code](https://code.claude.com/docs/en/skills), set `skills=.claude/skills` instead and invoke `/gotty-miden`. For other agents, give the path to the copied `SKILL.md`.
+
+The check prints the installed version and guide directory. It reads local npm files without running app code, contacting testnet or opening a wallet. Add `--dynamic` or `--wallet-adapter` to check those optional peers. See [troubleshooting](./.agents/skills/gotty-miden/references/troubleshooting.md) for build, wallet and recovery issues.
+
+For an app that already sends payments, try a recovery task.
+
+> Use the Gotty skill to trace what happens when a customer reloads after a payment timeout. Check the saved order against the exact transaction and block. Add a regression test that fails if reloading requests another spending signature.
 
 ## Install the testnet SDK
 
@@ -62,6 +93,7 @@ From a fresh checkout, run `npm ci` and `npm run verify` with Chrome installed. 
 | --- | --- |
 | `npm test` | Builds the SDK and tests wallet signatures, account sessions, payment effects, private SWAP creation and settlement, and recovery across sessions. |
 | `npm run check:api` | Compares the nine public entry points with the [dev.1 declarations](./scripts/api/README.md) and checks runtime exports. |
+| `npm run test:skill` | Copies the skill into a clean app, checks a freshly installed archive and exercises missing, incompatible and optional dependencies. No Chrome or wallet required. |
 | `npm run check:testnet` | Opens the installed SDK in Chrome and checks live Guardian status, Miden sync, the fee asset and temporary store cleanup. Stops before account lookup. |
 | `npm run test:next` | Builds an independent Next.js App Router app with Turbopack and webpack. Chrome checks both wallet inputs on first load and reload, then starts the Miden WASM client and verifies IndexedDB cleanup after a simulated failure while loading the genesis block. |
 | `npm run test:package` | Installs the archive in empty apps, checks strict TypeScript with Bundler and NodeNext and both wallet inputs, then proves a private claim locally in Chrome on Miden's test chain. |
