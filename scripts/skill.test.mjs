@@ -118,13 +118,17 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     await check('--vite');
   });
 
-  await subtest(t, 'rejects unreadable, mislabeled and incomplete manifests', async () => {
+  await subtest(t, 'rejects unreadable, mislabeled and incomplete manifests', async scenario => {
+    const original = readFileSync(file);
     const peer = writeManifest(sdk, miden, manifest.peerDependencies[miden]);
+    const originalPeer = readFileSync(peer);
+    scenario.after(() => writeFileSync(file, original));
+    scenario.after(() => writeFileSync(peer, originalPeer));
     writeFileSync(peer, '{');
     await assert.rejects(check(), { code: 1, stderr: /Cannot read/ });
     writeFileSync(peer, JSON.stringify({ name: 'other', version: '0.0.0' }));
     await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
-    writeManifest(sdk, miden, manifest.peerDependencies[miden]);
+    writeFileSync(peer, originalPeer);
     for (const version of [undefined, '', 1]) {
       writeFileSync(file, JSON.stringify({ ...manifest, version }));
       await assert.rejects(check(), { code: 1, stderr: /Unexpected package/ });
@@ -132,10 +136,11 @@ test('the Gotty skill works outside the checkout', { timeout: 180_000 }, async t
     writeFileSync(file, JSON.stringify({ ...manifest, peerDependencies: {} }));
     await assert.rejects(check('--vite'), error => {
       assert.equal(error.code, 1);
-      assert.equal(error.stderr.split(miden).length - 1, 1, 'Report each missing peer declaration once.');
+      const required = Object.keys(manifest.peerDependencies).filter(name => !manifest.peerDependenciesMeta[name]?.optional);
+      assert.deepEqual(error.stderr.trim().split(/\r?\n/).sort(),
+        required.map(name => 'Missing peer declaration for ' + name).sort());
       return true;
     });
-    writeFileSync(file, JSON.stringify(manifest));
   });
 
   await subtest(t, 'reports incomplete guides, missing declarations and older archives', async () => {
