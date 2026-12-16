@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # TypeScript and the API compatibility check exceed the runner's 2 GiB default.
+  NODE_OPTIONS: --max-old-space-size=4096
+
 concurrency:
   group: sdk-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
