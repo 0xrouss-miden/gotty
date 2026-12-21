@@ -156,7 +156,7 @@ export async function createGuardianFixture(t: TestContext) {
   const guardianApi = GuardianHttpClient.prototype;
   const publishOverHttp = guardianApi.pushDeltaProposal;
   // The local Guardian holds pending wire responses. Its clients generate and verify the actual proposals.
-  t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
+  t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.22.0',
     sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
   t.mock.method(guardianApi, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId }] }));
   t.mock.method(guardianApi, 'getState', async () => state);

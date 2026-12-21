@@ -63,10 +63,9 @@ export function checkGuardianStatus(status: Pick<StatusResponse, 'status' | 'env
     throw new PilotError('The configured Guardian must use Miden Testnet.');
   }
   const version = typeof status.version === 'string' ? status.version : 'unknown';
-  // Transactions are executed by Gotty. A 0.20 Guardian can still serve state and co-sign.
-  // Asking the server to execute a 0.19 request would require Guardian 0.21.
-  if (!/^0\.(?:20|21)\.(?:0|[1-9]\d*)$/.test(version)) {
-    throw new PilotError(`This wallet requires a stable Guardian 0.20.x or 0.21.x release. The endpoint reports ${version}.`);
+  // Gotty executes locally, so it does not depend on the execution attempt reported since Guardian 0.22.
+  if (!/^0\.(?:20|21|22)\.(?:0|[1-9]\d*)$/.test(version)) {
+    throw new PilotError(`This wallet requires a stable Guardian 0.20.x, 0.21.x or 0.22.x release. The endpoint reports ${version}.`);
   }
   if (status.sessions?.requestAuthVersion !== SESSION_REQUEST_VERSION) {
     throw new PilotError(`The Guardian endpoint must support v${SESSION_REQUEST_VERSION} sessions.`);

@@ -36,8 +36,8 @@ The demo runs at `http://localhost:5173`. `npm run build` generates `demo/dist/`
 | Dependency | Version or service |
 | --- | --- |
 | Dynamic JavaScript SDK | `@dynamic-labs-sdk/client`, `evm`, and `react-hooks` 1.53.0 |
-| Guardian SDK and server | SDK 0.21.0, stable 0.20.x or 0.21.x server with v2 sessions at `https://guardian-testnet.openzeppelin.com` |
-| Miden SDK | `@miden-sdk/miden-sdk` 0.19.0 |
+| Guardian SDK and server | SDK 0.22.0, stable 0.20.x, 0.21.x or 0.22.x server with v2 sessions at `https://guardian-testnet.openzeppelin.com` |
+| Miden SDK | `@miden-sdk/miden-sdk` 0.19.2 |
 | RPC and remote prover | `https://rpc.testnet.miden.io`, `https://tx-prover.testnet.miden.io` |
 | Note Transport | `https://transport.testnet.miden.io` |
 | Faucet and explorer | `https://faucet.testnet.miden.io`, `https://testnet.midenscan.com` |

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MidenClient, RpcClient, TransactionSummary, Word } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner, MultisigClient } from '@openzeppelin/miden-multisig-client';
-import type { DeltaObject, ExecutionDelta, Signer } from '@openzeppelin/guardian-client';
+import type { DeltaObject, ExecutionDelta, ProposalToSign, Signer } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, unavailableWorker } from './helpers/swap-fixture.ts';
@@ -31,6 +31,8 @@ test('a proof can only be resent under the original reservation', async t => {
       if (localOnly) unavailableWorker(t);
       const signingWallet = new EcdsaSigner(owner), ack = new EcdsaSigner(guardian);
       const signatures = t.mock.method(signingWallet, 'signCommitment');
+      const signProposal = t.mock.fn((proposal: ProposalToSign) => signingWallet.signCommitment(proposal.commitment));
+      if (mode === 'lost response') Object.assign(signingWallet, { signProposal });
       const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
       let guarded!: Signer, requestAuth = false;
       t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => { guarded = signer; });
@@ -328,6 +330,9 @@ test('a proof can only be resent under the original reservation', async t => {
         indexed = true;
         await assert.rejects(session.retrySubmission(txId));
         assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
+        assert.deepEqual(signProposal.mock.calls.map(call => call.arguments[0]), [{
+          commitment: review.id, accountId, txSummary: published.deltaPayload.txSummary.data, guardianEndpoint: network.guardianUrl,
+        }]);
       } else if (mode === 'logout during retry save') {
         await assert.rejects(session.retrySubmission(txId, caller.signal), { name: 'AbortError' });
         try {

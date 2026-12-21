@@ -94,6 +94,13 @@ test('one reviewed candidate produces one owner-authenticated maintenance POST a
   assert.equal(await verifier.signRequest(review.accountId, Number(headers.get('x-timestamp')), RequestAuthPayload.fromRequest(body)), signature);
 });
 
+test('candidate authentication forwards the configured Guardian endpoint to the owner', async t => {
+  const f = await fixture(t);
+  const signer = { ...f.signer, signRequestWithSignal: undefined, signRequest: t.mock.fn(f.signer.signRequest!) };
+  await f.run({ signer });
+  assert.deepEqual(signer.signRequest.mock.calls[0].arguments[3], { guardianEndpoint: 'https://guardian.invalid' });
+});
+
 test('a changed Guardian client cannot acknowledge a candidate without the reviewed dispatch', async t => {
   const f = await fixture(t);
   t.mock.method(GuardianHttpClient.prototype, 'abandonCandidate', async () => ({

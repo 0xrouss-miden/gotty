@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { MidenClient } from '@miden-sdk/miden-sdk';
-import { GuardianHttpClient } from '@openzeppelin/guardian-client';
+import { GuardianHttpClient, type ProposalToSign } from '@openzeppelin/guardian-client';
 import { GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { connectEvmSigner, connectMiden, fromEip1193, fromTypedDataSigner, GuardianSessionEndedError, midenTestnet } from '../src/index.ts';
@@ -11,6 +11,7 @@ import { guardGuardianExecution, guardGuardianDispatch } from '../src/miden/guar
 import { AccountObserver } from '../src/miden/account/observer.ts';
 
 const accountId = '0xb9ed5b35ce20a1016f70b64e54aad7';
+const proposal = { accountId, commitment: '0x01' + '00'.repeat(31), txSummary: 'AQ==', guardianEndpoint: 'https://guardian.invalid' };
 
 test('invalid or unavailable proving stops before the host wallet is contacted', async t => {
   const request = t.mock.fn(async () => { throw new Error('Wallet contacted'); });
@@ -92,7 +93,7 @@ test('connecting preserves the selected network while the EVM wallet signs', asy
 
 test('a late provider response from a canceled approval cannot close a re-used wallet binding', async () => {
   const account = privateKeyToAccount(generatePrivateKey());
-  const id = '0x01' + '00'.repeat(31);
+  const id = proposal.commitment;
   for (const result of ['removed', 'disconnected', 'unauthorized'] as const) {
     let hold = false;
     let reached!: () => void, release!: () => void;
@@ -111,7 +112,7 @@ test('a late provider response from a canceled approval cannot close a re-used w
     const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
     const operation = new AbortController();
     hold = true;
-    const approval = authority.approve(id, operation.signal, () => Promise.resolve(authority.signer.signCommitment(id)));
+    const approval = authority.approve(proposal, operation.signal, () => Promise.resolve(authority.signer.signCommitment(id)));
     await reading;
     operation.abort();
     await assert.rejects(approval, { name: 'AbortError' });
@@ -246,6 +247,34 @@ test('a passive read blocks Guardian wallet fallback before invoking the signer'
   assert.equal(signatures(), beforeRead + 1);
 });
 
+test('a dedicated Guardian approval only signs the reviewed proposal under the active reservation', async t => {
+  const { binding, host } = await connectedSigner();
+  t.after(() => binding.close());
+  const events: string[] = [];
+  const operation = new AbortController();
+  const authority = createAccountAuthority(Object.assign(binding.signer, {
+    signCommitment() { assert.fail('Unexpected bare commitment'); },
+    signProposal(request: ProposalToSign) {
+      events.push('wallet');
+      assert.deepEqual(request, proposal);
+      operation.abort();
+      return 'late signature';
+    },
+  }), binding.assertActive, host.signal);
+  const sign = async (request = proposal) => authority.signer.signProposal!(request);
+  await assert.rejects(sign(), /Review the transaction/);
+  await authority.approve(proposal, host.signal, async () => {
+    await assert.rejects(async () => authority.signer.signCommitment(proposal.commitment), /reviewed Guardian proposal/);
+    for (const field of Object.keys(proposal)) {
+      await assert.rejects(sign({ ...proposal, [field]: 'other' }), /review/i);
+    }
+  });
+  assert.equal(events.length, 0);
+  await assert.rejects(authority.approve(proposal, operation.signal, sign, async () => { events.push('check'); }), { name: 'AbortError' });
+  assert.deepEqual(events, ['check', 'wallet']);
+  await assert.rejects(sign(), /Review the transaction/);
+});
+
 test('canceling an open transaction prompt drops the late signature and leaves the next review usable', async () => {
   const account = privateKeyToAccount(generatePrivateKey());
   const host = new AbortController();
@@ -262,17 +291,17 @@ test('canceling an open transaction prompt drops the late signature and leaves t
   } });
   const binding = await connectEvmSigner({ wallet, signal: host.signal });
   const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
-  const id = `0x01${'00'.repeat(31)}`;
+  const id = proposal.commitment;
   const operation = new AbortController();
   let received = 0;
   const approve = async () => { await authority.signer.signCommitment(id); received++; };
-  const attempt = authority.approve(id, operation.signal, approve);
+  const attempt = authority.approve(proposal, operation.signal, approve);
   const prompt = await inWallet;
   operation.abort();
   await assert.rejects(attempt, { name: 'AbortError' });
   assert.equal(prompt.aborted, true);
   release();
-  await authority.approve(id, host.signal, approve);
+  await authority.approve(proposal, host.signal, approve);
   assert.equal(received, 1);
   assert.equal(binding.signal.aborted, false);
   binding.close();

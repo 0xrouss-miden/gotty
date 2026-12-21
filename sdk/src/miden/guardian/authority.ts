@@ -1,19 +1,19 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
-import type { RequestAuthPayload, SessionEndReason, Signer } from '@openzeppelin/guardian-client';
+import type { ProposalToSign, RequestAuthPayload, SessionEndReason, SignContext, Signer } from '@openzeppelin/guardian-client';
 import { whileActive } from '../../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from '../errors.ts';
 
 export type AccountSigner = Signer & {
   bindAccountKey?(client: MidenClient, accountId: string): Promise<void>;
   signCommitmentWithSignal?(id: string, signal: AbortSignal, beforePrompt?: () => Promise<void>): Promise<string>;
-  signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal): Promise<string>;
+  signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal, context?: SignContext): Promise<string>;
 };
 
 /** Guardian can request a wallet signature in the same call that detects a lost grant. */
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
-  let approval: { id: string; signal: AbortSignal; beforeSign?: (active: AbortSignal) => Promise<void> } | undefined;
+  let approval: { proposal: ProposalToSign; signal: AbortSignal; beforeSign?: (active: AbortSignal) => Promise<void> } | undefined;
   let executing: AbortSignal | undefined;
   let reading = 0;
 
@@ -33,7 +33,34 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     });
   }
 
-  const signReviewed = guard<[string, AbortSignal, (() => Promise<void>)?], string>(source.signCommitmentWithSignal ?? source.signCommitment);
+  const signCommitment = guard<[string, AbortSignal, (() => Promise<void>)?], string>(source.signCommitmentWithSignal ?? source.signCommitment);
+  const signProposal = source.signProposal && guard(source.signProposal);
+
+  async function signReviewed(id: string, request?: ProposalToSign) {
+    assertActive();
+    if (!approval || approval.proposal.commitment.toLowerCase() !== id.toLowerCase()) {
+      throw new PilotError('Review the transaction before signing.');
+    }
+    const { proposal, signal: operation, beforeSign } = approval;
+    // A wallet with a dedicated approval prompt must see exactly what the host reviewed.
+    if (signProposal && (!request || request.txSummary !== proposal.txSummary ||
+        request.accountId !== proposal.accountId || request.guardianEndpoint !== proposal.guardianEndpoint)) {
+      throw new PilotError('The signing request differs from the reviewed Guardian proposal.');
+    }
+    operation.throwIfAborted();
+    const sign = (recheck?: () => Promise<void>) => signProposal
+      ? signProposal({ ...proposal }) : signCommitment(id, operation, recheck);
+    if (!beforeSign) return whileActive(operation, sign);
+    // A connector may finish a device check after cancel, or retain the callback after returning a signature.
+    const prompt = new AbortController();
+    const active = AbortSignal.any([operation, prompt.signal]);
+    const recheck = () => whileActive(active, () => beforeSign(active));
+    try {
+      await recheck();
+      return await whileActive(operation, () => sign(recheck));
+    } finally { prompt.abort(); }
+  }
+
   const signer: AccountSigner = {
     commitment: source.commitment,
     publicKey: source.publicKey,
@@ -47,22 +74,8 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     signSessionGrant: source.signSessionGrant && guard(source.signSessionGrant),
     signSessionRevokeAll: source.signSessionRevokeAll && guard(source.signSessionRevokeAll),
     bindAccountKey: source.bindAccountKey && guard(source.bindAccountKey),
-    async signCommitment(id) {
-      assertActive();
-      if (!approval || approval.id !== id.toLowerCase()) throw new PilotError('Review the transaction before signing.');
-      // Guardian uploads the approval as soon as the signer returns it.
-      const { signal: operation, beforeSign } = approval;
-      operation.throwIfAborted();
-      if (!beforeSign) return whileActive(operation, () => signReviewed(id, operation));
-      // A connector may finish a device check after cancel, or retain the callback after returning a signature.
-      const prompt = new AbortController();
-      const active = AbortSignal.any([operation, prompt.signal]);
-      const recheck = () => whileActive(active, () => beforeSign(active));
-      try {
-        await recheck();
-        return await whileActive(operation, () => signReviewed(id, operation, recheck));
-      } finally { prompt.abort(); }
-    },
+    signCommitment: id => signReviewed(id),
+    signProposal: signProposal && (request => signReviewed(request.commitment, request)),
   };
   return {
     signer, signal, assertActive,
@@ -84,10 +97,10 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));
     },
-    async approve<T>(id: string, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: (active: AbortSignal) => Promise<void>): Promise<T> {
+    async approve<T>(proposal: ProposalToSign, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: (active: AbortSignal) => Promise<void>): Promise<T> {
       assertActive();
       operation.throwIfAborted();
-      approval = { id: id.toLowerCase(), signal: operation, beforeSign };
+      approval = { proposal: { ...proposal }, signal: operation, beforeSign };
       try { return await sign(); }
       finally { approval = undefined; }
     },

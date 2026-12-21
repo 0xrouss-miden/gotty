@@ -251,7 +251,10 @@ export class ReviewApproval {
         approved = await publish();
       } else {
         notify(() => progress('signing'));
-        approved = await this.#io.authority.approve(proposal.id, signal, publish, beforePrompt);
+        approved = await this.#io.authority.approve({
+          commitment: review.id, accountId: review.operation.accountId,
+          txSummary: proposal.txSummary, guardianEndpoint: guardian.endpoint,
+        }, signal, publish, beforePrompt);
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matchesIntent(approved.metadata, intent)) {

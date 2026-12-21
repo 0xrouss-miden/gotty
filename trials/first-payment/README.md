@@ -2,7 +2,7 @@
 
 Can two independent teams each add Miden to an existing EVM app, show an address and obtain a matching receipt in **30 minutes**, then recover the same order on a second device? Run both sessions on one private build. A clean install or an internal rehearsal cannot count as either team.
 
-**Phase 3 is ready for recruitment.** We [closed the internal dev.3 wallet checks](../../sdk/PLAN.md#first-release-decision) after recovery in Brave and skipped a second computer for that settled payment. Each team tests recovery of its own order in its own app.
+**The archived dev.3 trial ZIP cannot open accounts on Guardian 0.22.** The preparation script below reproduces that ZIP. Before sharing a new trial, repeat the [wallet checks](../../sdk/PLAN.md#when-to-repeat-internal-checks) on a compatible build and update the trial archive, digest and participant instructions together. Each team tests recovery of its own order in its own app.
 
 ## Prepare both sessions
 

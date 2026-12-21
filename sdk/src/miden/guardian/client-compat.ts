@@ -1,7 +1,7 @@
 import { GuardianHttpClient, GuardianHttpError, type Signer } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
 
-// Guardian 0.21 has no per-request dispatch hook. Guard only the client owned
+// Guardian 0.22 has no per-request dispatch hook. Guard only the client owned
 // by the account reservation. Wait for the request to settle before release.
 type Method = (...args: never[]) => unknown;
 type Override = { target: object; name: string; wrap: (original: Method) => Method };
@@ -116,13 +116,13 @@ export async function postCandidateRequest({
   let refusal: GuardianHttpError | undefined;
   guardian.setSigner({
     ...signer,
-    async signRequest(id, timestamp, payload) {
+    async signRequest(id, timestamp, payload, context) {
       check();
       if (prompted || id !== accountId || new TextDecoder().decode(payload.toBytes()) !== body) {
         throw new PilotError('The candidate signing request does not match the reviewed operation.');
       }
       prompted = true;
-      const signature = await signRequest(id, timestamp, payload);
+      const signature = await signRequest(id, timestamp, payload, context);
       check();
       signed = true;
       return signature;

@@ -1,6 +1,6 @@
 {
   "name": "@gotty/miden",
-  "version": "0.24.0-dev.3",
+  "version": "0.24.0-dev.4",
   "private": true,
   "description": "Connect an existing EVM wallet to a Guardian-backed Miden Testnet account",
   "type": "module",
@@ -36,10 +36,10 @@
   "peerDependencies": {
     "@dynamic-labs-sdk/client": "1.53.0",
     "@dynamic-labs-sdk/evm": "1.53.0",
-    "@miden-sdk/miden-sdk": "0.19.0",
+    "@miden-sdk/miden-sdk": "0.19.2",
     "@miden-sdk/miden-wallet-adapter-base": "0.19.0",
-    "@openzeppelin/guardian-client": "0.21.0",
-    "@openzeppelin/miden-multisig-client": "0.21.0"
+    "@openzeppelin/guardian-client": "0.22.0",
+    "@openzeppelin/miden-multisig-client": "0.22.0"
   },
   "peerDependenciesMeta": {
     "@dynamic-labs-sdk/client": { "optional": true },

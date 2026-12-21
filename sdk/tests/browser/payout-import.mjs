@@ -75,7 +75,7 @@ export async function testPayoutImport(t, page, origin) {
   await page.waitForFunction(() => window.importPayout);
   const signer = await page.evaluate(address => window.importPayout.signer(address), wallet.address);
   const { guardian, response, ...fixture } = await mintFixture(signer);
-  const services = { status: { status: 'ok', environment: 'testnet', version: '0.20.0', sessions: { request_auth_version: 2, max_ttl_seconds: 3600 } },
+  const services = { status: { status: 'ok', environment: 'testnet', version: '0.22.0', sessions: { request_auth_version: 2, max_ttl_seconds: 3600 } },
     'state/lookup': { accounts: [] }, pubkey: { commitment: guardian }, configure: { success: true },
     session: { request_auth_version: 2 }, 'session/logout': { revoked: true } };
   await page.route(origin + '/guardian/**', route => {

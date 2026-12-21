@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.24.0-dev.4
+
+- Connect to stable Guardian 0.22.x testnet servers with v2 sessions. Gotty still executes transactions locally and supports Guardian 0.20.x and 0.21.x.
+- Pass the reviewed transaction summary, account and Guardian endpoint to signers that implement `signProposal`. EVM wallets keep their existing EIP-712 flow.
+- Update both OpenZeppelin clients to 0.22.0 and Miden JS to 0.19.2. Apps that pin these dependencies should [align their versions](./sdk/guides/wallet.md#upgrade-from-dev3).
+
 ## 0.24.0-dev.3
 
 - Recover a public USDCx order in another browser using the durable payment guide and the app’s stored operation. The SQLite example keeps one reservation through a server restart.

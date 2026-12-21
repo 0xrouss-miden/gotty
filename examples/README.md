@@ -20,7 +20,7 @@ npm install --save-exact @solana-program/system@0.10.0 @solana-program/token@0.9
 
 ### Tested wallets and environments
 
-The development SDK targets Miden testnet with Miden JS 0.19.0 and OpenZeppelin clients 0.21.0. [Upgrade from 0.23.0](../sdk/guides/wallet.md#upgrade-from-0230) Each row names the environment and links to the recorded run. The standalone examples pin Reown AppKit 2.0.0, Privy React Auth 3.52.1 and the Dynamic SDK at 1.53.0. [Example versions](package.json) · [Dynamic versions](../demo/package.json)
+The development SDK targets Miden testnet with Miden JS 0.19.2 and OpenZeppelin clients 0.22.0. [Upgrade from 0.23.0](../sdk/guides/wallet.md#upgrade-from-0230) Each row names the environment and links to the recorded run. The standalone examples pin Reown AppKit 2.0.0, Privy React Auth 3.52.1 and the Dynamic SDK at 1.53.0. [Example versions](package.json) · [Dynamic versions](../demo/package.json)
 
 | Host and selected wallet | Verified action | Environment and evidence |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ Run the wallet and merchant on the two origins above. Set `VITE_CHECKOUT_RECIPIE
 
 To read the public note from an included payment, choose **Public payments and output notes with Miden WalletProvider** in the host, then **Share Miden address**. In the checkout, select the saved invoice, check its status, and choose **View public payment note**. On that click `useWallet().waitForTransaction(txHash, 30_000)` loads Miden WASM to deserialize the returned note. The merchant saves its ID alongside the invoice and block. If the note is unavailable, the payment receipt remains visible and the user can check it again. The wallet verifies the original order under this merchant origin and paying account. On a device without the host’s order record, the merchant can still show its own saved receipt.
 
-The example installs the official React adapter and its peers at 0.19.0. The merchant supplies the saved invoice ID through the adapter’s `getRequestId` callback. [Official Miden WalletProvider](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx) · [Merchant implementation](adapter-checkout/main.tsx)
+The example installs the official React adapter at 0.19.0 with Miden JS 0.19.2. The merchant supplies the saved invoice ID through the adapter’s `getRequestId` callback. [Official Miden WalletProvider](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/react/WalletProvider.tsx) · [Merchant implementation](adapter-checkout/main.tsx)
 
 In the merchant app the React adapter’s default entry imports the Miden client and starts its WebAssembly on page load. This merchant only submits requests to its wallet host. Its Vite configuration resolves the exact `@miden-sdk/miden-sdk` import to the public `@miden-sdk/miden-sdk/lazy` entry, so opening the checkout and requesting a payment require no WebAssembly in the frame. Use this alias in your merchant’s build if it has the same role. The Reown and Privy builds use the default client when the wallet opens Miden. `npm run build` produces both hosts and both checkout pages in `dist/`. [Merchant Vite configuration](vite.checkout.config.ts) · [Miden client exports](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/package.json)
 
@@ -329,6 +329,17 @@ If the signed approval has expired and the original proposal still holds the non
 ### Current private candidate
 
 Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
+
+### Development build 0.24.0-dev.4
+
+The [Guardian 0.22 upgrade](../sdk/guides/wallet.md#upgrade-from-dev3) keeps the nine public imports and version 1 operation records. On 21 December 2026 the local development archive contained 210 files and occupied 187,421 bytes. Both builds produced SHA-256 `a97c47d15d0ed734fd97a81e9debc0af58db1c31510543abc296cbb53f96dd48`.
+
+| Check | Result |
+| --- | --- |
+| Simulated payments | MockChain and the Guardian fixture covered both EVM signing and [dedicated proposal approval](../sdk/tests/submission-recovery.test.ts). After losing the submission response, the wallet recovered the original transaction and block with one approval. |
+| Installed consumers | Chrome ran the guide with both EVM inputs and proved a private claim locally on MockChain. Next.js passed with Turbopack and webpack. |
+| Read-only testnet | The [public Guardian](https://guardian-testnet.openzeppelin.com/status) reported 0.22.0 with v2 sessions. The installed SDK synced Miden Testnet and verified the fee asset in Chrome. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
+| Funded wallets and independent trials | Skipped. The dev.3 results below belong to the archived package. Its [trial ZIP](../trials/first-payment/README.md) cannot connect to Guardian 0.22. |
 
 ### Development build 0.24.0-dev.3
 

@@ -44,12 +44,12 @@ export async function requestCandidateAbandonment({
   const reply = await postCandidateRequest({
     guardianUrl, accountId, nonce, proposalId, signer, signal, check: active, onDispatch,
     prepare: () => whileActive(signal, () => saveCheckpoint(prepared, signal)),
-    async signRequest(id, timestamp, payload) {
+    async signRequest(id, timestamp, payload, context) {
       // Keep the shared client's read reservation until revalidation drains, even on cancellation.
       await revalidate();
       active();
       const signature = await whileActive(signal, () => signWithSignal
-        ? signWithSignal(id, timestamp, payload, signal) : sign(id, timestamp, payload));
+        ? signWithSignal(id, timestamp, payload, signal, context) : sign(id, timestamp, payload, context));
       active();
       await revalidate();
       return signature;

@@ -2,6 +2,7 @@
 
 [SDK quickstart](../README.md)
 
+- [Upgrade from dev.3](#upgrade-from-dev3)
 - [Upgrade from 0.23.0](#upgrade-from-0230)
 - [Connect an existing wallet](#connect-an-existing-wallet)
 - [Use a server-backed signer](#use-a-server-backed-signer)
@@ -12,15 +13,23 @@
 - [Dynamic adapter](#dynamic-adapter)
 - [Configure Vite](#configure-vite)
 
+## Upgrade from dev.3
+
+The public testnet now runs Guardian 0.22. The dev.3 build stops before account lookup on this server. [Replace the archive](../README.md#install-in-another-app) and refresh your lockfile. If you pin dependencies, use `@miden-sdk/miden-sdk@0.19.2`, `@openzeppelin/guardian-client@0.22.0` and `@openzeppelin/miden-multisig-client@0.22.0`. Keep the optional Miden wallet adapters at `0.19.0`. Check `npm ls @miden-sdk/miden-sdk` for conflicting versions.
+
+Gotty accepts stable Guardian 0.20.x, 0.21.x and 0.22.x testnet servers with v2 sessions. Gotty executes transactions in the client, so the [Guardian 0.22 changes to server execution](https://github.com/OpenZeppelin/guardian/releases/tag/v0.22.0) require no changes to your saved operations. Reopen the same account and [check any interrupted payment](./recovery.md#recover-an-operation-after-a-reload) before sending again.
+
+If you pass a Guardian signer directly to `MidenPilotWallet.open`, Gotty uses its optional `signProposal` method for approvals. The wallet receives the reviewed commitment, transaction summary, account ID and Guardian endpoint. EVM wallets connected through `connectMiden` continue to sign the commitment with EIP-712.
+
 ## Upgrade from 0.23.0
 
 The testnet validator quorum changed. On 12 December 2026, browser clients 0.17.8, 0.17.10 and 0.18.2 rejected the block headers. Miden 0.19.0 read the same network and synced. [Miden 0.19.0 release notes](https://github.com/0xMiden/web-sdk/releases/tag/v0.19.0)
 
-1. Replace the old archive using the [installation instructions](../README.md#install-in-another-app). If your app pins the Miden client or wallet adapters, align them at `0.19.0`. Use `0.21.0` for both OpenZeppelin clients. Check `npm ls @miden-sdk/miden-sdk` for conflicting versions.
+1. Replace the old archive and [align your Miden and Guardian dependencies](#upgrade-from-dev3).
 2. Keep your app's saved account IDs, operation records and original private note files. The SDK still creates an isolated store for each connection. If your own app reuses a Miden 0.17 IndexedDB store, opening it with 0.19 upgrades it one way. Keep a backup before switching. [OpenZeppelin upgrade notes](https://github.com/OpenZeppelin/guardian/releases/tag/v0.21.0)
 3. Run `npm run check:testnet` from the Gotty checkout. This test uses Chrome, public Guardian status and Miden chain reads. It stops before a lookup or account creation. For an actual wallet, reopen with the same EVM key, Guardian and saved account ID. Compare the account and a known receipt before starting a new payment.
 
-Gotty executes transactions in the client. The session accepts stable Guardian 0.20.x and 0.21.x servers on testnet with v2 sessions. A 0.20 server cannot execute Miden 0.19 requests itself. The public service reported 0.20.0 during the sync check. A successful sync alone does not establish live co-signing, proving or inclusion.
+A successful sync alone does not establish live co-signing, proving or inclusion.
 
 ## Connect an existing wallet
 
@@ -134,7 +143,7 @@ A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. 
 
 ## Recover or choose an account
 
-The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, stable 0.20.x or 0.21.x release, v2 session support and the native testnet asset.
+The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, [supported version](#upgrade-from-dev3), v2 session support and the native testnet asset.
 
 Guardian looks up accounts by proof of key ownership. A single compatible account opens immediately. When several match, supply a chooser or a previously saved Miden account ID.
 
@@ -194,7 +203,7 @@ When migrating from the private `@gotty/miden-dynamic@0.1.2` archive, install th
 
 ## Configure Vite
 
-npm installs the common peers for Miden JS 0.19.0 and the OpenZeppelin 0.21.0 clients. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
+npm installs the common peers for Miden JS 0.19.2 and the OpenZeppelin 0.22.0 clients. The SDK depends directly on viem 2.47.5 so the host can keep its own wallet client version. A Vite app can use the following configuration. Miden and its WASM load when the user activates the wallet.
 
 ```ts
 import { defineConfig } from 'vite'

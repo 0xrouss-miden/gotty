@@ -2,23 +2,23 @@
 
 Give an existing EVM user a Miden Testnet account. Your app keeps its login, wallet picker and UI. The selected wallet signs EIP-712 messages. Guardian stores the account state and co-signs transactions. Users can come back on another device with the same EVM key.
 
-**Browser SDK · Testnet · Private development build 0.24.0-dev.3.** Use this build for current testnet sync. The [0.23.0 release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) predates the validator change. It cannot read the current chain and lacks the new `@gotty/miden/operations` entry. [Upgrade notes](./guides/wallet.md#upgrade-from-0230)
+**Browser SDK · Testnet · Private development build 0.24.0-dev.4.** Use this build for current testnet sync. The [0.23.0 release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) predates the validator change. It cannot read the current chain and lacks the new `@gotty/miden/operations` entry. [Upgrade notes](./guides/wallet.md#upgrade-from-0230)
 
-If you are upgrading from dev.1, keep the same public imports, saved operation handles and original note files. The internal modules have moved. Import only the public paths in the package’s `exports` map.
+If you are [upgrading from dev.3](./guides/wallet.md#upgrade-from-dev3), refresh the Guardian and Miden dependencies. Keep the same public imports, saved operation handles and original note files. The internal modules have moved since dev.1. Import only the public paths in the package’s `exports` map.
 
 For private payments, swaps and candidate recovery, the SDK captures `confirmDisclosure`, `saveNoteFile`, `saveOfferFiles` and `saveCheckpoint` when you start the operation. If you provide a method, `this` is the original options object. Use the details passed to the method to show the reviewed terms. Your app can change its own state while the wallet is open.
 
 ## Install in another app
 
-With Node.js 22.13+ on the 22.x line or Node.js 24+, run `npm ci` and `npm run pack:sdk` in the Gotty repository. Copy `sdk/gotty-miden-0.24.0-dev.3.tgz` to your app's `vendor/` directory. In the app, run
+With Node.js 22.13+ on the 22.x line or Node.js 24+, run `npm ci` and `npm run pack:sdk` in the Gotty repository. Copy `sdk/gotty-miden-0.24.0-dev.4.tgz` to your app's `vendor/` directory. In the app, run
 
 ```sh
-npm install ./vendor/gotty-miden-0.24.0-dev.3.tgz
+npm install ./vendor/gotty-miden-0.24.0-dev.4.tgz
 mkdir -p src
 cp node_modules/@gotty/miden/guides/first-payment.ts src/first-payment.ts
 ```
 
-Keep the archive available to CI alongside the lockfile. npm installs the pinned Miden JS 0.19.0 and OpenZeppelin 0.21.0 client peers. Follow the [Vite](./guides/wallet.md#configure-vite) or [Next.js](./guides/wallet.md#nextjs-app-router) setup. React and login providers are optional.
+Keep the archive available to CI alongside the lockfile. npm installs the pinned Miden JS 0.19.2 and OpenZeppelin 0.22.0 client peers. Follow the [Vite](./guides/wallet.md#configure-vite) or [Next.js](./guides/wallet.md#nextjs-app-router) setup. React and login providers are optional.
 
 ## Connect an existing wallet
 
