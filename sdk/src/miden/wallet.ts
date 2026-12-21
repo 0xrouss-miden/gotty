@@ -1,3 +1,4 @@
+import type { Reconnection } from '../evm/reconnect.ts';
 import { createSessionStore } from '#session-store';
 import { Endpoint, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
@@ -136,7 +137,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     preferences: OpenPreferences & { proving?: ProvingMode }): Promise<MidenPilotWallet<ProvingMode>>;
   static async open(
     network: MidenPilotConfig, source: Signer, assertHost: () => void, progress: Progress = () => {},
-    preferences: OpenPreferences & { proving?: ProvingMode } = {},
+    preferences: OpenPreferences & { proving?: ProvingMode; reconnect?: Reconnection } = {},
   ) {
     if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) throw new PilotError('Supply the Miden session options.');
     const { proving, signal: hostSignal, accountId: selectedId, selectAccount, onClose, onOperationUpdate, noteFaucets: issuers } = preferences;
@@ -173,7 +174,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         prover: mode === 'local' ? undefined : { url: config.proverUrl },
         executionMode: 'self_executed',
       });
-      const { account, recovered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress);
+      const { account, recovered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress, preferences.reconnect);
       const wallet = new MidenPilotWallet(miden, multisigs, account, config, store, authority, recovered, progress,
         onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
       if (wallet.recovered) await wallet.#accountState.recoverPublicNotes();

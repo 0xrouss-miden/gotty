@@ -1,0 +1,45 @@
+import type { Eip712Signer, Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
+import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
+import type { Address, TypedDataDefinition } from 'viem';
+import type { SignTypedData } from './types.ts';
+
+export async function bindGuardianSigner(
+  address: Address,
+  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => ReturnType<SignTypedData>,
+  assertActive: () => void,
+  publicKey?: string,
+): Promise<Eip712Signer> {
+  const provider = (operation?: AbortSignal, beforePrompt?: () => Promise<void>): Eip1193SignerProvider => ({
+    async request({ method, params }) {
+      assertActive();
+      operation?.throwIfAborted();
+      if (method === 'eth_requestAccounts') return [address];
+      const [requestedAddress, payload] = params;
+      if (
+        method !== 'eth_signTypedData_v4' || typeof requestedAddress !== 'string' ||
+        requestedAddress.toLowerCase() !== address.toLowerCase() || typeof payload !== 'string'
+      ) {
+        throw new Error('The signing request is incompatible with the connected wallet.');
+      }
+
+      // The pinned Guardian SDK owns the domain, types, primary type and message.
+      const signature = await signTypedData(JSON.parse(payload) as TypedDataDefinition, operation, beforePrompt);
+      assertActive();
+      operation?.throwIfAborted();
+      return signature;
+    },
+  });
+  const { Eip712Signer } = await import('@openzeppelin/miden-multisig-client');
+  assertActive();
+  // The official constructor validates the key and derives the selected EVM address.
+  const signer = publicKey ? new Eip712Signer(provider(), publicKey, address) : await Eip712Signer.connect(provider());
+  return Object.assign(signer, {
+    // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
+    signCommitmentWithSignal(id: string, operation: AbortSignal, beforePrompt?: () => Promise<void>) {
+      return new Eip712Signer(provider(operation, beforePrompt), signer.publicKey, address).signCommitment(id);
+    },
+    signRequestWithSignal(id: string, timestamp: number, payload: RequestAuthPayload, operation: AbortSignal) {
+      return new Eip712Signer(provider(operation), signer.publicKey, address).signRequest(id, timestamp, payload);
+    },
+  });
+}

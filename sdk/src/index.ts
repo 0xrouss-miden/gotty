@@ -1,4 +1,6 @@
-import { connectEvmSigner, type EvmWallet } from './evm.ts';
+import { bindEvmWallet, type EvmWallet } from './evm.ts';
+import type { ReconnectOptions } from './evm/types.ts';
+import { browserReconnection } from './evm/reconnect.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
 import { midenTestnet, snapshotNetwork } from './miden/network.ts';
@@ -72,6 +74,8 @@ interface MidenConnectionOptions extends AccountSelection {
   /** Abort on sign-out, wallet switch or teardown. */
   signal: AbortSignal;
   network?: MidenNetwork;
+  /** Opt in after host authentication. Use a stable profile ID and a new session ID per login, never a token. */
+  reconnect?: ReconnectOptions;
   /** UI notifications are never awaited. Use the signal to cancel or onOperationUpdate to require a save. */
   onProgress?: Progress;
   /** Persist each checkpoint before signing and again before broadcast. Throw to stop the next step. */
@@ -90,17 +94,31 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new PilotError('Supply the Miden connection options.');
   const proving = readProvingMode(options.proving);
   if (proving === 'local') assertLocalProvingAvailable();
-  const { wallet, signal, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
+  const { wallet, signal, reconnect: preference, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
   const config = snapshotNetwork(network);
   const selectedFaucets = typeof noteFaucets === 'string' || noteFaucets === undefined ? noteFaucets : [...noteFaucets];
-  const binding = await connectEvmSigner({ wallet, signal });
+  signal.throwIfAborted();
+  const lifetime = new AbortController();
+  const active = AbortSignal.any([signal, lifetime.signal]);
+  const reconnect = preference === undefined ? undefined
+    : await whileActive(active, () => browserReconnection(preference, config, wallet.address, active));
+  const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey).catch(error => {
+    lifetime.abort();
+    reconnect?.forget();
+    throw error;
+  });
+  binding.signal.addEventListener('abort', () => lifetime.abort(), { once: true });
   try {
     return await whileActive(binding.signal, async () => {
       const { MidenPilotWallet } = await import('./miden/wallet.ts');
-      return MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress?.bind(options), {
+      const preferences = {
+        reconnect,
         accountId, selectAccount: selectAccount?.bind(options), signal: binding.signal, onClose: binding.close,
         onOperationUpdate: onOperationUpdate?.bind(options), noteFaucets: selectedFaucets, proving,
-      });
+      };
+      const session = await MidenPilotWallet.open(config, binding.signer, binding.assertActive, onProgress?.bind(options), preferences);
+      if (reconnect?.hint) await binding.checkWallet();
+      return session;
     });
   } catch (error) {
     binding.close();

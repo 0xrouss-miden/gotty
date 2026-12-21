@@ -41,6 +41,7 @@ export function fromDynamicWallet(options: {
 }) {
   const { client, wallet, onStepUp, onSignature } = options;
   const userId = client.user?.id;
+  const login = client.user?.sessionId;
   if (!userId) throw new PilotError('Sign in to Dynamic before connecting to Miden.');
   const embedded = isWaasWalletAccount({ walletAccount: wallet });
   const { id, verifiedCredentialId, walletProviderKey } = wallet;
@@ -49,7 +50,9 @@ export function fromDynamicWallet(options: {
   const externalLifetime = new AbortController();
   function assertActive() {
     externalLifetime.signal.throwIfAborted();
-    requireDynamicUser(client, userId);
+    if (requireDynamicUser(client, userId).sessionId !== login) {
+      throw new DOMException('Your Dynamic session changed.', 'AbortError');
+    }
     if (!embedded && isUserMissingMfaAuth(client)) {
       throw new PilotError('Complete Dynamic multi-factor authentication before connecting to Miden.');
     }
@@ -173,7 +176,7 @@ export function fromDynamicWallet(options: {
     onSignature?.();
     return signature;
   }
-  return fromTypedDataSigner({
+  const selectedWallet = fromTypedDataSigner({
     address, assertActive, subscribeDisconnect: embedded ? undefined : subscribeExternalDisconnect,
     async signTypedData(data, signal, beforePrompt) {
       try { return await signTypedData(data, signal, beforePrompt); }
@@ -185,4 +188,6 @@ export function fromDynamicWallet(options: {
       }
     },
   });
+  if (!embedded) Object.assign(selectedWallet, { checkConnection: checkExternalAddress });
+  return selectedWallet;
 }

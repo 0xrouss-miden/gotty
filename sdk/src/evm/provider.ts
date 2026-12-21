@@ -65,7 +65,7 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
     checkAccounts(accounts);
     active.throwIfAborted();
   }
-  return async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
+  const sign = async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
     await checkAuthorized(active);
     if (beforePrompt) await beforePrompt();
     active.throwIfAborted();
@@ -73,4 +73,5 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
     await checkAuthorized(active);
     return signature;
   };
+  return Object.assign(sign, { checkAuthorized });
 }

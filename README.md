@@ -19,7 +19,7 @@ Copy the archive from `sdk/` to your app’s `vendor/` folder. Install it from t
 
 ```sh
 npm install \
-  ./vendor/gotty-miden-0.24.0-dev.4.tgz
+  ./vendor/gotty-miden-0.24.0-dev.5.tgz
 ```
 
 See the setup for [Vite](./sdk/guides/wallet.md#configure-vite) or [Next.js](./sdk/guides/wallet.md#nextjs-app-router).

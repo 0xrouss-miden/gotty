@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.24.0-dev.5
+
+- Opt in to [faster reconnection](./sdk/guides/wallet.md#reconnect-in-the-same-browser) after host sign-in. A known wallet can open its verified Miden account with one new Guardian grant or resume an active grant on reload. Spending still requires a separate approval.
+
 ## 0.24.0-dev.4
 
 - Connect to stable Guardian 0.22.x testnet servers with v2 sessions. Gotty still executes transactions locally and supports Guardian 0.20.x and 0.21.x.

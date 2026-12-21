@@ -5,6 +5,7 @@
 - [Upgrade from dev.3](#upgrade-from-dev3)
 - [Upgrade from 0.23.0](#upgrade-from-0230)
 - [Connect an existing wallet](#connect-an-existing-wallet)
+- [Reconnect in the same browser](#reconnect-in-the-same-browser)
 - [Use a server-backed signer](#use-a-server-backed-signer)
 - [Generate the transaction proof on the user's device](#generate-the-transaction-proof-on-the-users-device)
 - [Next.js App Router](#nextjs-app-router)
@@ -87,6 +88,33 @@ The callback can return a hex signature typed as a JavaScript `string`, as ether
 If your signing callback performs asynchronous work, such as device verification, it can accept a third argument, `beforePrompt`. After that work, call `await beforePrompt?.()` and `signal.throwIfAborted()` immediately before invoking the wallet signer. The callback belongs to that signing request and expires when the connector returns or the review is canceled. The Dynamic adapter and the Privy example recheck the payment after their own wallet checks.
 
 Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
+
+### Reconnect in the same browser
+
+After your host has authenticated the user and confirmed the selected wallet, you can opt in to faster connections. Keep calling `connectMiden` from the user's action.
+
+```ts
+const session = await connectMiden({
+  wallet,
+  signal: lifetime.signal,
+  reconnect: { profile: user.id, session: login.id },
+})
+```
+
+Use a stable profile ID and a non-secret login ID that changes on each sign-in and survives reloads. Never pass a token. Abort the lifetime on logout or wallet change. Omit `session` to require a fresh Guardian grant on each connection. Omit `reconnect` entirely for the usual discovery flow.
+
+| Connection | Expected EVM signatures |
+| --- | --- |
+| New account | 4 |
+| First recovery on this browser, including an upgrade without a saved hint | 3 |
+| Known account after sign-in or grant expiry | 1 |
+| Reload in the same tab with the same login and an active grant | 0 |
+
+These counts exclude host sign-in and wallet verification. A claim or payment still needs its own approval. Check interrupted operations before sending again.
+
+The SDK remembers the public EVM key and Miden account ID in local storage for this profile, wallet and network. With a login ID it also saves Guardian's non-exportable session key in IndexedDB and a matching marker in session storage. The requested lifetime is one hour. Closing the session or aborting its signal clears the matching marker and requests local key removal. Clearing site data removes the saved account hint as well. If storage is unavailable, expect additional prompts.
+
+Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. An explicit `accountId` takes precedence. When discovery returns multiple IDs, Gotty keeps the selection flow. To discover newly linked accounts, connect without `reconnect`.
 
 ### Use a server-backed signer
 

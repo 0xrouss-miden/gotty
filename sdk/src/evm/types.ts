@@ -3,6 +3,8 @@ import type { Address, Hex, TypedDataDefinition } from 'viem';
 
 export type SignTypedData = (data: TypedDataDefinition) => Promise<Hex>;
 
+export type ReconnectOptions = { profile: string; session?: string };
+
 export type WalletRequest =
   | { method: 'eth_accounts' }
   | { method: 'eth_signTypedData_v4'; params: [Address, string] };

@@ -3,7 +3,7 @@ import { bindProvider, rpcCode } from './evm/provider.ts';
 import type { EvmSignerSession, EvmWallet, ProviderWallet, TypedDataWallet } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
 import { WalletRequestError } from './miden/errors.ts';
-import { connectGuardianSigner } from './signer.ts';
+import { bindGuardianSigner } from './evm/guardian.ts';
 
 export type { Eip1193Provider, EvmSignerSession, EvmWallet, SignTypedData } from './evm/types.ts';
 
@@ -19,6 +19,11 @@ export function fromTypedDataSigner({ address, signTypedData, assertActive, subs
 
 /** Bind a Guardian signer to the lifetime of the host app's selected wallet. */
 export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet: EvmWallet; signal: AbortSignal }): Promise<EvmSignerSession> {
+  return bindEvmWallet(wallet, hostSignal);
+}
+
+export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string):
+  Promise<EvmSignerSession & { signer: { readonly publicKey: string }; checkWallet(): Promise<void> }> {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([hostSignal, lifetime.signal]);
   function assertActive() {
@@ -65,9 +70,16 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
         throw error;
       }
     };
-    const signer = await whileActive(signal, () => connectGuardianSigner(wallet.address, signTypedData, assertActive));
+    const checkWallet = async () => {
+      assertActive();
+      if ('checkAuthorized' in sign) await sign.checkAuthorized(signal);
+      else if ('checkConnection' in wallet && typeof wallet.checkConnection === 'function') await wallet.checkConnection(signal);
+      assertActive();
+    };
+    if (publicKey) await whileActive(signal, checkWallet);
+    const signer = await whileActive(signal, () => bindGuardianSigner(wallet.address, signTypedData, assertActive, publicKey));
     assertActive();
-    return { signer, signal, assertActive, close };
+    return { signer, signal, assertActive, checkWallet, close };
   } catch (error) {
     close();
     throw error;

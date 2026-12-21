@@ -108,6 +108,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 }) {
   const client = useDynamicClient();
   const userId = user.id;
+  const login = user.sessionId;
   const [signInCredential] = useState(() => user.verifiedCredentials.find(credential => credential.id === user.lastVerifiedCredentialId));
   const externalCredential = signInCredential?.format === 'blockchain' && !signInCredential.embeddedWalletId ? signInCredential : undefined;
   const [metrics] = useState(() => initialMetrics ?? newMetrics());
@@ -189,7 +190,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, [stop, changeStage]);
 
   // Finishing device verification also retires any pending verification request.
-  useLayoutEffect(() => { clearWallet(); }, [deviceRequired, clearWallet]);
+  useLayoutEffect(() => { clearWallet(); }, [deviceRequired, login, clearWallet]);
   // The binding owns even the wallet chooser and first signing prompt. A
   // separate sign-in verification has no binding and must remain usable.
   useLayoutEffect(() => { if (needsMfa && binding.current) clearWallet(); }, [needsMfa, clearWallet]);
@@ -363,6 +364,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       const recallJournal = createRecallJournal(selected.address);
       current.recallJournal = recallJournal;
       const connected = await connectMiden({
+        reconnect: { profile: JSON.stringify([userId, selected.verifiedCredentialId]), ...(login && { session: login }) },
         wallet: evmWallet, network: midenConfig, signal, proving, accountId: target?.accountId, noteFaucets: 'all',
         async onOperationUpdate(handle, operationSignal) {
           await recallJournal.update(handle, operationSignal);
