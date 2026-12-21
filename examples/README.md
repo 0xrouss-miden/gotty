@@ -330,6 +330,29 @@ If the signed approval has expired and the original proposal still holds the non
 
 Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. The results below apply to the version and digest in each entry.
 
+### Development build 0.24.0-dev.5
+
+On 21 December 2026 two disposable viem 2.47.5 wallets used the [reconnection option](../sdk/guides/wallet.md#reconnect-in-the-same-browser) with Guardian 0.22 on Miden Testnet. Chrome 159 ran separate profiles on one Mac with remote proving. The SDK archive from `a08b18b` had SHA-256 `5d8ae32831c17fdd2832630e168f9c18b64bef6567f1bf61025bbedca74ec5b6`.
+
+The [verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) at `e3853f0` produced the same archive twice after a Dynamic UI fix. All 460 checks passed, including the installed SDK in Vite, Next.js with both bundlers, and the payment example. The separate read-only sync reached Miden Testnet and stopped before looking up an account.
+
+| Connection | Wallet signatures observed |
+| --- | --- |
+| Create a new account | Four per wallet for discovery, lookup, registration and the session grant |
+| Recover on a fresh browser profile | Three per wallet, including discovery and lookup |
+| Sign in again on a known profile | One Guardian grant after closing the session or changing the host login ID |
+| Reload in the same tab with an active grant | Zero across 11 reloads, including recovery after an interrupted payment |
+
+Both signers used the callback and EIP-1193 paths. A [local fixture](../sdk/tests/reconnect.test.ts) separately checked expiration, revocation, wallet mismatch and a changed signing policy. The [Dynamic fixture](../sdk/tests/dynamic.test.ts) checked that changing the login or losing the connected address stops access.
+
+#### Funded reconnection and recovery
+
+The sender claimed 1 test USDCx in block 2184619. A simulated refusal produced no signature or broadcast. For the next payment the harness discarded the node's successful submission response. After a reload, Gotty found the original 0.001 USDCx payment in block 2184629 about 12 seconds after review. The recipient claimed the note in block 2184637. The sender then paid another 0.001 USDCx in block 2184645 to an independent Miden JS 0.19.2 wallet, which claimed it in block 2184648.
+
+Each approved Gotty operation used one spending signature and one broadcast. A separate RPC check through block 2184652 verified all five transactions. The sender held 0.997622 USDCx, the first recipient held 0.000874 and the native wallet held 0.000881. Fees totaled 0.000623 USDCx.
+
+The wallets signed automatically with test keys. This run did not exercise a physical phone, live Dynamic MFA or an independent developer trial.
+
 ### Development build 0.24.0-dev.4
 
 The [Guardian 0.22 upgrade](../sdk/guides/wallet.md#upgrade-from-dev3) keeps the nine public imports and version 1 operation records. On 21 December 2026 the local development archive contained 210 files and occupied 187,421 bytes. Both builds produced SHA-256 `a97c47d15d0ed734fd97a81e9debc0af58db1c31510543abc296cbb53f96dd48`.
