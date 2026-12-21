@@ -34,7 +34,7 @@ async function dynamicFixture(t) {
       'The simulated verifier must receive exactly the current entry before the response is released');
   }
   t.after(() => assert.deepEqual(faults, []));
-  return { page, origin, button, challenge, verify, input, sign };
+  return { page, origin, button, challenge, verify, input, sign, faults };
 }
 
 test('recovered activity identifies equal payments by note without a transaction link or wallet request', async t => {
@@ -280,6 +280,32 @@ test('a new Dynamic sign-in requirement retires an in-progress wallet choice or 
       window.signing.metrics.verificationPrompts]), [0, 0, selecting ? 0 : 1]);
     await button('Close').click();
   }
+});
+
+test('a missing signer module offers a manual reload without retrying the wallet', async t => {
+  const { page, origin, button, faults } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  const connect = button('Connect to Miden');
+  await page.evaluate(() => { window.signing.failure = 'signerNetwork'; });
+  await connect.click();
+  await page.getByRole('alert').filter({ hasText: /identifying your signer.*network/i }).waitFor();
+  assert.equal(await button('Reload Gotty').count(), 0);
+
+  const signerModule = /\/assets\/signer-[\w-]+\.js$/;
+  await page.route(signerModule, route => route.fulfill({ status: 404, body: 'Not Found' }));
+  await page.evaluate(() => { window.signing.failure = 'missingModule'; });
+  const missing = page.waitForResponse(response => signerModule.test(response.url()) && response.status() === 404);
+  await connect.click();
+  await missing;
+  await page.getByRole('alert').filter({ hasText: /wallet module/i }).waitFor();
+  assert.match(faults.shift() ?? '', /^Failed to load resource: .*404/);
+  assert.equal(await connect.count(), 0);
+  const counts = () => page.evaluate(() => [window.signing.connections, window.signing.signatures, window.signing.submissions]);
+  assert.deepEqual(await counts(), [2, 0, 0]);
+  await button('Reload Gotty').click();
+  await connect.waitFor();
+  assert.deepEqual(await counts(), [0, 0, 0]);
 });
 
 test('a replaced Dynamic login retires pending and connected wallets without approving anything', async t => {

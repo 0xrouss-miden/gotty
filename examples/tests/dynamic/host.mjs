@@ -100,6 +100,11 @@ function checkInput(code) {
 export async function connectMiden({ wallet, proving, signal, onProgress, onOperationUpdate }) {
   scenario.connections++;
   if (scenario.failure) {
+    if (scenario.failure === 'missingModule') {
+      const { connectGuardianSigner } = await import('@gotty/miden/signer');
+      throw new Error('Unexpectedly loaded ' + connectGuardianSigner.name);
+    }
+    if (scenario.failure === 'signerNetwork') throw new TypeError('Failed to fetch private fixture');
     if (scenario.failure === 'identity') throw new WaasLoadFailedError('private fixture');
     if (scenario.failure === 'onboarding') throw new WaasOnboardingIncompleteError('private fixture');
     if (scenario.failure === 'client') {

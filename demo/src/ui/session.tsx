@@ -130,6 +130,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [snapshot, setSnapshot] = useState<AccountSnapshot>();
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
+  const [missingModule, setMissingModule] = useState(false);
   const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' }>();
   const [review, setReview] = useState<Review>();
   const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
@@ -185,6 +186,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setAuthorization(undefined);
     setPrompt(undefined);
     setError(undefined);
+    setMissingModule(false);
     setReconnect(undefined);
     setPairing(false);
   }, [stop, changeStage]);
@@ -333,6 +335,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     binding.current = current;
     const signal = current.lifetime.signal;
     changeStage('wallet');
+    // A tab can outlive a deployment. Only offer a reload for the exact import
+    // that stopped this connection, never for a provider error or a payment.
+    const failedImports = new Set<Error>();
+    const trackImport = (event: VitePreloadErrorEvent) => failedImports.add(event.payload);
+    window.addEventListener('vite:preloadError', trackImport, { signal });
     try {
       // Embedded discovery always refreshes under the wallet lock. Existing
       // selections only need a read when a cached profile step blocks access.
@@ -406,9 +413,13 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       await readSnapshot(connected);
     } catch (failure) {
       if (binding.current !== current) return;
-      report(failure, current.wallet ? 'Account connected. Select Refresh to check your balance and notes.' : describeConnectionError);
+      if (!current.wallet && failure instanceof Error && failedImports.has(failure)) setMissingModule(true);
+      else report(failure, current.wallet ? 'Account connected. Select Refresh to check your balance and notes.' : describeConnectionError);
       if (!current.wallet) { stop(); changeStage(); }
-    } finally { if (binding.current === current) changeStage(); }
+    } finally {
+      window.removeEventListener('vite:preloadError', trackImport);
+      if (binding.current === current) changeStage();
+    }
   }
 
   async function verifyAccess() {
@@ -567,7 +578,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
-    {accessStep || !wallet ? <AccessLayout>
+    {missingModule && !wallet && !accessStep ? <AccessLayout>
+      <h1>Reload Gotty to reconnect</h1>
+      <ErrorMessage>Gotty could not load a wallet module. This tab may be using an older version.</ErrorMessage>
+      <p className="intro">Reload the page, then select Connect to Miden. Reloading won’t request a signature.</p>
+      <button className="button primary connect" onClick={() => window.location.reload()}>
+        <RefreshCw size={18} /> Reload Gotty
+      </button>
+    </AccessLayout> : accessStep || !wallet ? <AccessLayout>
       <span className="section-icon">{deviceRequired ? <MonitorCheck size={24} /> : <WalletCards size={24} />}</span>
       <h1>{deviceRequired ? 'Verify this device' : needsMfa ? 'Finish signing in' : 'Connect your Miden account'}</h1>
       <p className="intro">{deviceRequired ? 'Open the verification link Dynamic sent to your email.' :
