@@ -339,7 +339,26 @@ The [Guardian 0.22 upgrade](../sdk/guides/wallet.md#upgrade-from-dev3) keeps the
 | Simulated payments | MockChain and the Guardian fixture covered both EVM signing and [dedicated proposal approval](../sdk/tests/submission-recovery.test.ts). After losing the submission response, the wallet recovered the original transaction and block with one approval. |
 | Installed consumers | Chrome ran the guide with both EVM inputs and proved a private claim locally on MockChain. Next.js passed with Turbopack and webpack. |
 | Read-only testnet | The [public Guardian](https://guardian-testnet.openzeppelin.com/status) reported 0.22.0 with v2 sessions. The installed SDK synced Miden Testnet and verified the fee asset in Chrome. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
-| Funded wallets and independent trials | Skipped. The dev.3 results below belong to the archived package. Its [trial ZIP](../trials/first-payment/README.md) cannot connect to Guardian 0.22. |
+| Funded testnet wallets | Two fresh EVM signers completed a public payment and recovered the original receipt after a lost response. An independent Miden client claimed a second payment. |
+| Physical wallets and developer trials | Skipped for this build. The phone and MFA results below belong to dev.3. Its [trial ZIP](../trials/first-payment/README.md) cannot connect to Guardian 0.22. |
+
+#### Funded payments with Guardian 0.22
+
+On 21 December 2026 the browser harness used the archive from commit `3919de7` in isolated Chrome 159 profiles on one Mac. Each of two disposable viem 2.47.5 signers recovered its own account through both a typed-data callback and an EIP-1193 test provider. Gotty used remote proving. All amounts are test USDCx.
+
+| Action | Observed result |
+| --- | --- |
+| Fund the sender | The official faucet issued one public note for 1. The sender claimed it and paid 0.000126 in fees. |
+| Decline a review | The test signer simulated wallet error 4001. The balance stayed unchanged with no spending signature or broadcast. |
+| Recover a payment | A fresh review sent 0.001. The harness discarded the node's successful HTTP response. A clean profile recovered the original transaction and block in 5.9 seconds. The payment had one spending signature and one broadcast. |
+| Claim and reopen | The recipient claimed the exact public note in about 13 seconds. A clean profile recovered the same receipt and a net increase of 0.000874. |
+| Pay a native wallet | A separate Miden 0.19.2 wallet without Gotty or Guardian claimed a second 0.001 note and retained 0.000881. |
+
+The native wallet's first proof request stopped because the harness blocked the remote prover. The node rejected the locally proved transaction as expired. A direct RPC check found the original note unspent and no recipient transaction. The wallet reopened with the testnet prover and claimed that note once. The sender paid once.
+
+A separate read-only RPC client verified the note inclusion proofs, recipients, asset, amounts and consumption blocks. It matched five confirmed transactions across the three accounts. The balances plus 0.000623 in fees reconciled to the original 1.
+
+A second run used three fresh accounts and remote proving throughout. It completed unattended, including the faucet request, simulated refusal, lost response and recovery. The RPC check again found five confirmed transactions and the same final balances and fees.
 
 ### Development build 0.24.0-dev.3
 
