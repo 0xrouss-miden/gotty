@@ -282,6 +282,25 @@ test('a new Dynamic sign-in requirement retires an in-progress wallet choice or 
   }
 });
 
+test('a replaced Dynamic login retires pending and connected wallets without approving anything', async t => {
+  const { page, origin, button, challenge } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  for (const pending of [true, false]) {
+    await page.goto(origin);
+    await page.evaluate(wait => {
+      window.setup.paired = true;
+      window.signing.verifyConnection = wait;
+    }, pending);
+    await button('Connect to Miden').click();
+    const previous = pending ? challenge : page.getByText('Pilot diagnostics');
+    await previous.waitFor();
+    await page.evaluate(() => window.signing.updateUser({ sessionId: 'replacement' }));
+    await previous.waitFor({ state: 'detached' });
+    await button('Connect to Miden').waitFor();
+    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
+  }
+});
+
 test('Dynamic sign-in offers both registered methods and checks the session again on submit', async t => {
   const { page, origin, button, challenge, sign, verify, input } = await dynamicFixture(t);
   page.setDefaultTimeout(4000);

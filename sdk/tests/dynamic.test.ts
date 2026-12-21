@@ -5,6 +5,7 @@ import { createWalletProviderEventEmitter, getCore, getWalletProviderRegistry, W
 import type { EvmWalletProvider } from '@dynamic-labs-sdk/evm';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { fromDynamicWallet, verifiedEvmWallets } from '../src/dynamic.ts';
+import { bindEvmWallet } from '../src/evm.ts';
 import { connectEvmSigner } from '../src/index.ts';
 
 const commitment = `0x01${'00'.repeat(31)}`;
@@ -46,8 +47,27 @@ function dynamicWallet(withEvents: boolean) {
   const [selected] = verifiedEvmWallets(client);
   assert.ok(selected);
   const wallet = fromDynamicWallet({ client, wallet: selected });
-  return { client, events, state, address: account.address, connect: () => connectEvmSigner({ wallet, signal: new AbortController().signal }) };
+  return { client, events, state, wallet, address: account.address, connect: () => connectEvmSigner({ wallet, signal: new AbortController().signal }) };
 }
+
+test('a known Dynamic wallet still checks the connected address and the original login without signing', async () => {
+  for (const change of ['login', 'address']) {
+    const { client, connect, state, wallet } = dynamicWallet(false);
+    const first = await connect();
+    const publicKey = first.signer.publicKey;
+    assert.ok(publicKey);
+    first.close();
+    let signatures = 0;
+    state.afterSignature = () => { signatures++; };
+    const known = await bindEvmWallet(wallet, new AbortController().signal, publicKey);
+    await known.checkWallet();
+    if (change === 'login') getCore(client).state.set({ user: { ...client.user!, sessionId: 'other-login' } });
+    else state.addresses = [];
+    await assert.rejects(known.checkWallet(), { name: 'AbortError' });
+    assert.equal(known.signal.aborted, true);
+    assert.equal(signatures, 0);
+  }
+});
 
 test('Dynamic provider events end the selected wallet binding while its login credential stays verified', async () => {
   for (const event of ['accountsChanged', 'disconnected'] as const) {

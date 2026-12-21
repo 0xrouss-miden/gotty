@@ -190,9 +190,13 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, [stop, changeStage]);
 
   // Finishing device verification also retires any pending verification request.
-  useLayoutEffect(() => { clearWallet(); }, [deviceRequired, login, clearWallet]);
+  useLayoutEffect(() => { clearWallet(); }, [deviceRequired, clearWallet]);
   // The binding owns even the wallet chooser and first signing prompt. A
   // separate sign-in verification has no binding and must remain usable.
+  useLayoutEffect(() => {
+    if (binding.current) clearWallet();
+    else setReconnect(undefined);
+  }, [login, clearWallet]);
   useLayoutEffect(() => { if (needsMfa && binding.current) clearWallet(); }, [needsMfa, clearWallet]);
   useLayoutEffect(() => { if (!canPair) setPairing(false); }, [canPair]);
   useLayoutEffect(() => {
