@@ -612,12 +612,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
-      {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
-        observedBlock={currentSnapshot?.syncHeight} canPrepare={Boolean(currentSnapshot && !currentSnapshot.pending)}
-        disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
-      <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={journalBusy}
-        journal={journal} observedBlock={currentSnapshot?.syncHeight} canonicalNonce={currentSnapshot?.guardian.nonce} runOwnerAction={runCandidateRequest} />
-      <Diagnostics metrics={metrics} proving={wallet.proving ?? proving} />
+      <div className="wallet-tools">
+        {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
+          observedBlock={currentSnapshot?.syncHeight} canPrepare={Boolean(currentSnapshot && !currentSnapshot.pending)}
+          disabled={Boolean((stage && stage !== 'recallable') || panel || review)} onActiveChange={trackRecallablePayment} />}
+        <SavedOperations key={wallet.id + evmAddress} wallet={wallet} evmAddress={evmAddress} busy={journalBusy}
+          journal={journal} observedBlock={currentSnapshot?.syncHeight} canonicalNonce={currentSnapshot?.guardian.nonce} runOwnerAction={runCandidateRequest} />
+        <Diagnostics metrics={metrics} proving={wallet.proving ?? proving} />
+      </div>
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
         refresh={() => void refresh()} importFile={(file, issuer) => void importNote(file, issuer)} busy={Boolean(stage)} error={error} />}
       {panel?.kind === 'send' && <SendDialog faucetId={panel.faucetId} close={() => { setPanel(undefined); setError(undefined); }}

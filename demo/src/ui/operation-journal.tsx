@@ -97,7 +97,7 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, jour
   const { rows, incomplete } = journal;
   const settled = rows.filter(({ result }) => result.status === 'confirmed' || result.status === 'replaced').map(row => row.operation);
   return <div id="saved-operations">
-    {(rows.length > 0 || incomplete) && <section className="panel diagnostics"><h2>Saved operations on this device</h2>
+    {(rows.length > 0 || incomplete) && <section className="panel"><h2>Saved operations on this device</h2>
     {incomplete && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
     <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row saved-operation">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>

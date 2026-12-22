@@ -37,6 +37,30 @@ async function dynamicFixture(t) {
   return { page, origin, button, challenge, verify, input, sign, faults };
 }
 
+test('the demo keeps recovery controls aligned with the wallet at narrow and wide widths', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  await page.goto(origin);
+  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+  await button('Connect to Miden').click();
+  for (const name of ['Recallable USDCx payments', 'Recover an expired Guardian candidate', 'Pilot diagnostics']) {
+    await page.getByText(name, { exact: true }).click();
+  }
+  await page.getByLabel('Recipient Miden address').fill('mtst1' + 'a'.repeat(65));
+  for (const width of [320, 390, 646, 801, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    const fits = await page.evaluate(() => {
+      const grid = document.querySelector('.wallet-grid').getBoundingClientRect();
+      const panels = [...document.querySelectorAll('details[open]')];
+      return document.documentElement.scrollWidth <= innerWidth && panels.length === 3 && panels.every(panel => {
+        const bounds = panel.getBoundingClientRect();
+        return Math.abs(bounds.left - grid.left) <= 1 && Math.abs(bounds.right - grid.right) <= 1 &&
+          panel.scrollWidth <= panel.clientWidth + 1;
+      });
+    });
+    assert.ok(fits, `Recovery panel overflow or misalignment at ${width}px`);
+  }
+});
+
 test('recovered activity identifies equal payments by note without a transaction link or wallet request', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(5000);
