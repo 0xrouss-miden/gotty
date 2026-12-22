@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.6
+
 - Delete the [private session data](./sdk/guides/wallet.md#private-data-in-the-browser) that a reload, a crash or a closed tab leaves in the browser. The next connection on the same origin removes it in the background and keeps sessions open in other tabs. Databases left by earlier builds stay until the user clears the site data. A user who leaves the page and comes back with the Back button may need to reconnect.
 - Reject amounts such as `1,000` in `parseAmount`. Earlier builds read this text as one. Grouped text with a decimal point, such as `1,250.75`, now works.
 - Throw [`InsufficientBalanceError`](./sdk/guides/payments.md#send-usdcx-and-claim-notes) when the balance cannot cover a payment, claim or swap. Its `reason` separates the asset from the fee. It extends `PilotError`. A missing fee reached the app as Miden’s raw execution error in earlier builds.
