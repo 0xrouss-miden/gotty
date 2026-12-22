@@ -144,6 +144,15 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   assert.deepEqual([refused.result, refused.broadcasts, refused.handle.txId], ['wallet_request_rejected', 0, undefined]);
   await call(sender, 'cancel', refused.id);
 
+  // Pay a wallet without Gotty in private. Its note stays undelivered until the end.
+  const nativePage = await (await browser.newContext()).newPage();
+  await nativePage.goto(origin);
+  await nativePage.waitForFunction(() => Boolean(window.native));
+  const native = await nativePage.evaluate(() => window.native.create());
+  const transfer = await pay(sender, { to: native.address, amount, visibility: 'private' });
+  assert.equal(transfer.result, 'submitted');
+  await confirm(sender, transfer);
+
   // The node accepts the payment but the app never hears about it.
   const sent = await pay(sender, payment, { loseReply: true });
   assert.notEqual(sent.result, 'submitted');
@@ -158,17 +167,6 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   const claim = await pay(recipient, { claim: sentNote });
   assert.equal(claim.result, 'submitted');
   await confirm(recipient, claim);
-
-  // A wallet without Gotty finds a private payment in its normal sync, with no file.
-  const nativePage = await (await browser.newContext()).newPage();
-  await nativePage.goto(origin);
-  await nativePage.waitForFunction(() => Boolean(window.native));
-  const native = await nativePage.evaluate(() => window.native.create());
-  const transfer = await pay(sender, { to: native.address, amount, visibility: 'private' });
-  assert.equal(transfer.result, 'submitted');
-  await confirm(sender, transfer);
-  assert.equal(await waitFor(() => call(sender, 'deliver', transfer.noteId)), true);
-  const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transfer.noteId]);
 
   // The sender saves no file for this private payment.
   const hidden = await pay(sender, { ...payment, visibility: 'private' });
@@ -193,6 +191,15 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   await confirm(recipient, hiddenClaim);
   assert.deepEqual(await call(recipient, 'read'),
     { balance: 2n * amount - claim.fee - hiddenClaim.fee, notes: [], nonce: 2n, settled: true });
+
+  // The sender's new device delivers the first private payment. The recipient has synced past the 20 blocks
+  // that the Miden client looks back by default. It still finds the note in its normal sync, with no file.
+  const late = await waitFor(async () => {
+    const height = await nativePage.evaluate(() => window.native.sync());
+    return height > transfer.block + 20 ? height - transfer.block : undefined;
+  });
+  assert.equal(await call(sender, 'deliver', transfer.noteId), true);
+  const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transfer.noteId]);
   assert.ok(nativeClaim.balance > 0n && nativeClaim.balance < amount);
   assert.deepEqual(unexpected, []);
 
@@ -219,5 +226,6 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   const fees = operations.map(op => op.fee).concat(amount - nativeClaim.balance);
   t.diagnostic('Blocks ' + operations.map(op => op.block).concat(blocks[nativeClaim.txId]).join(', ') + ', checked through ' + tip);
   t.diagnostic('Fees ' + fees.join(', ') + ' of 1000000 units');
+  t.diagnostic('Private note delivered ' + late + ' blocks after its payment');
   t.diagnostic('Logins as signatures and milliseconds ' + logins.map(login => login.join('/')).join(', '));
 });

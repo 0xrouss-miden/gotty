@@ -34,6 +34,8 @@ The node returned no details for either private note. Each approved operation us
 
 New accounts opened in 1.4 seconds with four signatures and fresh profiles in 1.7 to 2.2 seconds with three. Later logins in the same profile took 0.8 to 1.0 seconds with one signature. Reloads in the same tab took 1.1 to 1.3 seconds with none.
 
+On 23 December a second run on the same archive left the first private payment undelivered until the end. A fresh profile of the sender then found it in the account history and delivered it, 21 blocks after it confirmed. The independent wallet had already synced past the 20 blocks its client looks back by default. It still found the note and claimed it. The seven transactions of that run are in blocks 2225763 to 2225791. `check:payments` now works in this order.
+
 ## Development build 0.24.0-dev.9
 
 On 22 December 2026 commit `214cd47` produced the archive used below. It holds 220 files in 199,706 bytes, with SHA-256 `ad735cda4e645425940a1f58a2838c47cd81540fbfe2b096946c2c01475b5a0e`. Every check ran unattended on one Mac.

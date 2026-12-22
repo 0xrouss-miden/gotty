@@ -38,7 +38,7 @@ window.gotty = {
     const { id, fee, noteId } = await (claim ? session.prepareClaim(claim, share) : session.prepareSend({ ...payment, ...share }));
     return { id, fee, noteId };
   },
-  // Deliver a private payment as soon as the account's history shows it.
+  // Deliver an earlier private payment. A device that saved nothing finds it in the account's history.
   async deliver(noteId) {
     const { history } = await session.refresh();
     const entry = history.find(({ outputNotes }) => outputNotes.some(note => note.noteId === noteId));
@@ -64,6 +64,10 @@ window.native = {
     client = await MidenClient.createTestnet({ proverUrl: 'testnet' });
     const id = (await client.accounts.create()).id();
     return { id: id.toString(), address: Address.fromAccountId(id).toBech32(NetworkId.testnet()) };
+  },
+  async sync() {
+    await client.sync();
+    return client.getSyncHeight();
   },
   async claim(account, noteId) {
     await client.notes.waitFor({ account, timeout: 60_000 });
