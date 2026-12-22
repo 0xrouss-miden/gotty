@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.7
+
 - Open an existing account faster. A connection now imports only the public notes the account can still claim. Earlier builds also imported every spent note, one at a time, so each login took longer as the account received payments. In a read-only testnet check in Chrome, this step went from about 9 seconds to under 1 for an account with 64 public notes, two of them unclaimed. If the short read fails, the SDK falls back to the previous scan.
 
 ## 0.24.0-dev.6
