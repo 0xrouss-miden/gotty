@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.8
+
 - Show an account before the search for its earlier payments ends. Miden lists public notes by a short tag that accounts share, and some tags are very busy. On testnet, an account whose tag has about 63,000 notes sent to others took about a minute to open. In the same check it now takes about 4 seconds, and the search finishes in the background. Until then, [`recoveryIncomplete`](./sdk/guides/wallet.md#recover-or-choose-an-account) is true in each snapshot. A search that fails continues at the next refresh. The SDK no longer falls back to the previous scan.
 - Remember how far that search got. With [`reconnect`](./sdk/guides/wallet.md#reconnect-in-the-same-browser), the next login continues from there. The same account then opened in about 1.5 seconds.
 
