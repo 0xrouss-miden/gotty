@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AccountId, VaultAsset, Word } from '@miden-sdk/miden-sdk';
-import { describeAsset } from '../src/miden/account/assets.ts';
+import {
+  AccountId, FaucetType, FetchedNote, MidenClient, NoteTag, NoteType, VaultAsset, Word, type NoteId,
+} from '@miden-sdk/miden-sdk';
+import { describeAsset, listFungibleNotes } from '../src/miden/account/assets.ts';
+import { AccountState } from '../src/miden/account/state.ts';
 
 test('vault entries retain issuer base units and complete, reconstructible NFT words', () => {
   const issuerId = '0x69817bcc6fb9f99127c2245f6979c5';
@@ -18,4 +21,76 @@ test('vault entries retain issuer base units and complete, reconstructible NFT w
   const recovered = VaultAsset.nonFungible({ key: Word.fromHex(snapshot.vaultKey), value: Word.fromHex(snapshot.value) });
   assert.deepEqual(Array.from(recovered.intoWord().toU64s()), limbs);
   assert.equal(recovered.vaultKey().toHex(), key.toHex());
+});
+
+test('a new device finds only the payments its account can still claim', async t => {
+  const chain = await MidenClient.createMock();
+  t.after(() => chain[Symbol.asyncDispose]());
+  const mine = async () => { await chain.proveBlock(); await chain.syncChain(); };
+  await chain.syncChain();
+  const payee = (await chain.accounts.create()).id(), accountId = payee.toString();
+  const neighbor = (await chain.accounts.create()).id();
+  const faucet = (await chain.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 0, maxSupply: 100n })).id();
+  for (const amount of [10n, 20n]) await chain.transactions.mint({ account: faucet, to: payee, amount, type: 'public' });
+  await chain.transactions.mint({ account: faucet, to: neighbor, amount: 30n, type: 'public' });
+  await chain.transactions.mint({ account: faucet, to: payee, amount: 40n, type: 'private' });
+  await mine();
+  // The node returns every note under the requested tag, so include the neighbor's note as a tag collision.
+  const notes = [...await chain.notes.listAvailable({ account: payee }), ...await chain.notes.listAvailable({ account: neighbor })]
+    .map(record => ({ note: record.toNote(), proof: record.inclusionProof()! }));
+  assert.deepEqual(notes.map(({ note }) => note.assets().fungibleAssets()[0].amount()).sort(), [10n, 20n, 30n, 40n]);
+  const paid = (amount: bigint) => notes.find(({ note }) => note.assets().fungibleAssets()[0].amount() === amount)!;
+  await chain.notes.sendPrivate({ note: paid(40n).note, to: payee, inclusionProof: paid(40n).proof });
+  await chain.transactions.consume({ account: payee, notes: [paid(10n).note.id().toString()] });
+  await mine();
+
+  const device = await MidenClient.createMock({
+    serializedMockChain: Uint8Array.from(await chain.serializeMockChain()), serializedNoteTransport: await chain.serializeMockNoteTransportNode(),
+  });
+  t.after(() => device[Symbol.asyncDispose]());
+  await device.syncChain();
+  await device.accounts.import({ file: await chain.accounts.export(payee) });
+  const spent = [paid(10n).note.nullifier().toHex()];
+  const rpc = {
+    async syncNotes(from: number, to: number, tags: NoteTag[]) {
+      assert.deepEqual([from, to], [0, await device.getSyncHeight()]);
+      assert.deepEqual(tags.map(tag => tag.asU32()), [NoteTag.withAccountTarget(payee).asU32()]);
+      return { notes: () => notes.map(({ note }) => ({ noteType: () => note.metadata().noteType(), noteId: () => note.id() })) };
+    },
+    async getNotesById(ids: NoteId[]) {
+      return ids.map(id => {
+        const { note, proof } = notes.find(entry => entry.note.id().toString() === id.toString())!;
+        assert.equal(note.metadata().noteType(), NoteType.Public, 'a private note ID never leaves this device');
+        return new FetchedNote(note.id(), note.metadata(), proof, note);
+      });
+    },
+    async getNullifierCommitHeights(nullifiers: Word[]) {
+      return nullifiers.filter(value => spent.includes(value.toHex())).map(value => ({ nullifier: () => value }));
+    },
+  };
+  let active = true;
+  const scan = t.mock.fn(async () => ({ problems: [] }));
+  const account = { accountId, account: (await device.accounts.get(payee))!, guardianCommitment: spent[0], recoverNotes: scan };
+  const authority = { assertActive() { if (!active) throw new Error('Session ended'); } };
+  const open = (reads: object) => new AccountState({ account, authority, client: device, rpc: reads } as unknown as
+    ConstructorParameters<typeof AccountState>[0]).recoverPublicNotes();
+
+  for (const broken of [
+    { getNotesById: (ids: NoteId[]) => rpc.getNotesById(ids.slice(1)) },
+    { getNullifierCommitHeights: async () => { throw new Error('Unavailable'); } },
+  ]) await open({ ...rpc, ...broken });
+  assert.deepEqual(scan.mock.calls.map(call => call.arguments), Array(2).fill([{ transportDrain: false, proposalImport: false }]),
+    'an incomplete or failed read runs the complete scan');
+  assert.deepEqual(await device.notes.list(), []);
+
+  await open(rpc);
+  assert.equal(scan.mock.callCount(), 2);
+  assert.deepEqual((await listFungibleNotes(device, accountId)).sort((a, b) => Number(a.amount - b.amount)),
+    ([[20n, 'public'], [40n, 'private']] as const).map(([amount, visibility]) => (
+      { id: paid(amount).note.id().toString(), sender: faucet.toString(), faucetId: faucet.toString(), amount, visibility })));
+  assert.equal((await device.notes.list()).length, 2, 'spent notes and notes for other accounts stay out');
+
+  active = false;
+  await assert.rejects(open(rpc), /Session ended/);
+  assert.equal(scan.mock.callCount(), 2);
 });

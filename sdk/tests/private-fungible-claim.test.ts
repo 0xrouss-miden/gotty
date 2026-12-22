@@ -157,7 +157,8 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     const proofs = t.mock.method(RpcClient.prototype, 'getAccountProof', async () => rpcProof());
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
-    t.mock.method(Multisig.prototype, 'recoverNotes', async () => ({ problems: [] }));
+    t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
+    t.mock.method(Multisig.prototype, 'recoverNotes', async () => assert.fail('The short read covers a new store'));
     t.mock.method(MidenClient, 'create', async () => chain);
     const wallet = await MidenPilotWallet.open(network, new EcdsaSigner(owner), () => {});
     t.after(() => wallet.close());

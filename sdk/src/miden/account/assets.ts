@@ -1,5 +1,9 @@
-import { AccountId, NoteScript, NoteType, type Account, type MidenClient, type VaultAsset } from '@miden-sdk/miden-sdk';
-import { noteAssetCount, withNativeHandles } from '../native-handles.ts';
+import {
+  AccountId, InputNote, NoteFile, NoteId, NoteScript, NoteTag, NoteType,
+  type Account, type MidenClient, type NoteRecipient, type RpcClient, type VaultAsset,
+} from '@miden-sdk/miden-sdk';
+import { PilotError } from '../errors.ts';
+import { nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { AccountAsset, FungibleNoteToClaim } from './types.ts';
 
 export function describeAsset(asset: VaultAsset): AccountAsset {
@@ -23,15 +27,67 @@ export function readVault(account: Account, tokenId: string) {
   });
 }
 
+/** P2ID and P2IDE notes keep the account that can claim them in storage. */
+function payeeMatcher(accountId: string, own: OwnNativeHandle) {
+  const p2id = own(own(NoteScript.p2id()).root()).toHex();
+  const p2ide = own(own(NoteScript.p2ide()).root()).toHex();
+  const account = own(AccountId.fromHex(accountId));
+  const suffix = own(account.suffix()).asInt(), prefix = own(account.prefix()).asInt();
+  return (recipient: NoteRecipient) => withNativeHandles(keep => {
+    const root = keep(keep(recipient.script()).root()).toHex();
+    if (root !== p2id && root !== p2ide) return false;
+    const target = root === p2ide ? 2 : 0;
+    const storage = keep(recipient.storage()).items().map(keep);
+    return storage[target]?.asInt() === suffix && storage[target + 1]?.asInt() === prefix;
+  });
+}
+
+/**
+ * Give a new session store the public notes its account can still claim. Each import costs several requests,
+ * so ask the node once which notes were spent. Later blocks arrive through the normal sync.
+ */
+export async function importUnspentPublicNotes(
+  client: MidenClient, rpc: Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeights'>, accountId: string, check: () => void,
+): Promise<void> {
+  const scope = nativeHandleScope(), { own } = scope;
+  try {
+    const height = await client.getSyncHeight();
+    check();
+    // The browser RPC takes ownership of the wrappers inside each array.
+    const tag = NoteTag.withAccountTarget(own(AccountId.fromHex(accountId)));
+    const found = own(await rpc.syncNotes(0, height, [tag])).notes().map(own).filter(note => note.noteType() === NoteType.Public);
+    check();
+    if (!found.length) return;
+    const missing = new Set(found.map(note => own(note.noteId()).toString()));
+    const fetched = (await rpc.getNotesById([...missing].map(id => NoteId.fromHex(id)))).map(own);
+    check();
+    // Accounts can share a tag. Only the note's storage names its recipient.
+    const isPayee = payeeMatcher(accountId, own);
+    const notes = fetched.flatMap(({ noteId, note, inclusionProof }) => {
+      const id = own(noteId).toString(), proof = own(inclusionProof);
+      if (!note) return [];
+      missing.delete(id);
+      return isPayee(own(own(note).recipient())) ? [{ note, proof }] : [];
+    });
+    if (missing.size) throw new PilotError('Miden did not return every public note.');
+    if (!notes.length) return;
+    const updates = (await rpc.getNullifierCommitHeights(notes.map(({ note }) => note.nullifier()), 0)).map(own);
+    check();
+    const spent = new Set(updates.map(update => own(update.nullifier()).toHex()));
+    for (const { note, proof } of notes) {
+      if (spent.has(own(note.nullifier()).toHex())) continue;
+      await client.notes.import(own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof)))));
+      check();
+    }
+  } finally { scope.close(); }
+}
+
 /** The inbox is for the recipient. A P2IDE sender can also have a consumable note after the recovery block. */
 export async function listFungibleNotes(client: MidenClient, accountId: string): Promise<FungibleNoteToClaim[]> {
   const records = await client.notes.listAvailable({ account: accountId });
   return withNativeHandles(own => {
     records.forEach(own);
-    const p2id = own(own(NoteScript.p2id()).root()).toHex();
-    const p2ide = own(own(NoteScript.p2ide()).root()).toHex();
-    const account = own(AccountId.fromHex(accountId));
-    const suffix = own(account.suffix()).asInt(), prefix = own(account.prefix()).asInt();
+    const isPayee = payeeMatcher(accountId, own);
     return records.flatMap(record => withNativeHandles<FungibleNoteToClaim[]>(keep => {
       const id = record.id();
       if (!id) return [];
@@ -40,12 +96,7 @@ export async function listFungibleNotes(client: MidenClient, accountId: string):
       if (!metadata) return [];
       keep(metadata);
       const details = keep(record.details());
-      const recipient = keep(details.recipient());
-      const root = keep(keep(recipient.script()).root()).toHex();
-      if (root !== p2id && root !== p2ide) return [];
-      const target = root === p2ide ? 2 : 0;
-      const storage = keep(recipient.storage()).items().map(keep);
-      if (storage[target]?.asInt() !== suffix || storage[target + 1]?.asInt() !== prefix) return [];
+      if (!isPayee(keep(details.recipient()))) return [];
       const assets = keep(details.assets());
       if (noteAssetCount(assets) !== 1) return [];
       const [asset] = assets.fungibleAssets().map(keep);

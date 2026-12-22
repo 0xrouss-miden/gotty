@@ -3,7 +3,7 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { AccountInspector, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { supportsSigner } from './open.ts';
 import { canonicalWord } from '../address.ts';
-import { listFungibleNotes, readVault } from './assets.ts';
+import { importUnspentPublicNotes, listFungibleNotes, readVault } from './assets.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
@@ -109,13 +109,26 @@ export class AccountState {
     } finally { scope.close(); }
   }
 
+  /** Prepare a new session store. If the short read fails, the complete scan retries and reports what is still missing. */
   async recoverPublicNotes(): Promise<void> {
+    const { client, rpc, authority } = this.#io;
+    try {
+      await importUnspentPublicNotes(client, rpc, this.#id, authority.assertActive);
+      // An app can claim a private note by its saved ID before the first refresh.
+      (await client.sync()).free?.();
+    } catch {
+      authority.assertActive();
+      await this.#scanPublicNotes();
+    }
+  }
+
+  async #scanPublicNotes(): Promise<void> {
     const report = await this.#io.account.recoverNotes({ transportDrain: false, proposalImport: false });
     this.#recoveryIncomplete = report.problems.length > 0 || Boolean(report.backfill?.retryable);
   }
 
   async snapshot(): Promise<AccountSnapshot> {
-    if (this.#recoveryIncomplete) await this.recoverPublicNotes();
+    if (this.#recoveryIncomplete) await this.#scanPublicNotes();
     const { pending, localCommitment, canonical, syncHeight, assets, balance, nonce } = await this.#withSync(
       { fetchPrivateNotes: true }, ({ pending, localCommitment, canonical, syncHeight }, local) => {
         if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open an existing account faster. A connection now imports only the public notes the account can still claim. Earlier builds also imported every spent note, one at a time, so each login took longer as the account received payments. In a read-only testnet check in Chrome, this step went from about 9 seconds to under 1 for an account with 64 public notes, two of them unclaimed. If the short read fails, the SDK falls back to the previous scan.
+
 ## 0.24.0-dev.6
 
 - Delete the [private session data](./sdk/guides/wallet.md#private-data-in-the-browser) that a reload, a crash or a closed tab leaves in the browser. The next connection on the same origin removes it in the background and keeps sessions open in other tabs. Databases left by earlier builds stay until the user clears the site data. A user who leaves the page and comes back with the Back button may need to reconnect.

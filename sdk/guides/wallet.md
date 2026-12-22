@@ -193,7 +193,7 @@ const session = await connectMiden({
 // On a later visit, pass accountId: session.id to select this account directly.
 ```
 
-The chooser returns one of the offered IDs. With no chooser, ambiguous recovery throws `AccountSelectionRequiredError` with its `accountIds`. An unknown saved ID fails the connection. When the initial lookup is empty and the app supplied no ID, the SDK creates the pilot's deterministic account from the signer and Guardian commitments. Recovery scans for public notes. Refresh also fetches notes from Miden Note Transport.
+The chooser returns one of the offered IDs. With no chooser, ambiguous recovery throws `AccountSelectionRequiredError` with its `accountIds`. An unknown saved ID fails the connection. When the initial lookup is empty and the app supplied no ID, the SDK creates the pilot's deterministic account from the signer and Guardian commitments. Recovery loads the public notes this account can still claim and leaves spent ones out. Refresh also fetches notes from Miden Note Transport.
 
 ## Use the same account on two devices
 
