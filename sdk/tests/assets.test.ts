@@ -76,7 +76,7 @@ test('a new device finds only the payments its account can still claim', async t
     ConstructorParameters<typeof AccountState>[0]).recoverPublicNotes();
 
   for (const broken of [
-    { getNotesById: (ids: NoteId[]) => rpc.getNotesById(ids.slice(1)) },
+    { getNotesById: (ids: NoteId[]) => rpc.getNotesById([ids[1], ...ids.slice(1)]) },
     { getNullifierCommitHeights: async () => { throw new Error('Unavailable'); } },
   ]) await open({ ...rpc, ...broken });
   assert.deepEqual(scan.mock.calls.map(call => call.arguments), Array(2).fill([{ transportDrain: false, proposalImport: false }]),
