@@ -34,14 +34,15 @@ export async function installConsumer(dir, signal, { archive, dependencies = [] 
 }
 
 // Keep the shared install fixture usable without loading a browser or Rollup's native bindings.
-async function buildConsumer(dir, signal, archive, entry) {
+export async function buildConsumer(dir, signal, archive, entry) {
   const { build } = await import('vite');
   await installConsumer(dir, signal, { archive });
   signal.throwIfAborted();
   if (entry === 'package.js') {
     await copyFile(join(dir, 'node_modules/@gotty/miden/guides/first-payment.ts'), join(dir, 'first-payment.ts'));
   }
-  if (entry === 'claim.js') await copyFile(new URL('../helpers/base-fee.ts', import.meta.url), join(dir, 'base-fee.ts'));
+  if (['claim.js', 'iphone.js'].includes(entry)) await copyFile(new URL('../helpers/base-fee.ts', import.meta.url), join(dir, 'base-fee.ts'));
+  if (entry === 'iphone.js') await copyFile(new URL('./claim.js', import.meta.url), join(dir, 'claim.js'));
   await writeFile(join(dir, 'index.html'), `<!doctype html><script type="module" src="/${entry}"></script>`);
   await copyFile(new URL('./' + entry, import.meta.url), join(dir, entry));
   signal.throwIfAborted();

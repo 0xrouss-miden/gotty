@@ -42,11 +42,23 @@ The examples use a separate install. Run `npm run build --workspace ./sdk` and t
 
 To include the last check in a full run, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** in the manual GitHub workflow.
 
+### Check wallets without a person
+
+These checks need no phone, funded wallet or manual step. Set `GOTTY_SDK_TARBALL` to test an existing archive. The default packs the workspace.
+
+| Command | What it checks |
+| --- | --- |
+| `npm run check:payments` | Two new wallets on Miden Testnet. Covers logins, a refusal, a lost reply, a claim on a fresh profile and a payment to a wallet without Gotty. It asks the public faucet for 1 test USDCx and takes about two minutes. |
+| `npm run check:metamask` | Every Gotty message and a refusal through the signing code that MetaMask publishes |
+| `npm run check:iphone` | A session in Safari whose page stays frozen for 35 seconds behind another app. Needs Xcode with an iPhone 17 simulator and an idle Mac. |
+
+They leave out wallet app screens, a physical phone, live MFA and accounts created by an earlier version.
+
 ## Prepare a private candidate
 
 1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, both READMEs and changelog. Skip this step for an existing version.
 2. From a clean checkout with Chrome and public testnet access, run `npm ci` and `npm run beta:verify`. This includes read-only sync. It saves the archive tested by the browser consumers, its checksums, the Git commit and the checklist under `artifacts/<version>/`.
-3. From that directory run `shasum -a 256 -c SHA256SUMS`. Complete the [wallet checklist](./scripts/release/checklist.md) on that exact archive and record the [candidate results](./examples/VERIFICATION.md).
+3. From that directory run `shasum -a 256 -c SHA256SUMS`. Run the [wallet checks](#check-wallets-without-a-person) on that exact archive. Complete the [checklist](./scripts/release/checklist.md) and record the [candidate results](./examples/VERIFICATION.md).
 
 The scripts preserve earlier evidence. A different commit or digest needs a fresh output directory or a new version. Tagging, publishing and pushing are separate steps.
 

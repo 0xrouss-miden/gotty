@@ -1,0 +1,61 @@
+import { connectMiden, fromEip1193, fromTypedDataSigner } from '@gotty/miden';
+import { parseOperationHandle, waitForInclusion } from '@gotty/miden/operations';
+import { Address, MidenClient, NetworkId } from '@miden-sdk/miden-sdk';
+
+let session, client;
+
+async function sign(data) {
+  const signature = await window.signForTest(data);
+  if (!signature) throw Object.assign(new Error('Declined by the test wallet'), { code: 4001 });
+  return signature;
+}
+
+function walletFor(address, provider) {
+  if (!provider) return fromTypedDataSigner({ address, signTypedData: sign });
+  return fromEip1193({ address, provider: {
+    async request({ method, params }) {
+      if (method === 'eth_accounts') return [address];
+      if (method === 'eth_signTypedData_v4' && params[0] === address) return sign(JSON.parse(params[1]));
+      throw new Error('Unexpected wallet request');
+    },
+  } });
+}
+
+window.gotty = {
+  async connect({ address, provider, login }) {
+    session = await connectMiden({
+      wallet: walletFor(address, provider), signal: new AbortController().signal,
+      reconnect: { profile: 'payments-check', session: login }, onOperationUpdate: handle => window.saveForTest(handle),
+    });
+    return { id: session.id, address: session.address, tokenId: session.tokenId, recovered: session.recovered };
+  },
+  async read() {
+    const { balance, notes, pending, account, guardian } = await session.refresh();
+    return { balance, notes, nonce: account.nonce, settled: !pending && account.commitment === guardian.commitment };
+  },
+  async prepare({ noteId, ...payment }) {
+    const { id, fee } = await (noteId ? session.prepareClaim(noteId) : session.prepareSend(payment));
+    return { id, fee };
+  },
+  authorize: id => session.authorize(id).then(() => 'submitted', ({ code, message }) => code ?? message),
+  cancel: id => session.cancelReview(id),
+  confirm: handle => waitForInclusion(session, parseOperationHandle(handle, session.id)),
+  output: payment => session.getPublicPaymentOutput(payment).then(output => output?.noteId),
+  close: () => session.close(),
+};
+
+// A recipient without Gotty. It only uses the Miden client.
+window.native = {
+  async create() {
+    client = await MidenClient.createTestnet({ proverUrl: 'testnet' });
+    const id = (await client.accounts.create()).id();
+    return { id: id.toString(), address: Address.fromAccountId(id).toBech32(NetworkId.testnet()) };
+  },
+  async claim(account, noteId) {
+    await client.notes.waitFor({ account, timeout: 60_000 });
+    const { txId } = await client.transactions.consume({ account, notes: [noteId] });
+    await client.transactions.waitFor(txId, { timeout: 100_000, interval: 2_500 });
+    await client.syncChain();
+    return { txId: txId.toHex(), balance: await client.accounts.getBalance(account, await client.feeFaucetId()) };
+  },
+};

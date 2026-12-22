@@ -4,7 +4,7 @@ Each result applies to the version and digest in its entry. [Add Miden to an exi
 
 ## Development build 0.24.0-dev.8
 
-On 22 December 2026 commit `24854b9` produced the archive used below. It holds 218 files in 197,784 bytes, with SHA-256 `9da20c55dbedfba72e467ccfd4375a9042fb4992d58fc55b674f9917620c11c4`. Every check ran unattended on one Mac.
+On 22 December 2026 commit `24854b9` produced the archive used below. It holds 218 files in 197,784 bytes, with SHA-256 `9da20c55dbedfba72e467ccfd4375a9042fb4992d58fc55b674f9917620c11c4`. Every check ran unattended on one Mac. The payment, MetaMask and iPhone scripts are now [commands in this repository](../CONTRIBUTING.md#check-wallets-without-a-person), and the same archive passed them again in that form.
 
 | Check | Result |
 | --- | --- |
