@@ -96,14 +96,15 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
     op.block = receipt.block;
   }
 
-  async function waitForNote(wallet, id) {
+  async function waitFor(read) {
     for (const deadline = Date.now() + 120_000;;) {
-      const note = (await call(wallet, 'read')).notes.find(item => item.id === id);
-      if (note) return note;
+      const value = await read();
+      if (value !== undefined) return value;
       assert.ok(Date.now() < deadline, 'The payment did not appear.');
       await delay(3_000, undefined, { signal: t.signal });
     }
   }
+  const waitForNote = (wallet, id) => waitFor(async () => (await call(wallet, 'read')).notes.find(item => item.id === id));
 
   // The faucet's own page solves its proof of work.
   async function requestTokens(recipient) {
@@ -134,7 +135,7 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
 
   const faucetNote = await requestTokens(sender.account.id);
   assert.equal((await waitForNote(sender, faucetNote)).amount, 1_000_000n);
-  const funding = await pay(sender, { noteId: faucetNote });
+  const funding = await pay(sender, { claim: faucetNote });
   assert.equal(funding.result, 'submitted');
   await confirm(sender, funding);
 
@@ -148,26 +149,26 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   assert.notEqual(sent.result, 'submitted');
   await connect(sender, [], 'second login');
   await confirm(sender, sent);
-  const paymentNote = (operation, recipientId) =>
-    call(sender, 'output', { operation, txId: operation.txId, recipientId, faucetId: sender.account.tokenId, amount });
-  const sentNote = await paymentNote(sent.handle, recipient.account.id);
+  const sentNote = await call(sender, 'output', { operation: sent.handle, txId: sent.handle.txId,
+    recipientId: recipient.account.id, faucetId: sender.account.tokenId, amount });
 
   // The recipient claims from another device.
   await open(recipient, false, [...discovery, 'GuardianSession']);
   assert.deepEqual(await waitForNote(recipient, sentNote), { id: sentNote, sender: sender.account.id, amount, visibility: 'public' });
-  const claim = await pay(recipient, { noteId: sentNote });
+  const claim = await pay(recipient, { claim: sentNote });
   assert.equal(claim.result, 'submitted');
   await confirm(recipient, claim);
 
+  // A wallet without Gotty finds a private payment in its normal sync, with no file.
   const nativePage = await (await browser.newContext()).newPage();
   await nativePage.goto(origin);
   await nativePage.waitForFunction(() => Boolean(window.native));
   const native = await nativePage.evaluate(() => window.native.create());
-  const transfer = await pay(sender, { to: native.address, amount });
+  const transfer = await pay(sender, { to: native.address, amount, visibility: 'private' });
   assert.equal(transfer.result, 'submitted');
   await confirm(sender, transfer);
-  const transferNote = await paymentNote(transfer.handle, native.id);
-  const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transferNote]);
+  assert.equal(await waitFor(() => call(sender, 'deliver', transfer.noteId)), true);
+  const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transfer.noteId]);
 
   // The sender saves no file for this private payment.
   const hidden = await pay(sender, { ...payment, visibility: 'private' });
@@ -187,7 +188,7 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   assert.deepEqual([file.proposalId, file.senderId, file.recipientId, file.assets],
     [hidden.id, sender.account.id, recipient.account.id, [{ faucetId: sender.account.tokenId, amount }]]);
   assert.equal(await call(recipient, 'receive', file), 'imported');
-  const hiddenClaim = await pay(recipient, { noteId: file.noteId });
+  const hiddenClaim = await pay(recipient, { claim: file.noteId });
   assert.equal(hiddenClaim.result, 'submitted');
   await confirm(recipient, hiddenClaim);
   assert.deepEqual(await call(recipient, 'read'),
@@ -206,15 +207,15 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
     ...Object.fromEntries(operations.map(op => [op.handle.txId, op.block])),
     [nativeClaim.txId]: blocks[nativeClaim.txId],
   });
-  for (const [noteId, owner, spentAt] of [[sentNote, recipient.account.id, claim.block], [transferNote, native.id, blocks[nativeClaim.txId]]]) {
-    const [{ note }] = await rpc.getNotesById([NoteId.fromHex(noteId)]);
-    const [suffix, prefix] = note.recipient().storage().items();
-    assert.equal(AccountId.fromPrefixSuffix(prefix, suffix).toString(), owner);
-    assert.deepEqual(note.assets().fungibleAssets().map(asset => [asset.faucetId().toString(), asset.amount()]), [[sender.account.tokenId, amount]]);
-    assert.equal(await rpc.getNullifierCommitHeight(note.nullifier(), first), spentAt);
+  const [{ note }] = await rpc.getNotesById([NoteId.fromHex(sentNote)]);
+  const [suffix, prefix] = note.recipient().storage().items();
+  assert.equal(AccountId.fromPrefixSuffix(prefix, suffix).toString(), recipient.account.id);
+  assert.deepEqual(note.assets().fungibleAssets().map(asset => [asset.faucetId().toString(), asset.amount()]), [[sender.account.tokenId, amount]]);
+  assert.equal(await rpc.getNullifierCommitHeight(note.nullifier(), first), claim.block);
+  for (const noteId of [transfer.noteId, file.noteId]) {
+    const [{ note: published }] = await rpc.getNotesById([NoteId.fromHex(noteId)]);
+    assert.equal(published, undefined, 'The node must not hold the details of a private payment.');
   }
-  const [{ note: published }] = await rpc.getNotesById([NoteId.fromHex(file.noteId)]);
-  assert.equal(published, undefined, 'The node must not hold the details of a private payment.');
   const fees = operations.map(op => op.fee).concat(amount - nativeClaim.balance);
   t.diagnostic('Blocks ' + operations.map(op => op.block).concat(blocks[nativeClaim.txId]).join(', ') + ', checked through ' + tip);
   t.diagnostic('Fees ' + fees.join(', ') + ' of 1000000 units');

@@ -1,10 +1,12 @@
-import type { RpcClient } from '@miden-sdk/miden-sdk';
+import type { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { sessionSignal, whileActive } from '../../lifetime.ts';
 import type { AccountObserver } from '../account/observer.ts';
 import { accountId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
+import { relayPrivateNote } from '../notes/private.ts';
+import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../notes/types.ts';
 import { isSwapCreation } from '../swaps/maker.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
 import { readOperationDelta } from './chain.ts';
@@ -17,6 +19,8 @@ import type {
 } from './receipts.ts';
 import type { OperationHandle, OperationStatus } from './types.ts';
 
+type PrivateNoteOptions = { nonce: number; noteId: string; signal?: AbortSignal };
+
 type LookupServices = Pick<AccountObserver<unknown>, 'read'> & {
   accountId: string;
   guardianCommitment: string;
@@ -24,6 +28,7 @@ type LookupServices = Pick<AccountObserver<unknown>, 'read'> & {
   signal: AbortSignal;
   guardian: GuardianHttpClient;
   rpc: RpcClient;
+  notes: Pick<MidenClient['notes'], 'sendPrivate'>;
   transactions: Pick<TransactionLifecycle, 'status' | 'privateReceipt'>;
   check(signal?: AbortSignal): void;
 };
@@ -70,16 +75,26 @@ export class OperationRecovery {
       this.#io.transactions.privateReceipt(operation, file, this.#io.tokenId, check)));
   }
 
-  async privateNoteFile({ nonce, noteId, signal: caller }: { nonce: number; noteId: string; signal?: AbortSignal }) {
+  privateNoteFile(options: PrivateNoteOptions) { return this.#privateNote(options, file => file); }
+
+  async deliverPrivateNote(options: PrivateNoteOptions): Promise<boolean> {
+    return await this.#privateNote(options, (file, check) => relayPrivateNote(this.#io.notes, this.#io.rpc, file, check)) ?? false;
+  }
+
+  /** Read Guardian's copy of a sent payment and use it in the same turn of the read queue. */
+  async #privateNote<T>({ nonce, noteId, signal: caller }: PrivateNoteOptions,
+    use: (file: PrivateFungibleNoteFile | PrivateNonFungibleNoteFile, check: () => void) => T | Promise<T>): Promise<T | null> {
     const signal = sessionSignal(this.#io.signal, caller);
     const check = () => this.#io.check(signal);
     check();
     if (!Number.isSafeInteger(nonce) || nonce < 1 || typeof noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
       throw new PilotError('Supply the nonce and note ID of the private payment.');
     }
-    return whileActive(signal, () => this.#io.read(() => {
+    return whileActive(signal, () => this.#io.read(async () => {
       check();
-      return privateNoteFile(this.#io.guardian, this.#io.accountId, nonce, noteId.toLowerCase());
+      const file = await privateNoteFile(this.#io.guardian, this.#io.accountId, nonce, noteId.toLowerCase());
+      check();
+      return file && use(file, check);
     }));
   }
 

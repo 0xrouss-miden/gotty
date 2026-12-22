@@ -119,7 +119,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     const read = <T>(action: () => Promise<T>) => this.#observer.read(action);
     this.#operations = new OperationRecovery({
       accountId: this.id, guardianCommitment: this.#accountState.guardianCommitment, tokenId: this.tokenId,
-      signal: this.signal, guardian, rpc, transactions: this.#transactions, read, check,
+      signal: this.signal, guardian, rpc, notes: client.notes, transactions: this.#transactions, read, check,
     });
     this.#candidateRecovery = new CandidateRecovery({
       accountId: this.id, accountState: this.#accountState, authority, guardian, guardianUrl: config.guardianUrl,
@@ -280,6 +280,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   getPrivateNoteFile(options: { nonce: number; noteId: string; signal?: AbortSignal }):
     Promise<PrivateFungibleNoteFile | PrivateNonFungibleNoteFile | null> {
     return this.#operations.privateNoteFile(options);
+  }
+
+  /** Send the note of a confirmed private payment to its recipient through Note Transport, which stores it unencrypted.
+   * Returns false until Guardian and Miden confirm that payment. After an error, call it again with the same values.
+   */
+  deliverPrivateNote(options: { nonce: number; noteId: string; signal?: AbortSignal }): Promise<boolean> {
+    return this.#operations.deliverPrivateNote(options);
   }
 
   /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */

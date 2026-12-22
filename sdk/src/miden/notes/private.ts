@@ -10,7 +10,7 @@ import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
 import { matchesSerializedBytes, noteAssetCount, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import type {
-  PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteImport,
+  PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteFile, PrivateNoteImport,
 } from './types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 
@@ -225,6 +225,22 @@ export async function importPrivateP2id(
     if (!fetched) return { noteId, status: 'awaiting-inclusion' };
     const { note } = includedNote(bytes, noteId, recipientId, fetched, own, false);
     return await storeAuthenticatedNote(client, note, own(fetched.inclusionProof), signal);
+  } finally { scope.close(); }
+}
+
+/** Hand an included note to its recipient through Note Transport, which keeps one copy of each note ID. */
+export async function relayPrivateNote(
+  notes: Pick<MidenClient['notes'], 'sendPrivate'>, rpc: Pick<RpcClient, 'getNotesById'>,
+  { noteId, recipientId, bytes }: Pick<PrivateNoteFile, 'noteId' | 'recipientId' | 'bytes'>, check: () => void,
+): Promise<boolean> {
+  const scope = nativeHandleScope(), { own } = scope;
+  try {
+    const [fetched] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    check();
+    if (!fetched) return false;
+    const { note } = includedNote(bytes, noteId, recipientId, fetched, own, false);
+    await notes.sendPrivate({ note, to: recipientId, inclusionProof: own(fetched.inclusionProof) });
+    return true;
   } finally { scope.close(); }
 }
 

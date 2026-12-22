@@ -48,7 +48,7 @@ These checks need no phone, funded wallet or manual step. Set `GOTTY_SDK_TARBALL
 
 | Command | What it checks |
 | --- | --- |
-| `npm run check:payments` | Two new wallets on Miden Testnet. Covers logins, a refusal, a lost reply, a claim on a fresh profile, a payment to a wallet without Gotty and a private payment whose note file comes back from Guardian. It asks the public faucet for 1 test USDCx and takes about three minutes. |
+| `npm run check:payments` | Two new wallets on Miden Testnet. Covers logins, a refusal, a lost reply and a claim on a fresh profile. One private payment goes to a wallet without Gotty through Note Transport. The note file of another comes back from Guardian. It asks the public faucet for 1 test USDCx and takes about three minutes. |
 | `npm run check:metamask` | Every Gotty message and a refusal through the signing code that MetaMask publishes |
 | `npm run check:iphone` | A session in Safari whose page stays frozen for 35 seconds behind another app. Needs Xcode with an iPhone 17 simulator and an idle Mac. |
 

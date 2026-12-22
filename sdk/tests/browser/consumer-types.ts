@@ -50,6 +50,8 @@ export async function connectExisting(
     if (file) await session.getPrivateSendReceipt({ operation: review.operation, file });
     // @ts-expect-error The file is null until Guardian confirms the payment.
     void file.bytes;
+    const delivered: boolean = await session.deliverPrivateNote({ nonce, noteId: review.noteId, signal });
+    void delivered;
   }
   session.cancelReview(review.id);
   await session.prepareSend({ to: recipient, amount: 1n, visibility: 'private', confirmDisclosure: () => false });

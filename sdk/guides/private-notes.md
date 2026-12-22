@@ -15,6 +15,7 @@ Set `visibility: 'private'` to create a private P2ID note. Present the provider 
 - **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. After a payment it keeps the whole note in the account history. With local proving the browser worker generates the proof. With remote proving the configured service receives the transaction witness. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
 - **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. For a new send, the SDK exports the private file from the reviewed output locally. Exporting an earlier Guardian draft can query its output note ID. Recipient import looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
 - **Submission and chain visibility.** The node receives the proven transaction and transaction inputs sealed to the validator set. Validators can decrypt those inputs. The transaction identifies the executing account. Private output IDs and metadata, including sender and tag, and spent-note nullifiers are visible on chain. [Miden submission](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L805-L848)
+- **Note Transport.** Your app decides whether to use it. `deliverPrivateNote` gives the whole note to Miden's relay, which stores it without encryption, for 30 days by default. Anyone can request it there and read the asset, amount, sender and recipient. Only the recipient can claim it. [Relay API](https://github.com/0xMiden/node/blob/cb8b4612279487322290fab551d8692fc9030090/bin/note-transport/README.md) · [Open request for encryption](https://github.com/0xMiden/node/issues/3047)
 
 ```ts
 const review = await sender.prepareSend({
@@ -27,18 +28,28 @@ if (await confirmWithUser(review)) await sender.authorize(review.id)
 else sender.cancelReview(review.id)
 ```
 
-The private review includes its original `noteId`, recipient, amount and fee. The recipient needs the note file to claim. Once the payment confirms, get that file from Guardian.
+The private review includes its original `noteId`, recipient, amount and fee. The recipient needs the note itself to claim. Once the payment confirms, deliver the note through Note Transport or as a file. Both calls take the `nonce` from the saved operation handle and the `noteId` from the review. A device that saved nothing finds both in [`getHistory()`](./account.md#read-account-history), as the `nonce` of an entry and the `noteId` in its `outputNotes`. Neither call opens a wallet prompt.
+
+With Note Transport, the recipient's wallet finds the note the next time it syncs. It has to use the same service. Show the user what the service exposes before this call.
+
+```ts
+const delivered = await sender.deliverPrivateNote({ nonce, noteId })
+```
+
+The result is `false` until Guardian and Miden confirm the payment. `true` means that the service has the note. It does not tell you when the recipient reads it. After an error or an abort the note may already be there. Call it again with the same values, since the service keeps one copy.
+
+With a file, the note never reaches Note Transport. Check first that the recipient's wallet can open one.
 
 ```ts
 const file = await sender.getPrivateNoteFile({ nonce, noteId })
 if (file) ui.offerNoteDownload(file.bytes, file.noteId)
 ```
 
-The `nonce` is in the saved operation handle and the `noteId` in the review. A device that saved nothing finds both in [`getHistory()`](./account.md#read-account-history), as the `nonce` of an entry and the `noteId` in its `outputNotes`. The call opens no wallet prompt and returns `null` until Guardian confirms the payment. The SDK rebuilds the file from the signed payment and recomputes its note ID. To check that the payment is on chain, use `getPrivateSendReceipt`.
+The result is `null` until Guardian confirms the payment. The SDK rebuilds the file from the signed payment and recomputes its note ID. To check that the payment is on chain, use `getPrivateSendReceipt`.
 
-Guardian can be unavailable. By default it also [drops a payment](https://github.com/OpenZeppelin/guardian/blob/v0.22.0/crates/server/src/builder/canonicalization.rs#L180) that it cannot confirm within about a day. If its record holds only a commitment to the note, the call throws. To have your own copy for these cases, pass `saveNoteFile: (file, signal) => protectedOutbox.save(file, signal)` to `prepareSend`. Implement it with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. The SDK waits for it before the wallet signs, and a rejected or canceled save prevents the signature. Retrying authorization on the same open review supplies a fresh copy of the original bytes. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
+Guardian can be unavailable. By default it also [drops a payment](https://github.com/OpenZeppelin/guardian/blob/v0.22.0/crates/server/src/builder/canonicalization.rs#L180) that it cannot confirm within about a day. If its record holds only a commitment to the note, both calls throw. To have your own copy for these cases, pass `saveNoteFile: (file, signal) => protectedOutbox.save(file, signal)` to `prepareSend`. Implement it with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. The SDK waits for it before the wallet signs, and a rejected or canceled save prevents the signature. Retrying authorization on the same open review supplies a fresh copy of the original bytes. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
 
-Deliver the note bytes and `noteId` through the recipient's chosen confidential channel. The demo's JSON file carries `{ version: 1, noteId, faucetId, bytes }`, with `bytes` encoded as Base64. Earlier native files omit `faucetId`. The recipient confirms the expected issuer before importing and keeps a protected copy to import it on another device.
+Send the file's bytes and `noteId` through the recipient's chosen confidential channel. The demo's JSON file carries `{ version: 1, noteId, faucetId, bytes }`, with `bytes` encoded as Base64. Earlier native files omit `faucetId`. The recipient confirms the expected issuer before importing and keeps a protected copy to import it on another device.
 
 ```ts
 const result = await recipient.importPrivateNote(noteFileBytes, expectedNoteId)

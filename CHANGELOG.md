@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deliver a confirmed private payment with [`deliverPrivateNote`](./sdk/guides/private-notes.md#deliver-a-private-payment). It sends the note to Miden's Note Transport, which stores it without encryption. A recipient's wallet that uses the same service can find the note the next time it syncs. The SDK sends no note there unless your app makes this call.
+
 ## 0.24.0-dev.9
 
 - Get the note file of a confirmed private payment back from Guardian with [`getPrivateNoteFile`](./sdk/guides/private-notes.md#deliver-a-private-payment). It takes the nonce and the note ID from the account history, so it also works on a device that saved nothing.

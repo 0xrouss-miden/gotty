@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  InputNote, MidenClient, Note, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteTag,
-  NoteType, RpcClient, TransactionId, Word,
+  FetchedNote, InputNote, MidenClient, Note, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteTag,
+  NoteType, RpcClient, TransactionId, Word, type NoteId,
 } from '@miden-sdk/miden-sdk';
 import { buildP2idTransactionRequest, EcdsaSigner, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { listFungibleNotes } from '../src/miden/account/assets.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
@@ -50,6 +51,7 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
   await first.authorize(review.id);
   await local.notes.import(NoteFile.deserialize(file.bytes));
   await advance(local);
+  const mined = Uint8Array.from(await local.serializeMockChain());
   const [minimal, enriched] = checkpoints;
   assert.equal(reference.blockNum(), minimal.scanFrom);
   assert.equal(minimal.txId, undefined);
@@ -157,6 +159,46 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
     await assert.rejects(second.getPrivateNoteFile({ ...payment, signal: stopped.signal }), { name: 'AbortError' });
     await second.getHistory();
     assert.equal(activeRead.mock.callCount(), reads);
+  });
+
+  await t.test('a device without the saved file delivers the confirmed note to its recipient', async t => {
+    const payment = { nonce: minimal.nonce, noteId: file.noteId };
+    const lookups = t.mock.method(rpc, 'getNotesById', async (ids: NoteId[]) => {
+      assert.deepEqual(ids.map(id => id.toString()), [file.noteId]);
+      return [new FetchedNote(created.id(), metadata, output.inclusionProof()!)];
+    });
+    const relay = t.mock.method(next.notes, 'sendPrivate');
+
+    activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
+    assert.equal(await second.deliverPrivateNote(payment), false);
+    assert.equal(lookups.mock.callCount(), 0, 'the node learns nothing before Guardian confirms the payment');
+    lookups.mock.mockImplementationOnce(async () => []);
+    assert.equal(await second.deliverPrivateNote(payment), false);
+    const stopped = new AbortController();
+    lookups.mock.mockImplementationOnce(async () => {
+      stopped.abort();
+      return [new FetchedNote(created.id(), metadata, output.inclusionProof()!)];
+    });
+    await assert.rejects(second.deliverPrivateNote({ ...payment, signal: stopped.signal }), { name: 'AbortError' });
+    lookups.mock.mockImplementationOnce(async () => [new FetchedNote(other.id(), metadata, output.inclusionProof()!)]);
+    await assert.rejects(second.deliverPrivateNote(payment), /does not match/i);
+    await assert.rejects(second.deliverPrivateNote({ ...payment, nonce: 0 }), /nonce and note ID/i);
+    await second.getHistory();
+    assert.equal(relay.mock.callCount(), 0);
+
+    relay.mock.mockImplementationOnce(async () => { throw new Error('Relay unavailable'); });
+    await assert.rejects(second.deliverPrivateNote(payment), /Relay unavailable/);
+    for (let copy = 0; copy < 2; copy++) assert.equal(await second.deliverPrivateNote(payment), true);
+    assert.equal(relay.mock.calls.at(-1)!.arguments[0].to, maker.id().toString());
+
+    // The recipient's own wallet finds the note in a normal sync, without Gotty or a file.
+    const recipient = await MidenClient.createMock({ serializedMockChain: mined, serializedNoteTransport: await next.serializeMockNoteTransportNode() });
+    t.after(() => recipient[Symbol.asyncDispose]());
+    await recipient.syncChain();
+    await recipient.accounts.import({ file: await chain.accounts.export(maker.id()) });
+    await recipient.sync();
+    assert.deepEqual(await listFungibleNotes(recipient, maker.id().toString()),
+      [{ id: file.noteId, sender: accountId, faucetId: file.faucetId, amount: file.amount, visibility: 'private' }]);
   });
 
   const searches = scans.mock.callCount(), canceled = new AbortController();

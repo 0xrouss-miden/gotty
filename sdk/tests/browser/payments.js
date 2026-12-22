@@ -34,9 +34,15 @@ window.gotty = {
     const { balance, notes, pending, account, guardian } = await session.refresh();
     return { balance, notes, nonce: account.nonce, settled: !pending && account.commitment === guardian.commitment };
   },
-  async prepare({ noteId, ...payment }) {
-    const { id, fee } = await (noteId ? session.prepareClaim(noteId, share) : session.prepareSend({ ...payment, ...share }));
-    return { id, fee };
+  async prepare({ claim, ...payment }) {
+    const { id, fee, noteId } = await (claim ? session.prepareClaim(claim, share) : session.prepareSend({ ...payment, ...share }));
+    return { id, fee, noteId };
+  },
+  // Deliver a private payment as soon as the account's history shows it.
+  async deliver(noteId) {
+    const { history } = await session.refresh();
+    const entry = history.find(({ outputNotes }) => outputNotes.some(note => note.noteId === noteId));
+    return entry && session.deliverPrivateNote({ nonce: entry.nonce, noteId });
   },
   // Find the last private payment in the account's history, as a device that saved nothing would.
   async noteFile() {
@@ -52,7 +58,7 @@ window.gotty = {
   close: () => session.close(),
 };
 
-// A recipient without Gotty. It only uses the Miden client.
+// A recipient without Gotty. It only uses the Miden client and the services that client selects for testnet.
 window.native = {
   async create() {
     client = await MidenClient.createTestnet({ proverUrl: 'testnet' });
