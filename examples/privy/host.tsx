@@ -57,7 +57,7 @@ function PrivyHost() {
       {wallets.map(wallet => <option key={walletId(wallet)} value={walletId(wallet)}>{wallet.walletClientType} · {wallet.address}</option>)}
     </select></label>
     <button className="secondary" onClick={() => connectWallet()}>Connect another wallet</button>
-    {selected ? <WalletPanel key={user.id} source={`${walletId(selected)}:${selected.connectedAt}`} address={selected.address}
+    {selected ? <WalletPanel key={user.id} profile={user.id} source={`${walletId(selected)}:${selected.connectedAt}`} address={selected.address}
       getWallet={lifetime => getSelectedSigner(selected, lifetime)} disconnect={logout} disconnectLabel="Sign out of Privy" />
       : <button className="secondary" onClick={() => void logout()}>Sign out of Privy</button>}
   </>;

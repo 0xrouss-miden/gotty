@@ -395,7 +395,7 @@ test('completed Dynamic profile steps refresh on embedded, external and reconnec
       await page.evaluate(kind => {
         window.setup.pending = kind === 'backup';
         window.signing.completedElsewhere = true;
-        window.signing.updateUser({ missingFields: kind === 'fields' ? ['private fixture'] : [] });
+        window.signing.updateUser({ missingFields: kind === 'fields' ? [{ name: 'email' }] : [] });
       }, pending);
       await button(path === 'reconnect' ? 'Reconnect to Miden' : 'Connect to Miden').click();
       await page.getByText('Pilot diagnostics').waitFor();
@@ -433,7 +433,7 @@ test('Dynamic embedded wallet lookup refreshes the profile without rotating the 
     if (failure === 'missingProfile') assert.match(message, /could not confirm this account/i);
     if (failure === 'deviceAfterRead') assert.match(message, /verify this device.*email/i);
     if (failure === 'backup') assert.match(message, /recovery codes.*if available, open Set up authenticator/i);
-    if (failure === 'fieldsAfterRead') assert.match(message, /required profile/i);
+    if (failure === 'fieldsAfterRead') assert.match(message, /requires this profile information.*: email\./i);
     if (failure === 'mfaAfterRead') await button('Verify sign-in').waitFor();
     assert.deepEqual(await counts(), stopped, failure);
   }

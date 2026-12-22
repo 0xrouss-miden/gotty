@@ -22,8 +22,8 @@ import { useMidenPanel, type HostWallet } from './panel/useMidenPanel';
 
 type Props = HostWallet & { disconnectLabel: string };
 
-export function WalletPanel({ address, source, getWallet, disconnect, disconnectLabel }: Props) {
-  const panel = useMidenPanel({ address, source, getWallet, disconnect });
+export function WalletPanel({ address, profile, source, getWallet, disconnect, disconnectLabel }: Props) {
+  const panel = useMidenPanel({ address, profile, source, getWallet, disconnect });
   const { binding, chosenId, view, setView, proving, setProving, rememberOperation, connect, cancelConnection, leaveHost, run } = panel;
   const { send, claim, preparePrivateSend, restorePrivateSend, prepareNonFungibleClaim, prepareFungibleClaim } = transferActions(panel);
   const {

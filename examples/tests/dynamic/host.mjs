@@ -53,7 +53,7 @@ export const refreshUser = async current => {
   if (scenario.failure === 'switched') current.user = { ...user, id: 'other' };
   if (scenario.failure === 'deviceAfterRead') current.user = { ...user, deviceRequired: true };
   if (scenario.failure === 'mfaAfterRead') current.user = { ...user, needsMfa: true };
-  if (scenario.failure === 'fieldsAfterRead') current.user = { ...user, missingFields: ['private fixture'] };
+  if (scenario.failure === 'fieldsAfterRead') current.user = { ...user, missingFields: [{ name: 'email' }] };
   if (scenario.completedElsewhere) {
     window.setup.pending = false;
     updateUser({ missingFields: [] });

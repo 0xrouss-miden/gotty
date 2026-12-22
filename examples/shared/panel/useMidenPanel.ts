@@ -11,6 +11,8 @@ import { operationHandle, readSwap, type StoredSwap } from './swapCheckpoint';
 
 export type HostWallet = {
   address: string;
+  /** A stable ID for this user. On later visits, opening the account takes one signature. */
+  profile: string;
   source: object | string;
   getWallet(lifetime: AbortController): Promise<EvmWallet>;
   disconnect(): Promise<void>;
@@ -21,7 +23,7 @@ export type Panel = ReturnType<typeof useMidenPanel>;
  * Tie one Miden session to the wallet selected in the host. Every action receives the binding it started with,
  * and update() drops its result once the user has switched wallets or signed out.
  */
-export function useMidenPanel({ address, source, getWallet, disconnect }: HostWallet) {
+export function useMidenPanel({ address, profile, source, getWallet, disconnect }: HostWallet) {
   const binding = useRef<Binding | null>(null);
   const retainedHost = useRef<AbortController>(undefined);
   const chosenId = useRef<string>(undefined);
@@ -80,7 +82,7 @@ export function useMidenPanel({ address, source, getWallet, disconnect }: HostWa
       const wallet = await getWallet(current.lifetime);
       signal.throwIfAborted();
       const session = await connectMiden({
-        wallet, signal, proving, accountId: chosenId.current,
+        wallet, signal, proving, accountId: chosenId.current, reconnect: { profile },
         onOperationUpdate: (handle, operationSignal) => saveCheckpoint(handle, operationSignal,
           { address, current, recallJournal, checkoutJournal, update, rememberOperation }),
         selectAccount: (ids, selectionSignal) => new Promise<string>((resolve, reject) => {

@@ -56,7 +56,11 @@ export function pendingProfileStep(client: DynamicClient, userId: string) {
   if (isPendingRecoveryCodesAcknowledgment(client)) {
     return 'Save and confirm your recovery codes privately in Dynamic before connecting. If available, open Set up authenticator to continue.';
   }
-  if (user.missingFields?.length) return 'Complete the required profile information in Dynamic before connecting.';
+  if (user.missingFields?.length) {
+    const fields = user.missingFields.map(field => field.label || field.name).join(', ');
+    return `Dynamic requires this profile information before connecting: ${fields}. ` +
+      'This demo has no form for it. The app owner can make it optional in Dynamic.';
+  }
 }
 
 export function requireWalletAccess(client: DynamicClient, userId: string) {

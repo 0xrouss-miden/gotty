@@ -21,7 +21,7 @@ function ReownHost({ appKit }: { appKit: AppKit }) {
   if (!isConnected || !address || !isAddress(address) || !walletProvider) {
     return <button onClick={() => void open({ view: 'Connect', namespace: 'eip155' })}>Connect Ethereum wallet</button>;
   }
-  return <WalletPanel address={address} source={walletProvider}
+  return <WalletPanel address={address} profile={address} source={walletProvider}
     getWallet={async lifetime => {
       const checkAccounts = watchWalletSelection(walletProvider, address, lifetime);
       checkAccounts(await walletProvider.request<string[]>({ method: 'eth_accounts' }));
