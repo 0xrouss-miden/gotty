@@ -2,6 +2,51 @@
 
 Each result applies to the version and digest in its entry. [Add Miden to an existing wallet app](README.md) · [Prepare a private candidate](../CONTRIBUTING.md#prepare-a-private-candidate)
 
+## Development build 0.24.0-dev.8
+
+On 22 December 2026 commit `24854b9` produced the archive used below. It holds 218 files in 197,784 bytes, with SHA-256 `9da20c55dbedfba72e467ccfd4375a9042fb4992d58fc55b674f9917620c11c4`. Every check ran unattended on one Mac.
+
+| Check | Result |
+| --- | --- |
+| Simulated | The [verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) packed the same archive twice. All 489 checks passed, including the installed SDK in Vite, Next.js with both bundlers and the payment example. |
+| Read-only testnet | The installed SDK synced Miden Testnet in Chrome and verified the fee asset. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
+| Funded testnet wallets | Two runs with two disposable EVM wallets and an independent Miden wallet completed the payments below. In one of them every approval took place while the account was still being searched for earlier payments. |
+| MetaMask signing code | A local script passed Gotty's five messages through the [request checks](https://github.com/MetaMask/core/tree/main/packages/signature-controller) and [signing library](https://github.com/MetaMask/eth-sig-util) that MetaMask publishes. Every signature matched viem's. A refusal reached the app with code 4001. |
+| iPhone simulator | A local script opened a session in Safari on a temporary iOS 26.5 simulator and froze the page for 35 seconds behind another app. The session, its lock and its store were intact afterwards. As a control, taking the lock ended the session with its message. In an earlier attempt iOS closed the frozen page, so the script could not finish. Other work had filled most of the Mac's memory at the time. |
+| Skipped | A physical phone, the MetaMask Mobile screens, live Dynamic MFA and an independent developer trial. |
+
+### Opening an account whose note tag is busy
+
+Miden lists public notes by a short tag that accounts share. About 63,000 notes sent to an unrelated account share the tag of the accounts in this section. Chrome 159 opened one of them, disposable and without funds, with both builds at the same time.
+
+| Login, until the account is shown | 0.24.0-dev.7 | This build |
+| --- | --- | --- |
+| New browser profile | 58.2 s | 3.9 s |
+| Same profile, search interrupted | Not measured | 3.5 s |
+| Same profile, search finished | Not measured | 1.6 s |
+
+Each figure is one run. The first search went on in the background for about 65 seconds.
+
+The public demo opened the same account after a real Dynamic sign-in with its wallet. Counting from the Connect button, it took 60.4 seconds with dev.7. Built from this commit, it took 4.3 and 4.9 seconds on new profiles. The search notice went away after 71 seconds, and two later logins took 1.9 and 1.3 seconds.
+
+### Funded payments and logins
+
+Two viem 2.47.5 test wallets signed automatically in separate Chrome profiles, using the typed-data and EIP-1193 entries, Guardian 0.22 and remote proving. One run used new accounts with ordinary tags. The other used two new accounts under the busy tag. All amounts are test USDCx.
+
+| Action | Observed result | Ordinary tags | Busy tag |
+| --- | --- | --- | --- |
+| Fund the sender | It claimed 1 from the public faucet. | Block 2217381 | Block 2217392 |
+| Decline a payment | The simulated refusal produced no signature and no broadcast. | | |
+| Recover a payment | The harness discarded the node's successful reply. After a reload, Gotty found the original 0.001 payment 12 to 14 seconds after review. | Block 2217389 | Block 2217402 |
+| Claim on a new device | A fresh profile opened the recipient's account, found the unclaimed note and claimed it. | Block 2217396 | Block 2217411 |
+| Pay a native wallet | An independent Miden JS 0.19.2 wallet claimed another 0.001. | Block 2217405 | Block 2217424 |
+
+Each approved operation used one spending signature and one broadcast. Separate RPC checks through blocks 2217409 and 2217452 verified all ten transactions. In both runs the balances of 0.997622, 0.000874 and 0.000881 plus 0.000623 in fees add up to the original 1.
+
+With the busy tag the search was still running at all five approvals, including the refusal. Both searches then ended on their own and left the balances and notes unchanged.
+
+Seven logins on a fresh profile took 1.7 to 2.4 seconds with ordinary tags and 3.1 to 3.4 seconds with the busy tag, with three signatures each. Reloads in the same tab took 0.7 to 1.8 seconds and 1.1 to 3.0 seconds, with none.
+
 ## Development build 0.24.0-dev.7
 
 On 22 December 2026 commit `e81e538` produced the archive used below. It holds 216 files in 194,717 bytes, with SHA-256 `7a54a21fdcc43bea9c0905e7ed039ac1b1ea6834adf4ef2ad68b0f3ad5733f68`. Every check ran unattended on one Mac.
