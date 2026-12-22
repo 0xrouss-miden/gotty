@@ -14,7 +14,7 @@ declare module '@gotty/previous' {
   export type { SwapReturnDisclosure, SwapReturnImport, SwapReturnOptions } from "@gotty/previous/dist/miden/swap-return-types";
   export type { RecallableSendOptions, RecallableSendReview, RecallOptions, RecallReview } from "@gotty/previous/dist/miden/recall-types";
   export { midenTestnet } from "@gotty/previous/dist/miden/network";
-  export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotWallet<Mode>, 'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'close' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' | 'prepareClaim' | 'prepareRecallableSend' | 'prepareRecall' | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' | 'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPrivateNoteFile' | 'getPublicPaymentOutput' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment'> & {
+  export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotWallet<Mode>, 'id' | 'address' | 'recovered' | 'tokenId' | 'signal' | 'close' | 'refresh' | 'watchAccount' | 'getFungibleBalances' | 'getHistory' | 'prepareSend' | 'prepareClaim' | 'prepareRecallableSend' | 'prepareRecall' | 'preparePrivateFungibleSend' | 'restoreSignedPrivateFungibleSend' | 'preparePrivateNonFungibleSend' | 'restoreSignedPrivateNonFungibleSend' | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim' | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation' | 'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission' | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPrivateNoteFile' | 'deliverPrivateNote' | 'getPublicPaymentOutput' | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment'> & {
       readonly proving?: Mode;
   };
   type ConnectedSession<Mode extends ProvingMode = 'remote'> = MidenSession<Mode> & Pick<MidenPilotWallet<Mode>, 'proving'>;
@@ -398,6 +398,11 @@ declare module '@gotty/previous/dist/miden/wallet' {
           noteId: string;
           signal?: AbortSignal;
       }): Promise<PrivateFungibleNoteFile | PrivateNonFungibleNoteFile | null>;
+      deliverPrivateNote(options: {
+          nonce: number;
+          noteId: string;
+          signal?: AbortSignal;
+      }): Promise<boolean>;
       verifySwapOfferCreation(saved: OperationHandle, noteId: string): Promise<boolean>;
       prepareSend(input: SendOptions<Mode>): Promise<Review>;
       prepareSend(recipient: string, amount: string): Promise<Review>;
