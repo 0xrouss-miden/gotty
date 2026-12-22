@@ -17,6 +17,8 @@ node scripts/api/snapshot.mjs "$reference/package" > "$reference/observed.d.ts"
 diff -u scripts/api/dev.1.d.ts "$reference/observed.d.ts"
 ```
 
+The diff lists the changes accepted since dev.1. These are `getPrivateNoteFile` on the session and an optional `saveNoteFile`.
+
 To add an export and keep the rest of the contract, declare its exact shape in [additions.d.ts](./additions.d.ts). The check merges that file into the reference, so a later change to the new export also fails.
 
 For other intentional API changes, review the difference, add consumer tests, record the migration and replace the reference in a separate commit. Never regenerate it as part of CI.
