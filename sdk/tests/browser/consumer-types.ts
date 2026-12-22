@@ -1,4 +1,4 @@
-import { connectMiden, fromEip1193, fromTypedDataSigner, type ConnectMidenOptions, type EvmWallet,
+import { connectMiden, fromEip1193, fromTypedDataSigner, InsufficientBalanceError, type ConnectMidenOptions, type EvmWallet,
   type MidenSession, type ProvingMode } from '@gotty/miden';
 import { attachPaymentFrame, connectPaymentHost, createPaymentJournal, type PaymentApproval, type RequestedPayment,
   type PrivateSwapFillPermission } from '@gotty/miden/dapp';
@@ -15,6 +15,11 @@ export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, s
 export async function fillFromMarketplace(hostOrigin: string, signal: AbortSignal, id: string, transaction: unknown) {
   const connection = await connectPaymentHost({ hostOrigin, signal, requiredFeatures: ['privateSwapFill'] });
   return connection.requestSwapFill(id, transaction);
+}
+
+export function explainShortfall(error: unknown) {
+  const reason: 'asset' | 'fee' | undefined = error instanceof InsufficientBalanceError ? error.reason : undefined;
+  return reason;
 }
 
 // Typecheck an installed browser app without importing the WASM client or any wallet connector.

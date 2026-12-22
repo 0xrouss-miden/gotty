@@ -1,6 +1,6 @@
 import { sessionSignal, whileActive } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
-import { AccountConflictError, PilotError } from '../errors.ts';
+import { AccountConflictError, InsufficientBalanceError, PilotError } from '../errors.ts';
 import { readCreationApproval, restoreCreation } from '../proposals/creation.ts';
 import { bindOption, operationFor, proposalFor, type Preparation } from '../proposals/preparation.ts';
 import { verifyInputProposal, type MakerSource } from '../proposals/selection.ts';
@@ -85,7 +85,7 @@ export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<
     const intent = { kind: 'swap-fill', offer } as const;
     return io.accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
       if (readBalance(local, offer.pay.faucetId) < offer.pay.amount) {
-        throw new PilotError('Insufficient balance for the requested swap asset.');
+        throw new InsufficientBalanceError('asset', 'Insufficient balance for the requested swap asset.');
       }
       const { draft, summary } = await proposalFor(io, intent, nonce, localCommitment, reusePendingProposal, signal);
       try {
@@ -97,7 +97,7 @@ export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<
         const fee = reviewSwapEffects(summary, io.id, io.tokenId, offer);
         const nativeChange = (offer.receive.faucetId === io.tokenId ? offer.receive.amount : 0n) -
           (offer.pay.faucetId === io.tokenId ? offer.pay.amount : 0n);
-        if (readBalance(local, io.tokenId) + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
+        if (readBalance(local, io.tokenId) + nativeChange < fee) throw new InsufficientBalanceError('fee', 'Insufficient native balance to pay the transaction fee.');
         const operation = operationFor(io, proposal, boundBlockNum, expiresAt);
         const review: SwapFillReview = Object.freeze({
           kind: 'swap-fill', id: proposal.id, operation, noteId: offer.noteId, makerId: offer.makerId,

@@ -154,7 +154,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     let client: MidenClient | undefined;
     let multisigs: MultisigClient | undefined;
     try {
-      store = await createSessionStore();
+      store = await createSessionStore(() => authority.close(
+        new PilotError('Your Miden session ended when the browser suspended this page. Reconnect to Miden with your selected wallet.')));
       assertSession();
       client = await MidenClient.create({
         rpcUrl: config.rpcUrl,

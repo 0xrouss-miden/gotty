@@ -32,6 +32,9 @@ test('a wallet session keeps its selected prover through private disclosure and 
       assert.match(await consent.innerText(), /browser computes the proof.*witness on this device/);
       assert.equal(await consent.getByText('https://prover.example', { exact: true }).count(), 0);
       await consent.getByRole('button', { name: 'Cancel claim' }).click();
+      await page.evaluate(() => window.provingHost.suspend());
+      await page.getByRole('alert').getByText('The browser suspended this page.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Reconnect to Miden' }).waitFor();
     }
   }
   const { connections, logouts } = await page.evaluate(() => ({ connections: window.provingHost.connections, logouts: window.provingHost.logouts }));

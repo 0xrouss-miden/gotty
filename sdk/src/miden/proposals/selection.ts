@@ -16,6 +16,7 @@ import type { SavePrivateNoteFile } from '../notes/types.ts';
 import type { SwapOfferFiles, SwapOfferOptions } from '../swaps/types.ts';
 import type { VerifiedSwapOffer } from '../swaps/offer.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
+import { reportMissingFee } from '../transactions/missing-fee.ts';
 
 type AuthenticatedClaim = { kind: 'claim'; note: { id: string }; authenticated: VerifiedClaimInput };
 export type PrivateClaimIntent = AuthenticatedClaim & { assets: readonly FungibleAmount[]; requireV2: boolean };
@@ -109,7 +110,7 @@ async function loadMatchingProposal(
     throw new PilotError('The stored proposal differs from the selected transaction.');
   }
   // importProposal verifies and caches just this request before signProposal is allowed to see it.
-  return account.importProposal(JSON.stringify(stored));
+  return reportMissingFee(account.importProposal(JSON.stringify(stored)));
 }
 
 export async function selectProposal(

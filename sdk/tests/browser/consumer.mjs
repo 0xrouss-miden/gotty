@@ -41,6 +41,7 @@ async function buildConsumer(dir, signal, archive, entry) {
   if (entry === 'package.js') {
     await copyFile(join(dir, 'node_modules/@gotty/miden/guides/first-payment.ts'), join(dir, 'first-payment.ts'));
   }
+  if (entry === 'claim.js') await copyFile(new URL('../helpers/base-fee.ts', import.meta.url), join(dir, 'base-fee.ts'));
   await writeFile(join(dir, 'index.html'), `<!doctype html><script type="module" src="/${entry}"></script>`);
   await copyFile(new URL('./' + entry, import.meta.url), join(dir, entry));
   signal.throwIfAborted();

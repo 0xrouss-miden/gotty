@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { GuardianSessionEndedError } from '@gotty/miden/miden/errors';
+import { GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 import { WalletPanel } from '../shared/WalletPanel';
 
 const wallet = { address: '0x' + '1'.repeat(40) };
@@ -13,6 +13,7 @@ window.connectFixtureSession = async ({ proving, signal, wallet, accountId }) =>
   const grant = new AbortController();
   const sessionSignal = AbortSignal.any([grant.signal, signal]);
   state.expire = () => grant.abort(new GuardianSessionEndedError('expired'));
+  state.suspend = () => grant.abort(new PilotError('The browser suspended this page.'));
   return {
     id: account, address: account, tokenId: account, signal: sessionSignal, async close() {},
     async refresh() { return { balance: 0n, history: [], notes: [note], account: { assets: [] }, guardian: {} }; },

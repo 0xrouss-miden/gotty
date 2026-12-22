@@ -11,7 +11,7 @@ function exposes<T extends object>(entry: T, ...names: (keyof T)[]) {
 test('all nine package entry points retain the named exports used by existing apps', async () => {
   const errors = [
     'AccountConflictError', 'AccountSelectionRequiredError', 'ApprovalPublicationError', 'GuardianSessionEndedError',
-    'PilotError', 'PrivateClaimUnavailableError', 'RecallUnavailableError', 'WalletRequestError',
+    'InsufficientBalanceError', 'PilotError', 'PrivateClaimUnavailableError', 'RecallUnavailableError', 'WalletRequestError',
   ] as const;
   const amounts = ['formatAmount', 'parseAmount'] as const;
   exposes(await import('@gotty/miden'), ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',

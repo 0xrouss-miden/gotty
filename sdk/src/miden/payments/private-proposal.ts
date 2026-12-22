@@ -8,11 +8,12 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send.ts';
-import { PilotError } from '../errors.ts';
+import { InsufficientBalanceError, PilotError } from '../errors.ts';
 import { matchesSerializedBytes, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../transactions/private-output.ts';
+import { reportMissingFee } from '../transactions/missing-fee.ts';
 import { randomNoteWord } from '../notes/serial.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../notes/types.ts';
 
@@ -68,7 +69,7 @@ function fundedNoteAssets(vault: AssetVault, terms: Terms, own: OwnNativeHandle)
   if ('assets' in terms) {
     const assets = terms.assets.map(({ faucetId, amount }) => {
       const issuer = own(AccountId.fromHex(faucetId));
-      if (vault.getBalance(issuer) < amount) throw new PilotError('Insufficient funds for the private payment.');
+      if (vault.getBalance(issuer) < amount) throw new InsufficientBalanceError('asset', 'Insufficient funds for the private payment.');
       return own(new FungibleAsset(issuer, amount));
     });
     return own(new NoteAssets(assets));
@@ -110,13 +111,13 @@ export async function buildPrivateSendProposal<T extends Terms>(client: MidenCli
     const outputs = new MidenArrays.NoteArray();
     outputs.push(note);
     const request = own(own(builder.withOwnOutputNotes(outputs)).build());
-    const summary = own(await executeForSummaryAtTip(client, senderId, request));
+    const summary = own(await reportMissingFee(executeForSummaryAtTip(client, senderId, request)));
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
     if (summaryBoundBlockNum(summary) !== boundBlock || expiresAt !== boundBlock + 32) throw new PilotError('Unexpected payment approval window.');
     verifyPaymentAccount(summary, local, 'send');
     const fee = verifyOutput(summary, note, senderId, terms, feeFaucetId);
     const nativeAmount = 'assets' in terms ? terms.assets.find(asset => asset.faucetId === feeFaucetId)?.amount ?? 0n : 0n;
-    if (vault.getBalance(native) < nativeAmount + fee) throw new PilotError('Insufficient native funds for the payment and its fee.');
+    if (vault.getBalance(native) < nativeAmount + fee) throw new InsufficientBalanceError('fee', 'Insufficient native funds for the payment and its fee.');
     const draft = customSendDraft(local, nonce, summary, boundBlock, 'assets' in terms ? 'private_fungible_send' : 'private_non_fungible_send');
     const file = Object.freeze<FileDescriptor & T>({ ...terms, proposalId: draft.proposal.id, noteId: own(note.id()).toString(), senderId, recipientId,
       bytes: Uint8Array.from(expectedFile(note, boundBlock, own).serialize()) });

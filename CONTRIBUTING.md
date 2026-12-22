@@ -46,7 +46,7 @@ To include the last check in a full run, use `npm run verify -- --testnet` or se
 
 1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, both READMEs and changelog. Skip this step for an existing version.
 2. From a clean checkout with Chrome and public testnet access, run `npm ci` and `npm run beta:verify`. This includes read-only sync. It saves the archive tested by the browser consumers, its checksums, the Git commit and the checklist under `artifacts/<version>/`.
-3. From that directory run `shasum -a 256 -c SHA256SUMS`. Complete the [wallet checklist](./scripts/release/checklist.md) on that exact archive and record the [candidate results](./examples/README.md#current-private-candidate).
+3. From that directory run `shasum -a 256 -c SHA256SUMS`. Complete the [wallet checklist](./scripts/release/checklist.md) on that exact archive and record the [candidate results](./examples/VERIFICATION.md).
 
 The scripts preserve earlier evidence. A different commit or digest needs a fresh output directory or a new version. Tagging, publishing and pushing are separate steps.
 

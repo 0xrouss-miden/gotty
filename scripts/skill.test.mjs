@@ -35,8 +35,8 @@ function checkLinks(folder, doc) {
 
 test('the repository and agent instructions link to existing files and sections', () => {
   const docs = [
-    'README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'demo/README.md', 'examples/README.md',
-    'sdk/HISTORY.md', 'sdk/PLAN.md', 'trials/first-payment/README.md',
+    'README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'demo/README.md', 'examples/README.md',
+    'examples/VERIFICATION.md', 'scripts/api/README.md', 'sdk/HISTORY.md', 'sdk/PLAN.md', 'trials/first-payment/README.md',
   ];
   for (const doc of docs) checkLinks(realpathSync(root), doc);
 });

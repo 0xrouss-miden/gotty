@@ -6,13 +6,14 @@ import ts from 'typescript';
 const here = import.meta.dirname;
 const sdk = resolve(process.argv[2] ?? resolve(here, '../../sdk'));
 const baseline = resolve(here, 'dev.1.d.ts');
+const additions = resolve(here, 'additions.d.ts');
 const probe = resolve(here, 'consumer.ts');
 const manifest = JSON.parse(readFileSync(resolve(sdk, 'package.json'), 'utf8'));
 const options = {
   strict: true, exactOptionalPropertyTypes: true, noEmit: true, allowImportingTsExtensions: true, types: [],
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
-const roots = [baseline, ...Object.values(manifest.exports).map(file => resolve(sdk, file.replace(/\.js$/, '.d.ts')))];
+const roots = [baseline, additions, ...Object.values(manifest.exports).map(file => resolve(sdk, file.replace(/\.js$/, '.d.ts')))];
 const program = ts.createProgram(roots, options);
 const checker = program.getTypeChecker();
 const previous = new Map(checker.getAmbientModules().map(symbol => [symbol.name.slice(1, -1), symbol]));
@@ -29,7 +30,7 @@ function validate(project, files) {
 
 const dist = resolve(sdk, 'dist') + sep;
 const declarations = program.getSourceFiles().filter(file => file.isDeclarationFile && resolve(file.fileName).startsWith(dist));
-validate(program, [program.getSourceFile(baseline), ...declarations]);
+validate(program, [baseline, additions].map(file => program.getSourceFile(file)).concat(declarations));
 
 // Mutual assignment accepts nested `any`, e.g. a callback taking readonly any[].
 // Inspect only the SDK declarations reached from its public entry points.
@@ -105,7 +106,7 @@ const lines = [readFileSync(resolve(here, 'assertions.ts'), 'utf8')];
 let types = 0, names = 0;
 for (const [i, entry] of entries.entries()) {
   const reference = '@gotty/previous' + entry.slice(1);
-  const actual = program.getSourceFile(roots[i + 1]);
+  const actual = program.getSourceFile(roots[i + 2]);
   assert.ok(actual, 'Missing declarations for ' + entry);
   const before = exportsOf(previous.get(reference));
   const after = exportsOf(checker.getSymbolAtLocation(actual));
@@ -172,6 +173,6 @@ const host = ts.createCompilerHost(options);
 const source = ts.createSourceFile(probe, lines.join('\n'), options.target, true);
 const getSourceFile = host.getSourceFile.bind(host);
 host.getSourceFile = (file, ...args) => resolve(file) === probe ? source : getSourceFile(file, ...args);
-const consumer = ts.createProgram({ rootNames: [baseline, probe], options, host });
+const consumer = ts.createProgram({ rootNames: [baseline, additions, probe], options, host });
 validate(consumer, [consumer.getSourceFile(probe)]);
 console.log('API verified against dev.1 · ' + entries.length + ' entries · ' + names + ' names · ' + types + ' bidirectional type checks');

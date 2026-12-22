@@ -15,6 +15,26 @@ test('USDCx input retains every base unit without floating-point rounding', () =
   }
 });
 
+test('a comma before exactly three digits is refused because it can also group thousands', () => {
+  for (const value of ['1,000', '12,345', '100,000', ' 1,250 ', '01,000', '0001,000', '00012,345', '999,999']) {
+    assert.throws(() => parseAmount(value), /ambiguous.*1000 or 1\.25/, value);
+  }
+  // These have a single reading, including the decimal commas the SDK already accepted.
+  for (const [value, units] of [['0,125', 125_000n], ['0000,125', 125_000n], ['1,5', 1_500_000n], ['1,25', 1_250_000n],
+    ['1,0000', 1_000_000n], ['1234,567', 1_234_567_000n], ['1.000', 1_000_000n], ['1000', 1_000_000_000n]] as const) {
+    assert.equal(parseAmount(value), units, value);
+  }
+});
+
+test('every positive amount the SDK prints can be read back', () => {
+  for (const units of [1n, 999_999n, 1_000_000n, 1_234_500_000n, 999_999_999_999n, 1_000_000_000_000n, 9_223_372_034_707_292_160n]) {
+    assert.equal(parseAmount(formatAmount(units)), units, formatAmount(units));
+  }
+  for (const value of ['1,234,567', '1.234,56', '1,23.00', '1234,567.00', '0,123.45', '01,000.5', ',123.00', '1,234.', '1,234.5000001', '1.234.567']) {
+    assert.throws(() => parseAmount(value), /amount/i, value);
+  }
+});
+
 test('base-unit and decimal payments enforce the Miden fungible asset maximum', () => {
   const faucet = AccountId.fromHex('0x69817bcc6fb9f99127c2245f6979c5');
   const max = 9_223_372_034_707_292_160n;

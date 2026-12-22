@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { consumerProject, installConsumer, launchConsumer, root, runNode, subtest } from './consumer.mjs';
 
@@ -83,7 +84,7 @@ test('a clean consumer bundles the guide and discovers the same owner through ei
       const conditions = runtime === 'browser' ? ['--conditions=browser'] : [];
       const { stdout } = await runNode([...conditions, '--input-type=module', '--eval', `
         const { createSessionStore } = await import('#session-store');
-        const store = await createSessionStore();
+        const store = await createSessionStore(() => {});
         try { console.log(import.meta.resolve('#session-store')); }
         finally { await store.remove(); }
       `], { cwd, signal: t.signal });
@@ -144,4 +145,62 @@ test('the installed browser SDK imports and locally proves a private claim on Mo
     recovered: true, notes: 1, amount: 10_000n, balance: 10_000n, checkpoints: 2, beforeSignature: true, removed: true,
   });
   assert.deepEqual(receipt, expected);
+
+  // Browser builds leave the kernel's message out, so only its numeric code identifies the missing fee.
+  assert.deepEqual(await page.evaluate(address => window.claimOnDevice(address, { baseFee: 1 }), signer.address),
+    { name: 'InsufficientBalanceError', code: 'insufficient_balance', reason: 'fee' });
+  assert.equal(approvals, 1, 'An unaffordable claim must not open the wallet.');
+});
+
+test('connecting removes the private store a reload abandoned and leaves every other database alone', { timeout: 240_000 }, async t => {
+  const { page, origin } = await launchConsumer(t, 'claim.js');
+  const context = await page.context().browser().newContext();
+  await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  const signer = privateKeyToAccount(generatePrivateKey());
+  await context.exposeFunction('signForTest', data => signer.signTypedData(data));
+  const ready = tab => tab.waitForFunction(() => typeof window.claimOnDevice === 'function');
+  const leaveOpen = tab => tab.evaluate(address => window.claimOnDevice(address, { leaveOpen: true }), signer.address);
+  // Cleanup runs in the background, so wait for the store it should remove before checking the rest.
+  async function storesWithout(tab, removed) {
+    for (const deadline = Date.now() + 10_000;;) {
+      const names = await tab.evaluate(async () => (await indexedDB.databases()).map(db => db.name));
+      if (!names.includes(removed)) return names.filter(name => name.startsWith('gotty-')).sort();
+      assert.ok(Date.now() < deadline, 'The abandoned store ' + removed + ' is still on this device.');
+      await delay(50, undefined, { signal: t.signal });
+    }
+  }
+
+  const first = await context.newPage();
+  await first.goto(origin);
+  await ready(first);
+  const abandoned = await leaveOpen(first);
+  await first.reload();
+  await ready(first);
+  assert.deepEqual(await storesWithout(first), [abandoned], 'The reload must abandon a store for this test to mean anything.');
+
+  const second = await context.newPage();
+  await second.goto(origin);
+  await ready(second);
+  const live = await leaveOpen(second);
+  assert.deepEqual(await storesWithout(second, abandoned), [live]);
+
+  // Stores named by dev.5 and earlier have no lock, so one could still belong to an open tab.
+  const kept = ['gotty-00000000-0000-4000-8000-000000000000', 'gotty-dapp-payments-v1', 'gotty-guardian-grants', 'gotty-session-notes'];
+  const stale = 'gotty-session-00000000-0000-4000-8000-000000000000';
+  await first.evaluate(names => Promise.all(names.map(name => new Promise((resolve, reject) => {
+    const request = indexedDB.open(name);
+    request.onsuccess = () => { request.result.close(); resolve(); };
+    request.onerror = () => reject(request.error);
+  }))), [...kept, stale]);
+  const claim = await first.evaluate(address => window.claimOnDevice(address), signer.address);
+  assert.equal(claim.removed, true);
+  assert.deepEqual(await storesWithout(first, stale), [...kept, live].sort());
+  assert.equal(await second.evaluate(async () => (await window.openSession.refresh()).notes.length), 1,
+    'The session in the other tab must keep working.');
+
+  // Safari frees the locks of a page it keeps for the Back button. Stealing the lock reproduces that here.
+  await first.evaluate(name => navigator.locks.request(name, { steal: true }, () => {}), live);
+  assert.deepEqual(await storesWithout(second, live), kept.sort());
+  assert.match(await second.evaluate(() => window.openSession.signal.reason?.message), /ended when the browser suspended this page/,
+    'A session must not outlive the lock that protects its store.');
 });

@@ -2,7 +2,7 @@ import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-
 import { sessionSignal } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
 import { testnetAddress } from '../address.ts';
-import { PilotError } from '../errors.ts';
+import { InsufficientBalanceError, PilotError } from '../errors.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from '../notes/recallable.ts';
 import type { PrivateFungibleClaimReview, PrivateNonFungibleClaimReview, PrivateNoteFile } from '../notes/types.ts';
 import { pendingPrivateP2idFile } from '../proposals/local.ts';
@@ -27,7 +27,7 @@ export async function reviewPayment(io: Preparation, intent: PaymentIntent | Pri
   io.check(signal);
   return io.accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
     const balance = (id: string) => readBalance(local, id);
-    if (intent.kind === 'send' && intent.amount > balance(intent.faucetId)) throw new PilotError('Insufficient balance.');
+    if (intent.kind === 'send' && intent.amount > balance(intent.faucetId)) throw new InsufficientBalanceError('asset', 'Insufficient balance.');
     const { draft, summary } = await proposalFor(io, intent, nonce, localCommitment, reusePendingProposal, signal);
     try {
       io.check(signal);
@@ -53,7 +53,7 @@ export async function reviewPayment(io: Preparation, intent: PaymentIntent | Pri
           inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
         nativeChange = changes.find(([id]) => id === io.tokenId)?.[1] ?? 0n;
       }
-      if (balance(io.tokenId) + nativeChange < fee) throw new PilotError('Insufficient native balance to pay the transaction fee.');
+      if (balance(io.tokenId) + nativeChange < fee) throw new InsufficientBalanceError('fee', 'Insufficient native balance to pay the transaction fee.');
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const bound = signedSummaryAnchor(summary).block;
       const common = { id: proposal.id, fee, feeFaucetId: io.tokenId, expiresAt, operation: operationFor(io, proposal, bound, expiresAt) };

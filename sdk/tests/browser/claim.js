@@ -5,10 +5,13 @@ import { GuardianHttpClient, SESSION_REQUEST_VERSION } from '@openzeppelin/guard
 import {
   buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, MultisigClient,
 } from '@openzeppelin/miden-multisig-client';
+import { previewWithBaseFee } from './base-fee.ts';
 
 // This page gets its own realm. Simulate the Guardian and RPC endpoints, keeping the account,
 // EVM signature, co-signature, execution, proof worker and resulting balance real on MockChain.
-window.claimOnDevice = async address => {
+// Each page builds its own chain. Leave the session open to end the page the way a reload does.
+// With a base fee, return the error of the review instead. The account has no native asset to pay it.
+window.claimOnDevice = async (address, { leaveOpen = false, baseFee } = {}) => {
   const signal = new AbortController().signal;
   const checkpoints = [];
   const wallet = fromTypedDataSigner({ address, signTypedData(data) {
@@ -21,7 +24,7 @@ window.claimOnDevice = async address => {
   const owner = binding.signer.commitment;
   binding.close();
 
-  const issuer = await MidenClient.createMock();
+  const issuer = await MidenClient.createMock({ storeName: `issuer-${crypto.randomUUID()}` });
   let session;
   try {
     (await issuer.syncChain()).free();
@@ -57,6 +60,7 @@ window.claimOnDevice = async address => {
       if (await device.notes.get(noteId)) throw new Error('The recipient must start without the note.');
       // MockChain has zero fees and no issuer for the protocol fee token.
       device.feeFaucetId = async () => AccountId.fromHex(tokenId);
+      if (baseFee) device.transactions.preview = previewWithBaseFee(device, baseFee);
       return device;
     };
 
@@ -94,6 +98,11 @@ window.claimOnDevice = async address => {
     await session.importPrivateNote(bytes, noteId);
     await session.importPrivateNote(bytes, noteId);
     const { notes } = await session.refresh();
+    if (leaveOpen) {
+      window.openSession = session;
+      session = undefined;
+      return store;
+    }
     const consent = {
       calls: 0,
       confirmDisclosure(info) {
@@ -103,6 +112,7 @@ window.claimOnDevice = async address => {
     };
     const pending = session.prepareClaim(noteId, consent);
     consent.confirmDisclosure = () => false;
+    if (baseFee) return await pending.then(() => undefined, ({ name, code, reason }) => ({ name, code, reason }));
     const review = await pending;
     if (consent.calls !== 1) throw new Error('Expected the original claim consent method once.');
     id = review.id;

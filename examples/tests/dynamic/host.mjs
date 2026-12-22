@@ -141,6 +141,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   } else onProgress('guardian');
   const guardian = new AbortController();
   scenario.endSession = () => guardian.abort(new GuardianSessionEndedError('expired'));
+  scenario.suspend = () => guardian.abort(new PilotError('The browser suspended this page.'));
   let pending = false;
   let operation;
   return {

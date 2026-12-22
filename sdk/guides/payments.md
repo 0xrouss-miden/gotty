@@ -10,6 +10,8 @@
 
 A USDCx amount is a `bigint` in base units. One USDCx equals `1_000_000n`. Show the returned review, including the fee, before authorizing a payment.
 
+Convert typed text with `parseAmount`. It accepts a point or a comma before up to six decimal places and reads back what `formatAmount` prints, such as `1,250.75`. Text such as `1,000` means one thousand to some people and one to others, so `parseAmount` throws and asks for a point. A point always marks decimals, so `1.000` is one USDCx.
+
 ```ts
 const review = await session.prepareSend({ to: recipientMidenAddress, amount: 1_000_000n })
 if (await confirmWithUser(review)) {
@@ -34,6 +36,8 @@ A new account can claim its first testnet USDCx note and pay the fee from that n
 The app can call `cancelReview(review.id)` or abort the signal passed to `authorize(review.id, signal)` while a wallet prompt is open. If the signature already reached Guardian or submission started, check the original operation with `refresh()` before preparing another payment.
 
 When another operation occupies the account, `AccountConflictError` carries the code `account_busy`. Refresh the account and wait for its pending operation to settle. If another device has advanced the account since review, the code is `account_state_changed`. Refresh and ask the user to review the updated operation.
+
+When the account cannot cover an operation, preparing its review throws `InsufficientBalanceError` with code `insufficient_balance`. The `reason` is `asset` when the balance is below the amount, or `fee` when the native balance cannot also pay the fee. The wallet is never asked to sign. If Miden refused the transaction, `cause` keeps its original error. An embedded checkout reports either case to the merchant as `unavailable`.
 
 ### Send a public payment the sender can recover
 

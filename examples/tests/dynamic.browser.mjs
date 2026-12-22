@@ -388,8 +388,9 @@ test('completed Dynamic profile steps refresh on embedded, external and reconnec
       if (path === 'reconnect') {
         await button('Connect to Miden').click();
         await page.getByText('Pilot diagnostics').waitFor();
-        await page.evaluate(() => window.signing.endSession());
+        await page.evaluate(kind => kind === 'fields' ? window.signing.endSession() : window.signing.suspend(), pending);
         await button('Reconnect to Miden').waitFor();
+        await page.getByText(pending === 'fields' ? /^Your Miden session expired\./ : 'The browser suspended this page.').waitFor();
       }
       await page.evaluate(kind => {
         window.setup.pending = kind === 'backup';

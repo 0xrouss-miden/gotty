@@ -8,9 +8,10 @@ import {
   type Multisig,
 } from '@openzeppelin/miden-multisig-client';
 import { validateAmount } from '../amount.ts';
-import { PilotError } from '../errors.ts';
+import { InsufficientBalanceError, PilotError } from '../errors.ts';
 import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
+import { reportMissingFee } from '../transactions/missing-fee.ts';
 import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
 import { randomNoteWord } from '../notes/serial.ts';
 import { readTerms, swapPaybackRecipient } from './offer.ts';
@@ -68,7 +69,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const native = own(await client.feeFaucetId());
     if (native.toString() !== feeFaucetId) throw new PilotError('The swap fee asset differs from the native fee faucet.');
     const vault = own(local.vault());
-    if (vault.getBalance(offerId) < offer.amount) throw new PilotError('Insufficient balance for the offered swap asset.');
+    if (vault.getBalance(offerId) < offer.amount) throw new InsufficientBalanceError('asset', 'Insufficient balance for the offered swap asset.');
 
     const serial = recipe?.serial ?? randomNoteWord();
     const returnRecipient = own(swapPaybackRecipient(serial, maker));
@@ -103,7 +104,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     outputs.push(note);
     const withOffer = own(builder.withOwnOutputNotes(outputs));
     const transaction = own(own(withOffer.withExpectedFutureNotes(new MidenArrays.NoteDetailsAndTagArray([future]))).build());
-    const summary = own(await executeForSummaryAtTip(client, makerId, transaction));
+    const summary = own(await reportMissingFee(executeForSummaryAtTip(client, makerId, transaction)));
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
     if (summaryBoundBlockNum(summary) !== boundBlock || expiresAt !== boundBlock + 32) {
       throw new PilotError('The swap has an unexpected approval window.');
@@ -112,7 +113,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const fee = reviewFungibleEffects(summary, { accountId: makerId, feeFaucetId, outputId: noteId,
       changes: [[offer.faucetId, -offer.amount]] });
     if (vault.getBalance(native) < fee + (offer.faucetId === feeFaucetId ? offer.amount : 0n)) {
-      throw new PilotError('Insufficient native balance to fund the swap and its transaction fee.');
+      throw new InsufficientBalanceError('fee', 'Insufficient native balance to fund the swap and its transaction fee.');
     }
 
     const draft = customSendDraft(local, nonce, summary, boundBlock, 'swap_offer');

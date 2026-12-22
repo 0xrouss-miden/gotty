@@ -93,7 +93,7 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
       try { return await read(); }
       finally { reading--; }
     },
-    close: () => lifetime.abort(),
+    close: (reason?: unknown) => lifetime.abort(reason),
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));
     },

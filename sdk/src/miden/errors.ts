@@ -1,5 +1,16 @@
 export class PilotError extends Error {}
 
+export class InsufficientBalanceError extends PilotError {
+  readonly code = 'insufficient_balance';
+  readonly reason: 'asset' | 'fee';
+
+  constructor(reason: InsufficientBalanceError['reason'], message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = 'InsufficientBalanceError';
+    this.reason = reason;
+  }
+}
+
 export class RecallUnavailableError extends PilotError {
   readonly code = 'recall_unavailable';
   readonly reason: 'unverified' | 'too-early' | 'spent';

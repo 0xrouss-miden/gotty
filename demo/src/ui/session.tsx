@@ -6,7 +6,7 @@ import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
 import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenges } from '../sign-in.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
-import { ApprovalPublicationError, connectMiden, GuardianSessionEndedError, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
+import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
@@ -398,7 +398,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         if (binding.current !== current) return;
         const reason: unknown = connected.signal.reason;
         clearWallet();
-        if (reason instanceof GuardianSessionEndedError) {
+        // Guardian or the browser can end the Miden session while the Dynamic wallet stays connected.
+        if (reason instanceof PilotError) {
           if (verifiedWallets().some(wallet => sameWallet(wallet, identity))) setReconnect({ identity, accountId: connected.id });
           report(reason, reason.message);
         }

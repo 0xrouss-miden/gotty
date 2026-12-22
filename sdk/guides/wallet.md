@@ -6,6 +6,7 @@
 - [Upgrade from 0.23.0](#upgrade-from-0230)
 - [Connect an existing wallet](#connect-an-existing-wallet)
 - [Reconnect in the same browser](#reconnect-in-the-same-browser)
+- [Private data in the browser](#private-data-in-the-browser)
 - [Use a server-backed signer](#use-a-server-backed-signer)
 - [Generate the transaction proof on the user's device](#generate-the-transaction-proof-on-the-users-device)
 - [Next.js App Router](#nextjs-app-router)
@@ -116,11 +117,19 @@ The SDK remembers the public EVM key and Miden account ID in local storage for t
 
 Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. An explicit `accountId` takes precedence. When discovery returns multiple IDs, Gotty keeps the selection flow. To discover newly linked accounts, connect without `reconnect`.
 
+### Private data in the browser
+
+Each session keeps its account state and private notes in its own IndexedDB database. Closing the session or aborting its signal deletes that database. A reload, a crash or a closed tab skips this step, so the private notes stay on the device until your app next connects to Miden on the same origin. That connection deletes every database whose page is gone, in the background. If a deletion fails, a later connection tries again. A session still open in another tab keeps its own.
+
+Leaving the page can end the session too, even when the user comes back with the Back button. Firefox loads the page again. Chrome does the same if another tab connected in the meantime. Safari brings the page back and aborts `session.signal`. Offer to reconnect and [check the saved operation](./recovery.md#recover-an-operation-after-a-reload) before sending again.
+
+Gotty uses [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) to tell open sessions from abandoned ones. A browser that cannot grant a lock or list its databases skips the cleanup. Databases named `gotty-` followed directly by a UUID also stay. Earlier builds created them without a lock, so Gotty cannot tell whether a tab still uses one. Clearing the site data removes them along with your app's journal and any private note files saved in the browser. Export those files first.
+
 ### Use a server-backed signer
 
 If the app manages an EVM key through a signing service, adapt that service with `fromTypedDataSigner`. Keep the private key in the service. The service must return a recoverable ECDSA signature for the exact typed data and selected address. Tie each request to the signed-in user, show the payment review, honor cancellation and use `beforePrompt` after any asynchronous verification. The browser still runs Miden, stores the journal and owns the session.
 
-Running the whole Miden session in Node is experimental. A browser session opens a dedicated IndexedDB database. When Node resolves this package, it uses a separate temporary SQLite directory per session. A normal close or failed connection disposes the client and removes the directory the session created. Earlier stores are left alone. An abrupt process exit can leave temporary files. A restart needs a new connection and an application-owned record of each operation. Test full payment, crash recovery and concurrent service workers before relying on that runtime.
+Running the whole Miden session in Node is experimental. A browser session opens a dedicated IndexedDB database. When Node resolves this package, it uses a separate temporary SQLite directory per session. A normal close or failed connection disposes the client and removes the directory the session created. An abrupt process exit can leave its directory behind, and later sessions leave it alone. A restart needs a new connection and an application-owned record of each operation. Test full payment, crash recovery and concurrent service workers before relying on that runtime.
 
 ### Generate the transaction proof on the user's device
 
@@ -190,14 +199,14 @@ The chooser returns one of the offered IDs. With no chooser, ambiguous recovery 
 
 Open Miden on each device with the same EVM signing key and Guardian. Each connection registers a separate, in-memory delegation. Guardian grants it access to accounts that the EVM key cosigns on that Guardian, including accounts it may cosign later. Reads use the delegated key. Spending still requires the EVM wallet to sign the reviewed Miden transaction. Opening a second connection keeps the account's signer set, threshold and nonce intact. Calling `session.close()` discards this browser's session and requests revocation of its grant. The other device can keep using its own grant. [Guardian session scope](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts) · [Guardian session lifecycle](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/session/manager.ts)
 
-The SDK requests a one-hour grant, subject to the operator's limit. If a request encounters an expired, revoked or rejected grant, the Miden session ends. Its signal carries a `GuardianSessionEndedError` with code `guardian_session_ended` and reason `expired`, `revoked` or `rejected`. Guardian checks expiry shortly before the deadline. The host's EVM login remains available. Offer an explicit reconnect action using the same selected wallet and Miden account.
+The SDK requests a one-hour grant, subject to the operator's limit. If a request encounters an expired, revoked or rejected grant, the Miden session ends. Its signal carries a `GuardianSessionEndedError` with code `guardian_session_ended` and reason `expired`, `revoked` or `rejected`. Guardian checks expiry shortly before the deadline. The host's EVM login remains available. The [browser can also end a session](#private-data-in-the-browser) with another `PilotError`. Offer an explicit reconnect action using the same selected wallet and Miden account.
 
 ```ts
-import { connectMiden, GuardianSessionEndedError } from '@gotty/miden'
+import { connectMiden, PilotError } from '@gotty/miden'
 
 const onEnded = () => {
   const reason = session.signal.reason
-  if (reason instanceof GuardianSessionEndedError && !lifetime.signal.aborted) {
+  if (reason instanceof PilotError && !lifetime.signal.aborted) {
     showReconnectButton(() => connectMiden({ wallet, signal: lifetime.signal, accountId: session.id }))
   }
 }

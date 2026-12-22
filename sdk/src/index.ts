@@ -13,7 +13,7 @@ export {
 } from './evm.ts';
 export {
   AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError,
-  PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError,
+  InsufficientBalanceError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError,
 } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { ProvingMode, ProverDisclosure } from './miden/proving/policy.ts';

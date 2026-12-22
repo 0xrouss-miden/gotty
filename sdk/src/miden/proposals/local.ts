@@ -14,6 +14,7 @@ import { storeAuthenticatedNote } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
+import { reportMissingFee } from '../transactions/missing-fee.ts';
 
 type Transfer = { recipient: string; faucetId: string; amount: bigint } & (
   { visibility: 'public'; reclaimAtBlock?: number } | { visibility: 'private'; reclaimAtBlock?: never }
@@ -120,7 +121,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
     own(built.request);
     own(built.salt);
     signal.throwIfAborted();
-    const summary = own(await executeForSummaryAtTip(client, accountId, built.request));
+    const summary = own(await reportMissingFee(executeForSummaryAtTip(client, accountId, built.request)));
     signal.throwIfAborted();
     const boundBlockNum = signedSummaryAnchor(summary).block;
     if (metadata.proposalType === 'p2id' && metadata.reclaimHeight !== undefined) {

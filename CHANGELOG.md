@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Delete the [private session data](./sdk/guides/wallet.md#private-data-in-the-browser) that a reload, a crash or a closed tab leaves in the browser. The next connection on the same origin removes it in the background and keeps sessions open in other tabs. Databases left by earlier builds stay until the user clears the site data. A user who leaves the page and comes back with the Back button may need to reconnect.
+- Reject amounts such as `1,000` in `parseAmount`. Earlier builds read this text as one. Grouped text with a decimal point, such as `1,250.75`, now works.
+- Throw [`InsufficientBalanceError`](./sdk/guides/payments.md#send-usdcx-and-claim-notes) when the balance cannot cover a payment, claim or swap. Its `reason` separates the asset from the fee. It extends `PilotError`. A missing fee reached the app as Miden’s raw execution error in earlier builds.
+
 ## 0.24.0-dev.5
 
 - Opt in to [faster reconnection](./sdk/guides/wallet.md#reconnect-in-the-same-browser) after host sign-in. A known wallet can open its verified Miden account with one new Guardian grant or resume an active grant on reload. Spending still requires a separate approval.
@@ -22,4 +26,4 @@
 ## 0.24.0-dev.2
 
 - Reorganize the SDK by responsibility while preserving the public imports and version 1 operation records.
-- Protect payment and recovery callbacks across asynchronous wallet prompts. See the [dev.2 checks](./examples/README.md#development-build-0240-dev2).
+- Protect payment and recovery callbacks across asynchronous wallet prompts. See the [dev.2 checks](./examples/VERIFICATION.md#development-build-0240-dev2).
