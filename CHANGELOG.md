@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.9
+
 - Get the note file of a confirmed private payment back from Guardian with [`getPrivateNoteFile`](./sdk/guides/private-notes.md#deliver-a-private-payment). It takes the nonce and the note ID from the account history, so it also works on a device that saved nothing.
 - Leave out `saveNoteFile` to send a private payment without saving its file first. Earlier builds required a copy before the wallet could sign. Hosts that pass `saveNoteFile` keep the same behavior.
 
