@@ -2,6 +2,38 @@
 
 Each result applies to the version and digest in its entry. [Add Miden to an existing wallet app](README.md) · [Prepare a private candidate](../CONTRIBUTING.md#prepare-a-private-candidate)
 
+## Development build 0.24.0-dev.10
+
+On 22 December 2026 commit `c68da50` produced the archive used below. It holds 220 files in 200,759 bytes, with SHA-256 `3e99cccc6c42ea2f5402ea1dbcdd62890a5195f85166fd1ffcc53a0a3b1fa92f`. Every check ran unattended on one Mac.
+
+| Check | Result |
+| --- | --- |
+| Simulated | The [verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) packed the same archive twice. All 493 checks passed, including the installed SDK in Vite, Next.js with both bundlers and the payment example. |
+| Read-only testnet | The installed SDK synced Miden Testnet in Chrome and verified the fee asset. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
+| Funded testnet wallets | [`check:payments`](../CONTRIBUTING.md#check-wallets-without-a-person) completed the payments below with two disposable EVM wallets and an independent Miden wallet. |
+| MetaMask signing code | `check:metamask` passed Gotty's messages and a refusal through the signing code that MetaMask publishes. Every signature matched viem's. |
+| iPhone simulator | `check:iphone` opened a session in Safari on a temporary iOS 26.5 simulator and froze the page for 35 seconds behind another app. The session, its lock and its store were intact afterwards. |
+| Public demo | It serves this commit. Its 24 files match a local build, and the sign-in screen opened in Chrome at phone and desktop widths. Nobody signed in. |
+| Skipped | A private payment on the demo's own screens with a funded wallet, a third-party wallet app as its recipient, a physical phone, the MetaMask Mobile screens, live Dynamic MFA and an independent developer trial. |
+
+### Funded payments and logins
+
+Two viem 2.47.5 test wallets signed automatically in separate Chrome profiles, using the typed-data and EIP-1193 entries, Guardian 0.22 and remote proving. All amounts are test USDCx.
+
+| Action | Observed result | Block |
+| --- | --- | --- |
+| Fund the sender | It claimed 1 from the public faucet. | 2225284 |
+| Decline a payment | The simulated refusal produced no broadcast. | |
+| Recover a payment | The harness discarded the node's successful reply. After a reload, Gotty found the original 0.001 payment. | 2225288 |
+| Claim on a new device | A fresh profile opened the recipient's account, found the unclaimed note and claimed it. | 2225293 |
+| Deliver a private payment | The sender paid 0.001 privately and gave the note to Note Transport. An independent Miden JS 0.19.2 wallet found it in its normal sync and claimed it without a file. | 2225297 and 2225300 |
+| Send a private payment without delivery | The sender paid 0.001 and saved no file. | 2225303 |
+| Share its note file | A fresh profile of the sender found the payment in its history and got the file from Guardian without opening the wallet. The recipient imported the file and claimed the note. | 2225309 |
+
+The node returned no details for either private note. Each approved operation used one spending signature and one broadcast. A separate RPC check through block 2225309 found these seven transactions and no others. The balances of 0.996496, 0.001748 and 0.000881 plus 0.000875 in fees add up to the original 1.
+
+New accounts opened in 1.4 seconds with four signatures and fresh profiles in 1.7 to 2.2 seconds with three. Later logins in the same profile took 0.8 to 1.0 seconds with one signature. Reloads in the same tab took 1.1 to 1.3 seconds with none.
+
 ## Development build 0.24.0-dev.9
 
 On 22 December 2026 commit `214cd47` produced the archive used below. It holds 220 files in 199,706 bytes, with SHA-256 `ad735cda4e645425940a1f58a2838c47cd81540fbfe2b096946c2c01475b5a0e`. Every check ran unattended on one Mac.
