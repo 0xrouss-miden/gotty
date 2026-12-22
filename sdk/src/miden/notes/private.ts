@@ -1,6 +1,6 @@
 import {
-  AccountId, InputNote, InputNoteState, Note, NoteFile, NoteId, NoteMetadata, NoteScript, NoteTag, NoteType, Word,
-  type FetchedNote, type MidenClient, type NoteAssets, type NoteDetails, type NoteInclusionProof, type RpcClient,
+  AccountId, InputNote, InputNoteState, Note, NoteDetails, NoteFile, NoteId, NoteMetadata, NoteScript, NoteTag, NoteType, Word,
+  type FetchedNote, type MidenClient, type NoteAssets, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { noteToBase64 } from '@openzeppelin/miden-multisig-client';
 import { whileActive } from '../../lifetime.ts';
@@ -177,6 +177,12 @@ export function expectedPrivatePaymentNote(details: Note | NoteDetails, recipien
   const tag = own(NoteTag.withAccountTarget(own(AccountId.fromHex(recipientId))));
   const metadata = own(new NoteMetadata(own(AccountId.fromHex(senderId)), NoteType.Private, tag));
   return noteWithMetadata(details, metadata, own);
+}
+
+/** The portable file of an output that a recipient can import before or after its inclusion. */
+export function expectedNoteFile(note: Note, boundBlock: number, own: OwnNativeHandle): NoteFile {
+  const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
+  return own(NoteFile.fromExpectedNote(details, own(own(note.metadata()).tag()), boundBlock));
 }
 
 /** Rebuild an Expected payout with the creator shown in the host's approval sheet. */

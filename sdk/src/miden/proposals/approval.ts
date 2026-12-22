@@ -131,13 +131,13 @@ export class ReviewApproval {
       check();
     }
     if (intent.kind === 'private-send' && !intent.restored) {
-      await whileActive(signal, () => intent.saveNoteFile(signal));
+      await whileActive(signal, () => intent.saveNoteFile?.(signal));
       check();
     }
-    if (intent.kind === 'send' && intent.visibility === 'private') {
+    if (intent.kind === 'send' && intent.visibility === 'private' && intent.saveNoteFile) {
       if (!current.file) throw new PilotError('The verified private note file is unavailable.');
-      const file = { ...current.file, bytes: current.file.bytes.slice() };
-      await whileActive(signal, () => intent.saveNoteFile(file, signal));
+      const { saveNoteFile } = intent, file = { ...current.file, bytes: current.file.bytes.slice() };
+      await whileActive(signal, () => saveNoteFile(file, signal));
       check();
     }
     await this.#io.transactions.saveOperation(review.operation, signal);

@@ -27,19 +27,31 @@ export function verifyPrivateFungibleOutput(summary: TransactionSummary, note: N
     changes: assets.map(({ faucetId, amount }) => [faucetId, -amount]) });
 }
 
-export function checkPrivateNonFungibleTarget(note: Note, own: OwnNativeHandle): void {
+/** Without a saved copy, the file can only come from the note inside the summary that Guardian keeps. */
+export function requireFullOutput(summary: TransactionSummary, noteId: string): void {
+  withNativeHandles(own => {
+    const output = own(summary.outputNotes()).notes().map(own).find(item => own(item.id()).toString() === noteId);
+    const note = output?.intoFull();
+    if (!note) throw new PilotError('This pending payment cannot be delivered without a saved copy of its note. Pass saveNoteFile, or reusePendingProposal: false for a new payment.');
+    own(note);
+  });
+}
+
+/** Require a standard P2ID and return the account that can claim it. */
+export function readPrivateTarget(note: Note, own: OwnNativeHandle): string {
   const recipient = own(note.recipient()), metadata = own(note.metadata());
   const items = own(recipient.storage()).items().map(own);
-  if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() ||
-      items.length !== 4 || items[2].asInt() !== 0n || items[3].asInt() !== 0n || note.attachments().map(own).length ||
-      own(metadata.tag()).asU32() !== own(NoteTag.withAccountTarget(own(AccountId.fromPrefixSuffix(items[1], items[0])))).asU32()) {
-    throw new PilotError('The private output must be a standard P2ID tagged for its recipient.');
+  if (own(own(recipient.script()).root()).toHex() === own(own(NoteScript.p2id()).root()).toHex() &&
+      items.length === 4 && items[2].asInt() === 0n && items[3].asInt() === 0n && !note.attachments().map(own).length) {
+    const target = own(AccountId.fromPrefixSuffix(items[1], items[0]));
+    if (own(metadata.tag()).asU32() === own(NoteTag.withAccountTarget(target)).asU32()) return target.toString();
   }
+  throw new PilotError('The private output must be a standard P2ID tagged for its recipient.');
 }
 
 export function verifyPrivateNonFungibleOutput(summary: TransactionSummary, note: Note, senderId: string,
   asset: NonFungibleAsset, feeFaucetId: string, allowReduced = false): bigint {
   const outputId = privateOutputId(summary, note, senderId, allowReduced);
-  withNativeHandles(own => checkPrivateNonFungibleTarget(note, own));
+  withNativeHandles(own => readPrivateTarget(note, own));
   return reviewNonFungibleSendEffects(summary, note, { accountId: senderId, feeFaucetId, outputId, asset });
 }

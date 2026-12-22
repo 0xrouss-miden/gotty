@@ -14,7 +14,12 @@ export type SendOptions<Mode extends ProvingMode = 'remote'> = {
   reusePendingProposal?: boolean;
 } & (
   { visibility?: 'public' } |
-  { visibility: 'private'; confirmDisclosure: ConfirmPrivateDisclosure<Mode>; saveNoteFile: SavePrivateNoteFile }
+  {
+    visibility: 'private';
+    confirmDisclosure: ConfirmPrivateDisclosure<Mode>;
+    /** Optional copy, awaited before the wallet signs. Without it the file comes only from Guardian, through getPrivateNoteFile. */
+    saveNoteFile?: SavePrivateNoteFile;
+  }
 );
 
 /** Read once before queuing the review. Object spread would lose inherited visibility and cancellation. */
@@ -28,9 +33,9 @@ export function readSendOptions<Mode extends ProvingMode>(value: SendOptions<Mod
   const payment = { to, amount, faucetId, signal, reusePendingProposal };
   if (visibility === 'private') {
     const { saveNoteFile, confirmDisclosure } = value;
-    if (typeof saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
+    if (saveNoteFile !== undefined && typeof saveNoteFile !== 'function') throw new PilotError('Supply saveNoteFile as a function or leave it out.');
     if (typeof confirmDisclosure !== 'function') throw new PilotError('Permission is required before sharing private note data with the selected providers.');
-    return { ...payment, visibility, saveNoteFile: saveNoteFile.bind(value), confirmDisclosure: confirmDisclosure.bind(value) };
+    return { ...payment, visibility, saveNoteFile: saveNoteFile?.bind(value), confirmDisclosure: confirmDisclosure.bind(value) };
   }
   if (visibility !== undefined && visibility !== 'public') throw new PilotError('Choose public or private note visibility.');
   return { ...payment, visibility: 'public' };

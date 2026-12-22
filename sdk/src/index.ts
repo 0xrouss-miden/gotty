@@ -58,7 +58,7 @@ export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotW
   | 'importPrivateNote' | 'preparePrivateClaim' | 'preparePrivateFungibleClaim' | 'preparePrivateNonFungibleClaim'
   | 'prepareSwapFill' | 'prepareSwapOffer' | 'restoreSwapOffer' | 'importSwapReturn' | 'verifySwapOfferCreation'
   | 'cancelReview' | 'authorize' | 'resumeSignedApproval' | 'retryProof' | 'retrySubmission'
-  | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPublicPaymentOutput'
+  | 'getOperationStatus' | 'getPrivateSendReceipt' | 'getPrivateNoteFile' | 'getPublicPaymentOutput'
   | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment'
 > & {
   /** Sessions predating explicit policy selection use the remote default. */

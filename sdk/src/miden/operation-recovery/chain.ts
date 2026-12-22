@@ -10,7 +10,7 @@ import type { OperationHandle, OperationStatus } from './types.ts';
 type DeltaEvidence = { proposalId: string; status: DeltaStatus['status']; txId?: string };
 type ChainEvidence = { block?: number; scannedThrough: number; tip: number };
 
-export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: OperationHandle,
+export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: Pick<OperationHandle, 'accountId' | 'nonce'>,
   inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T,
   invalidEvidence: 'reject' | 'ignore' = 'reject'): Promise<T | null> {
   const delta = await guardian.getDelta(operation.accountId, operation.nonce).catch(error => {

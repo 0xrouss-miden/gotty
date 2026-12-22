@@ -9,6 +9,7 @@ import { isSwapCreation } from '../swaps/maker.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
 import { readOperationDelta } from './chain.ts';
 import { readOperationHandle } from './handle.ts';
+import { privateNoteFile } from './private-note.ts';
 import { readPrivateSendFile } from './private-receipt.ts';
 import { publicPaymentOutput } from './public-output.ts';
 import type {
@@ -67,6 +68,19 @@ export class OperationRecovery {
     const file = readPrivateSendFile(backup, operation);
     return whileActive(signal, () => this.#io.read(() =>
       this.#io.transactions.privateReceipt(operation, file, this.#io.tokenId, check)));
+  }
+
+  async privateNoteFile({ nonce, noteId, signal: caller }: { nonce: number; noteId: string; signal?: AbortSignal }) {
+    const signal = sessionSignal(this.#io.signal, caller);
+    const check = () => this.#io.check(signal);
+    check();
+    if (!Number.isSafeInteger(nonce) || nonce < 1 || typeof noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
+      throw new PilotError('Supply the nonce and note ID of the private payment.');
+    }
+    return whileActive(signal, () => this.#io.read(() => {
+      check();
+      return privateNoteFile(this.#io.guardian, this.#io.accountId, nonce, noteId.toLowerCase());
+    }));
   }
 
   async verifySwapCreation(saved: OperationHandle, noteId: string): Promise<boolean> {

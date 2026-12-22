@@ -5,12 +5,13 @@ import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import type { ExecutionDelta } from '@openzeppelin/guardian-client';
 import { ApprovalPublicationError, type PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { withPartialOutput } from './helpers/partial-output.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('private send reviews preserve consent, backups and publication state', async t => {
   const {
     accountFile, accountId, advance, approvals, chain, controls, device, drafts, earlierOffer, expectedReturn, full,
-    guardian, guardianApi, listings, lookedUp, maker, network, noteId, openDevice, otherDraft, pay, post, previous,
+    guardian, guardianApi, listings, lookedUp, maker, network, noteId, now, openDevice, otherDraft, pay, post, previous,
     put, requestedToken, rpcNote, secondId, session, signer, taker,
   } = await createGuardianFixture(t);
 
@@ -86,6 +87,23 @@ test('private send reviews preserve consent, backups and publication state', asy
     Object.defineProperty(declined, 'signal', { value: new AbortController().signal });
     declined.confirmDisclosure = () => false;
     await assert.rejects(session.prepareSend(declined), /permission/i);
+  });
+  await t.test('a host can leave out the backup and still reach the wallet', async () => {
+    const options = { to: maker.id().toString(), confirmDisclosure: () => true };
+    const transfer = { ...options, faucetId: pay.faucetId, amount: 3n, visibility: 'private' as const, reusePendingProposal: false };
+    const assets = [{ faucetId: pay.faucetId, amount: 3n }];
+    const invalid = { saveNoteFile: 'backup' as never };
+    await assert.rejects(session.prepareSend({ ...transfer, ...invalid }), /saveNoteFile as a function/i);
+    await assert.rejects(session.preparePrivateFungibleSend({ ...options, assets, ...invalid }), /saveNoteFile as a function/i);
+    controls.allowJournal = true;
+    for (const prepare of [() => session.prepareSend(transfer), () => session.preparePrivateFungibleSend({ ...options, assets })]) {
+      const review = await prepare();
+      await assert.rejects(session.authorize(review.id), /wallet declined/i);
+      session.cancelReview(review.id);
+    }
+    assert.equal(approvals.mock.callCount(), 2);
+    approvals.mock.resetCalls();
+    controls.allowJournal = false;
   });
   await t.test('distinct purchases get fresh proposals while an ordinary send recovers the signed transfer', async t => {
     const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n };
@@ -209,9 +227,19 @@ test('private send reviews preserve consent, backups and publication state', asy
     assert.equal(drafts.size, originalIds.length + 1);
     session.cancelReview(legacyFill.id);
 
+    // A stored summary can commit to the note without holding it. Then only a saved file can deliver this payment.
+    const repeat = { to: maker.id().toString(), amount: 4n, faucetId: pay.faucetId, visibility: 'private' as const, confirmDisclosure: () => true };
+    const { deltaPayload } = storedPayment, complete = deltaPayload.txSummary;
+    const sent = storedSummary.outputNotes().notes().find(output => output.id().toString() === privateSend.noteId)!.intoFull()!;
+    deltaPayload.txSummary = { data: Buffer.from(withPartialOutput(storedSummary, sent).serialize()).toString('base64') };
+    await assert.rejects(session.prepareSend(repeat), /without a saved copy/i);
+    const copied = await session.prepareSend({ ...repeat, saveNoteFile: async () => {} });
+    assert.equal(copied.id, privateSend.id);
+    session.cancelReview(copied.id);
+    deltaPayload.txSummary = complete;
+
     // Execute the published approval against the real MockChain using a local Guardian acknowledgement.
-    const recoveredPayment = await session.prepareSend({ to: maker.id().toString(), amount: 4n, faucetId: pay.faucetId,
-      visibility: 'private', confirmDisclosure: () => true, saveNoteFile: async () => {} });
+    const recoveredPayment = await session.prepareSend(repeat);
     assert.equal(recoveredPayment.id, privateSend.id);
     const localGuardian = new EcdsaSigner(guardian);
     t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
@@ -225,8 +253,11 @@ test('private send reviews preserve consent, backups and publication state', asy
     await session.authorize(recoveredPayment.id);
     await advance(device);
     assert.equal(await device.accounts.getBalance(taker.id(), requestedToken.id()), 96n);
+    t.mock.method(guardianApi, 'getDelta', async () => ({ ...storedPayment, status: { status: 'canonical', timestamp: now } }));
+    const delivery = await session.getPrivateNoteFile({ nonce: recoveredPayment.operation.nonce, noteId: privateSend.noteId });
+    assert.ok(delivery && Buffer.from(delivery.bytes).equals(Buffer.from(files[0].bytes)));
     const recipient = await openDevice(device, await chain.accounts.export(maker.id()));
-    await recipient.notes.import(NoteFile.deserialize(files[0].bytes));
+    await recipient.notes.import(NoteFile.deserialize(delivery.bytes));
     await recipient.syncChain();
     const received = (await recipient.notes.get(privateSend.noteId))!;
     assert.ok(received.isAuthenticated());

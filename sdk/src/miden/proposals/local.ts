@@ -1,4 +1,4 @@
-import { NoteDetails, NoteFile, NoteType, type MidenClient, type RpcClient, type TransactionRequest, type TransactionSummary } from '@miden-sdk/miden-sdk';
+import { NoteType, type MidenClient, type RpcClient, type TransactionRequest, type TransactionSummary } from '@miden-sdk/miden-sdk';
 import {
   GuardianHttpError, type DeltaObject, type GuardianHttpClient, type ProposalMetadata as WireMetadata,
   type ProposalSignature, type Signer,
@@ -10,7 +10,7 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError } from '../errors.ts';
-import { storeAuthenticatedNote } from '../notes/private.ts';
+import { expectedNoteFile, storeAuthenticatedNote } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
@@ -42,10 +42,7 @@ function expectedPrivateP2id(request: TransactionRequest, summary: TransactionSu
         !outputNotes.some(output => own(output.id()).toString() === id)) {
       throw new PilotError('The private note file differs from the reviewed output.');
     }
-    const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
-    const tag = own(own(note.metadata()).tag());
-    const file = own(NoteFile.fromExpectedNote(details, tag, boundBlockNum));
-    return { id, bytes: Uint8Array.from(file.serialize()) };
+    return { id, bytes: Uint8Array.from(expectedNoteFile(note, boundBlockNum, own).serialize()) };
   });
 }
 

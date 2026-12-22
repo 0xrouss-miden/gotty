@@ -12,7 +12,7 @@
 
 Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.
 
-- **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. With local proving the browser worker generates the proof. With remote proving the configured service receives the transaction witness. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
+- **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. After a payment it keeps the whole note in the account history. With local proving the browser worker generates the proof. With remote proving the configured service receives the transaction witness. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
 - **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. For a new send, the SDK exports the private file from the reviewed output locally. Exporting an earlier Guardian draft can query its output note ID. Recipient import looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
 - **Submission and chain visibility.** The node receives the proven transaction and transaction inputs sealed to the validator set. Validators can decrypt those inputs. The transaction identifies the executing account. Private output IDs and metadata, including sender and tag, and spent-note nullifiers are visible on chain. [Miden submission](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L805-L848)
 
@@ -22,15 +22,23 @@ const review = await sender.prepareSend({
   amount: 1_000_000n,
   visibility: 'private',
   confirmDisclosure: (info, signal) => showPrivatePaymentConsent(info, signal),
-  saveNoteFile: (file, signal) => protectedOutbox.save(file, signal),
 })
 if (await confirmWithUser(review)) await sender.authorize(review.id)
 else sender.cancelReview(review.id)
 ```
 
-The private review includes its original `noteId`, recipient, amount and fee. Implement `saveNoteFile` with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. Retrying authorization on the same open review supplies a fresh copy of the original bytes. After a reload, redeliver the saved copy from the outbox. A rejected or canceled save prevents the wallet signature. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
+The private review includes its original `noteId`, recipient, amount and fee. The recipient needs the note file to claim. Once the payment confirms, get that file from Guardian.
 
-The recipient needs the original note bytes and `noteId`. Deliver them through the recipient's chosen confidential channel. The demo's JSON file carries `{ version: 1, noteId, faucetId, bytes }`, with `bytes` encoded as Base64. Earlier native files omit `faucetId`. The recipient confirms the expected issuer before importing. Keep a protected copy for redelivery or import on another device.
+```ts
+const file = await sender.getPrivateNoteFile({ nonce, noteId })
+if (file) ui.offerNoteDownload(file.bytes, file.noteId)
+```
+
+The `nonce` is in the saved operation handle and the `noteId` in the review. A device that saved nothing finds both in [`getHistory()`](./account.md#read-account-history), as the `nonce` of an entry and the `noteId` in its `outputNotes`. The call opens no wallet prompt and returns `null` until Guardian confirms the payment. The SDK rebuilds the file from the signed payment and recomputes its note ID. To check that the payment is on chain, use `getPrivateSendReceipt`.
+
+Guardian can be unavailable. By default it also [drops a payment](https://github.com/OpenZeppelin/guardian/blob/v0.22.0/crates/server/src/builder/canonicalization.rs#L180) that it cannot confirm within about a day. If its record holds only a commitment to the note, the call throws. To have your own copy for these cases, pass `saveNoteFile: (file, signal) => protectedOutbox.save(file, signal)` to `prepareSend`. Implement it with durable storage chosen by the user. Key each file by `proposalId` and `noteId` and resolve after persistence succeeds. The SDK waits for it before the wallet signs, and a rejected or canceled save prevents the signature. Retrying authorization on the same open review supplies a fresh copy of the original bytes. A saved file can exist for an unsubmitted or expired proposal. Check the original payment's status before preparing another. [Guardian note-file export](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2620-L2682)
+
+Deliver the note bytes and `noteId` through the recipient's chosen confidential channel. The demo's JSON file carries `{ version: 1, noteId, faucetId, bytes }`, with `bytes` encoded as Base64. Earlier native files omit `faucetId`. The recipient confirms the expected issuer before importing and keeps a protected copy to import it on another device.
 
 ```ts
 const result = await recipient.importPrivateNote(noteFileBytes, expectedNoteId)
@@ -49,7 +57,7 @@ A pre-inclusion file contains note details and a tag. An `awaiting-inclusion` re
 
 With Gotty 0.18 or later, a wallet host can fund one private P2ID note for one Miden testnet recipient. Pass one to sixteen distinct fungible issuers and a positive `bigint` amount in each issuer’s base units. Hex and testnet Bech32 addresses can identify the same issuer. The host can use this API with the selected Reown, Privy or Dynamic wallet. The official Miden React adapter at 0.19.0 represents a send with one issuer and one amount. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
-Connect the session with a durable `onOperationUpdate` handler. Save newer handles by sender and proposal, retaining the transaction ID and expiry across retries and concurrent tabs. In the example below, `transfers` is the wallet host’s private store. Its promises resolve when storage has committed. The SDK calls `saveNoteFile` during authorization, before requesting a spend signature. A storage error stops the operation at that checkpoint. [Operation updates](./recovery.md#recover-an-operation-after-a-reload) · [Example sender store](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/shared/fungibleSendBackup.ts)
+Connect the session with a durable `onOperationUpdate` handler. Save newer handles by sender and proposal, retaining the transaction ID and expiry across retries and concurrent tabs. In the example below, `transfers` is the wallet host’s private store. Its promises resolve when storage has committed. `saveNoteFile` is optional. The SDK calls it during authorization, before requesting a spend signature. A storage error stops the operation at that checkpoint. With this copy, another device can reopen a payment that was signed and never submitted. [Operation updates](./recovery.md#recover-an-operation-after-a-reload) · [Example sender store](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/shared/fungibleSendBackup.ts)
 
 ```ts
 import { connectMiden, type PrivateFungibleSendReview } from '@gotty/miden'
@@ -76,7 +84,7 @@ if (confirmed) await session.authorize(review.id, screen.signal)
 
 Show the recipient, the note ID, every issuer and gross amount, and the quoted fee in `feeFaucetId`. For example, sending 1,000 USDCx base units and 1 unit from another faucet with a 126-unit USDCx fee debits the sender by 1,126 USDCx base units and 1 unit respectively. The recipient’s note contains the original 1,000 and 1. Guardian receives the full private note and signed summary when the approval is published. The RPC receives sync queries and the proven transaction, and validators can decrypt the submitted inputs. Remote proving also sends the witness to the prover.
 
-The private sender backup holds the operation handle and original `{ proposalId, noteId, senderId, recipientId, assets, bytes }`. For a portable JSON backup encode each amount as a decimal string and the bytes as Base64, then restore them as `bigint` and `Uint8Array`. Keep that backup under the sender’s control. A fresh device needs the same signing account and Guardian plus this private backup.
+The private sender backup holds the operation handle and original `{ proposalId, noteId, senderId, recipientId, assets, bytes }`. For a portable JSON backup encode each amount as a decimal string and the bytes as Base64, then restore them as `bigint` and `Uint8Array`. Keep that backup under the sender’s control. A fresh device needs the same signing account and Guardian. Once the payment confirms, it can get `file` from [`getPrivateNoteFile`](#deliver-a-private-payment). Until then it needs this backup.
 
 When the sender chooses to check the backup, reuse the matching open Miden session. On a new device, connect the selected EVM wallet with the host's original network and Guardian configuration and the backup's `operation.accountId`. This selects the sending account even when the wallet controls several. If a different account is open, let the user select the sender. [Account selection](./wallet.md#recover-or-choose-an-account)
 
@@ -117,7 +125,7 @@ if (receipt) {
 
 If the original open session raises `ApprovalPublicationError` after signing, its explicit resume action can call `resumeSignedApproval(review.id, signal)` to publish that same signature. A fresh session can recover a signature that reached Guardian. The sender backup contains the note and operation handle, and the original session holds any signature that still needs publication. [Interrupted approvals](./recovery.md#recover-an-operation-after-a-reload)
 
-For delivery, check the funding receipt against the **same original file**. A confirmed proposal alone can lack a verified transaction or block. Hold the recipient download until `getPrivateSendReceipt` returns the funding transaction, block and matching note ID. Ask the user to confirm the intended recipient and explicitly deliver the original bytes through the recipient’s chosen private channel.
+For delivery, check the funding receipt against the **same original file** or the one from `getPrivateNoteFile`. A confirmed proposal alone can lack a verified transaction or block. Hold the recipient download until `getPrivateSendReceipt` returns the funding transaction, block and matching note ID. Ask the user to confirm the intended recipient and explicitly deliver the original bytes through the recipient’s chosen private channel.
 
 ```ts
 import { toTestnetAccountId } from '@gotty/miden/dapp'
@@ -139,7 +147,7 @@ Give the recipient the canonical note ID and its expected issuers and gross amou
 
 In Gotty 0.20.0, a wallet host can send one owned piece to a Miden testnet account. Read the selected sender's refreshed `account.assets`, let the user choose a non-fungible entry, and retain its issuer, full vault key and full value. A name or display label can identify several pieces across collections. The sender needs testnet USDCx for the fee. This API supports standard P2ID transfers from issuers with transfer callbacks disabled. [Runnable Reown and Privy hosts](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#send-one-private-non-fungible-asset)
 
-Use the host's private store for the original note file and operation handle. In this example `selected` is the inventory row the user chose, `recipient` is the intended Miden address, and `screen.signal` expires when the user leaves the screen or changes wallet. The app opens the session with a durable `onOperationUpdate` handler to record later transaction IDs and deadlines. [Set up operation storage](./recovery.md#recover-an-operation-after-a-reload)
+Use the host's private store for the operation handle and, if you pass `saveNoteFile`, the original note file. In this example `selected` is the inventory row the user chose, `recipient` is the intended Miden address, and `screen.signal` expires when the user leaves the screen or changes wallet. The app opens the session with a durable `onOperationUpdate` handler to record later transaction IDs and deadlines. [Set up operation storage](./recovery.md#recover-an-operation-after-a-reload)
 
 ```ts
 import type { PrivateNonFungibleSendReview } from '@gotty/miden'
@@ -161,11 +169,11 @@ try {
 if (confirmed) await session.authorize(review.id, screen.signal)
 ```
 
-Show the sender, recipient, piece, fee and fee issuer before authorizing. Guardian receives the private note and signed summary. The RPC receives sync queries and the proven transaction. In remote mode the prover receives the witness. The SDK checks current ownership and the signed vault debit. It waits for the original file and operation storage callbacks before requesting a spending signature. The recipient pays a separate fee when claiming. [Private note disclosure](#deliver-a-private-payment)
+Show the sender, recipient, piece, fee and fee issuer before authorizing. Guardian receives the private note and signed summary. The RPC receives sync queries and the proven transaction. In remote mode the prover receives the witness. The SDK checks current ownership and the signed vault debit. It waits for your storage callbacks before requesting a spending signature. The recipient pays a separate fee when claiming. [Private note disclosure](#deliver-a-private-payment)
 
-On the original device or another device signed in with the same EVM account, load the sender's saved `{ operation, file }` and call `session.getPrivateSendReceipt({ operation, file, signal })`. A receipt links the exact piece and output to the sender's canonical transaction and block. Release the original note and its ID to the intended recipient after this succeeds. Give the recipient the expected issuer, vault key and value through their order so they can compare these terms during the claim. Keep the sender's portable backup private. [Recipient API](#claim-one-private-non-fungible-asset)
+On the original device or another device signed in with the same EVM account, load the sender's saved `{ operation, file }` and call `session.getPrivateSendReceipt({ operation, file, signal })`. If you kept no file, get it from [`getPrivateNoteFile`](#deliver-a-private-payment) once the payment confirms. A receipt links the exact piece and output to the sender's canonical transaction and block. Release the original note and its ID to the intended recipient after this succeeds. Give the recipient the expected issuer, vault key and value through their order so they can compare these terms during the claim. Keep the sender's portable backup private. [Recipient API](#claim-one-private-non-fungible-asset)
 
-If the receipt is pending, follow the saved operation. With the original approval expiry and no transaction ID, the user can choose `session.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure, signal })`. Review it again before `authorize`. This path verifies the signature already recorded by Guardian and reconstructs the original note. A transaction ID belongs to the existing submission and should be tracked to confirmation. A fresh call to `preparePrivateNonFungibleSend` creates a new note. [Recover a private funding approval](#send-one-private-note-with-several-fungible-assets)
+If the receipt is pending, follow the saved operation. With the saved file, the original approval expiry and no transaction ID, the user can choose `session.restoreSignedPrivateNonFungibleSend({ operation, file, confirmDisclosure, signal })`. Review it again before `authorize`. This path verifies the signature already recorded by Guardian and reconstructs the original note. A transaction ID belongs to the existing submission and should be tracked to confirmation. A fresh call to `preparePrivateNonFungibleSend` creates a new note. [Recover a private funding approval](#send-one-private-note-with-several-fungible-assets)
 
 ## Claim one private note with several fungible assets
 

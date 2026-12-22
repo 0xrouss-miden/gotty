@@ -44,7 +44,15 @@ export async function connectExisting(
     saveNoteFile: async () => { throw new Error('Storage unavailable'); },
   });
   const status = await session.getOperationStatus(review.operation);
+  if (review.kind === 'send' && review.visibility === 'private') {
+    const { nonce } = review.operation;
+    const file = await session.getPrivateNoteFile({ nonce, noteId: review.noteId, signal });
+    if (file) await session.getPrivateSendReceipt({ operation: review.operation, file });
+    // @ts-expect-error The file is null until Guardian confirms the payment.
+    void file.bytes;
+  }
   session.cancelReview(review.id);
+  await session.prepareSend({ to: recipient, amount: 1n, visibility: 'private', confirmDisclosure: () => false });
   const note = state.fungibleNotes?.[0];
   if (note) await session.prepareClaim(note.id, { faucetId: note.faucetId });
   return { withSigner, balance, status, faucetId: review.faucetId, feeFaucetId: review.feeFaucetId };

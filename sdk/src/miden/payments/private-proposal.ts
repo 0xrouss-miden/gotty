@@ -1,5 +1,5 @@
 import {
-  AccountId, Felt, FeltArray, FungibleAsset, MidenArrays, Note, NoteAssets, NoteDetails, NoteFile,
+  AccountId, Felt, FeltArray, FungibleAsset, MidenArrays, Note, NoteAssets, NoteFile,
   NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, TransactionSummary, Word,
   type Account, type AssetVault, type MidenClient,
 } from '@miden-sdk/miden-sdk';
@@ -11,7 +11,9 @@ import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send
 import { InsufficientBalanceError, PilotError } from '../errors.ts';
 import { matchesSerializedBytes, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
-import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
+import {
+  checkPrivateClaimFileSize, expectedNoteFile, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim,
+} from '../notes/private.ts';
 import { verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../transactions/private-output.ts';
 import { reportMissingFee } from '../transactions/missing-fee.ts';
 import { randomNoteWord } from '../notes/serial.ts';
@@ -29,11 +31,6 @@ function privateNote(maker: AccountId, target: AccountId, assets: NoteAssets, se
   const storage = own(new NoteStorage(new FeltArray([target.suffix(), target.prefix(), new Felt(0n), new Felt(0n)])));
   const recipient = own(new NoteRecipient(serial, own(NoteScript.p2id()), storage));
   return own(new Note(assets, own(new NoteMetadata(maker, NoteType.Private, own(NoteTag.withAccountTarget(target)))), recipient));
-}
-
-function expectedFile(note: Note, boundBlock: number, own: OwnNativeHandle) {
-  const details = own(new NoteDetails(own(note.assets()), own(note.recipient())));
-  return own(NoteFile.fromExpectedNote(details, own(own(note.metadata()).tag()), boundBlock));
 }
 
 /** Snapshot caller-owned bytes and verify the actual contents before disclosing anything about the payment. */
@@ -58,7 +55,7 @@ export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms
     const note = privateNote(own(AccountId.fromHex(sender)), own(AccountId.fromHex(target)), own(details.assets()), serial, own);
     const bound = saved.afterBlockNum();
     if (bound === undefined || (expectedBoundBlock !== undefined && bound !== expectedBoundBlock) || own(note.id()).toString() !== noteId ||
-        !matchesSerializedBytes(expectedFile(note, bound, own), bytes)) mismatch();
+        !matchesSerializedBytes(expectedNoteFile(note, bound, own), bytes)) mismatch();
   });
   return Object.freeze<FileDescriptor & T>({ ...terms, bytes, proposalId, noteId, senderId: sender, recipientId: target });
 }
@@ -120,7 +117,7 @@ export async function buildPrivateSendProposal<T extends Terms>(client: MidenCli
     if (vault.getBalance(native) < nativeAmount + fee) throw new InsufficientBalanceError('fee', 'Insufficient native funds for the payment and its fee.');
     const draft = customSendDraft(local, nonce, summary, boundBlock, 'assets' in terms ? 'private_fungible_send' : 'private_non_fungible_send');
     const file = Object.freeze<FileDescriptor & T>({ ...terms, proposalId: draft.proposal.id, noteId: own(note.id()).toString(), senderId, recipientId,
-      bytes: Uint8Array.from(expectedFile(note, boundBlock, own).serialize()) });
+      bytes: Uint8Array.from(expectedNoteFile(note, boundBlock, own).serialize()) });
     return { draft, requestBytes: Uint8Array.from(request.serialize()), file, fee, boundBlock, expiresAt };
   } finally { scope.close(); }
 }

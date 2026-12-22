@@ -3,15 +3,18 @@ import { test, type TestContext } from 'node:test';
 import {
   AdviceMap, AuthSecretKey, Endpoint, FaucetType, Felt, FeltArray, FungibleAsset, InputNote, MidenClient, Note, NoteArray,
   NoteAssets, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Poseidon2,
-  RpcClient, TransactionSummary, VaultAsset, Word, type AccountId, type TransactionRequest,
+  RpcClient, VaultAsset, Word, type AccountId, type TransactionRequest,
 } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-client';
 import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
-import { verifyPrivateNonFungibleOutput } from '../src/miden/transactions/private-output.ts';
+import { withNativeHandles } from '../src/miden/native-handles.ts';
+import { readPrivateTarget, verifyPrivateNonFungibleOutput } from '../src/miden/transactions/private-output.ts';
+import { privateNoteFile } from '../src/miden/operation-recovery/private-note.ts';
 import { privateSendReceipt, readPrivateSendFile } from '../src/miden/operation-recovery/private-receipt.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../src/miden/notes/types.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
+import { withPartialOutput } from './helpers/partial-output.ts';
 
 test('a saved private P2ID proves its entire two-issuer payment and fee in the payer’s included transaction', t => verifyReceipt(t, 'fungible'));
 test('a minted non-fungible asset has a funding receipt only for its own included private P2ID', t => verifyReceipt(t, 'nonFungible'));
@@ -118,6 +121,11 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
     mutable.assets[0].amount++;
     assert.deepEqual(await pending, expected);
   }
+  const rebuild = (id = original.noteId) => privateNoteFile(guardian, accountId, operation.nonce, id);
+  assert.deepEqual(await rebuild(), original);
+  await assert.rejects(rebuild(fee.id().toString()), /not a private payment/i);
+  const anotherScript = new NoteRecipient(note.recipient().serialNum(), NoteScript.p2ide(), note.recipient().storage());
+  assert.throws(() => withNativeHandles(own => readPrivateTarget(new Note(note.assets(), note.metadata(), anotherScript), own)), /standard P2ID/i);
   const reads = stored.mock.callCount(), scans = scan.mock.callCount();
   if ('asset' in original) {
     const asset = original.asset;
@@ -154,16 +162,9 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
   assert.equal(await lookup(original, { ...operation, txId: original.noteId, txExpiresAt: expected.block }), null);
   assert.equal(scan.mock.callCount(), scans);
 
-  // Miden's bindings deserialize but do not construct Partial outputs. Replace only this output using the protocol's encoding.
-  const body = Buffer.from(summary.serialize()), full = Buffer.from(note.serialize()), at = body.indexOf(full);
-  const metadataEnd = 1 + 1 + 15 + 4; // version, note type, sender ID, tag
-  const assetsEnd = full.indexOf(note.script().serialize(), metadataEnd);
-  assert.ok(at > 0 && body[at - 1] === 0 && assetsEnd > metadataEnd);
-  const reduced = TransactionSummary.deserialize(Buffer.concat([body.subarray(0, at - 1), Buffer.of(1), full.subarray(0, metadataEnd),
-    note.recipient().digest().serialize(), full.subarray(metadataEnd, assetsEnd), Buffer.of(0), body.subarray(at + full.length)]));
-  assert.equal(reduced.toCommitment().toHex(), operation.proposalId);
-  assert.equal(reduced.outputNotes().notes().find(output => output.id().toString() === original.noteId)!.intoFull(), undefined);
+  const reduced = withPartialOutput(summary, note);
   if ('asset' in original) assert.throws(() => verifyPrivateNonFungibleOutput(reduced, note, accountId, original.asset, native.toString()), /full private output/i);
-  stored.mock.mockImplementationOnce(async () => ({ ...delta, deltaPayload: { ...delta.deltaPayload, txSummary: { data: Buffer.from(reduced.serialize()).toString('base64') } } }));
+  stored.mock.mockImplementation(async () => ({ ...delta, deltaPayload: { ...delta.deltaPayload, txSummary: { data: Buffer.from(reduced.serialize()).toString('base64') } } }));
   assert.deepEqual(await lookup(original), expected);
+  await assert.rejects(rebuild(), /only a commitment/i);
 }

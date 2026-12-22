@@ -30,8 +30,8 @@ export type PrivateFungibleSendOptions<Mode extends ProvingMode = 'remote'> = {
   to: string;
   assets: readonly FungibleAmount[];
   confirmDisclosure: (details: PrivateFungibleSendDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
-  /** Persist the original private note before the wallet is asked to approve funding it. */
-  saveNoteFile: (file: PrivateFungibleNoteFile, signal: AbortSignal) => Promise<void>;
+  /** Optional copy, awaited before the wallet signs. Without it the file comes only from Guardian, through getPrivateNoteFile. */
+  saveNoteFile?: (file: PrivateFungibleNoteFile, signal: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
 };
 export type PrivateFungibleSendReview = Omit<PrivateFungibleClaimReview, 'kind' | 'assets' | 'expiresAt'> & Readonly<{
@@ -53,8 +53,8 @@ export type PrivateNonFungibleSendOptions<Mode extends ProvingMode = 'remote'> =
   /** Match this issuer, vault key and value in the current sender vault. */
   asset: NonFungibleAsset;
   confirmDisclosure: (details: PrivateNonFungibleSendDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
-  /** Persist the original file before approving the transfer. */
-  saveNoteFile: (file: PrivateNonFungibleNoteFile, signal: AbortSignal) => Promise<void>;
+  /** Optional copy, awaited before the wallet signs. Without it the file comes only from Guardian, through getPrivateNoteFile. */
+  saveNoteFile?: (file: PrivateNonFungibleNoteFile, signal: AbortSignal) => Promise<void>;
 };
 export type PrivateNonFungibleSendReview = Omit<PrivateFungibleSendReview, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
 export type RestoreSignedPrivateNonFungibleSendOptions<Mode extends ProvingMode = 'remote'> = Pick<RestoreSignedPrivateFungibleSendOptions<Mode>, 'operation' | 'signal'> & {

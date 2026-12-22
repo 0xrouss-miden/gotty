@@ -31,7 +31,7 @@ type SendProposal<F extends SendFile> = {
 type PrivateSendSource<F extends SendFile> = {
   build: (local: Account, nonce: number) => Promise<SendProposal<F>>;
   copyFile: (file: F) => F;
-  saveNoteFile: (file: F, signal: AbortSignal) => Promise<void>;
+  saveNoteFile?: (file: F, signal: AbortSignal) => Promise<void>;
 } | {
   operation: OperationHandle;
   restore: (local: Account, nonce: number, summary: string) => Promise<SendProposal<F>>;
@@ -42,7 +42,7 @@ export async function preparePrivateFungibleSend<Mode extends ProvingMode>(io: P
   const { to, assets, saveNoteFile, confirmDisclosure, signal } = options;
   const recipient = accountId(to), terms = { assets: normalizeFungibleSendAssets(assets) };
   return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
-    saveNoteFile: bindOption(options, saveNoteFile), copyFile: copyPrivateFungibleSendFile,
+    saveNoteFile: saveNoteFile && bindOption(options, saveNoteFile), copyFile: copyPrivateFungibleSendFile,
     build: (local, nonce) => buildPrivateFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.assets, io.tokenId) });
 }
 
@@ -51,7 +51,7 @@ export async function preparePrivateNonFungibleSend<Mode extends ProvingMode>(io
   const { to, asset, saveNoteFile, confirmDisclosure, signal } = options;
   const recipient = accountId(to), terms = { asset: normalizeNonFungibleSendAsset(asset) };
   return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
-    saveNoteFile: bindOption(options, saveNoteFile), copyFile: copyPrivateNonFungibleSendFile,
+    saveNoteFile: saveNoteFile && bindOption(options, saveNoteFile), copyFile: copyPrivateNonFungibleSendFile,
     build: (local, nonce) => buildPrivateNonFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.asset, io.tokenId) });
 }
 
@@ -83,7 +83,8 @@ function readPrivateSendBackup<F extends SendFile>(io: Preparation, saved: Opera
 function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extends SendFile>(io: Preparation<Mode>, recipientId: string, terms: T,
   confirm: (details: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> & T, signal: AbortSignal) => boolean | Promise<boolean>,
   caller: AbortSignal | undefined, source: PrivateSendSource<F>): Promise<SendReview<T>> {
-  if ('build' in source && typeof source.saveNoteFile !== 'function') throw new PilotError('Choose where to save the private note before preparing this transfer.');
+  const save = 'build' in source ? source.saveNoteFile : undefined;
+  if (save !== undefined && typeof save !== 'function') throw new PilotError('Supply saveNoteFile as a function or leave it out.');
   const signal = sessionSignal(io.authority.signal, caller);
   const check = () => io.check(signal);
   check();
@@ -114,7 +115,7 @@ function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extend
     Object.freeze(review);
     const rawProposalType = 'asset' in terms ? 'private_non_fungible_send' : 'private_fungible_send';
     const intent: PrivateSendIntent = 'build' in source
-      ? { kind: 'private-send', rawProposalType, requestBytes, restored: false, saveNoteFile: signal => source.saveNoteFile(source.copyFile(file), signal) }
+      ? { kind: 'private-send', rawProposalType, requestBytes, restored: false, saveNoteFile: save && (signal => save(source.copyFile(file), signal)) }
       : { kind: 'private-send', rawProposalType, requestBytes, restored: true };
     io.approvals.stage({ draft, review, intent }, caller);
     return review;

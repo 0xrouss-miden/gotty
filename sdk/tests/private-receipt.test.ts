@@ -5,7 +5,7 @@ import {
   NoteType, RpcClient, TransactionId, Word,
 } from '@miden-sdk/miden-sdk';
 import { buildP2idTransactionRequest, EcdsaSigner, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
-import type { ExecutionDelta } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
@@ -131,6 +131,33 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
   assert.deepEqual(await waiting, expected);
   assert.deepEqual(await lookup(full, enriched), expected);
   assert.deepEqual(scans.mock.calls.at(-1)!.arguments.slice(0, 2), [includedBlock, includedBlock]);
+
+  await t.test('a device without the saved file rebuilds the same bytes from Guardian', async () => {
+    const payment = { nonce: minimal.nonce, noteId: file.noteId };
+    const { faucetId, amount, ...saved } = file;
+    const rebuilt = await second.getPrivateNoteFile({ ...payment, noteId: '0x' + file.noteId.slice(2).toUpperCase() });
+    assert.deepEqual(rebuilt, { ...saved, assets: [{ faucetId, amount }] });
+    assert.deepEqual(await second.getPrivateSendReceipt({ operation: minimal, file: rebuilt! }), expected);
+    assert.equal(await second.getPrivateNoteFile({ ...payment, noteId }), null);
+    activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
+    assert.equal(await second.getPrivateNoteFile(payment), null);
+    activeRead.mock.mockImplementationOnce(async () => {
+      throw new GuardianHttpError(404, 'Not found', JSON.stringify({ code: 'delta_not_found', message: 'No delta', meta: { retryable: false } }));
+    });
+    assert.equal(await second.getPrivateNoteFile(payment), null);
+    activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, nonce: canonical.nonce + 1 }));
+    await assert.rejects(second.getPrivateNoteFile(payment), /different account or nonce/i);
+    const reads = activeRead.mock.callCount(), stopped = new AbortController();
+    for (const wrong of [{ nonce: 0 }, { nonce: 1.5 }, { nonce: '1' as never }, { noteId: '0x12' }, { noteId: undefined as never }]) {
+      await assert.rejects(second.getPrivateNoteFile({ ...payment, ...wrong }), /nonce and note ID/i);
+    }
+    const queued = second.getPrivateNoteFile({ ...payment, signal: stopped.signal });
+    stopped.abort();
+    await assert.rejects(queued, { name: 'AbortError' });
+    await assert.rejects(second.getPrivateNoteFile({ ...payment, signal: stopped.signal }), { name: 'AbortError' });
+    await second.getHistory();
+    assert.equal(activeRead.mock.callCount(), reads);
+  });
 
   const searches = scans.mock.callCount(), canceled = new AbortController();
   activeRead.mock.mockImplementationOnce(async () => {

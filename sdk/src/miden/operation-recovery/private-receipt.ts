@@ -5,9 +5,7 @@ import { accountId } from '../address.ts';
 import { PilotError } from '../errors.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
-import {
-  checkPrivateNonFungibleTarget, verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput,
-} from '../transactions/private-output.ts';
+import { readPrivateTarget, verifyPrivateFungibleOutput, verifyPrivateNonFungibleOutput } from '../transactions/private-output.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { checkPrivateClaimFileSize, expectedPrivatePaymentNote, inspectPrivateFungibleClaim, inspectPrivateNonFungibleClaim } from '../notes/private.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
@@ -40,7 +38,7 @@ export function readPrivateSendFile(file: PrivateNoteFile | PrivateFungibleNoteF
     }
     const metadata = own(note.metadata());
     if (own(metadata.sender()).toString() !== operation.accountId) throw new PilotError('The private note has a different sender.');
-    if ('asset' in terms) checkPrivateNonFungibleTarget(note, own);
+    if ('asset' in terms) readPrivateTarget(note, own);
     let proof: { block: number; root: string } | undefined;
     if (full) {
       const inclusion = backup.inclusionProof();

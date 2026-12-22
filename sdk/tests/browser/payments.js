@@ -3,6 +3,7 @@ import { parseOperationHandle, waitForInclusion } from '@gotty/miden/operations'
 import { Address, MidenClient, NetworkId } from '@miden-sdk/miden-sdk';
 
 let session, client;
+const share = { confirmDisclosure: () => true };
 
 async function sign(data) {
   const signature = await window.signForTest(data);
@@ -34,9 +35,16 @@ window.gotty = {
     return { balance, notes, nonce: account.nonce, settled: !pending && account.commitment === guardian.commitment };
   },
   async prepare({ noteId, ...payment }) {
-    const { id, fee } = await (noteId ? session.prepareClaim(noteId) : session.prepareSend(payment));
+    const { id, fee } = await (noteId ? session.prepareClaim(noteId, share) : session.prepareSend({ ...payment, ...share }));
     return { id, fee };
   },
+  // Find the last private payment in the account's history, as a device that saved nothing would.
+  async noteFile() {
+    const { entries } = await session.getHistory();
+    const { nonce, outputNotes: [{ noteId }] } = entries.find(entry => entry.outputNotes.some(note => note.noteType === 'private'));
+    return session.getPrivateNoteFile({ nonce, noteId });
+  },
+  receive: ({ noteId, bytes }) => session.importPrivateNote(bytes, noteId).then(({ status }) => status),
   authorize: id => session.authorize(id).then(() => 'submitted', ({ code, message }) => code ?? message),
   cancel: id => session.cancelReview(id),
   confirm: handle => waitForInclusion(session, parseOperationHandle(handle, session.id)),

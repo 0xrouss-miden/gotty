@@ -27,7 +27,7 @@ export type RecallIntent = AuthenticatedClaim & {
   recall: { recipientId: string; reclaimAtBlock: number; txId: string; block: number; faucetId: string; amount: bigint };
 };
 export type PaymentIntent = ({ kind: 'send'; recipient: string; amount: bigint; faucetId: string } & (
-  { visibility: 'public'; reclaimAtBlock?: number } | { visibility: 'private'; reclaimAtBlock?: never; saveNoteFile: SavePrivateNoteFile }
+  { visibility: 'public'; reclaimAtBlock?: number } | { visibility: 'private'; reclaimAtBlock?: never; saveNoteFile?: SavePrivateNoteFile }
 )) |
   { kind: 'claim'; note: FungibleNoteToClaim; authenticated?: undefined };
 export type RecallableSendIntent = Extract<PaymentIntent, { kind: 'send'; visibility: 'public' }> & { reclaimAtBlock: number };
@@ -36,7 +36,7 @@ export type MakerSource = { restored: true } | { restored: false; saveOfferFiles
 type MakerIntent = { kind: 'swap-offer'; requestBytes: Uint8Array; files: SwapOfferFiles } & MakerSource;
 export type PrivateSendIntent = {
   kind: 'private-send'; rawProposalType: 'private_fungible_send' | 'private_non_fungible_send'; requestBytes: Uint8Array;
-} & ({ restored: true } | { restored: false; saveNoteFile: (signal: AbortSignal) => Promise<void> });
+} & ({ restored: true } | { restored: false; saveNoteFile?: (signal: AbortSignal) => Promise<void> });
 export type Intent = StandardIntent | MakerIntent | PrivateSendIntent;
 
 function summaryFrom(data: string): TransactionSummary {

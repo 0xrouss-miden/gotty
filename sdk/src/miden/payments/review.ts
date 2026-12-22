@@ -13,6 +13,7 @@ import {
 } from '../proposals/selection.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
+import { requireFullOutput } from '../transactions/private-output.ts';
 import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from '../transactions/vault-effects.ts';
 import type { RecallReview, RecallableSendReview, Review } from './types.ts';
 
@@ -80,10 +81,12 @@ export async function reviewPayment(io: Preparation, intent: PaymentIntent | Pri
             recipientId: intent.recipient, reclaimAtBlock: intent.reclaimAtBlock });
         } else if (intent.visibility === 'private') {
           if (draft.noteFile && draft.noteFile.id !== noteId) throw new PilotError('The private note file has a different ID.');
-          const bytes = draft.noteFile?.bytes ?? (caller
-            ? await pendingPrivateP2idFile(io.client, io.id, intent, summary, noteId, signal)
-            : Uint8Array.from(await io.account.exportP2idNoteToBytes(proposal)));
-          file = { proposalId: proposal.id, noteId, senderId: io.id, recipientId: intent.recipient, faucetId, amount, bytes };
+          if (intent.saveNoteFile) {
+            const bytes = draft.noteFile?.bytes ?? (caller
+              ? await pendingPrivateP2idFile(io.client, io.id, intent, summary, noteId, signal)
+              : Uint8Array.from(await io.account.exportP2idNoteToBytes(proposal)));
+            file = { proposalId: proposal.id, noteId, senderId: io.id, recipientId: intent.recipient, faucetId, amount, bytes };
+          } else requireFullOutput(summary, noteId);
           review = Object.freeze({ ...payment, visibility: 'private', noteId });
         } else {
           review = Object.freeze({ ...payment, visibility: 'public' });

@@ -11,7 +11,7 @@ In the durable starter, `PaymentOrder` identifies the invoice. The server stores
 
 1. For a new USDCx send, use the recipient’s Miden address, `parseAmount` on decimal text (six places) and `reusePendingProposal: false`. For a public claim, let the user select a note from `session.refresh()` and call `session.prepareClaim(note.id)`.
 2. Show the review’s actual recipient, amount, fee and visibility as applicable. Explain proving from the connection settings. Public reviews omit it. The default remote prover receives the witness. For local proving pass `proving: 'local'` when connecting and keep that choice.
-3. On decline call `session.cancelReview(review.id)`. On acceptance reserve the order and persist `review.operation` before `session.authorize(review.id)`. For private operations await disclosure consent and required file backups before signing.
+3. On decline call `session.cancelReview(review.id)`. On acceptance reserve the order and persist `review.operation` before `session.authorize(review.id)`. For private operations await disclosure consent and any file backup before signing.
 4. For custom storage, register `onOperationUpdate` at connection time. Use `mergeOperationHandle` to retain the proposal before signing and the transaction ID and expiry before broadcast. Await writes, propagate failures and avoid session reads inside the callback.
 
 ## Check the same order

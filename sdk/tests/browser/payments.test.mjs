@@ -169,24 +169,41 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
   const transferNote = await paymentNote(transfer.handle, native.id);
   const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transferNote]);
 
+  // The sender saves no file for this private payment.
+  const hidden = await pay(sender, { ...payment, visibility: 'private' });
+  assert.equal(hidden.result, 'submitted');
+  await confirm(sender, hidden);
+
   // Another device recovers both accounts through the other wallet input, with the balances the payments leave.
   for (const [wallet, balance, nonce] of [
-    [sender, 1_000_000n - 2n * amount - funding.fee - sent.fee - transfer.fee, 3n], [recipient, amount - claim.fee, 1n],
+    [sender, 1_000_000n - 3n * amount - funding.fee - sent.fee - transfer.fee - hidden.fee, 4n], [recipient, amount - claim.fee, 1n],
   ]) {
     await open(wallet, !wallet.provider, [...discovery, 'GuardianSession']);
     assert.deepEqual(await call(wallet, 'read'), { balance, notes: [], nonce, settled: true });
   }
+
+  // The sender's new device gets the file from Guardian. The recipient claims with it.
+  const file = await call(sender, 'noteFile');
+  assert.deepEqual([file.proposalId, file.senderId, file.recipientId, file.assets],
+    [hidden.id, sender.account.id, recipient.account.id, [{ faucetId: sender.account.tokenId, amount }]]);
+  assert.equal(await call(recipient, 'receive', file), 'imported');
+  const hiddenClaim = await pay(recipient, { noteId: file.noteId });
+  assert.equal(hiddenClaim.result, 'submitted');
+  await confirm(recipient, hiddenClaim);
+  assert.deepEqual(await call(recipient, 'read'),
+    { balance: 2n * amount - claim.fee - hiddenClaim.fee, notes: [], nonce: 2n, settled: true });
   assert.ok(nativeClaim.balance > 0n && nativeClaim.balance < amount);
   assert.deepEqual(unexpected, []);
 
-  // Ask the node without Gotty. These five transactions must be the only ones.
+  // Ask the node without Gotty. These seven transactions must be the only ones.
   const rpc = new RpcClient(new Endpoint(rpcUrl));
   const first = funding.handle.scanFrom, tip = (await rpc.getBlockHeaderByNumber()).blockNum();
   const accounts = [sender.account.id, recipient.account.id, native.id];
   const blocks = Object.fromEntries((await rpc.syncTransactions(first, tip, accounts.map(id => AccountId.fromHex(id))))
     .map(tx => [tx.id().toHex(), tx.blockNum()]));
+  const operations = [funding, sent, claim, transfer, hidden, hiddenClaim];
   assert.deepEqual(blocks, {
-    ...Object.fromEntries([funding, sent, claim, transfer].map(op => [op.handle.txId, op.block])),
+    ...Object.fromEntries(operations.map(op => [op.handle.txId, op.block])),
     [nativeClaim.txId]: blocks[nativeClaim.txId],
   });
   for (const [noteId, owner, spentAt] of [[sentNote, recipient.account.id, claim.block], [transferNote, native.id, blocks[nativeClaim.txId]]]) {
@@ -196,8 +213,10 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
     assert.deepEqual(note.assets().fungibleAssets().map(asset => [asset.faucetId().toString(), asset.amount()]), [[sender.account.tokenId, amount]]);
     assert.equal(await rpc.getNullifierCommitHeight(note.nullifier(), first), spentAt);
   }
-  const fees = [funding, sent, claim, transfer].map(op => op.fee).concat(amount - nativeClaim.balance);
-  t.diagnostic('Blocks ' + [funding, sent, claim, transfer].map(op => op.block).concat(blocks[nativeClaim.txId]).join(', ') + ', checked through ' + tip);
+  const [{ note: published }] = await rpc.getNotesById([NoteId.fromHex(file.noteId)]);
+  assert.equal(published, undefined, 'The node must not hold the details of a private payment.');
+  const fees = operations.map(op => op.fee).concat(amount - nativeClaim.balance);
+  t.diagnostic('Blocks ' + operations.map(op => op.block).concat(blocks[nativeClaim.txId]).join(', ') + ', checked through ' + tip);
   t.diagnostic('Fees ' + fees.join(', ') + ' of 1000000 units');
   t.diagnostic('Logins as signatures and milliseconds ' + logins.map(login => login.join('/')).join(', '));
 });

@@ -23,7 +23,8 @@ import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
 import { importPrivateP2id } from './notes/private.ts';
 import type {
   ConfirmPrivateDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
-  PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNoteImport,
+  PrivateFungibleNoteFile, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile,
+  PrivateNoteImport,
 } from './notes/types.ts';
 import { OperationRecovery } from './operation-recovery/lookup.ts';
 import type {
@@ -273,6 +274,12 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   /** Verify that the selected payer funded this exact backup, including after a device change. */
   getPrivateSendReceipt(options: PrivateSendReceiptOptions): Promise<PrivateSendReceipt | null> {
     return this.#operations.privateReceipt(options);
+  }
+
+  /** Rebuild the file of a private payment from Guardian's record. Returns null until Guardian confirms that payment. */
+  getPrivateNoteFile(options: { nonce: number; noteId: string; signal?: AbortSignal }):
+    Promise<PrivateFungibleNoteFile | PrivateNonFungibleNoteFile | null> {
+    return this.#operations.privateNoteFile(options);
   }
 
   /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */

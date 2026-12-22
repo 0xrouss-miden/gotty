@@ -14,9 +14,9 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 | [connectMiden](./sdk/src/index.ts) and [wallet](./sdk/src/miden/wallet.ts) | Open one account, connect its services and close them together. The wallet owns the session lifetime and schedules work through the [account observer](./sdk/src/miden/account/observer.ts). |
 | [Account state](./sdk/src/miden/account/state.ts) and [Guardian](./sdk/src/miden/guardian/authority.ts) | Reconcile the local account with Guardian and the chain. Keep authenticated calls tied to the active wallet. |
 | [Payments](./sdk/src/miden/payments/index.ts), [notes](./sdk/src/miden/notes/private.ts) and [swaps](./sdk/src/miden/swaps/prepare.ts) | Copy caller inputs, validate the intended assets and prepare a review. Private sends and swap offers share [signed approval restoration](./sdk/src/miden/proposals/creation.ts). |
-| [Proposal preparation](./sdk/src/miden/proposals/preparation.ts) and [approval](./sdk/src/miden/proposals/approval.ts) | Stage the review. On approval, save required backups, recheck the proposal and obtain or resume its signature. |
+| [Proposal preparation](./sdk/src/miden/proposals/preparation.ts) and [approval](./sdk/src/miden/proposals/approval.ts) | Stage the review. On approval, save the host's backups, recheck the proposal and obtain or resume its signature. |
 | [Transactions](./sdk/src/miden/transactions/lifecycle.ts) and [proving](./sdk/src/miden/proving/policy.ts) | Track execution, proof, submission and reconciliation. Keep the exact proof for the single permitted resend. |
-| [Operation recovery](./sdk/src/miden/operation-recovery/lookup.ts) | Bind a [saved handle](./sdk/src/miden/operation-recovery/handle.ts) to this account and Guardian. Check the proposal, transaction and receipt against the chain. |
+| [Operation recovery](./sdk/src/miden/operation-recovery/lookup.ts) | Bind a [saved handle](./sdk/src/miden/operation-recovery/handle.ts) to this account and Guardian. Check the proposal, transaction and receipt against the chain. Rebuild a [private payment's file](./sdk/src/miden/operation-recovery/private-note.ts) from Guardian's record. |
 | [Candidate recovery](./sdk/src/miden/candidate-recovery/recovery.ts) | Inspect the signed interval of an expired proposal and consume one session's review. Another session can check a [portable checkpoint](./sdk/src/miden/candidate-recovery/checkpoint.ts) without inheriting permission to sign. |
 
 ## Checkout and wallet adapters
@@ -27,7 +27,7 @@ The [wallet adapter](./sdk/src/wallet-adapter/adapter.ts) uses the same [frame c
 
 ## Two checkpoints, one purchase
 
-1. **Before approval**, save the proposal handle with the order. Required private files have their own save callbacks. A rejected save stops the next step.
+1. **Before approval**, save the proposal handle with the order. Swap files and optional copies of private notes have their own save callbacks. A rejected save stops the next step.
 2. **Before submission**, merge the transaction ID and expiry into the same record. A progress update only describes the current stage. It cannot establish inclusion.
 3. **After an interruption**, load the original handle and check its status. A receipt with the matching transaction ID and block establishes exact inclusion. An unresolved result calls for another status check. Only the session holding the original proof can offer a resend. [Recovery decisions](./sdk/guides/recovery.md)
 
