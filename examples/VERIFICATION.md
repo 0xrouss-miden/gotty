@@ -2,6 +2,49 @@
 
 Each result applies to the version and digest in its entry. [Add Miden to an existing wallet app](README.md) · [Prepare a private candidate](../CONTRIBUTING.md#prepare-a-private-candidate)
 
+## Development build 0.24.0-dev.7
+
+On 22 December 2026 commit `e81e538` produced the archive used below. It holds 216 files in 194,717 bytes, with SHA-256 `7a54a21fdcc43bea9c0905e7ed039ac1b1ea6834adf4ef2ad68b0f3ad5733f68`. Every check ran unattended on one Mac.
+
+| Check | Result |
+| --- | --- |
+| Simulated | The [verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) packed the same archive twice. All 480 checks passed, including the installed SDK in Vite, Next.js with both bundlers and the payment example. |
+| Read-only testnet | The installed SDK synced Miden Testnet in Chrome and verified the fee asset. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
+| Funded testnet wallets | Two disposable EVM wallets and an independent Miden wallet completed the payments below. This is also the first funded run with the changes from dev.6. |
+| MetaMask signing code | A local script passed Gotty's five messages through the [request checks](https://github.com/MetaMask/core/tree/main/packages/signature-controller) and [signing library](https://github.com/MetaMask/eth-sig-util) that MetaMask publishes. Every signature matched viem's. A refusal reached the app with code 4001. |
+| iPhone simulator | A local script opened a session in Safari on a temporary iOS 26.5 simulator and froze the page for 35 seconds behind another app. The session, its lock and its store were intact afterwards. As a control, taking the lock ended the session with its message. Two earlier attempts stopped before the page opened because the busy Mac was slow to start Safari. |
+| Skipped | A physical phone, the MetaMask Mobile screens, live Dynamic MFA and an independent developer trial. |
+
+### Opening an account that has received many payments
+
+A connection now imports only the public notes the account can still claim. Chrome 159 ran the previous scan and the packaged SDK on five testnet accounts with public notes, reading only. Both left the same claimable notes.
+
+| Public notes received | Still claimable | Previous scan | This build |
+| --- | --- | --- | --- |
+| 64 | 2 | 9.7 s | 0.9 s |
+| 23 | 0 | 3.7 s | 0.6 s |
+| 11 | 0 | 2.0 s | 0.6 s |
+| 6 | 1 | 1.3 s | 0.7 s |
+| 3 | 0 | 1.0 s | 0.6 s |
+
+Each figure is one run of this step. A login adds the wallet signatures, Guardian and the first sync. Unclaimed notes are still imported one at a time, so an account with many of them takes longer to open.
+
+### Funded payments and logins
+
+Two viem 2.47.5 test wallets signed automatically in separate Chrome profiles, using the typed-data and EIP-1193 entries, Guardian 0.22 and remote proving. All amounts are test USDCx.
+
+| Action | Observed result |
+| --- | --- |
+| Fund the sender | It claimed 1 from the public faucet in block 2214697. |
+| Decline a payment | The simulated refusal produced no signature and no broadcast. |
+| Recover a payment | The harness discarded the node's successful reply. After a reload, Gotty found the original 0.001 payment in block 2214705, about ten seconds after review. |
+| Claim on a new device | A fresh profile opened the recipient's account, found the unclaimed note and claimed it in block 2214713. |
+| Pay a native wallet | An independent Miden JS 0.19.2 wallet claimed another 0.001 in block 2214723. |
+
+Each approved operation used one spending signature and one broadcast. A separate RPC check through block 2214726 verified all five transactions. The balances of 0.997622, 0.000874 and 0.000881 plus 0.000623 in fees add up to the original 1.
+
+Seven logins on a fresh profile took 1.8 to 2.6 seconds with three signatures each. Eleven reloads in the same tab took 1.1 to 1.8 seconds with none.
+
 ## Development build 0.24.0-dev.5
 
 On 21 December 2026 two disposable viem 2.47.5 wallets used the [reconnection option](../sdk/guides/wallet.md#reconnect-in-the-same-browser) with Guardian 0.22 on Miden Testnet. Chrome 159 ran separate profiles on one Mac with remote proving. The SDK archive from `a08b18b` had SHA-256 `5d8ae32831c17fdd2832630e168f9c18b64bef6567f1bf61025bbedca74ec5b6`.
