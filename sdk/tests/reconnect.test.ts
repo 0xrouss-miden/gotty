@@ -154,7 +154,10 @@ test('public hints are isolated by user, address and endpoints and tolerate unav
   const open = (profile = 'current', address: string = f.account.address, network: MidenNetwork = midenTestnet) =>
     browserReconnection({ profile }, network, address, new AbortController().signal);
   (await open())!.remember(f.hint);
-  assert.deepEqual((await open())!.hint, f.hint);
+  assert.deepEqual((await open())!.hint, { ...f.hint, notes: undefined });
+  const notes = { from: 0, to: 100, open: ['0x' + '01'.repeat(32)], scripts: 'known' };
+  (await open())!.remember({ ...f.hint, notes });
+  assert.deepEqual((await open())!.hint, { ...f.hint, notes });
   assert.equal((await open('other'))!.hint, undefined);
   assert.equal((await open('current', privateKeyToAccount(generatePrivateKey()).address))!.hint, undefined);
   assert.equal((await open('current', undefined, { ...midenTestnet, guardianUrl: 'https://other.invalid' }))!.hint, undefined);

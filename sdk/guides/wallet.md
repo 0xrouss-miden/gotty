@@ -113,9 +113,9 @@ Use a stable profile ID and a non-secret login ID that changes on each sign-in a
 
 These counts exclude host sign-in and wallet verification. A claim or payment still needs its own approval. Check interrupted operations before sending again.
 
-The SDK remembers the public EVM key and Miden account ID in local storage for this profile, wallet and network. With a login ID it also saves Guardian's non-exportable session key in IndexedDB and a matching marker in session storage. The requested lifetime is one hour. Closing the session or aborting its signal clears the matching marker and requests local key removal. Clearing site data removes the saved account hint as well. If storage is unavailable, expect additional prompts.
+The SDK remembers the public EVM key and Miden account ID in local storage for this profile, wallet and network. It also saves the block range already [searched for payments](#recover-or-choose-an-account) and the IDs of the public notes left to claim, so the next connection continues from there. With a login ID it also saves Guardian's non-exportable session key in IndexedDB and a matching marker in session storage. The requested lifetime is one hour. Closing the session or aborting its signal clears the matching marker and requests local key removal. Clearing site data removes the saved account hint as well. If storage is unavailable, expect additional prompts.
 
-Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. An explicit `accountId` takes precedence. When discovery returns multiple IDs, Gotty keeps the selection flow. To discover newly linked accounts, connect without `reconnect`.
+Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. An explicit `accountId` takes precedence. When discovery returns multiple IDs, Gotty keeps the selection flow and does not remember the account or its search. To discover newly linked accounts, connect without `reconnect`.
 
 ### Private data in the browser
 
@@ -194,6 +194,8 @@ const session = await connectMiden({
 ```
 
 The chooser returns one of the offered IDs. With no chooser, ambiguous recovery throws `AccountSelectionRequiredError` with its `accountIds`. An unknown saved ID fails the connection. When the initial lookup is empty and the app supplied no ID, the SDK creates the pilot's deterministic account from the signer and Guardian commitments. Recovery loads the public notes this account can still claim and leaves spent ones out. Refresh also fetches notes from Miden Note Transport.
+
+Miden lists public notes by a short tag that several accounts can share, so an account may have to read many notes sent to others. The connection waits up to two seconds for this search and finishes a longer one in the background. Later refreshes add what it finds, up to ten payments at a time, and continue a search that failed. Snapshots report `recoveryIncomplete: true` until every earlier payment is added. With [`reconnect`](#reconnect-in-the-same-browser), the next login continues an interrupted search from the last blocks it saved.
 
 ## Use the same account on two devices
 

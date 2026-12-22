@@ -5,10 +5,12 @@ import {
   Address, MidenClient, NetworkId, Note, NoteArray, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient, NoteScript,
   NoteStorage, NoteTag, NoteType, Poseidon2, RpcClient, Word, type NoteId,
 } from '@miden-sdk/miden-sdk';
-import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, GuardianSession, Multisig, MultisigClient, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
+import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, GuardianSession, MultisigClient, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, SESSION_REQUEST_VERSION } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import type { Hint } from '../src/evm/reconnect.ts';
 import { authenticatePrivateClaim, inspectPrivateClaim, inspectPrivateFungibleClaim } from '../src/miden/notes/private.ts';
+import { payeeScripts } from '../src/miden/account/assets.ts';
 import { reviewFungibleEffects } from '../src/miden/transactions/vault-effects.ts';
 import { PrivateClaimUnavailableError } from '../src/miden/errors.ts';
 
@@ -146,7 +148,6 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     const guardianApi = GuardianHttpClient.prototype;
     t.mock.method(guardianApi, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
       sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
-    t.mock.method(guardianApi, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: recipientId }] }));
     const fullState = t.mock.method(guardianApi, 'getState', async () => state());
     const readNonceOverHttp = guardianApi.getCanonicalNonce;
     const head = t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ accountId: recipientId, commitment: canonical.to_commitment().toHex(),
@@ -155,12 +156,19 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     const accountDetails = t.mock.method(RpcClient.prototype, 'getAccountDetails', async () => ({ commitment: () => chainCommitment }));
     const rpcProof = () => ({ accountId: () => account.id(), accountCommitment: () => chainCommitment });
     const proofs = t.mock.method(RpcClient.prototype, 'getAccountProof', async () => rpcProof());
-    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    // Reconnection serves EVM wallets, which have no Miden key to bind.
+    const signer = new EcdsaSigner(owner), guardianId = guardian.publicKey().toCommitment().toHex();
+    Reflect.set(signer, 'bindAccountKey', undefined);
+    t.mock.method(MultisigClient.prototype, 'startSession', async () => ({ storeId: `${guardianId}:${signer.commitment}`.toLowerCase() }));
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
-    t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
-    t.mock.method(Multisig.prototype, 'recoverNotes', async () => assert.fail('The short read covers a new store'));
+    const listed = t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
     t.mock.method(MidenClient, 'create', async () => chain);
-    const wallet = await MidenPilotWallet.open(network, new EcdsaSigner(owner), () => {});
+    const height = await chain.getSyncHeight(), notes = { from: 0, to: 0, open: [], scripts: payeeScripts().join() };
+    const hint: Hint = { publicKey: signer.publicKey, accountId: recipientId, notes }, remembered: Hint[] = [];
+    const reconnect = { hint, remember(value: Hint) { remembered.push(value); }, forget() {} };
+    const wallet = await MidenPilotWallet.open(network, signer, () => {}, undefined, { reconnect } as Parameters<typeof MidenPilotWallet.open>[4]);
+    assert.deepEqual(listed.mock.calls.map(({ arguments: [from, to] }) => [from, to]), [[1, height]], 'a known account reads only newer blocks');
+    assert.deepEqual(remembered, [{ ...hint, notes: { ...notes, to: height } }]);
     t.after(() => wallet.close());
 
     const forbidden = () => { throw Error('A vault read accessed notes, a transaction or proposal history'); };

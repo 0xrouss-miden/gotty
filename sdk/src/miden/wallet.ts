@@ -175,10 +175,12 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         prover: mode === 'local' ? undefined : { url: config.proverUrl },
         executionMode: 'self_executed',
       });
-      const { account, recovered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress, preferences.reconnect);
+      const { reconnect } = preferences;
+      const { account, recovered, remembered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress, reconnect);
       const wallet = new MidenPilotWallet(miden, multisigs, account, config, store, authority, recovered, progress,
         onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
-      if (wallet.recovered) await wallet.#accountState.recoverPublicNotes();
+      if (wallet.recovered) await wallet.#accountState.recoverPublicNotes(remembered?.notes,
+        notes => { if (remembered) reconnect?.remember({ ...remembered, notes }); });
       assertSession();
       signal.addEventListener('abort', wallet.#onAbort, { once: true });
       return wallet;

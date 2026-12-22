@@ -19,7 +19,7 @@ export type Preparation<Mode extends ProvingMode = ProvingMode> = Readonly<{
   rpc: RpcClient;
   config: ProvingServices<Mode>;
   authority: Pick<ReturnType<typeof createAccountAuthority>, 'signal' | 'signer' | 'readOnly'>;
-  accountState: Pick<AccountState, 'withReadyAccount' | 'guardianCommitment'>;
+  accountState: Pick<AccountState, 'withReadyAccount' | 'importFoundNotes' | 'guardianCommitment'>;
   approvals: Pick<ReviewApproval, 'pending' | 'signed' | 'retained' | 'stage' | 'requireUnexecutedCreation'>;
   transactions: Pick<TransactionLifecycle, 'pending'>;
   check(signal?: AbortSignal): void;

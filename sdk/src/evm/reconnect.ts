@@ -1,9 +1,11 @@
 import type { SessionKeyStore, StoredSessionKey } from '@openzeppelin/miden-multisig-client';
 import type { ReconnectOptions } from './types.ts';
+import type { SearchedNotes } from '../miden/account/note-search.ts';
 import type { MidenNetwork } from '../miden/network.ts';
 import { PilotError } from '../miden/errors.ts';
 
-type Hint = { publicKey: string; accountId: string };
+/** The note search checks its own record. */
+export type Hint = { publicKey: string; accountId: string; notes?: Partial<SearchedNotes> | null };
 export type Reconnection = {
   hint?: Hint;
   remember(hint: Hint): void;
@@ -89,7 +91,7 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
       const value = JSON.parse(raw);
       if (typeof value?.publicKey === 'string' && /^0x0[23][a-f0-9]{64}$/i.test(value.publicKey) &&
           typeof value.accountId === 'string' && /^0x[a-f0-9]{30}$/.test(value.accountId)) {
-        hint = { publicKey: value.publicKey, accountId: value.accountId };
+        hint = { publicKey: value.publicKey, accountId: value.accountId, notes: value.notes };
       }
     } catch { /* Discover normally on malformed local data. */ }
   }
@@ -103,9 +105,9 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
   }
   return {
     hint, store,
-    remember({ publicKey, accountId }) {
+    remember({ publicKey, accountId, notes }) {
       if (signal.aborted) return;
-      try { local.setItem(name, JSON.stringify({ publicKey, accountId })); } catch { /* No persistent hints. */ }
+      try { local.setItem(name, JSON.stringify({ publicKey, accountId, notes })); } catch { /* No persistent hints. */ }
     },
     forget() { if (raw) clear(local, name, raw); },
   };

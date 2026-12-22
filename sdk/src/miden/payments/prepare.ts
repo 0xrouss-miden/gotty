@@ -53,8 +53,10 @@ export function prepareClaim<Mode extends ProvingMode>(io: Preparation<Mode>, no
   return io.prepareReview(async () => {
     const faucetId = requested === undefined ? io.tokenId : accountId(requested);
     (await io.client.syncChain()).free?.();
+    const complete = await io.accountState.importFoundNotes();
     const note = (await listFungibleNotes(io.client, io.id)).find(item => item.id === noteId && item.faucetId === faucetId);
-    if (!note) throw new PilotError('This note is no longer available. Refresh your balance.');
+    if (!note) throw new PilotError(complete ? 'This note is no longer available. Refresh your balance.'
+      : 'Gotty is still looking for earlier payments. Try again in a moment.');
     if (note.visibility === 'private') await confirmPrivate(io, 'claim', io.id, note.faucetId, note.amount, confirm, note.id);
     return reviewPayment(io, { kind: 'claim', note });
   });

@@ -3,10 +3,12 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { AccountInspector, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { supportsSigner } from './open.ts';
 import { canonicalWord } from '../address.ts';
-import { importUnspentPublicNotes, listFungibleNotes, readVault } from './assets.ts';
+import { whileActive } from '../../lifetime.ts';
+import { listFungibleNotes, readVault } from './assets.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
+import { NoteSearch, type SearchedNotes } from './note-search.ts';
 import type { AccountSnapshot } from './types.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
 
@@ -31,6 +33,9 @@ type SyncedState = {
 };
 type ReadyAccount = { nonce: number; local: Account; localCommitment: string };
 
+/** How long an account can wait for earlier payments before it opens without them. */
+const searchWaitMs = 2_000;
+
 /** The observer owns scheduling. This reader owns the opening policy, note recovery
  * and the scoped native account used to compare local, Guardian and chain state.
  */
@@ -40,7 +45,7 @@ export class AccountState {
   readonly #openingCommitment: string;
   readonly guardianCommitment: string;
   readonly #guardianScheme: Multisig['guardianScheme'];
-  #recoveryIncomplete = false;
+  #search?: NoteSearch;
 
   constructor(io: AccountServices) {
     this.#io = io;
@@ -109,26 +114,29 @@ export class AccountState {
     } finally { scope.close(); }
   }
 
-  /** Prepare a new session store. If the short read fails, the complete scan retries and reports what is still missing. */
-  async recoverPublicNotes(): Promise<void> {
-    const { client, rpc, authority } = this.#io;
-    try {
-      await importUnspentPublicNotes(client, rpc, this.#id, authority.assertActive);
-      // An app can claim a private note by its saved ID before the first refresh.
-      (await client.sync()).free?.();
-    } catch {
-      authority.assertActive();
-      await this.#scanPublicNotes();
-    }
+  /** Prepare a new session store. Most searches end during the wait, so the first snapshot has their payments. */
+  async recoverPublicNotes(saved?: Partial<SearchedNotes> | null, save?: (searched: SearchedNotes) => void): Promise<void> {
+    const { client, rpc, authority: { signal, assertActive } } = this.#io;
+    const height = await client.getSyncHeight();
+    assertActive();
+    const search = this.#search = new NoteSearch({ rpc, accountId: this.#id, height, check: assertActive, saved, save });
+    const wait = AbortSignal.any([signal, AbortSignal.timeout(searchWaitMs)]);
+    await Promise.all([
+      whileActive(wait, () => search.resume()).catch(() => undefined),
+      // An app can claim a private note by its saved ID before the first refresh. That refresh reports a failed sync.
+      client.sync().then(summary => { summary.free?.(); }, () => undefined),
+    ]);
   }
 
-  async #scanPublicNotes(): Promise<void> {
-    const report = await this.#io.account.recoverNotes({ transportDrain: false, proposalImport: false });
-    this.#recoveryIncomplete = report.problems.length > 0 || Boolean(report.backfill?.retryable);
+  /** Add the earlier payments found so far. Returns false while there may be more. */
+  async importFoundNotes(): Promise<boolean> {
+    if (!this.#search) return true;
+    void this.#search.resume();
+    return this.#search.importFound(this.#io.client);
   }
 
   async snapshot(): Promise<AccountSnapshot> {
-    if (this.#recoveryIncomplete) await this.#scanPublicNotes();
+    const recoveryIncomplete = !await this.importFoundNotes();
     const { pending, localCommitment, canonical, syncHeight, assets, balance, nonce } = await this.#withSync(
       { fetchPrivateNotes: true }, ({ pending, localCommitment, canonical, syncHeight }, local) => {
         if (!local || !localCommitment) throw new PilotError('Account unavailable. Try again in a moment.');
@@ -145,7 +153,7 @@ export class AccountState {
       ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
       notes, history: history.entries, balance,
       pending, ...this.#io.transactions.snapshot(),
-      recoveryIncomplete: this.#recoveryIncomplete,
+      recoveryIncomplete,
     };
   }
 

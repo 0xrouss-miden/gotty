@@ -83,7 +83,7 @@ export function Account({ session, view, busy, paymentBlocked, canPrepare, refre
       : snapshot?.pending ? <p role="status"><PendingUpdate snapshot={snapshot} operations={view.originalOperations} /></p>
       : snapshot?.expired ? <p role="status">Transaction expired.</p>
       : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
-    {snapshot?.recoveryIncomplete && <p>Note recovery is incomplete. Check status again.</p>}
+    {snapshot?.recoveryIncomplete && <p>Gotty is still looking for earlier payments to claim. Check status again in a moment.</p>}
     <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} disabled={!canPrepare}
       prepare={preparePiece} /></Suspense>
     {snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}

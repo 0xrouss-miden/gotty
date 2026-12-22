@@ -6,7 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { AccountSelectionRequiredError, PilotError } from '../errors.ts';
 import { whileActive } from '../../lifetime.ts';
-import type { Reconnection } from '../../evm/reconnect.ts';
+import type { Hint, Reconnection } from '../../evm/reconnect.ts';
 import { notify } from '../../notifications.ts';
 import type { AccountSelection, Progress } from './types.ts';
 
@@ -114,7 +114,7 @@ export async function openAccount(
           grant.storeId !== account.guardianCommitment.toLowerCase() + ':' + signer.commitment.toLowerCase()) {
         throw new PilotError('This account does not match the selected wallet and Guardian. Reconnect to check available accounts.');
       }
-      return { account, recovered: true };
+      return { account, recovered: true, remembered: known };
     } catch (error) {
       // Do not create a replacement account or prompt again during this attempt.
       if (!signal.aborted) reconnect.forget();
@@ -169,8 +169,8 @@ export async function openAccount(
     throw new PilotError('The selected account requires a different signing policy.');
   }
   assertSession();
-  if (reconnect && signer.publicKey && ids.length <= 1) {
-    reconnect.remember({ publicKey: signer.publicKey, accountId: account.accountId });
-  }
-  return { account, recovered };
+  const remembered: Hint | undefined = signer.publicKey && ids.length <= 1
+    ? { publicKey: signer.publicKey, accountId: account.accountId } : undefined;
+  if (remembered) reconnect?.remember(remembered);
+  return { account, recovered, remembered };
 }

@@ -35,6 +35,7 @@ export type Snapshot = {
   retrySubmission?: Readonly<{ txId: string; txExpiresAt: number }>;
   receipt?: Receipt;
   expired: boolean;
+  /** The session is still finding or adding public payments that arrived before it opened. */
   recoveryIncomplete: boolean;
 };
 

@@ -91,7 +91,7 @@ export function WalletPanel({ address, profile, source, getWallet, disconnect, d
           {Boolean(snapshot?.notes.length) && <p>Approving a new claim shares the note with Guardian.</p>}
           {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}
             <button disabled={!canPrepare} onClick={() => claim(note.id)}>Review claim</button>
-          </li>)}</ul> : <p>{snapshot ? 'No claimable notes.' : 'Check status to load notes.'}</p>}
+          </li>)}</ul> : <p>{!snapshot ? 'Check status to load notes.' : snapshot.recoveryIncomplete ? 'Checking for notes…' : 'No claimable notes.'}</p>}
         </section>
       </>}
       {binding.current?.recallJournal && <RecallablePayments key={address + session.id} wallet={address} session={session} journal={binding.current.recallJournal}

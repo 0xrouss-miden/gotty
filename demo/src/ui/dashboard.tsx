@@ -69,7 +69,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
     {error && <ErrorMessage>{error}</ErrorMessage>}
     {noteNotice && <p className="notice info" role="status">{noteNotice}</p>}
     {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
-    {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Note recovery is incomplete. Select Refresh to look for missing notes.</div>}
+    {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Gotty is still looking for earlier payments to claim.</div>}
     {snapshot?.expired && !snapshot.pending && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
     {resubmission ? <div className="notice info" role="status"><Clock3 size={18} />
       <span>Delivery unconfirmed for <code>{resubmission.txId}</code>. Expires at block {resubmission.txExpiresAt}.</span>
@@ -116,7 +116,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             <small>From <code title={note.sender}>{shorten(note.sender)}</code>{note.visibility === 'private' ? ' · Private' : ''}</small>
           </div>
           <button className="button secondary small" disabled={writeDisabled} onClick={() => claim(note.id, note.faucetId)}>Claim</button>
-        </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot ? 'No pending notes.' : 'Checking for notes…'}</div>}
+        </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot && !snapshot.recoveryIncomplete ? 'No pending notes.' : 'Checking for notes…'}</div>}
       </section>
       <section className="panel">
         <h2>Confirmed activity</h2>

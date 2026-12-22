@@ -1,9 +1,7 @@
 import {
-  AccountId, InputNote, NoteFile, NoteId, NoteScript, NoteTag, NoteType,
-  type Account, type MidenClient, type NoteRecipient, type RpcClient, type VaultAsset,
+  AccountId, NoteScript, NoteType, type Account, type MidenClient, type NoteRecipient, type VaultAsset,
 } from '@miden-sdk/miden-sdk';
-import { PilotError } from '../errors.ts';
-import { nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
+import { noteAssetCount, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { AccountAsset, FungibleNoteToClaim } from './types.ts';
 
 export function describeAsset(asset: VaultAsset): AccountAsset {
@@ -27,10 +25,14 @@ export function readVault(account: Account, tokenId: string) {
   });
 }
 
+/** The payments this SDK can recognize. Another Miden version can have other scripts. */
+export function payeeScripts(): [p2id: string, p2ide: string] {
+  return withNativeHandles(own => [own(own(NoteScript.p2id()).root()).toHex(), own(own(NoteScript.p2ide()).root()).toHex()]);
+}
+
 /** P2ID and P2IDE notes keep the account that can claim them in storage. */
-function payeeMatcher(accountId: string, own: OwnNativeHandle) {
-  const p2id = own(own(NoteScript.p2id()).root()).toHex();
-  const p2ide = own(own(NoteScript.p2ide()).root()).toHex();
+export function payeeMatcher(accountId: string, own: OwnNativeHandle) {
+  const [p2id, p2ide] = payeeScripts();
   const account = own(AccountId.fromHex(accountId));
   const suffix = own(account.suffix()).asInt(), prefix = own(account.prefix()).asInt();
   return (recipient: NoteRecipient) => withNativeHandles(keep => {
@@ -40,46 +42,6 @@ function payeeMatcher(accountId: string, own: OwnNativeHandle) {
     const storage = keep(recipient.storage()).items().map(keep);
     return storage[target]?.asInt() === suffix && storage[target + 1]?.asInt() === prefix;
   });
-}
-
-/**
- * Give a new session store the public notes its account can still claim. Each import costs several requests,
- * so ask the node once which notes were spent. Later blocks arrive through the normal sync.
- */
-export async function importUnspentPublicNotes(
-  client: MidenClient, rpc: Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeights'>, accountId: string, check: () => void,
-): Promise<void> {
-  const scope = nativeHandleScope(), { own } = scope;
-  try {
-    const height = await client.getSyncHeight();
-    check();
-    // The browser RPC takes ownership of the wrappers inside each array.
-    const tag = NoteTag.withAccountTarget(own(AccountId.fromHex(accountId)));
-    const found = own(await rpc.syncNotes(0, height, [tag])).notes().map(own).filter(note => note.noteType() === NoteType.Public);
-    check();
-    if (!found.length) return;
-    const missing = new Set(found.map(note => own(note.noteId()).toString()));
-    const fetched = (await rpc.getNotesById([...missing].map(id => NoteId.fromHex(id)))).map(own);
-    check();
-    // Accounts can share a tag. Only the note's storage names its recipient.
-    const isPayee = payeeMatcher(accountId, own);
-    const notes = fetched.flatMap(({ noteId, note, inclusionProof }) => {
-      const id = own(noteId).toString(), proof = own(inclusionProof);
-      if (!note) return [];
-      missing.delete(id);
-      return isPayee(own(own(note).recipient())) ? [{ note, proof }] : [];
-    });
-    if (missing.size) throw new PilotError('Miden did not return every public note.');
-    if (!notes.length) return;
-    const updates = (await rpc.getNullifierCommitHeights(notes.map(({ note }) => note.nullifier()), 0)).map(own);
-    check();
-    const spent = new Set(updates.map(update => own(update.nullifier()).toHex()));
-    for (const { note, proof } of notes) {
-      if (spent.has(own(note.nullifier()).toHex())) continue;
-      await client.notes.import(own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof)))));
-      check();
-    }
-  } finally { scope.close(); }
 }
 
 /** The inbox is for the recipient. A P2IDE sender can also have a consumable note after the recovery block. */

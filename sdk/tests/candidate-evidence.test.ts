@@ -123,7 +123,6 @@ test('expired candidate inspection reconciles the signed window against the guar
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     t.mock.method(RpcClient.prototype, 'syncNotes', async () => { throw new Error('Unavailable'); });
-    t.mock.method(Multisig.prototype, 'recoverNotes', async () => ({ problems: [] }));
     async function openSession(t: TestContext) {
       const device = await MidenClient.createMock();
       t.mock.method(MidenClient, 'create', async () => device);
