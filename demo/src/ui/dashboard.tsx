@@ -36,10 +36,11 @@ type DashboardProps = {
   receive: () => void;
   claim: (id: string, faucetId: string) => void;
   downloadNote: (nonce: number, noteId: string) => void;
+  deliverNote: (nonce: number, noteId: string, recipientId?: string) => void;
   loadActivity: (cursor: string | undefined, show: (page: HistoryPage) => void) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, loadActivity }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const [loaded, setLoaded] = useState<HistoryPage>();
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
@@ -65,7 +66,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
         asset.kind === 'fungible' && asset.amount !== undefined
           ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp, nonce: entry.nonce,
             to: incoming ? undefined : note.recipient,
-            hasFile: !incoming && note.tag === 'p2id' && note.noteType === 'private' && note.assets.length === 1 }] : []));
+            isPrivate: !incoming && note.tag === 'p2id' && note.noteType === 'private' && note.assets.length === 1 }] : []));
   });
   const writeDisabled = busy || !snapshot || snapshot.pending;
   const resubmission = snapshot?.retrySubmission;
@@ -145,7 +146,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             </summary>
             <code>{entry.id}</code>
           </details>
-          {entry.hasFile && <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>}
+          {entry.isPrivate && <div className="note-actions">
+            <button className="button secondary small" disabled={busy} onClick={() => deliverNote(entry.nonce, entry.id, entry.to)}>Deliver note</button>
+            <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>
+          </div>}
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
         {(earlier ? earlier.nextCursor : oldest > 1) && <button className="button secondary small" disabled={busy}
           onClick={() => loadActivity(earlier?.nextCursor, page => setLoaded({ ...page, entries: [...(earlier?.entries ?? []), ...page.entries] }))}>Show earlier activity</button>}
@@ -197,8 +201,8 @@ export function SendDialog({ faucetId, close, prepare, busy, error }: {
   </Modal>;
 }
 
-export function ReviewDialog({ review, accountAddress, observedBlock, proving, resumeApproval, stage, authorize, cancel, error }: {
-  observedBlock?: number; proving: ProvingMode;
+export function ReviewDialog({ review, accountAddress, observedBlock, proving, deliver, resumeApproval, stage, authorize, cancel, error }: {
+  observedBlock?: number; proving: ProvingMode; deliver: boolean;
   review: Review; accountAddress: string; resumeApproval: boolean; stage?: string; error?: string; authorize: () => void; cancel?: () => void;
 }) {
   const send = review.kind === 'send';
@@ -223,9 +227,9 @@ export function ReviewDialog({ review, accountAddress, observedBlock, proving, r
       ? 'Your wallet already signed. Check saved operations before doing anything else.'
       : 'Cancel and open a fresh review.'}</p>}
     {resumeApproval && !stale && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
-    {send && !resumeApproval && <p className="muted">{review.visibility === 'private'
-      ? 'Your recipient needs a file to claim this private note. Once the payment is confirmed, download it from Confirmed activity.'
-      : 'This transfer creates a public note for the recipient.'}</p>}
+    {send && !resumeApproval && <p className="muted">{review.visibility === 'public' ? 'This transfer creates a public note for the recipient.'
+      : deliver ? 'Once the payment confirms, Gotty delivers this private note through Note Transport. Keep this page open until the note is delivered.'
+      : 'Your recipient needs a file to claim this private note. Once the payment is confirmed, download it from Confirmed activity.'}</p>}
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
       {cancel && <button className="button secondary" onClick={cancel}>{resumeApproval && stale ? 'Close' : 'Cancel'}</button>}

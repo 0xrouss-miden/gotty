@@ -8,7 +8,7 @@ import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenge
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
-import { DisclosureDialog, downloadNoteFile, type ReceivedNoteFile } from './private-note.tsx';
+import { DeliveryDialog, DisclosureDialog, downloadNoteFile, type ReceivedNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -35,6 +35,7 @@ const labels = {
   prepare: 'Preparing transaction review…',
   activity: 'Loading earlier activity…',
   noteFile: 'Getting the note file from Guardian…',
+  delivery: 'Delivering the private note…',
   importing: 'Checking the private note…',
   signing: 'Waiting for your wallet signature…',
   publishing: 'Checking the signed approval with Guardian…',
@@ -99,7 +100,7 @@ function sameWallet(left: EvmIdentity, right: EvmIdentity) {
 type WalletPrompt =
   | { kind: 'methods'; choices: StepUpChallenge[]; choose: (choice: StepUpChallenge) => void; cancel: () => void }
   | { kind: 'verification'; id: number; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void }
-  | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void }
+  | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: (deliver: boolean) => void; cancel: () => void }
   | { kind: 'wallets'; wallets: readonly EvmIdentity[]; choose: (wallet: EvmIdentity) => void; cancel: () => void }
   | { kind: 'accounts'; ids: readonly string[]; choose: (id: string) => void; cancel: () => void };
 
@@ -130,7 +131,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
   const [missingModule, setMissingModule] = useState(false);
-  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' }>();
+  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
   const [review, setReview] = useState<Review>();
   const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
@@ -143,6 +144,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const canPair = import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP === 'true' && !wallet && !externalCredential &&
     !deviceRequired && user.email && supportsAuthenticator(client);
   const [noteNotice, setNoteNotice] = useState<string>();
+  const [deliver, setDeliver] = useState(true);
+  // The last private payment approved here, if its note should be delivered.
+  const undelivered = useRef<{ proposalId: string; noteId: string; submitted?: true }>(undefined);
 
   const stageStarted = useRef(0);
   const changeStage = useCallback((next?: Stage) => {
@@ -265,7 +269,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, [wallet, metrics, report]);
 
   const confirmDisclosure = (data: PrivateNoteDisclosure<ProvingMode>, signal: AbortSignal) =>
-    requestInput<boolean>(signal, (finish, cancel) => ({ kind: 'disclosure', data, accept: () => finish(true), cancel }));
+    requestInput<boolean>(signal, (finish, cancel) => ({ kind: 'disclosure', data, accept: next => { setDeliver(next); finish(true); }, cancel }));
 
   async function importNote({ noteId, bytes }: ReceivedNoteFile, faucetId: string) {
     const current = binding.current;
@@ -311,6 +315,22 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       downloadNoteFile(noteId, file.bytes, file.assets[0].faucetId);
       setNoteNotice('Note file downloaded. Share it with your recipient through a private channel.');
     });
+
+  const deliverNote = (nonce: number, noteId: string) => readAccount('delivery', 'Unable to deliver this note. Try again, or download its note file.',
+    connected => connected.deliverPrivateNote({ nonce, noteId }), delivered => {
+      if (!delivered) throw new PilotError('Miden has not confirmed this payment yet. Try again in a moment.');
+      setNoteNotice('Note delivered to Note Transport. A wallet that uses this service can find it the next time it syncs.');
+    });
+
+  // Deliver a payment submitted from this page once it confirms. If this fails, its row still offers Deliver note.
+  useEffect(() => {
+    const sent = undelivered.current;
+    if (!sent?.submitted || activeStage.current || panel || review) return;
+    const entry = snapshot?.history.find(({ outputNotes }) => outputNotes.some(({ noteId }) => noteId === sent.noteId));
+    if (!entry) return;
+    undelivered.current = undefined;
+    void deliverNote(entry.nonce, sent.noteId);
+  });
 
   const loadActivity = (cursor: string | undefined, show: (page: HistoryPage) => void) =>
     readAccount('activity', 'Unable to load earlier activity. Try again.', connected => connected.getHistory({ cursor }), show);
@@ -390,6 +410,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         async onOperationUpdate(handle, operationSignal) {
           await recallJournal.update(handle, operationSignal);
           saveOperation(handle, operationSignal);
+          // The transaction ID arrives just before submission. If a payment stops earlier, another device can finish it with another choice.
+          if (handle.txId && undelivered.current?.proposalId === handle.proposalId) undelivered.current.submitted = true;
         },
         selectAccount: (ids, lifetime) => requestInput<string>(AbortSignal.any([signal, lifetime]),
           (choose, cancel) => ({ kind: 'accounts', ids, choose, cancel })),
@@ -491,6 +513,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     operation.current = controller;
     const approvedReview = action.kind === 'send' || action.kind === 'claim' ? action : undefined;
     const privateSend = approvedReview?.kind === 'send' && approvedReview.visibility === 'private';
+    // Each approval replaces the last choice. Reopening an unfinished payment can bring back the same note.
+    if (approvedReview) undelivered.current = privateSend && deliver ? { proposalId: approvedReview.id, noteId: approvedReview.noteId } : undefined;
     const resuming = Boolean(approvedReview && authorization?.publicationUnknown && authorization.id === approvedReview.id);
     const progress: Progress = next => {
       if (operation.current === controller && !controller.signal.aborted) changeStage(resuming && next === 'signing' ? 'publishing' : next);
@@ -511,7 +535,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         await wallet.authorize(action.id, controller.signal, progress);
       }
       if (privateSend && binding.current === current) {
-        setNoteNotice('Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
+        setNoteNotice(deliver ? 'Private payment sent. Keep this page open. Gotty delivers the note when the payment confirms.'
+          : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
       if (binding.current === current && !controller.signal.aborted && approvedReview &&
@@ -595,7 +620,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
-        downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)} loadActivity={(cursor, show) => void loadActivity(cursor, show)} />
+        downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)}
+        deliverNote={(nonce, noteId, recipientId) => { setError(undefined); setNoteNotice(undefined); setPanel({ kind: 'delivery', nonce, noteId, recipientId }); }}
+        loadActivity={(cursor, show) => void loadActivity(cursor, show)} />
       <div className="wallet-tools">
         {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
           observedBlock={currentSnapshot?.syncHeight} canPrepare={Boolean(currentSnapshot && !currentSnapshot.pending)}
@@ -606,6 +633,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       </div>
       {panel?.kind === 'receive' && <ReceiveDialog address={wallet.address} nativeFaucetId={wallet.tokenId} close={() => setPanel(undefined)}
         refresh={() => void refresh()} importFile={(file, issuer) => void importNote(file, issuer)} busy={Boolean(stage)} error={error} />}
+      {panel?.kind === 'delivery' && <DeliveryDialog recipientId={panel.recipientId} busy={Boolean(stage)} error={error} delivered={noteNotice}
+        accept={() => void deliverNote(panel.nonce, panel.noteId)} close={() => { setPanel(undefined); setError(undefined); }} />}
       {panel?.kind === 'send' && <SendDialog faucetId={panel.faucetId} close={() => { setPanel(undefined); setError(undefined); }}
         prepare={(address, amount, visibility) => void prepare(connected => {
           const payment = { to: address, amount: parseAssetAmount(amount, panel.faucetId), faucetId: panel.faucetId };
@@ -614,7 +643,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
             : connected.prepareSend(payment);
         })} busy={Boolean(stage)} error={error} />}
       {review && <ReviewDialog review={review} accountAddress={wallet.address} observedBlock={currentSnapshot?.syncHeight}
-        proving={wallet.proving ?? proving} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
+        proving={wallet.proving ?? proving} deliver={deliver} resumeApproval={Boolean(authorization?.publicationUnknown && authorization.id === review.id)}
         error={error} stage={stage && labels[stage]} authorize={() => void submit(review)} cancel={blocked ? undefined : cancelReview} />}
     </>}
     {canPair && pairing && <AuthenticatorSetup client={client} userId={userId} busy={pairingBusy}

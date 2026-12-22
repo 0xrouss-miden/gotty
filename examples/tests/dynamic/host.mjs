@@ -76,7 +76,7 @@ export function requireDynamicUser(current, userId) {
   return current.user;
 }
 export const fromDynamicWallet = callbacks => callbacks;
-export const midenTestnet = { tokenId, proverUrl: 'https://prover.example' };
+export const midenTestnet = { tokenId, proverUrl: 'https://prover.example', noteTransportUrl: 'https://transport.example' };
 
 export function WalletLogin() { throw new Error('Unexpected sign-in attempt'); }
 export class UserRejectedError extends Error {}
@@ -87,7 +87,7 @@ export class WaasOnboardingIncompleteError extends Error {}
 
 const scenario = window.signing = {
   authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
-  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0,
+  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [],
 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
@@ -146,12 +146,19 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   let operation;
   const propose = nonce => operation = { version: 1, network: 'testnet', accountId: id, guardianCommitment: word(101),
     proposalId: word(++scenario.attempts), nonce, scanFrom: 98, approvalExpiresAt: 130 };
+  // The SDK saves the transaction ID just before it submits.
+  async function submit(lifetime, progress) {
+    await onOperationUpdate({ ...operation, txId: word(99), txExpiresAt: 127 }, lifetime);
+    progress('submitting');
+    scenario.submissions++;
+  }
   return {
     id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
       return { balance: scenario.balance ?? 0n, notes: [note], history: (scenario.history ?? []).slice(0, 12), pending, syncHeight: pending ? 131 : 105,
+        retryProof: scenario.outcome === 'unproved',
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
     async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
@@ -162,6 +169,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async getPrivateNoteFile({ nonce, noteId }) {
       const file = scenario.noteFile;
       return file?.nonce === nonce && file.noteId === noteId ? file : null;
+    },
+    async deliverPrivateNote({ nonce, noteId }) {
+      scenario.deliveries.push([nonce, noteId]);
+      if (scenario.relayFailure) throw new Error('private fixture relay');
+      return !scenario.awaitingNode;
     },
     async prepareSend({ to, amount, faucetId, visibility, confirmDisclosure, ...rest }) {
       if (visibility !== 'private' || Object.keys(rest).length) throw new Error('Unexpected payment');
@@ -182,7 +194,12 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async authorize(proposalId, lifetime, progress) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
-      if (operation.nonce === 3) return void scenario.submissions++;
+      if (operation.nonce === 3) {
+        if (scenario.outcome === 'unproved') throw new Error('private fixture proof');
+        await submit(lifetime, progress);
+        if (scenario.outcome === 'lost') throw new Error('private fixture reply');
+        return;
+      }
       await wallet.onStepUp({ method: 'totp', async verify(code) {
         const attempt = ++scenario.challenges;
         checkInput(code);
@@ -194,12 +211,14 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       scenario.signatures++;
       progress('proving');
       await hold('finishProof');
-      await onOperationUpdate({ ...operation, txId: word(99), txExpiresAt: 127 }, lifetime);
-      progress('submitting');
-      scenario.submissions++;
+      await submit(lifetime, progress);
       await hold('finishSubmission');
       pending = true;
       throw new PilotError('Synthetic submission error');
+    },
+    async retryProof(lifetime, progress) {
+      delete scenario.outcome;
+      await submit(lifetime, progress);
     },
   };
 }

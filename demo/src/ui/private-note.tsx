@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { PilotError, type PrivateNoteDisclosure, type ProvingMode } from '@gotty/miden';
 import { ProverDetails } from '../../../examples/shared/Proving.tsx';
 import { amountText } from '../assets.ts';
+import { midenConfig } from '../config.ts';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const maxFileSize = 8 * 1024 * 1024;
@@ -80,10 +81,33 @@ export function ImportNoteForm({ nativeFaucetId, importFile, busy, error }: {
   </form>;
 }
 
-export function DisclosureDialog({ data, accept, cancel }: {
-  data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void;
+const service = (url: string) => new URL(url).origin;
+
+function NoteTransportDetails() {
+  return <div className="long-detail"><dt>Note Transport</dt><dd>{service(midenConfig.noteTransportUrl)} stores the note without encryption.
+    Anyone can read its amount, token, sender and recipient there. Only the recipient can claim it.</dd></div>;
+}
+
+/** Ask before the details of an earlier payment reach Note Transport. */
+export function DeliveryDialog({ recipientId, busy, error, delivered, accept, close }: {
+  recipientId?: string; busy: boolean; error?: string; delivered?: string; accept: () => void; close: () => void;
 }) {
-  const service = (url: string) => new URL(url).origin;
+  return <Modal title="Deliver private note" onClose={busy ? undefined : close}>
+    <dl className="review-details">
+      <div className="long-detail"><dt>Recipient</dt><dd><code>{recipientId}</code></dd></div>
+      <NoteTransportDetails />
+    </dl>
+    {error && <ErrorMessage>{error}</ErrorMessage>}
+    <p className="muted" role="status">{delivered ?? 'This does not send the payment again.'}</p>
+    <div className="modal-actions"><button className="button secondary" disabled={busy} onClick={close}>{delivered ? 'Close' : 'Cancel'}</button>
+      {!delivered && <button className="button primary" disabled={busy} onClick={accept}>{busy ? 'Delivering…' : 'Deliver note'}</button>}</div>
+  </Modal>;
+}
+
+export function DisclosureDialog({ data, accept, cancel }: {
+  data: PrivateNoteDisclosure<ProvingMode>; accept: (deliver: boolean) => void; cancel: () => void;
+}) {
+  const [deliver, setDeliver] = useState(true);
   return <Modal title={data.action === 'send' ? 'Prepare private payment' : 'Prepare private claim'} onClose={cancel}>
     <dl className="review-details">
       <div><dt>Amount</dt><dd>{amountText(data.amount, data.faucetId)}</dd></div>
@@ -95,8 +119,11 @@ export function DisclosureDialog({ data, accept, cancel }: {
       <div className="long-detail"><ProverDetails prover={data.prover} /></div>
       <div className="long-detail"><dt>Miden RPC</dt><dd>{service(data.rpc.url)} receives tracked account IDs, note tags and nullifier prefixes during sync. It can see the {data.rpc.noteLookup === 'output-note-id' ? 'output note ID' : 'input note ID when needed'} and receives the proven transaction.</dd></div>
       <div className="long-detail"><dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd></div>
+      {data.action === 'send' && <NoteTransportDetails />}
     </dl>
+    {data.action === 'send' && <label className="checkbox"><input type="checkbox" checked={deliver} onChange={event => setDeliver(event.target.checked)} />
+      Deliver the note through Note Transport when the payment confirms</label>}
     <div className="modal-actions"><button className="button secondary" onClick={cancel}>Cancel</button>
-      <button className="button primary" onClick={accept}>Continue to review</button></div>
+      <button className="button primary" onClick={() => accept(deliver)}>Continue to review</button></div>
   </Modal>;
 }

@@ -70,6 +70,7 @@ a { color: inherit; }
 .form-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; color: var(--ink); font-size: .875rem; font-weight: 600; }
 input:not([type=checkbox]), select { min-width: 0; width: 100%; padding: 11px 14px; border-radius: 11px; border: 1px solid #bfcec3; background: #fbfcfa; color: var(--ink); font-size: 1rem; font-weight: 400; }
+label.checkbox { display: flex; align-items: baseline; gap: 9px; margin-bottom: 16px; }
 input::placeholder { color: #66776d; }
 input[type=file] { padding: 7px; font-size: .875rem; }
 input::file-selector-button { cursor: pointer; margin-right: 10px; padding: 8px 12px; border: 0; border-radius: 7px; background: #e6f0e5; color: #174b2d; font: inherit; font-weight: 600; }
@@ -128,7 +129,7 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .activity-details summary { cursor: pointer; }
 .activity-details summary::-webkit-details-marker { display: none; }
 .activity-details[open] .activity-amount svg { transform: rotate(180deg); }
-.activity-details + .button { margin-bottom: 11px; }
+.note-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 11px; }
 .activity-details > code { display: block; overflow-wrap: anywhere; padding: 10px 12px; margin-bottom: 11px; background: #f6f9f4; border-radius: 8px; font-size: .82rem; line-height: 1.5; }
 .empty { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--muted); font-size: .93rem; }
 

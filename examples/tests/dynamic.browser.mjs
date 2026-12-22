@@ -99,9 +99,9 @@ test('recovered activity identifies equal payments by note without a transaction
   }
   assert.equal(await activity.getByRole('link').count(), 0);
 
-  // Only the sender of a private note can hand over its file, and Guardian may still be recording it.
+  // Only the sender of a private note can hand it over, and Guardian may still be recording it.
   const download = activity.getByRole('button', { name: 'Download note file' });
-  assert.equal(await rows.nth(2).getByRole('button').count(), await download.count());
+  assert.deepEqual(await activity.getByRole('listitem').getByRole('button').allInnerTexts(), ['Deliver note', 'Download note file']);
   await download.click();
   await page.getByRole('alert').filter({ hasText: 'Guardian did not return this private note' }).waitFor();
   await page.evaluate(noteId => {
@@ -113,6 +113,28 @@ test('recovered activity identifies equal payments by note without a transaction
     { version: 1, noteId: ids[2], faucetId: '0x' + '44'.repeat(15), bytes: 'AQID' });
   await page.getByRole('status').filter({ hasText: 'Note file downloaded' }).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
+
+  // An earlier payment reaches Note Transport only after the user reads what that service exposes.
+  const deliver = activity.getByRole('button', { name: 'Deliver note' });
+  const dialog = page.getByRole('dialog', { name: 'Deliver private note' });
+  const deliveries = () => page.evaluate(() => window.signing.deliveries);
+  await deliver.click();
+  await dialog.getByText('Anyone can read its amount, token, sender and recipient there.', { exact: false }).waitFor();
+  await dialog.getByText('0x' + '55'.repeat(15), { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  assert.deepEqual(await deliveries(), []);
+  for (const [changes, role, message] of [
+    [{ relayFailure: true }, 'alert', 'Unable to deliver this note. Try again, or download its note file.'],
+    [{ relayFailure: false, awaitingNode: true }, 'alert', 'Miden has not confirmed this payment yet.'],
+    [{ awaitingNode: false }, 'status', 'Note delivered to Note Transport.'],
+  ]) {
+    await page.evaluate(changes => { Object.assign(window.signing, changes); }, changes);
+    if (!await dialog.count()) await deliver.click();
+    await dialog.getByRole('button', { name: 'Deliver note' }).click();
+    await dialog.getByRole(role).filter({ hasText: message }).waitFor();
+  }
+  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+  assert.deepEqual(await deliveries(), Array(3).fill([1, ids[2]]));
 
   // The account reports its last 12 transactions. An older payment stays within reach.
   await page.evaluate(() => {
@@ -132,22 +154,55 @@ test('recovered activity identifies equal payments by note without a transaction
   assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
 });
 
-test('a private payment in the demo asks for no file before the wallet signs', async t => {
+test('the demo delivers a private note once it confirms and follows the last choice', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(5000);
-  await page.goto(origin);
-  await page.evaluate(() => { window.signing.balance = 2_000n; });
-  await button('Connect to Miden').click();
-  await button('Send').click();
-  await page.getByLabel('Note visibility').selectOption('private');
-  await page.getByLabel('Recipient address').fill('mtst1fixture');
-  await page.getByLabel('Amount in whole base units').fill('1000');
-  await button('Review transfer').click();
-  await button('Continue to review').click();
-  await page.getByText('Your recipient needs a file to claim this private note.', { exact: false }).waitFor();
-  await button('Authorize with wallet').click();
-  await page.getByRole('status').filter({ hasText: 'Private payment sent' }).waitFor();
-  assert.equal(await page.evaluate(() => window.signing.submissions), 1);
+  const deliveries = () => page.evaluate(() => window.signing.deliveries);
+  const noteId = '0x' + '16'.padStart(64, '0');
+  const sent = role => page.getByRole(role).filter({ hasText: { status: 'Private payment sent', alert: 'The transaction was interrupted' }[role] }).waitFor();
+  // Reopening an unfinished payment can bring back the same note. The simulated session always does.
+  for (const [delivered, ...reviews] of [
+    [true, { deliver: true, outcome: 'lost' }],
+    [true, { deliver: true, outcome: 'unproved', retry: true }],
+    [false, { deliver: true, outcome: 'unproved' }],
+    [true, { deliver: false }, { deliver: true }],
+    [false, { deliver: true }, { deliver: false }],
+  ]) {
+    await page.goto(origin);
+    await page.evaluate(() => { window.signing.balance = 2_000n; });
+    await button('Connect to Miden').click();
+    for (const { deliver, outcome, retry } of reviews) {
+      await page.evaluate(outcome => { window.signing.outcome = outcome; }, outcome);
+      await button('Send').click();
+      await page.getByLabel('Note visibility').selectOption('private');
+      await page.getByLabel('Recipient address').fill('mtst1fixture');
+      await page.getByLabel('Amount in whole base units').fill('1000');
+      await button('Review transfer').click();
+      await page.getByText('Anyone can read its amount, token, sender and recipient there.', { exact: false }).waitFor();
+      const relay = page.getByLabel('Deliver the note through Note Transport');
+      assert.equal(await relay.isChecked(), true);
+      await relay.setChecked(deliver);
+      await button('Continue to review').click();
+      await page.getByText(deliver ? 'Gotty delivers this private note' : 'Your recipient needs a file to claim this private note.', { exact: false }).waitFor();
+      await button('Authorize with wallet').click();
+      await sent(outcome ? 'alert' : 'status');
+      if (retry) {
+        await button('Retry proof').click();
+        await button('Retry proof').waitFor({ state: 'detached' });
+      }
+    }
+    assert.deepEqual(await deliveries(), [], 'nothing leaves before the payment confirms');
+
+    await page.evaluate(noteId => {
+      window.signing.history = [{ nonce: 3, status: 'canonical', timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [], inputNotes: [], outputNotes: [
+        { noteId, tag: 'p2id', noteType: 'private', recipient: '0x' + '55'.repeat(15), assets: [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }] }] }];
+    }, noteId);
+    for (let refreshes = 0; refreshes < 2; refreshes++) {
+      await button('Refresh').click();
+      await button('Deliver note').and(page.locator(':enabled')).waitFor();
+    }
+    assert.deepEqual([reviews, await deliveries()], [reviews, delivered ? [[3, noteId]] : []]);
+  }
 });
 
 test('consecutive Dynamic signatures wait for a fresh authenticator code without submitting or delaying other methods', async t => {
