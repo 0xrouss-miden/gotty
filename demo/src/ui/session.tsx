@@ -6,9 +6,9 @@ import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
 import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenges } from '../sign-in.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
-import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type MidenSession, type PrivateNoteDisclosure, type PrivateNoteFile, type Progress, type ProvingMode, type Review } from '@gotty/miden';
+import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
-import { chooseNoteFile, DisclosureDialog, noteDocument, type ReceivedNoteFile, VerifyDownloadDialog, writeNoteFile } from './private-note.tsx';
+import { DisclosureDialog, downloadNoteFile, type ReceivedNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -33,7 +33,8 @@ const labels = {
   recovery: 'Recovering your Miden account and public notes…',
   sync: 'Checking Miden Testnet…',
   prepare: 'Preparing transaction review…',
-  saving: 'Saving the private note file…',
+  activity: 'Loading earlier activity…',
+  noteFile: 'Getting the note file from Guardian…',
   importing: 'Checking the private note…',
   signing: 'Waiting for your wallet signature…',
   publishing: 'Checking the signed approval with Guardian…',
@@ -99,7 +100,6 @@ type WalletPrompt =
   | { kind: 'methods'; choices: StepUpChallenge[]; choose: (choice: StepUpChallenge) => void; cancel: () => void }
   | { kind: 'verification'; id: number; challenge: StepUpChallenge; previousTotpAt?: number; finish: (submittedAt: number) => void; cancel: () => void }
   | { kind: 'disclosure'; data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void }
-  | { kind: 'download'; document: Blob; noteId: string; finish: () => void; cancel: () => void }
   | { kind: 'wallets'; wallets: readonly EvmIdentity[]; choose: (wallet: EvmIdentity) => void; cancel: () => void }
   | { kind: 'accounts'; ids: readonly string[]; choose: (id: string) => void; cancel: () => void };
 
@@ -120,7 +120,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   }, [client, externalCredential]);
   const binding = useRef<Binding | null>(null);
   const operation = useRef<AbortController | null>(null);
-  const saving = useRef<{ id: string; noteId: string; handle?: Awaited<ReturnType<typeof chooseNoteFile>>; saved: boolean }>(undefined);
   const challengeId = useRef(0);
   const lastTotpAt = useRef<number | undefined>(undefined);
   const activeStage = useRef<Stage | undefined>(undefined);
@@ -165,7 +164,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     const current = binding.current;
     binding.current = null;
     current?.detach?.();
-    saving.current = undefined;
     const pending = operation.current;
     operation.current = null;
     pending?.abort();
@@ -269,20 +267,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const confirmDisclosure = (data: PrivateNoteDisclosure<ProvingMode>, signal: AbortSignal) =>
     requestInput<boolean>(signal, (finish, cancel) => ({ kind: 'disclosure', data, accept: () => finish(true), cancel }));
 
-  async function saveNoteFile(file: PrivateNoteFile, signal: AbortSignal) {
-    const target = saving.current;
-    signal.throwIfAborted();
-    if (!target || target.id !== file.proposalId || target.noteId !== file.noteId) throw new PilotError('Choose a file for the reviewed private payment.');
-    if (target.saved) return;
-    const document = noteDocument(file.noteId, file.bytes, file.faucetId);
-    if (target.handle) await writeNoteFile(target.handle, document, signal);
-    else await requestInput<void>(signal, (finish, cancel) => ({ kind: 'download', document, noteId: file.noteId, finish, cancel }));
-    signal.throwIfAborted();
-    target.saved = true;
-    target.handle = undefined;
-    setNoteNotice('Private note file saved. Share it with the recipient after this payment confirms.');
-  }
-
   async function importNote({ noteId, bytes }: ReceivedNoteFile, faucetId: string) {
     const current = binding.current;
     const connected = current?.wallet;
@@ -304,6 +288,32 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       if (binding.current === current) report(failure, 'Unable to import this private note.');
     } finally { if (binding.current === current) changeStage(); }
   }
+
+  /** Read one thing at a time from this account. A wallet change discards the answer. */
+  async function readAccount<T>(next: Stage, fallback: string, read: (connected: MidenSession<ProvingMode>) => Promise<T>, show: (value: T) => void) {
+    const current = binding.current;
+    const connected = current?.wallet;
+    if (!connected || activeStage.current) return;
+    changeStage(next);
+    setNoteNotice(undefined);
+    setError(undefined);
+    try {
+      const value = await read(connected);
+      if (binding.current === current) show(value);
+    } catch (failure) {
+      if (binding.current === current) report(failure, fallback);
+    } finally { if (binding.current === current) changeStage(); }
+  }
+
+  const downloadNote = (nonce: number, noteId: string) => readAccount('noteFile', 'Unable to get this note file. Try again.',
+    connected => connected.getPrivateNoteFile({ nonce, noteId }), file => {
+      if (!file || !('assets' in file)) throw new PilotError('Guardian did not return this private note. Try again.');
+      downloadNoteFile(noteId, file.bytes, file.assets[0].faucetId);
+      setNoteNotice('Note file downloaded. Share it with your recipient through a private channel.');
+    });
+
+  const loadActivity = (cursor: string | undefined, show: (page: HistoryPage) => void) =>
+    readAccount('activity', 'Unable to load earlier activity. Try again.', connected => connected.getHistory({ cursor }), show);
 
   async function chooseWallet(signal: AbortSignal): Promise<EvmIdentity> {
     const candidates = externalCredential ? verifiedWallets() : await ensureEmbeddedWallets(client, userId, signal, changeStage);
@@ -470,7 +480,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (!wallet || binding.current?.wallet !== wallet || !review) return;
     operation.current?.abort();
     wallet.cancelReview(review.id);
-    saving.current = undefined;
     if (authorization?.publicationUnknown) setAuthorization({ id: review.id });
     setReview(undefined);
   }
@@ -483,34 +492,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     const approvedReview = action.kind === 'send' || action.kind === 'claim' ? action : undefined;
     const privateSend = approvedReview?.kind === 'send' && approvedReview.visibility === 'private';
     const resuming = Boolean(approvedReview && authorization?.publicationUnknown && authorization.id === approvedReview.id);
-    const savedFile = saving.current;
-    const reuseFile = privateSend && resuming && savedFile?.saved &&
-      savedFile.id === approvedReview.id && savedFile.noteId === approvedReview.noteId;
     const progress: Progress = next => {
       if (operation.current === controller && !controller.signal.aborted) changeStage(resuming && next === 'signing' ? 'publishing' : next);
     };
-    changeStage(resuming ? 'publishing' : privateSend ? 'saving' : approvedReview ? 'signing' : 'sync');
+    changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
-    if (privateSend && !reuseFile) {
-      const target: NonNullable<typeof saving.current> = { id: approvedReview.id, noteId: approvedReview.noteId, saved: false };
-      saving.current = target;
-      try {
-        // A native picker requires the original button click's transient user activation.
-        target.handle = await chooseNoteFile(approvedReview.noteId);
-        controller.signal.throwIfAborted();
-      } catch (failure) {
-        if (binding.current !== current || operation.current !== controller) return;
-        // A blocked native picker can still use the download-and-verify dialog.
-        const blockedPicker = failure instanceof DOMException && ['SecurityError', 'NotAllowedError'].includes(failure.name);
-        if (!blockedPicker || controller.signal.aborted) {
-          saving.current = undefined;
-          operation.current = null;
-          changeStage();
-          report(failure, 'Choose where to save this note and try again.');
-          return;
-        }
-      }
-    }
     try {
       if (action.kind === 'retry-submission') {
         setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
@@ -524,6 +510,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         metrics.authorizations += 1;
         await wallet.authorize(action.id, controller.signal, progress);
       }
+      if (privateSend && binding.current === current) {
+        setNoteNotice('Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
+      }
     } catch (failure) {
       if (binding.current === current && !controller.signal.aborted && approvedReview &&
           failure instanceof ApprovalPublicationError && failure.proposalId === approvedReview.id) {
@@ -535,13 +524,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
     }
     if (binding.current !== current) return;
-    if (privateSend && !saving.current?.saved) {
-      saving.current = undefined;
-      operation.current = null;
-      changeStage();
-      return;
-    }
-    saving.current = undefined;
     if (approvedReview) {
       wallet.cancelReview(approvedReview.id);
       setAuthorization({ id: approvedReview.id });
@@ -612,7 +594,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
-        claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))} />
+        claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
+        downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)} loadActivity={(cursor, show) => void loadActivity(cursor, show)} />
       <div className="wallet-tools">
         {binding.current?.recallJournal && <RecallablePayments key={evmAddress + wallet.id} wallet={evmAddress} session={wallet} journal={binding.current.recallJournal}
           observedBlock={currentSnapshot?.syncHeight} canPrepare={Boolean(currentSnapshot && !currentSnapshot.pending)}
@@ -627,7 +610,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         prepare={(address, amount, visibility) => void prepare(connected => {
           const payment = { to: address, amount: parseAssetAmount(amount, panel.faucetId), faucetId: panel.faucetId };
           return visibility === 'private'
-            ? connected.prepareSend({ ...payment, visibility, confirmDisclosure, saveNoteFile })
+            ? connected.prepareSend({ ...payment, visibility, confirmDisclosure })
             : connected.prepareSend(payment);
         })} busy={Boolean(stage)} error={error} />}
       {review && <ReviewDialog review={review} accountAddress={wallet.address} observedBlock={currentSnapshot?.syncHeight}
@@ -637,7 +620,6 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     {canPair && pairing && <AuthenticatorSetup client={client} userId={userId} busy={pairingBusy}
       setBusy={setPairingBusy} close={() => setPairing(false)} />}
     {prompt?.kind === 'disclosure' && <DisclosureDialog data={prompt.data} accept={prompt.accept} cancel={prompt.cancel} />}
-    {prompt?.kind === 'download' && <VerifyDownloadDialog document={prompt.document} noteId={prompt.noteId} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'methods' && <Modal title="Choose how to sign in" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.choices.map(choice =>
         <button className="button secondary" key={choice.method} onClick={() => prompt.choose(choice)}>

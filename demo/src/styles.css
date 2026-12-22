@@ -128,6 +128,7 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .activity-details summary { cursor: pointer; }
 .activity-details summary::-webkit-details-marker { display: none; }
 .activity-details[open] .activity-amount svg { transform: rotate(180deg); }
+.activity-details + .button { margin-bottom: 11px; }
 .activity-details > code { display: block; overflow-wrap: anywhere; padding: 10px 12px; margin-bottom: 11px; background: #f6f9f4; border-radius: 8px; font-size: .82rem; line-height: 1.5; }
 .empty { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--muted); font-size: .93rem; }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { browserFixture } from './browserFixture.mjs';
@@ -70,7 +71,7 @@ test('recovered activity identifies equal payments by note without a transaction
   await page.evaluate(ids => {
     window.signing.history = ids.map((noteId, index) => {
       const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];
-      const note = { noteId, tag: index === 1 ? 'p2ide' : 'p2id', noteType: 'public', assets };
+      const note = { noteId, tag: index === 1 ? 'p2ide' : 'p2id', noteType: index === 1 ? 'public' : 'private', assets, recipient: '0x' + '55'.repeat(15) };
       return { nonce: 3 - index, status: 'canonical', timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [],
         inputNotes: index < 2 ? [note] : [], outputNotes: index < 2 ? [] : [note] };
     });
@@ -83,6 +84,7 @@ test('recovered activity identifies equal payments by note without a transaction
   for (const [index, id] of ids.entries()) {
     const row = rows.nth(index);
     await row.getByText((index < 2 ? '+' : '−') + '0.001 USDCx', { exact: true }).waitFor();
+    assert.equal(await row.getByText('To 0x55555555…5555555', { exact: true }).count(), index < 2 ? 0 : 1);
     const toggle = row.locator('summary').filter({ hasText: 'Note ID' });
     const fullId = row.getByText(id, { exact: true });
     assert.equal(await fullId.isVisible(), false);
@@ -96,7 +98,56 @@ test('recovered activity identifies equal payments by note without a transaction
     assert.equal(await fullId.isVisible(), false);
   }
   assert.equal(await activity.getByRole('link').count(), 0);
+
+  // Only the sender of a private note can hand over its file, and Guardian may still be recording it.
+  const download = activity.getByRole('button', { name: 'Download note file' });
+  assert.equal(await rows.nth(2).getByRole('button').count(), await download.count());
+  await download.click();
+  await page.getByRole('alert').filter({ hasText: 'Guardian did not return this private note' }).waitFor();
+  await page.evaluate(noteId => {
+    window.signing.noteFile = { nonce: 1, noteId, assets: [{ faucetId: '0x' + '44'.repeat(15), amount: 1000n }], bytes: Uint8Array.of(1, 2, 3) };
+  }, ids[2]);
+  const [saved] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  assert.equal(saved.suggestedFilename(), `miden-note-${ids[2]}.json`);
+  assert.deepEqual(JSON.parse(await readFile(await saved.path(), 'utf8')),
+    { version: 1, noteId: ids[2], faucetId: '0x' + '44'.repeat(15), bytes: 'AQID' });
+  await page.getByRole('status').filter({ hasText: 'Note file downloaded' }).waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+
+  // The account reports its last 12 transactions. An older payment stays within reach.
+  await page.evaluate(() => {
+    const [claim, , payment] = window.signing.history;
+    window.signing.history = [...Array.from({ length: 29 }, (_, index) => ({ ...claim, nonce: 30 - index,
+      inputNotes: [{ ...claim.inputNotes[0], noteId: '0x' + index.toString(16).padStart(64, '0') }] })), payment];
+  });
+  await button('Refresh').click();
+  const earlier = button('Show earlier activity');
+  for (const shown of [12, 13, 26]) {
+    await rows.nth(shown - 1).waitFor();
+    assert.deepEqual([await rows.count(), await download.count()], [shown, 0]);
+    await earlier.click();
+  }
+  await download.waitFor();
+  assert.deepEqual([await rows.count(), await earlier.count()], [30, 0]);
   assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
+});
+
+test('a private payment in the demo asks for no file before the wallet signs', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  await page.evaluate(() => { window.signing.balance = 2_000n; });
+  await button('Connect to Miden').click();
+  await button('Send').click();
+  await page.getByLabel('Note visibility').selectOption('private');
+  await page.getByLabel('Recipient address').fill('mtst1fixture');
+  await page.getByLabel('Amount in whole base units').fill('1000');
+  await button('Review transfer').click();
+  await button('Continue to review').click();
+  await page.getByText('Your recipient needs a file to claim this private note.', { exact: false }).waitFor();
+  await button('Authorize with wallet').click();
+  await page.getByRole('status').filter({ hasText: 'Private payment sent' }).waitFor();
+  assert.equal(await page.evaluate(() => window.signing.submissions), 1);
 });
 
 test('consecutive Dynamic signatures wait for a fresh authenticator code without submitting or delaying other methods', async t => {

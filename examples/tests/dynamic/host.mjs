@@ -144,26 +144,45 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   scenario.suspend = () => guardian.abort(new PilotError('The browser suspended this page.'));
   let pending = false;
   let operation;
+  const propose = nonce => operation = { version: 1, network: 'testnet', accountId: id, guardianCommitment: word(101),
+    proposalId: word(++scenario.attempts), nonce, scanFrom: 98, approvalExpiresAt: 130 };
   return {
     id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
-      return { balance: 0n, notes: [note], history: scenario.history ?? [], pending, syncHeight: pending ? 131 : 105,
+      return { balance: scenario.balance ?? 0n, notes: [note], history: (scenario.history ?? []).slice(0, 12), pending, syncHeight: pending ? 131 : 105,
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
     async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
+    async getHistory({ cursor }) {
+      const from = Number(cursor ?? 0), to = from + 13;
+      return { entries: scenario.history.slice(from, to), nextCursor: to < scenario.history.length ? String(to) : undefined };
+    },
+    async getPrivateNoteFile({ nonce, noteId }) {
+      const file = scenario.noteFile;
+      return file?.nonce === nonce && file.noteId === noteId ? file : null;
+    },
+    async prepareSend({ to, amount, faucetId, visibility, confirmDisclosure, ...rest }) {
+      if (visibility !== 'private' || Object.keys(rest).length) throw new Error('Unexpected payment');
+      const url = 'https://service.example';
+      if (!await confirmDisclosure({ action: 'send', recipientId: to, faucetId, amount, prover: { mode: proving, url },
+        guardian: { url, receives: 'payment-details-and-salt' }, rpc: { url, noteLookup: 'output-note-id' } }, signal)) throw new Error('Declined');
+      propose(3);
+      return { kind: 'send', id: operation.proposalId, operation, noteId: word(22), recipient: to, amount, visibility,
+        faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
+    },
     async prepareClaim(noteId) {
       if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');
       if (noteId !== note.id || pending) throw new Error('Unexpected claim');
-      operation = { version: 1, network: 'testnet', accountId: id, guardianCommitment: word(101),
-        proposalId: word(++scenario.attempts), nonce: 2, scanFrom: 98, approvalExpiresAt: 130 };
+      propose(2);
       return { kind: 'claim', id: operation.proposalId, operation, noteId, amount: note.amount,
         visibility: 'public', faucetId: tokenId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
     async authorize(proposalId, lifetime, progress) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
+      if (operation.nonce === 3) return void scenario.submissions++;
       await wallet.onStepUp({ method: 'totp', async verify(code) {
         const attempt = ++scenario.challenges;
         checkInput(code);

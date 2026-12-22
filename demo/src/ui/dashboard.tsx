@@ -2,7 +2,7 @@ import { PendingUpdate, signingClosed } from '../../../examples/shared/ApprovalW
 import { useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
-import type { AccountSnapshot, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
+import type { AccountSnapshot, HistoryPage, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
 import { ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
@@ -35,10 +35,13 @@ type DashboardProps = {
   send: (faucetId: string) => void;
   receive: () => void;
   claim: (id: string, faucetId: string) => void;
+  downloadNote: (nonce: number, noteId: string) => void;
+  loadActivity: (cursor: string | undefined, show: (page: HistoryPage) => void) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
+  const [loaded, setLoaded] = useState<HistoryPage>();
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
   const balances = new Map([[wallet.tokenId, snapshot?.balance ?? 0n]]);
   for (const asset of snapshot?.account.assets ?? []) {
@@ -50,13 +53,19 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
   if (!balances.has(selectedId)) balances.set(selectedId, 0n);
   const selectedBalance = balances.get(selectedId) ?? 0n;
   const balance = displayAmount(selectedBalance, selectedId);
-  const history = (snapshot?.history ?? []).flatMap(entry => {
+  const recent = snapshot?.history ?? [];
+  const oldest = recent.at(-1)?.nonce ?? 1;
+  // The snapshot holds the latest entries. Use the loaded pages while they still reach them.
+  const earlier = loaded && loaded.entries[0]?.nonce >= oldest - 1 ? loaded : undefined;
+  const history = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])].flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     const sent = entry.outputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
       .flatMap(({ note, incoming }) => note.assets.flatMap(asset =>
         asset.kind === 'fungible' && asset.amount !== undefined
-          ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp }] : []));
+          ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp, nonce: entry.nonce,
+            to: incoming ? undefined : note.recipient,
+            hasFile: !incoming && note.tag === 'p2id' && note.noteType === 'private' && note.assets.length === 1 }] : []));
   });
   const writeDisabled = busy || !snapshot || snapshot.pending;
   const resubmission = snapshot?.retrySubmission;
@@ -125,6 +134,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             <summary className="activity-row">
               <span className="activity-icon">{entry.incoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}</span>
               <span className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong>
+                {entry.to && <small>To <code title={entry.to}>{shorten(entry.to)}</code></small>}
                 {!isUsdcx(entry.faucetId) && <small>Issuer <code>{entry.faucetId}</code></small>}
                 <time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
               </span>
@@ -135,7 +145,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             </summary>
             <code>{entry.id}</code>
           </details>
+          {entry.hasFile && <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>}
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
+        {(earlier ? earlier.nextCursor : oldest > 1) && <button className="button secondary small" disabled={busy}
+          onClick={() => loadActivity(earlier?.nextCursor, page => setLoaded({ ...page, entries: [...(earlier?.entries ?? []), ...page.entries] }))}>Show earlier activity</button>}
       </section>
     </div>
   </main>;
@@ -171,7 +184,7 @@ export function SendDialog({ faucetId, close, prepare, busy, error }: {
     <form className="form-stack" onSubmit={submit}>
       {!usdcx && <div className="address-group address-box"><span>Token issuer</span><code>{faucetId}</code></div>}
       <label>Note visibility<select value={visibility} disabled={busy} onChange={event => setVisibility(event.target.value === 'private' ? 'private' : 'public')}>
-        <option value="public">Public note</option><option value="private">Private note file</option>
+        <option value="public">Public note</option><option value="private">Private note</option>
       </select></label>
       <label>Recipient address<input autoFocus placeholder="mtst1…" autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} required disabled={busy} /></label>
       <label>{usdcx ? 'Amount (USDCx)' : 'Amount in whole base units'}
@@ -211,12 +224,12 @@ export function ReviewDialog({ review, accountAddress, observedBlock, proving, r
       : 'Cancel and open a fresh review.'}</p>}
     {resumeApproval && !stale && <p role="status">Your wallet signed this proposal. Guardian has not confirmed that it received the approval. Resume to continue with the same signature.</p>}
     {send && !resumeApproval && <p className="muted">{review.visibility === 'private'
-      ? 'Save the private note file before signing. Your recipient will need it to claim this payment.'
+      ? 'Your recipient needs a file to claim this private note. Once the payment is confirmed, download it from Confirmed activity.'
       : 'This transfer creates a public note for the recipient.'}</p>}
     {error && <ErrorMessage>{error}</ErrorMessage>}
     <div className="modal-actions">
       {cancel && <button className="button secondary" onClick={cancel}>{resumeApproval && stale ? 'Close' : 'Cancel'}</button>}
-      <button className="button primary" onClick={authorize} disabled={Boolean(stage) || stale}>{stage ?? (resumeApproval ? 'Resume signed approval' : send && review.visibility === 'private' ? 'Save note and authorize' : 'Authorize with wallet')}</button>
+      <button className="button primary" onClick={authorize} disabled={Boolean(stage) || stale}>{stage ?? (resumeApproval ? 'Resume signed approval' : 'Authorize with wallet')}</button>
     </div>
   </Modal>;
 }

@@ -1,18 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { PilotError, type PrivateNoteDisclosure, type ProvingMode } from '@gotty/miden';
 import { ProverDetails } from '../../../examples/shared/Proving.tsx';
 import { amountText } from '../assets.ts';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const maxFileSize = 8 * 1024 * 1024;
-export const noteFilename = (id: string) => `miden-note-${id}.json`;
 
-export function noteDocument(noteId: string, bytes: Uint8Array, faucetId: string) {
+/** Hand the recipient's file to the browser as a normal download. */
+export function downloadNoteFile(noteId: string, bytes: Uint8Array, faucetId: string) {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   const file = new Blob([JSON.stringify({ version: 1, noteId, faucetId, bytes: btoa(binary) })], { type: 'application/json' });
-  if (file.size > maxFileSize) throw new PilotError('The private note exceeds the demo’s 8 MiB file limit.');
-  return file;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = `miden-note-${noteId}.json`;
+  link.click();
+  // The browser can still be reading the file when click() returns.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
 export interface ReceivedNoteFile { noteId: string; bytes: Uint8Array; claimedFaucetId?: string }
@@ -76,30 +80,6 @@ export function ImportNoteForm({ nativeFaucetId, importFile, busy, error }: {
   </form>;
 }
 
-interface SaveHandle { createWritable(): Promise<FileSystemWritableFileStream> }
-
-export function chooseNoteFile(noteId: string): Promise<SaveHandle> | undefined {
-  const browser = window as Window & { showSaveFilePicker?: (options: {
-    suggestedName: string; types: { description: string; accept: Record<string, string[]> }[];
-  }) => Promise<SaveHandle> };
-  return browser.showSaveFilePicker?.({ suggestedName: noteFilename(noteId),
-    types: [{ description: 'Miden private note', accept: { 'application/json': ['.json'] } }] });
-}
-
-export async function writeNoteFile(handle: SaveHandle, document: Blob, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const stream = await handle.createWritable();
-  try {
-    signal.throwIfAborted();
-    await stream.write(document);
-    signal.throwIfAborted();
-    await stream.close();
-  } catch (error) {
-    await stream.abort().catch(() => undefined);
-    throw error;
-  }
-}
-
 export function DisclosureDialog({ data, accept, cancel }: {
   data: PrivateNoteDisclosure<ProvingMode>; accept: () => void; cancel: () => void;
 }) {
@@ -118,38 +98,5 @@ export function DisclosureDialog({ data, accept, cancel }: {
     </dl>
     <div className="modal-actions"><button className="button secondary" onClick={cancel}>Cancel</button>
       <button className="button primary" onClick={accept}>Continue to review</button></div>
-  </Modal>;
-}
-
-export function VerifyDownloadDialog({ document, noteId, finish, cancel }: {
-  document: Blob; noteId: string; finish: () => void; cancel: () => void;
-}) {
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const objectUrl = URL.createObjectURL(document);
-    setUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [document]);
-  async function verify(file: File) {
-    try {
-      if (file.size !== document.size) throw new Error();
-      const expected = new Uint8Array(await document.arrayBuffer());
-      const actual = new Uint8Array(await file.arrayBuffer());
-      if (!expected.every((byte, index) => byte === actual[index])) throw new Error();
-      finish();
-    } catch { setError('Choose the downloaded file that matches this payment.'); }
-  }
-  return <Modal title="Save your private note" onClose={cancel}>
-    <p>Download the file for your recipient, then select that copy to verify it before signing.</p>
-    <div className="form-stack">
-      {url && <a className="button secondary" download={noteFilename(noteId)} href={url}>Download note file</a>}
-      <label>Verify saved file<input type="file" accept=".json,application/json" onChange={event => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) void verify(file);
-      }} /></label>
-      {error && <ErrorMessage>{error}</ErrorMessage>}
-    </div>
   </Modal>;
 }
