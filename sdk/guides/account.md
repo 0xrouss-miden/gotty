@@ -70,7 +70,7 @@ The watcher uses the existing Guardian grant. A transient read failure reaches `
 
 ## Read account history
 
-`session.getHistory()` returns canonical transactions from Guardian, newest first. The default page contains up to 50 entries. For a “Load more” button, keep the opaque cursor returned by the previous page. Page sizes range from 1 to 500. For a private payment you sent, the entry holds what you need to [deliver its note](./private-notes.md#deliver-a-private-payment). [Guardian history API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts)
+`session.getHistory()` returns canonical transactions from Guardian, newest first. The default page contains up to 50 entries. For a “Load more” button, keep the opaque cursor returned by the previous page. Page sizes range from 1 to 500. For a private payment you sent, the entry holds what you need to [deliver its note](./private-notes.md#deliver-a-private-payment) and to [see whether it was claimed](./private-notes.md#see-whether-a-private-payment-was-claimed). [Guardian history API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/guardian-client/src/types.ts)
 
 ```ts
 const first = await session.getHistory({ limit: 20 })

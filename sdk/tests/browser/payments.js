@@ -22,6 +22,12 @@ function walletFor(address, provider) {
   } });
 }
 
+// A device that saved nothing finds an earlier payment in the account's history.
+async function earlier(noteId) {
+  const { history } = await session.refresh();
+  return { nonce: history.find(({ outputNotes }) => outputNotes.some(note => note.noteId === noteId))?.nonce, noteId };
+}
+
 window.gotty = {
   async connect({ address, provider, login }) {
     session = await connectMiden({
@@ -38,12 +44,8 @@ window.gotty = {
     const { id, fee, noteId } = await (claim ? session.prepareClaim(claim, share) : session.prepareSend({ ...payment, ...share }));
     return { id, fee, noteId };
   },
-  // Deliver an earlier private payment. A device that saved nothing finds it in the account's history.
-  async deliver(noteId) {
-    const { history } = await session.refresh();
-    const entry = history.find(({ outputNotes }) => outputNotes.some(note => note.noteId === noteId));
-    return entry && session.deliverPrivateNote({ nonce: entry.nonce, noteId });
-  },
+  deliver: async noteId => session.deliverPrivateNote(await earlier(noteId)),
+  claimed: async noteId => session.isPrivateNoteClaimed(await earlier(noteId)),
   // Find the last private payment in the account's history, as a device that saved nothing would.
   async noteFile() {
     const { entries } = await session.getHistory();

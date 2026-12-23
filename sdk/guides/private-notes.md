@@ -3,6 +3,7 @@
 [SDK quickstart](../README.md)
 
 - [Deliver a private payment](#deliver-a-private-payment)
+- [See whether a private payment was claimed](#see-whether-a-private-payment-was-claimed)
 - [Send one private note with several fungible assets](#send-one-private-note-with-several-fungible-assets)
 - [Send one private non-fungible asset](#send-one-private-non-fungible-asset)
 - [Claim one private note with several fungible assets](#claim-one-private-note-with-several-fungible-assets)
@@ -13,7 +14,7 @@
 Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.
 
 - **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. After a payment it keeps the whole note in the account history. With local proving the browser worker generates the proof. With remote proving the configured service receives the transaction witness. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
-- **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. For a new send, the SDK exports the private file from the reviewed output locally. Exporting an earlier Guardian draft can query its output note ID. Recipient import looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
+- **Miden RPC.** Chain sync queries use tracked account IDs, note tags and nullifier prefixes. For a new send, the SDK exports the private file from the reviewed output locally. Exporting an earlier Guardian draft can query its output note ID. Recipient import looks up that ID. A claim can request an input note's ID if its proof is missing. The portable file stays with the recipient's client during import. `isPrivateNoteClaimed` sends a 16-bit prefix of the sent note's nullifier, a hint that can help the node connect the payment with its claim. [Chain sync](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/sync/mod.rs#L5-L15) · [P2ID construction](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/p2id.ts) · [Claim proof lookup](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/transaction/noteAuthentication.ts)
 - **Submission and chain visibility.** The node receives the proven transaction and transaction inputs sealed to the validator set. Validators can decrypt those inputs. The transaction identifies the executing account. Private output IDs and metadata, including sender and tag, and spent-note nullifiers are visible on chain. [Miden submission](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/transaction/mod.rs#L805-L848)
 - **Note Transport.** Your app decides whether to use it. `deliverPrivateNote` gives the whole note to Miden's relay, which stores it without encryption, for 30 days by default. Anyone can request it there and read the asset, amount, sender and recipient. Only the recipient can claim it. [Relay API](https://github.com/0xMiden/node/blob/cb8b4612279487322290fab551d8692fc9030090/bin/note-transport/README.md) · [Open request for encryption](https://github.com/0xMiden/node/issues/3047)
 
@@ -36,7 +37,7 @@ With Note Transport, the recipient's wallet finds the note the next time it sync
 const delivered = await sender.deliverPrivateNote({ nonce, noteId })
 ```
 
-The result is `false` until Guardian and Miden confirm the payment. `true` means that the service has the note. It does not tell you when the recipient reads it. After an error or an abort the note may already be there. Call it again with the same values, since the service keeps one copy.
+The result is `false` until Guardian and Miden confirm the payment. `true` means that the service has the note. It does not mean that the recipient has [claimed it](#see-whether-a-private-payment-was-claimed). After an error or an abort the note may already be there. Call it again with the same values, since the service keeps one copy.
 
 With a file, the note never reaches Note Transport. Check first that the recipient's wallet can open one.
 
@@ -63,6 +64,16 @@ if (result.status === 'imported') {
 ```
 
 A pre-inclusion file contains note details and a tag. An `awaiting-inclusion` result means the node has yet to supply the matching metadata and proof. Keep the same bytes and ID and retry the import after confirmation. The SDK checks the P2ID target, asset and canonical note commitment before importing the authenticated note. Reimporting preserves one local record. A `consumed` result means the note has already been spent. [Miden note-file format](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/src/models/note_file.rs)
+
+## See whether a private payment was claimed
+
+Only the recipient can claim a P2ID note, so its spent nullifier shows that the recipient has the payment. The sender can look for it from any device, whether the note went through Note Transport or as a file. The call takes the same `nonce` and `noteId` and opens no wallet prompt.
+
+```ts
+const claimed = await sender.isPrivateNoteClaimed({ nonce, noteId })
+```
+
+`true` is final, so save it and stop asking. `false` means that no claim was found yet, or that Guardian has no confirmed record of the payment. Never treat it as a reason to pay again. The call throws if a service cannot answer or if Guardian holds only a commitment to the note. Each call reads the payment from Guardian, which limits requests, so check a few payments at a time, when the user opens or refreshes them.
 
 ## Send one private note with several fungible assets
 

@@ -201,6 +201,32 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
       [{ id: file.noteId, sender: accountId, faucetId: file.faucetId, amount: file.amount, visibility: 'private' }]);
   });
 
+  await t.test('a device without the saved file sees when the recipient has claimed the note', async t => {
+    const payment = { nonce: minimal.nonce, noteId: file.noteId };
+    const claims = t.mock.method(rpc, 'getNullifierCommitHeight', async (nullifier: Word, from: number): Promise<number | undefined> => {
+      assert.deepEqual([nullifier.toHex(), from], [created.nullifier().toHex(), 0]);
+      return undefined;
+    });
+
+    activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
+    assert.equal(await second.isPrivateNoteClaimed(payment), false);
+    assert.equal(claims.mock.callCount(), 0, 'the node learns nothing before Guardian confirms the payment');
+    assert.equal(await second.isPrivateNoteClaimed(payment), false);
+    claims.mock.mockImplementationOnce(async () => includedBlock + 1);
+    assert.equal(await second.isPrivateNoteClaimed(payment), true);
+    assert.equal(claims.mock.callCount(), 2);
+
+    claims.mock.mockImplementationOnce(async () => { throw new Error('Node unavailable'); });
+    await assert.rejects(second.isPrivateNoteClaimed(payment), /Node unavailable/);
+    const stopped = new AbortController();
+    claims.mock.mockImplementationOnce(async () => {
+      stopped.abort();
+      return includedBlock + 1;
+    });
+    await assert.rejects(second.isPrivateNoteClaimed({ ...payment, signal: stopped.signal }), { name: 'AbortError' });
+    await assert.rejects(second.isPrivateNoteClaimed({ ...payment, nonce: 0 }), /nonce and note ID/i);
+  });
+
   const searches = scans.mock.callCount(), canceled = new AbortController();
   activeRead.mock.mockImplementationOnce(async () => {
     canceled.abort();

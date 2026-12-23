@@ -244,6 +244,19 @@ export async function relayPrivateNote(
   } finally { scope.close(); }
 }
 
+/** Look for the claim of a sent note. The node receives a prefix of its nullifier, not its ID. */
+export async function findPrivateClaim(
+  rpc: Pick<RpcClient, 'getNullifierCommitHeight'>,
+  { senderId, recipientId, bytes }: Pick<PrivateNoteFile, 'senderId' | 'recipientId' | 'bytes'>,
+): Promise<boolean> {
+  const scope = nativeHandleScope(), { own } = scope;
+  try {
+    const { details } = paymentSource(bytes, own, false);
+    const nullifier = own(expectedPrivatePaymentNote(details, recipientId, senderId, own).nullifier());
+    return await rpc.getNullifierCommitHeight(nullifier, 0) !== undefined;
+  } finally { scope.close(); }
+}
+
 type ClaimRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight'>;
 export type VerifiedClaimInput = {
   noteId: string; senderId: string; nullifier: string; inclusion: { block: number; index: number }; serializedNote: string;

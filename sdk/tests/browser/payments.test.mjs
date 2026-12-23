@@ -199,8 +199,10 @@ test('disposable wallets pay, recover and claim on testnet', { timeout: 900_000 
     return height > transfer.block + 20 ? height - transfer.block : undefined;
   });
   assert.equal(await call(sender, 'deliver', transfer.noteId), true);
+  assert.equal(await call(sender, 'claimed', transfer.noteId), false);
   const nativeClaim = await nativePage.evaluate(([id, note]) => window.native.claim(id, note), [native.id, transfer.noteId]);
   assert.ok(nativeClaim.balance > 0n && nativeClaim.balance < amount);
+  assert.equal(await call(sender, 'claimed', transfer.noteId), true);
   assert.deepEqual(unexpected, []);
 
   // Ask the node without Gotty. These seven transactions must be the only ones.

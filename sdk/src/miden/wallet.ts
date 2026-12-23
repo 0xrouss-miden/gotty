@@ -289,6 +289,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     return this.#operations.deliverPrivateNote(options);
   }
 
+  /** Check whether the recipient claimed a private payment. A claim is final. False means that no claim was found yet,
+   * or that the payment is not confirmed. Miden RPC receives a prefix of the note's nullifier.
+   */
+  isPrivateNoteClaimed(options: { nonce: number; noteId: string; signal?: AbortSignal }): Promise<boolean> {
+    return this.#operations.isPrivateNoteClaimed(options);
+  }
+
   /** Check that the selected offer was funded by this exact canonical creation. Guardian receives only the account and nonce. */
   verifySwapOfferCreation(saved: OperationHandle, noteId: string): Promise<boolean> {
     return this.#operations.verifySwapCreation(saved, noteId);

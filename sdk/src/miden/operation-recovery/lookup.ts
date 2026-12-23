@@ -5,7 +5,7 @@ import type { AccountObserver } from '../account/observer.ts';
 import { accountId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
-import { relayPrivateNote } from '../notes/private.ts';
+import { findPrivateClaim, relayPrivateNote } from '../notes/private.ts';
 import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../notes/types.ts';
 import { isSwapCreation } from '../swaps/maker.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
@@ -79,6 +79,10 @@ export class OperationRecovery {
 
   async deliverPrivateNote(options: PrivateNoteOptions): Promise<boolean> {
     return await this.#privateNote(options, (file, check) => relayPrivateNote(this.#io.notes, this.#io.rpc, file, check)) ?? false;
+  }
+
+  async isPrivateNoteClaimed(options: PrivateNoteOptions): Promise<boolean> {
+    return await this.#privateNote(options, file => findPrivateClaim(this.#io.rpc, file)) ?? false;
   }
 
   /** Read Guardian's copy of a sent payment and use it in the same turn of the read queue. */
