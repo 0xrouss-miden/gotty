@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0-dev.11
+
 - See whether a private payment was claimed with [`isPrivateNoteClaimed`](./sdk/guides/private-notes.md#see-whether-a-private-payment-was-claimed). The sender can ask from any device, with the nonce and the note ID from the account history. Miden's node receives a prefix of the note's nullifier.
 
 ## 0.24.0-dev.10
