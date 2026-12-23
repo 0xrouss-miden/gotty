@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import { connectPaymentHost } from '../src/dapp/client.ts';
+import { connectPaymentHost as source } from '../src/dapp/client.ts';
+import { connectPaymentHost as packaged } from '@gotty/miden/dapp';
 import { paymentDisconnect, paymentError, paymentReply, privateAckReply, privateFileReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
-import { merchantFrame, deferred, wallet } from './helpers/payment-frame.ts';
+import { merchantFrame, deferred, frameContracts, wallet } from './helpers/payment-frame.ts';
 
+const clientTest = frameContracts(source, packaged);
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
 const transaction = { type: 'send', payload: { senderAddress: account.address, recipientAddress: '0x' + '23'.repeat(15),
   faucetId: '0x' + '34'.repeat(15), noteType: 'public', amount: 10, recallBlocks: undefined } };
 const offer = { type: 'consume', payload: { faucetId: transaction.payload.faucetId, noteId: '0x' + 'cd'.repeat(32),
   noteType: 'private', amount: 10, noteBytes: btoa('private test offer') } };
 
-test('the public payment method keeps a private offer and undeclared fields out of host messages', async t => {
+clientTest('the public payment method keeps a private offer and undeclared fields out of host messages', async (t, connectPaymentHost) => {
   const { sent, posted, receive } = merchantFrame(t);
   const connecting = connectPaymentHost({ hostOrigin: wallet, signal: new AbortController().signal });
   receive(paymentReply(sent[0], account));
@@ -28,7 +30,7 @@ test('the public payment method keeps a private offer and undeclared fields out 
   } finally { client.close(); }
 });
 
-test('only the granted v2 session can send the offer and receive its result', async t => {
+clientTest('only the granted v2 session can send the offer and receive its result', async (t, connectPaymentHost) => {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
   const { sent, posted, receive } = merchantFrame(t);
@@ -97,7 +99,7 @@ test('only the granted v2 session can send the offer and receive its result', as
   assert.equal(posted.length, 4);
 });
 
-test('a refused feature or a silent v1 host leaves only negotiation messages on the wire', async t => {
+clientTest('a refused feature or a silent v1 host leaves only negotiation messages on the wire', async (t, connectPaymentHost) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { sent, posted, receive } = merchantFrame(t);
   for (const requiredFeatures of [['privateSwapFill'], ['publicPaymentOutput'], ['fungibleAssets']] as const) {
@@ -114,7 +116,7 @@ test('a refused feature or a silent v1 host leaves only negotiation messages on 
   assert.doesNotMatch(JSON.stringify(posted), /requestId|noteId|noteBytes|transaction/);
 });
 
-test('a refund file waits for a claim-only grant and note availability is scoped to its exact claim', async t => {
+clientTest('a refund file waits for a claim-only grant and note availability is scoped to its exact claim', async (t, connectPaymentHost) => {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
   const { sent, posted, receive } = merchantFrame(t);
@@ -151,7 +153,7 @@ test('a refund file waits for a claim-only grant and note availability is scoped
   assert.equal(sent.filter(message => message.method === 'requestPrivateClaim').length, 1);
 });
 
-test('a checkout can request both private methods in either order and receives precisely that set', async t => {
+clientTest('a checkout can request both private methods in either order and receives precisely that set', async (t, connectPaymentHost) => {
   const { sent, posted, receive } = merchantFrame(t);
   const options = { hostOrigin: wallet, signal: new AbortController().signal };
   for (const requiredFeatures of [[], ['privateSwapFill', 'privateSwapFill'], ['unknown'],
@@ -186,7 +188,7 @@ test('a checkout can request both private methods in either order and receives p
   }
 });
 
-test('only the matching host response can settle an outstanding merchant payment or lookup', async t => {
+clientTest('only the matching host response can settle an outstanding merchant payment or lookup', async (t, connectPaymentHost) => {
   const { sent, receive } = merchantFrame(t);
   const connecting = connectPaymentHost({ hostOrigin: wallet, signal: new AbortController().signal });
   const hello = sent[0];
@@ -221,7 +223,7 @@ test('only the matching host response can settle an outstanding merchant payment
   assert.equal(sent.length, 4);
 });
 
-test('a late host grant can answer the original handshake and a lost payment response causes no second payment', async t => {
+clientTest('a late host grant can answer the original handshake and a lost payment response causes no second payment', async (t, connectPaymentHost) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { sent, receive } = merchantFrame(t);
   const lifetime = new AbortController();
@@ -268,7 +270,7 @@ test('host replies exclude private fields and remain safe if the original result
 
 const privateSend = { ...transaction, payload: { ...transaction.payload, noteType: 'private' } };
 const original = { state: 'ready' as const, noteId: offer.payload.noteId, noteBytes: btoa('merchant original') };
-async function grantSend(t: TestContext) {
+async function grantSend(t: TestContext, connectPaymentHost: typeof source) {
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
   const frame = merchantFrame(t);
@@ -278,8 +280,8 @@ async function grantSend(t: TestContext) {
   return { ...frame, client: await connected };
 }
 
-test('a merchant receives the original only on its delivery call and acknowledges the durable bytes', async t => {
-  const { sent, receive, client } = await grantSend(t);
+clientTest('a merchant receives the original only on its delivery call and acknowledges the durable bytes', async (t, connectPaymentHost) => {
+  const { sent, receive, client } = await grantSend(t, connectPaymentHost);
   assert.equal('requestSwapFill' in client, false);
   assert.equal('requestPrivateClaim' in client, false);
   assert.doesNotMatch(JSON.stringify(sent[0]), /order|noteId|noteBytes|transaction/);
@@ -334,8 +336,8 @@ test('a merchant receives the original only on its delivery call and acknowledge
   assert.deepEqual(await delivery, { state: 'acknowledged' });
 });
 
-test('a failed save or a closed grant cannot acknowledge a delivered note', async t => {
-  const { sent, receive, client } = await grantSend(t);
+clientTest('a failed save or a closed grant cannot acknowledge a delivered note', async (t, connectPaymentHost) => {
+  const { sent, receive, client } = await grantSend(t, connectPaymentHost);
   const failure = new Error('Storage quota reached');
   const failed = assert.rejects(client.receivePrivatePayment('order', () => { throw failure; }), err => err === failure);
   receive(privateFileReply(sent.at(-1)!, original));
@@ -356,9 +358,9 @@ test('a failed save or a closed grant cannot acknowledge a delivered note', asyn
   assert.deepEqual(sent.map(message => message.method), ['connect', 'getPrivatePaymentFile', 'getPrivatePaymentFile']);
 });
 
-test('a lost payment, file, or ACK response preserves its own uncertainty without automatic retry', async t => {
+clientTest('a lost payment, file, or ACK response preserves its own uncertainty without automatic retry', async (t, connectPaymentHost) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const { sent, receive, client } = await grantSend(t);
+  const { sent, receive, client } = await grantSend(t, connectPaymentHost);
   const payment = client.requestPrivatePayment('order', privateSend);
   t.mock.timers.tick(60_000);
   assert.deepEqual(await payment, { status: 'unknown' });
@@ -377,7 +379,7 @@ test('a lost payment, file, or ACK response preserves its own uncertainty withou
   assert.deepEqual(sent.map(message => message.method), ['connect', 'requestPrivatePayment', 'getPrivatePaymentFile', 'getPrivatePaymentFile', 'ackPrivatePaymentFile']);
 });
 
-test('private send combines with existing grants only when the host returns the complete set', async t => {
+clientTest('private send combines with existing grants only when the host returns the complete set', async (t, connectPaymentHost) => {
   const { sent, receive } = merchantFrame(t);
   const signal = new AbortController().signal;
   for (const requested of [['privateP2idSend', 'privateSwapFill'], ['privateP2idSend', 'privateP2idClaim'],
@@ -398,7 +400,7 @@ test('private send combines with existing grants only when the host returns the 
   }
 });
 
-test('a pinned private send requires the same recipient in the first authenticated reply', async t => {
+clientTest('a pinned private send requires the same recipient in the first authenticated reply', async (t, connectPaymentHost) => {
   const { sent, receive } = merchantFrame(t);
   const recipient = '0x1f54dec1b1066fc120cf25e9d6731a';
   const address = 'mtst1aq04fhkpkyrxlsfqeuj7n4nnrg7fhlmu';
@@ -462,7 +464,7 @@ test('private file and ACK envelopes enforce canonical encoding, limited size, a
   assert.throws(() => paymentReply(get, { status: 'confirmed' }), { code: 'invalid_request' });
 });
 
-test('only an exact output grant returns one bounded public Note for the named invoice and transaction', async t => {
+clientTest('only an exact output grant returns one bounded public Note for the named invoice and transaction', async (t, connectPaymentHost) => {
   const life = new AbortController();
   t.after(() => life.abort());
   const { sent, receive } = merchantFrame(t);
@@ -510,7 +512,7 @@ test('only an exact output grant returns one bounded public Note for the named i
   assert.deepEqual(await read, { txId, noteId, block: 36, bytes: Uint8Array.of(0, 1, 2) });
 });
 
-test('abort and deadline cancel only their pending output lookup, preserving other reads and the connection', async t => {
+clientTest('abort and deadline cancel only their pending output lookup, preserving other reads and the connection', async (t, connectPaymentHost) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const life = new AbortController();
   t.after(() => life.abort());
@@ -544,7 +546,7 @@ test('abort and deadline cancel only their pending output lookup, preserving oth
     'cancelPublicPaymentOutput', 'getPublicPaymentOutput', 'cancelPublicPaymentOutput']);
 });
 
-test('a late timer cannot send an expired output request or settle a response after its monotonic deadline', async t => {
+clientTest('a late timer cannot send an expired output request or settle a response after its monotonic deadline', async (t, connectPaymentHost) => {
   let clock = 0;
   t.mock.method(performance, 'now', () => clock);
   const life = new AbortController();
@@ -573,7 +575,7 @@ test('a late timer cannot send an expired output request or settle a response af
   assert.equal(client.signal.aborted, false);
 });
 
-test('a fungible read uses its requesting document’s port and validates the whole portfolio', { timeout: 5000 }, async t => {
+clientTest('a fungible read uses its requesting document’s port and validates the whole portfolio', async (t, connectPaymentHost) => {
   const life = new AbortController();
   t.after(() => life.abort());
   const { sent, receive, ports } = merchantFrame(t);

@@ -9,6 +9,51 @@ import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
+test('a rate limit cannot resolve an earlier lost approval response or trigger another signature', async t => {
+  const { session, controls, maker, pay, guardianApi, approvals, device, accountId, guardian, post, advance } =
+    await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  const payment = { to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n };
+  const limited = new GuardianHttpError(429, 'Too Many Requests', JSON.stringify({
+    code: 'rate_limit_exceeded', message: 'Try later', meta: { retryable: true },
+  }));
+  const lookup = t.mock.method(guardianApi, 'getDeltaProposal');
+  // A rate limit on the first write is a refusal of that request. No reconciliation is needed.
+  const refused = await session.prepareSend(payment);
+  post.mock.mockImplementationOnce(async () => { throw limited; });
+  await assert.rejects(session.authorize(refused.id), error => error === limited);
+  await assert.rejects(session.resumeSignedApproval(refused.id), /no retained signed approval/i);
+  assert.equal(lookup.mock.callCount(), 0);
+  session.cancelReview(refused.id);
+
+  const review = await session.prepareSend(payment);
+  const before = post.mock.callCount();
+  const unknown = { code: 'approval_publication_unknown', proposalId: review.id };
+  post.mock.mockImplementationOnce(async () => { throw new Error('Connection interrupted before delivery'); });
+  lookup.mock.mockImplementationOnce(async () => { throw limited; });
+  await assert.rejects(session.authorize(review.id), unknown);
+  lookup.mock.mockImplementationOnce(async () => { throw new GuardianHttpError(429, 'Too Many Requests', ''); });
+  await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+  assert.equal(post.mock.callCount(), before + 1);
+  post.mock.mockImplementationOnce(async () => { throw limited; });
+  await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+  assert.equal(lookup.mock.callCount(), 3);
+  assert.equal(post.mock.callCount(), before + 2);
+
+  const ack = new EcdsaSigner(guardian);
+  t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({
+    accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id),
+  }));
+  useLocalProver(t, device);
+  const balance = await device.accounts.getBalance(accountId, pay.faucetId);
+  await session.resumeSignedApproval(review.id);
+  await advance(device);
+  assert.equal(await device.accounts.getBalance(accountId, pay.faucetId), balance - payment.amount);
+  assert.deepEqual(approvals.mock.calls.map(call => call.arguments[0]), [refused.id, review.id]);
+  const sent = post.mock.calls.slice(before).map(call => call.arguments[0]);
+  assert.deepEqual(sent, [sent[0], sent[0], sent[0]]);
+});
+
 test('a different preparation cannot displace the only copy of an unpublished signature', async t => {
   for (const action of ['claim', 'fill', 'offer']) {
     await t.test(action, async t => {

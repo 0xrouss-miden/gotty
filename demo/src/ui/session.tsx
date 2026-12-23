@@ -6,10 +6,11 @@ import { midenConfig } from '../config.ts';
 import { parseAssetAmount } from '../assets.ts';
 import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenges } from '../sign-in.ts';
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
-import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type Progress, type ProvingMode, type Review } from '@gotty/miden';
+import { connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { DeliveryDialog, DisclosureDialog, downloadNoteFile, isClaimed, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
+import { approvalAttempt } from '../../../examples/shared/approvalAttempt.ts';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
 import { createRecallJournal, type RecallJournal } from '../../../examples/shared/recallablePaymentRecord.ts';
@@ -518,9 +519,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     // Each approval replaces the last choice. Reopening an unfinished payment can bring back the same note.
     if (approvedReview) undelivered.current = privateSend && deliver ? { proposalId: approvedReview.id, noteId: approvedReview.noteId } : undefined;
     const resuming = Boolean(approvedReview && authorization?.publicationUnknown && authorization.id === approvedReview.id);
-    const progress: Progress = next => {
+    const { progress, retained } = approvalAttempt(wallet.signal, controller.signal, next => {
       if (operation.current === controller && !controller.signal.aborted) changeStage(resuming && next === 'signing' ? 'publishing' : next);
-    };
+    });
     changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
     try {
@@ -541,9 +542,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
           : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
-      if (binding.current === current && !controller.signal.aborted && approvedReview &&
-          failure instanceof ApprovalPublicationError && failure.proposalId === approvedReview.id) {
+      const reason = approvedReview && retained(failure, approvedReview.id, resuming);
+      if (binding.current === current && approvedReview && reason) {
         setAuthorization({ id: approvedReview.id, publicationUnknown: true });
+        if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'transaction');
         operation.current = null;
         changeStage();
         return;

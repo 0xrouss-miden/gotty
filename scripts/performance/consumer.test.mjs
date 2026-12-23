@@ -81,7 +81,7 @@ async function declineDiscovery() {
   try { await connectMiden({ wallet, signal: new AbortController().signal }); }
   catch (error) {
     if (error.code !== 'wallet_request_rejected') throw error;
-    return { methods, ms: Math.round(performance.now() - start) };
+    return { methods, ms: Number((performance.now() - start).toFixed(2)) };
   }
   throw new Error('A declined wallet request opened a session');
 }
@@ -101,11 +101,12 @@ async function sample(browser, origin, consumer, graph) {
     });
     await page.goto(origin);
     const ready = await page.evaluate(() => ({
-      ms: Math.round(performance.now()), imports: Object.keys(globalThis.gottySample).sort(),
+      ms: Number(performance.now().toFixed(2)), imports: Object.keys(globalThis.gottySample).sort(),
     }));
     assert.deepEqual(ready.imports, consumer.imports.split(',').sort());
     assert.deepEqual(requests.slice().sort(), graph.initial, 'Only static JS should load before connection');
-    if (consumer.path) return;
+    const startup = { initialRequests: requests.length, readyMs: ready.ms };
+    if (consumer.path) return startup;
     const first = await page.evaluate(declineDiscovery);
     assert.deepEqual(first.methods, ['eth_accounts', 'eth_signTypedData_v4']);
     const cold = requests.slice();
@@ -115,7 +116,12 @@ async function sample(browser, origin, consumer, graph) {
     assert.equal(cold.filter(name => name === graph.wasm).length, 1, 'Expected one WASM request on connection');
     const js = cold.filter(name => name !== graph.wasm);
     assert.ok(js.every(name => graph.chunks.has(name)), 'An unexpected resource or worker loaded during discovery');
-    return { readyMs: ready.ms, discoveryMs: first.ms, throughDiscoveryJS: sum(js, name => bytes(graph.chunks.get(name))) };
+    return {
+      ...startup, discoveryMs: first.ms, retryMs: retry.ms,
+      throughDiscoveryJS: sum(js, name => bytes(graph.chunks.get(name))),
+      deferredRequests: js.length - startup.initialRequests, wasmRequests: cold.length - js.length,
+      retryRequests: requests.length - cold.length,
+    };
   } finally { await page.close(); }
 }
 
@@ -146,16 +152,15 @@ async function measure(t, archive, enforce) {
       try {
         const origin = new URL(server.resolvedUrls.local[0]).origin;
         const metrics = graph.sizes;
-        if (consumer.path) await sample(browser, origin, consumer, graph);
-        else {
+        const samples = [await sample(browser, origin, consumer, graph)];
+        if (!consumer.path) {
           // A fresh browser context per sample. Medians and broad loopback
           // ceilings catch stalls without gating CI on minor timing changes.
-          const samples = [];
-          for (let i = 0; i < 3; i++) samples.push(await sample(browser, origin, consumer, graph));
+          for (let i = 1; i < 3; i++) samples.push(await sample(browser, origin, consumer, graph));
           for (const metric of ['readyMs', 'discoveryMs']) metrics[metric] = samples.map(s => s[metric]).sort((a, b) => a - b)[1];
           metrics.throughDiscoveryJS = Math.max(...samples.map(s => s.throughDiscoveryJS));
         }
-        check.diagnostic(JSON.stringify({ path: consumer.path || '.', ...metrics }));
+        check.diagnostic(JSON.stringify({ path: consumer.path || '.', ...metrics, samples }));
         if (enforce) budget(metrics, {
           ...consumer, wasm: 22_500_000, throughDiscoveryJS: 680_000, readyMs: 1_000, discoveryMs: 5_000,
         });

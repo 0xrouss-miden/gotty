@@ -203,6 +203,7 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
       return [new FetchedNote(created.id(), metadata, output.inclusionProof()!)];
     });
     const relay = t.mock.method(next.notes, 'sendPrivate');
+    const before = headers.mock.callCount();
 
     activeRead.mock.mockImplementationOnce(async () => ({ ...canonical, status: { status: 'candidate' as const, timestamp: now } }));
     assert.equal(await second.deliverPrivateNote(payment), false);
@@ -217,7 +218,23 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
     await assert.rejects(second.deliverPrivateNote({ ...payment, signal: stopped.signal }), { name: 'AbortError' });
     lookups.mock.mockImplementationOnce(async () => [new FetchedNote(other.id(), metadata, output.inclusionProof()!)]);
     await assert.rejects(second.deliverPrivateNote(payment), /does not match/i);
+    for (const extra of [new FetchedNote(created.id(), metadata, output.inclusionProof()!), new FetchedNote(other.id(), metadata, otherProof)]) {
+      lookups.mock.mockImplementationOnce(async () => [new FetchedNote(created.id(), metadata, output.inclusionProof()!), extra]);
+      await assert.rejects(second.deliverPrivateNote(payment), /multiple notes/i);
+    }
     await assert.rejects(second.deliverPrivateNote({ ...payment, nonce: 0 }), /nonce and note ID/i);
+    assert.equal(headers.mock.callCount(), before);
+    for (const proof of [otherProof, NoteInclusionProof.mockAtBlock(includedBlock)]) {
+      lookups.mock.mockImplementationOnce(async () => [new FetchedNote(created.id(), metadata, proof)]);
+      await assert.rejects(second.deliverPrivateNote(payment), /inclusion proof/i);
+      assert.equal(headers.mock.calls.at(-1)!.arguments[0], proof.location().blockNum());
+    }
+    const canceled = new AbortController();
+    headers.mock.mockImplementationOnce(async () => {
+      canceled.abort();
+      return blockHeader;
+    });
+    await assert.rejects(second.deliverPrivateNote({ ...payment, signal: canceled.signal }), { name: 'AbortError' });
     await second.getHistory();
     assert.equal(relay.mock.callCount(), 0);
 

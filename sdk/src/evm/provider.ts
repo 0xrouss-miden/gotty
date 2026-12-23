@@ -1,13 +1,22 @@
 import type { TypedDataDefinition } from 'viem';
+import { PilotError } from '../miden/errors.ts';
 import type { ProviderWallet, WalletRequest } from './types.ts';
+
+// A read can be refused even after signing. It says nothing about the spending decision.
+export class AccountReadError extends PilotError {}
 
 // viem and other hosts may wrap a provider error in one or more Error.cause records.
 export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined {
   let cause = error;
   for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
-    if ('name' in cause && cause.name === 'AbortError') return;
+    if (cause instanceof AccountReadError || ('name' in cause && cause.name === 'AbortError')) return;
     if ('code' in cause) {
-      if (typeof cause.code === 'number') return cause.code;
+      // Generic viem wrappers can hide the provider's more specific reason.
+      if (typeof cause.code === 'number') {
+        const wrapper = 'name' in cause && ((cause.code === -1 && cause.name === 'UnknownRpcError') ||
+          (cause.code === -32603 && cause.name === 'InternalRpcError'));
+        if (!wrapper) return cause.code;
+      }
       const info = 'info' in cause ? cause.info : undefined;
       const detail = typeof info === 'object' && info !== null && 'error' in info ? info.error : undefined;
       if (cause.code === 'ACTION_REJECTED') {
@@ -55,6 +64,9 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
       const code = rpcCode(error);
       if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
       signal.throwIfAborted();
+      if (args.method === 'eth_accounts' && (code === 4001 || code === 'ACTION_REJECTED')) {
+        throw new AccountReadError('Could not read the accounts connected to your wallet. Try again.', { cause: error });
+      }
       throw error;
     }
   }

@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import type { MidenSession, OperationHandle, OperationStatus, Progress, ProvingMode, RecallableSendReview, RecallReview } from '@gotty/miden';
+import type { MidenSession, OperationHandle, OperationStatus, ProvingMode, RecallableSendReview, RecallReview } from '@gotty/miden';
 import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
-import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
+import { approvalAttempt } from './approvalAttempt';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { fundingRecord, importFundingRecord, mergeFunding, savedFundingRecords, savedRecoveryAttempts, type FundingRecord, type RecallJournal } from './recallablePaymentRecord';
@@ -202,7 +202,9 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
     const signal = begin(current.signed ? 'Checking the retained approval…' : 'Authorizing the reviewed operation…');
     if (!signal) return;
     let authorizing = false;
-    const progress: Progress = stage => { if (!signal.aborted) setActivity(progressText[stage]); };
+    const { progress, retained } = approvalAttempt(session.signal, signal, stage => {
+      if (!signal.aborted) setActivity(progressText[stage]);
+    });
     const persist = async (handle: OperationHandle, sdkSignal: AbortSignal) => {
       const saving = AbortSignal.any([signal, sdkSignal]);
       saving.throwIfAborted();
@@ -234,7 +236,12 @@ export function RecallablePayments({ wallet, session, journal, observedBlock, di
       setSubmitted(true); cancel();
     } catch (cause) {
       if (signal.aborted) return;
-      if (cause instanceof ApprovalPublicationError && cause.proposalId === current.review.id) { current.signed = true; setSigned(true); return; }
+      const reason = authorizing && retained(cause, current.review.id, current.signed);
+      if (reason) {
+        current.signed = true; setSigned(true);
+        if (reason === 'startup') report(signal, cause);
+        return;
+      }
       if (authorizing) { cancel(); report(signal, cause); }
       else setError('The browser could not save the funding record. Download it and try again when storage is available.');
     } finally { finish(signal); }

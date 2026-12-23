@@ -523,6 +523,30 @@ test('operation selection and portable originals in Chromium', async t => {
     return page.getByRole('region', { name: 'Review private offer creation' });
   }
 
+  for (const restored of [false, true]) {
+    const kind = restored ? 'restored swap' : 'signed transfer';
+    await t.test('the ' + kind + ' survives worker startup failure and moves to proof recovery after proving starts', async test => {
+      const page = await open(test, restored ? 'wallet-restored' : 'wallet-signed');
+      await page.getByLabel('Transaction proving').selectOption('local');
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      const review = restored ? await reviewRestoredOffer(page) : (await reviewTransfer(page)).review;
+      if (!restored) await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+      const resume = review.getByRole('button', { name: 'Resume signed approval' });
+      await resume.click();
+      await page.getByRole('alert').filter({ hasText: /Local proving/ }).waitFor();
+      const counts = () => page.evaluate(() => {
+        const { requests, resumes, cancelledProposal } = window.selection;
+        return [requests, resumes, cancelledProposal];
+      });
+      assert.deepEqual(await counts(), [restored ? 0 : 1, 1, undefined]);
+      await resume.click();
+      await review.waitFor({ state: 'detached' });
+      assert.deepEqual(await counts(), [restored ? 0 : 1, 2, imported.proposalId]);
+      await page.getByRole('button', { name: 'Check status', exact: true }).click();
+      await page.getByRole('button', { name: 'Retry proof', exact: true }).waitFor();
+    });
+  }
+
   async function checkDeadlineOnly(page, review) {
     await review.waitFor();
     const reads = await page.evaluate(() => window.selection.journalReads);

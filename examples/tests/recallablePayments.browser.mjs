@@ -65,6 +65,7 @@ test('recallable USDCx payments in the wallet host', async t => {
   }
   async function connect(page, selected) {
     await page.evaluate(config => window.openRecallHost(config), selected);
+    if (selected.local) await page.getByLabel('Transaction proving').selectOption('local');
     await page.getByRole('button', { name: 'Connect to Miden' }).click();
     await page.getByText('Recallable USDCx payments', { exact: true }).click();
   }
@@ -86,8 +87,8 @@ test('recallable USDCx payments in the wallet host', async t => {
     return exported;
   }
 
-  await t.test('saves the exact funding locator before prompting and updates it before broadcasting the retained approval', async test => {
-    const context = await profile(test), page = await open(context);
+  await t.test('saves the funding locator before signing and updates it before broadcast after a failed local prover startup', async test => {
+    const context = await profile(test), page = await open(context, { ...config, local: true });
     await prepareSend(page);
     await panel(page).getByText('1.250126 USDCx').waitFor();
     await panel(page).getByText('0.000126 USDCx').waitFor();
@@ -101,7 +102,14 @@ test('recallable USDCx payments in the wallet host', async t => {
     const reader = await open(context), list = panel(reader).getByLabel('Saved funding record');
     await list.selectOption(creation.proposalId);
     assert.deepEqual(await read(reader, 'Download funding record'), record);
-    await page.evaluate(() => { window.payments.release(); delete window.payments.release; window.payments.hold = 'before-broadcast'; });
+    await page.evaluate(() => {
+      window.payments.release(); delete window.payments.release;
+      window.payments.failStartup = true; window.payments.hold = 'before-broadcast';
+    });
+    await button(page, 'Resume signed approval').click();
+    await panel(page).getByRole('alert').filter({ hasText: /Local proving/ }).waitFor();
+    assert.deepEqual(await read(page, 'Download funding record'), record);
+    assert.deepEqual(await page.evaluate(() => [window.payments.resumes, window.payments.signatures, window.payments.broadcasts]), [1, 1, 0]);
     await button(page, 'Resume signed approval').click();
     await page.waitForFunction(() => typeof window.payments.release === 'function');
     assert.deepEqual(await saved(context), funded);
@@ -109,7 +117,7 @@ test('recallable USDCx payments in the wallet host', async t => {
     await list.selectOption(creation.proposalId);
     assert.deepEqual(await read(reader, 'Download funding record'), funded);
     assert.deepEqual(await page.evaluate(() => [window.payments.created, window.payments.approvals, window.payments.resumes,
-      window.payments.signatures, window.payments.broadcasts]), [1, 1, 1, 1, 0]);
+      window.payments.signatures, window.payments.broadcasts]), [1, 1, 2, 1, 0]);
     await page.evaluate(() => window.payments.release());
     await panel(page).getByText(/Transaction submitted/).waitFor();
     assert.equal(await page.evaluate(() => window.payments.broadcasts), 1);

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  FaucetType, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteAssets, NoteAttachment, NoteDetails, NoteFile,
-  NoteMetadata, NoteTag, NoteType, VaultAsset, Word,
+  FaucetType, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteAndArgs, NoteAndArgsArray, NoteAssets,
+  NoteAttachment, NoteDetails, NoteFile, NoteMetadata, NoteTag, NoteType, VaultAsset, Word,
 } from '@miden-sdk/miden-sdk';
 import { importPrivateP2id, inspectPrivateClaim } from '../src/miden/notes/private.ts';
 
@@ -29,6 +29,9 @@ test('a fresh recipient authenticates the selected faucet and claims its private
   assert.notEqual(faucet.id().toString(), other.id().toString());
   const note = issued.toNote();
   const noteId = note.id().toString();
+  const request = (await issuer.feeAwareTransactionRequestBuilder(recipient.id()))
+    .withInputNotes(new NoteAndArgsArray([new NoteAndArgs(note)])).build();
+  const header = (await issuer.transactions.captureAnchor(request)).blockHeader();
   const issuerProof = new FetchedNote(note.id(), note.metadata(), issued.inclusionProof()!);
   const bytesFor = (assets: NoteAssets) => Uint8Array.from(
     NoteFile.fromExpectedNote(new NoteDetails(assets, note.recipient()), note.metadata().tag(), 0).serialize(),
@@ -85,15 +88,18 @@ test('a fresh recipient authenticates the selected faucet and claims its private
   }
   const fresh = await openRecipient(issuer);
   let visible: FetchedNote[] = [];
-  let lookups = 0;
+  let lookups = 0, headers = 0;
   function receive(bytes: Uint8Array, options: { client?: MidenClient; recipientId?: string; faucetId?: string } = {}) {
     return importPrivateP2id(
       options.client ?? fresh,
-      { getNotesById: async ids => {
-        lookups++;
-        assert.deepEqual(ids.map(id => id.toString()), [noteId]);
-        return visible;
-      } },
+      {
+        async getNotesById(ids) {
+          lookups++;
+          assert.deepEqual(ids.map(id => id.toString()), [noteId]);
+          return visible;
+        },
+        async getBlockHeaderByNumber(height) { headers++; assert.equal(height, header.blockNum()); return header; },
+      },
       options.recipientId ?? recipient.id().toString(),
       options.faucetId ?? faucet.id().toString(),
       bytes, noteId, new AbortController().signal,
@@ -112,6 +118,27 @@ test('a fresh recipient authenticates the selected faucet and claims its private
   for (const file of [switched, twoFungibles, mixed]) await assert.rejects(receive(file));
   assert.equal(lookups, 0, 'a locally rejected file must not disclose the note ID to the RPC');
   assert.equal((await receive(original)).status, 'awaiting-inclusion');
+  await t.test('an import requires exactly one row for the requested ID before reading a block', async t => {
+    const sync = t.mock.method(fresh, 'syncChain');
+    visible = [new FetchedNote(forFaucet(other.id().toString())!.id()!, note.metadata(), issued.inclusionProof()!)];
+    await assert.rejects(receive(original), /does not match/i);
+    visible = [issuerProof, new FetchedNote(note.id(), note.metadata(), issued.inclusionProof()!)];
+    await assert.rejects(receive(original), /multiple notes/i);
+    assert.equal(headers, 0);
+    assert.equal(sync.mock.callCount(), 0);
+    assert.equal(await fresh.notes.get(noteId), null);
+  });
+  await t.test('a proof for the other note in this block cannot leave an invalid record in the store', async t => {
+    const imported = t.mock.method(fresh.notes, 'import');
+    const otherProof = forFaucet(other.id().toString())!.inclusionProof()!;
+    visible = [new FetchedNote(note.id(), note.metadata(), otherProof)];
+    await assert.rejects(receive(original), /inclusion proof/i);
+    visible = [issuerProof];
+    const crossed = NoteFile.fromInputNote(InputNote.authenticated(note, otherProof));
+    await assert.rejects(receive(Uint8Array.from(crossed.serialize())), /file.*inclusion proof/i);
+    assert.equal(imported.mock.callCount(), 0);
+    assert.equal(await fresh.notes.get(noteId), null);
+  });
   visible = [issuerProof];
   await assert.rejects(receive(switched, { faucetId: other.id().toString() }), /on-chain commitment/);
   const changedAmount = bytesFor(new NoteAssets([new FungibleAsset(faucet.id(), 99n)]));

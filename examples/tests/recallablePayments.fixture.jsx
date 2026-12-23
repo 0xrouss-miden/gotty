@@ -1,7 +1,7 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { ApprovalPublicationError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, LocalProverUnavailableError } from '@gotty/miden/miden/errors';
 import { openHost } from '../privy/host';
 import { WalletPanel } from '../shared/WalletPanel';
 import { selectPrivyWallet } from './privyWallet.fixture.mjs';
@@ -12,7 +12,7 @@ window.openRecallHost = ({ wallet, accountId, recipient, issuer, creation, recal
   const pause = async event => {
     if (state.hold === event) await new Promise(resolve => { state.release = resolve; });
   };
-  window.connectFixtureSession = async ({ wallet: signer, signal, onOperationUpdate }) => {
+  window.connectFixtureSession = async ({ wallet: signer, signal, proving, onOperationUpdate }) => {
     let active, retained, verifyCheckpoint, proof;
     state.updateOperation = handle => onOperationUpdate(handle, signal);
     const submitted = async (operation, progress, verify) => {
@@ -75,6 +75,8 @@ window.openRecallHost = ({ wallet, accountId, recipient, issuer, creation, recal
       async resumeSignedApproval(id, _signal, progress) {
         state.resumes++;
         if (id !== retained || active?.id !== id) throw new Error('No matching retained approval');
+        if (state.failStartup && proving === 'local') { state.failStartup = false; throw new LocalProverUnavailableError(); }
+        progress('proving');
         await submitted(active.operation, progress, verifyCheckpoint);
       },
       async retryProof() {

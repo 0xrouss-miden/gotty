@@ -1,5 +1,5 @@
 import React from 'react';
-import { ApprovalPublicationError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, LocalProverUnavailableError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createRoot } from 'react-dom/client';
 import { saveOperation, SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
 import { Dashboard, ReviewDialog } from '../../demo/src/ui/dashboard';
@@ -18,14 +18,21 @@ function JournalHost({ session, wallet, snapshot }) {
 window.openOperationHost = ({ mode, wallet, original, swap, payment, history = [] }) => {
   const root = createRoot(document.getElementById('root'));
   const signal = new AbortController().signal;
-  const state = window.selection = { inspections: 0, requests: 0, journalReads: 0, restores: 0 };
+  const state = window.selection = { inspections: 0, requests: 0, journalReads: 0, restores: 0, resumes: 0 };
+  function retrySigned(proposalId, progress) {
+    if (proposalId !== payment.proposalId || state.cancelledProposal) throw new Error('Review unavailable');
+    if (++state.resumes === 1) throw new LocalProverUnavailableError();
+    progress('proving');
+    state.retryProof = true;
+    throw new LocalProverUnavailableError();
+  }
   const session = {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
       if (state.refreshFailed) throw new Error('Status unavailable');
       const notes = mode === 'wallet-claim' ? [{ id: 'public-note', amount: 100n, sender: original.accountId }] : [];
       return { balance: state.balance ?? 0n, history: [], notes, syncHeight: state.height ?? 90, pending: Boolean(state.pending),
-        expired: state.expired, historyUnavailable: state.historyUnavailable, recoveryIncomplete: Boolean(state.recoveryError), recoveryError: state.recoveryError,
+        expired: state.expired, retryProof: state.retryProof, historyUnavailable: state.historyUnavailable, recoveryIncomplete: Boolean(state.recoveryError), recoveryError: state.recoveryError,
         receipt: state.pending ? undefined : state.checkoutReceipt ?? (mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
           : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined),
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
@@ -42,7 +49,12 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment, history = [
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
     cancelReview(proposalId) { state.cancelledProposal = proposalId; },
-    async authorize(proposalId) {
+    async resumeSignedApproval(proposalId, _signal, progress) {
+      if (mode !== 'wallet-signed' || state.requests !== 1) throw new Error('Unexpected resume');
+      retrySigned(proposalId, progress);
+    },
+    async authorize(proposalId, _signal, progress) {
+      if (mode === 'wallet-restored') return retrySigned(proposalId, progress);
       if (mode === 'wallet-unknown' || mode === 'wallet-rejected' || mode === 'wallet-submitted' || mode === 'wallet-claim') {
         // The SDK saves the proposal before asking the wallet. No transaction exists yet.
         const { txId, txExpiresAt, ...approval } = payment;

@@ -107,6 +107,18 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     assert.equal(await fresh.notes.get(noteId), null);
   });
 
+  await t.test('direct fills reject discarded fields before disclosure, just like checkout', async () => {
+    const confirm = t.mock.fn(() => true);
+    await assert.rejects(prepare(full, confirm, noteId.slice(2)), /original swap note ID/i);
+    await assert.rejects(prepare(new Uint8Array(), confirm), /original swap note file/i);
+    for (const source of [full, tagged, bare]) {
+      const extended = Uint8Array.from([...source, 0xa2, 0x06, 0x03, 1, 2, 3]);
+      assert.deepEqual(Uint8Array.from(NoteFile.deserialize(extended).serialize()), Uint8Array.from(source));
+      await assert.rejects(prepare(extended, confirm), /canonical encoding/i);
+    }
+    assert.deepEqual([confirm.mock.callCount(), lookups, headers, syncs.mock.callCount()], [0, 0, 0, 0]);
+  });
+
   await t.test('an ID, a public note or a return redirected under the maker tag is rejected locally', async () => {
     const fullFile = (n: Note) => NoteFile.fromInputNote(InputNote.authenticated(n, proof)).serialize();
     const publicOffer = new Note(note.assets(), new NoteMetadata(maker.id(), NoteType.Public, note.metadata().tag()), note.recipient());
@@ -124,7 +136,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       new NoteRecipient(note.recipient().serialNum(), NoteScript.swap(), new NoteStorage(new FeltArray(publicSlots))));
     let prompts = 0;
     for (const [bytes, id, reason] of [
-      [NoteFile.fromNoteId(note.id()).serialize(), noteId, /no swap offer details/i],
+      [NoteFile.fromNoteId(note.id()).serialize(), noteId, /no offer details/i],
       [fullFile(switchedIssuer), noteId, /offer ID or metadata/i],
       [fullFile(publicOffer), publicOffer.id().toString(), /offer ID or metadata/i],
       [fullFile(redirected), redirected.id().toString(), /does not target the maker/i],
@@ -136,6 +148,14 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     assert.equal(await fresh.notes.get(noteId), null);
   });
 
+  await t.test('empty and ambiguous responses stop the fill before any block lookup or import', async t => {
+    const lookup = t.mock.method(rpc, 'getNotesById', async (): Promise<FetchedNote[]> => []);
+    await assert.rejects(prepare(full, () => true), /not been included/i);
+    lookup.mock.mockImplementationOnce(async () => [rpcNote, new FetchedNote(note.id(), note.metadata(), otherProof)]);
+    await assert.rejects(prepare(tagged, () => true), /on-chain offer/i);
+    assert.deepEqual([headers, syncs.mock.callCount()], [0, 0]);
+  });
+
   await t.test('a changed amount and a genuine proof for the adjacent leaf cannot authenticate the file', async () => {
     const assets = new NoteAssets([new FungibleAsset(offeredToken.id(), receive.amount + 1n)]);
     const changed = NoteFile.fromExpectedNote(new NoteDetails(assets, note.recipient()), note.metadata().tag(), 0);
@@ -143,6 +163,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
     visible = new FetchedNote(note.id(), note.metadata(), otherProof);
     await assert.rejects(prepare(tagged, () => true), /proof/i);
     visible = rpcNote;
+    const crossed = NoteFile.fromInputNote(InputNote.authenticated(note, otherProof)).serialize();
+    await assert.rejects(prepare(crossed, () => true), /file.*inclusion proof/i);
+    assert.equal(syncs.mock.callCount(), 0);
     assert.equal(await fresh.notes.get(noteId), null);
   });
 

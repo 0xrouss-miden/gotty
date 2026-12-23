@@ -47,7 +47,10 @@ test('a proof can only be resent under the original reservation', async t => {
       if (mode === 'lost response') Object.assign(signingWallet, { signProposal });
       const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
       let guarded!: Signer, requestAuth = false;
-      t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => { guarded = signer; });
+      t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => {
+        guarded = signer;
+        return { storeId: `${ack.commitment}:${signer.commitment}`.toLowerCase() };
+      });
       const checkpoints: OperationHandle[] = [];
       const lifetime = new AbortController(), caller = new AbortController();
       t.mock.method(MidenClient, 'create', async () => local);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { FaucetType, FetchedNote, MidenClient, NoteId, NoteType, Word, type NoteFile, type NoteTag } from '@miden-sdk/miden-sdk';
+import { FaucetType, FetchedNote, MidenClient, Note, NoteId, NoteRecipient, NoteType, Word, type NoteFile, type NoteTag } from '@miden-sdk/miden-sdk';
 import { payeeScripts } from '../src/miden/account/assets.ts';
 import { NoteSearch, type SearchedNotes } from '../src/miden/account/note-search.ts';
 import { prepareClaim } from '../src/miden/payments/prepare.ts';
@@ -25,9 +25,18 @@ async function busyTag(t: TestContext) {
 
   const height = 2_000_000;
   const entries = new Map<string, { block: number; content: typeof foreign }>();
-  const put = (content: typeof foreign, block: number, id = content.note.id().toString()) => { entries.set(id, { block, content }); return id; };
+  const put = (content: typeof foreign, block: number, serial?: Word) => {
+    if (serial) {
+      const { note, proof } = content;
+      const recipient = new NoteRecipient(serial, note.recipient().script(), note.recipient().storage());
+      content = { note: new Note(note.assets(), note.metadata(), recipient), proof };
+    }
+    const id = content.note.id().toString();
+    entries.set(id, { block, content });
+    return id;
+  };
   const [old, claimed, recent] = [put(mine[0], 0), put(mine[1], 1_950_000), put(mine[2], height)];
-  const others = Array.from({ length: 3_000 }, (_, n) => put(foreign, 1_700_100 + n * 100, new Word(new BigUint64Array([BigInt(n + 1), 0n, 0n, 0n])).toHex()));
+  const others = Array.from({ length: 3_000 }, (_, n) => put(foreign, 1_700_100 + n * 100, new Word(new BigUint64Array([BigInt(n + 1), 0n, 0n, 0n]))));
   const spent = new Set([mine[1].note.nullifier().toHex()]);
 
   const ranges: [from: number, to: number][] = [], reads: string[][] = [];
@@ -169,6 +178,29 @@ test('a permanently omitted note leaves a retryable interval without hiding olde
   assert.deepEqual(reload.saves.at(-1), { from: 0, to: f.height, open: [f.recent, f.old], scripts: f.scripts });
 });
 
+test('a public search retries ambiguous rows without importing a different or unsolicited payment', async t => {
+  const f = await busyTag(t);
+  const read = f.rpc.getNotesById;
+  const saved = { from: 1, to: f.height, open: [], scripts: f.scripts };
+  for (const mode of ['different body', 'duplicate']) {
+    const { run, saves, importFound } = f.search({ saved });
+    f.rpc.getNotesById = async ids => {
+      assert.deepEqual(ids.map(String), [f.old]);
+      const [old, recent] = await read([ids[0], NoteId.fromHex(f.recent)]);
+      return mode === 'duplicate' ? [old, old, recent]
+        : [new FetchedNote(ids[0], recent.metadata, recent.inclusionProof, recent.note), recent];
+    };
+    await run.resume();
+    assert.equal(await importFound(), false);
+    assert.deepEqual(f.imported, []);
+    assert.deepEqual(saves.at(-1)?.pending, [[0, 0]]);
+    f.rpc.getNotesById = read;
+    await run.resume();
+    assert.equal(await importFound(), true);
+    assert.deepEqual(f.imported.splice(0), [f.old]);
+  }
+});
+
 test('abort before the first block lookup stops a new search without contacting the RPC', async t => {
   const f = await busyTag(t);
   const stop = new AbortController();
@@ -244,7 +276,7 @@ test('a record that cannot be trusted starts a new search', async t => {
 
 test('many payments reach the account a few at a time, and one that fails is not lost', async t => {
   const f = await busyTag(t);
-  for (let n = 1; n <= 11; n++) f.put(f.mine[2], 1_000, new Word(new BigUint64Array([0n, BigInt(n), 0n, 0n])).toHex());
+  for (let n = 1; n <= 11; n++) f.put(f.mine[2], 1_000, new Word(new BigUint64Array([0n, BigInt(n), 0n, 0n])));
   const { run, importFound } = f.search();
   await run.resume();
   f.refuse.push(new Error('Unavailable'));

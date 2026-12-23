@@ -1,6 +1,6 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
-import { GuardianSessionEndedError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
@@ -88,7 +88,7 @@ export class WaasOnboardingIncompleteError extends Error {}
 
 const scenario = window.signing = {
   authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
-  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [], claimChecks: [],
+  connections: 0, signatures: 0, resumes: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [], claimChecks: [],
 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
@@ -145,6 +145,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   scenario.suspend = () => guardian.abort(new PilotError('The browser suspended this page.'));
   let pending = false;
   let operation;
+  let retained;
   const propose = nonce => operation = { version: 1, network: 'testnet', accountId: id, guardianCommitment: word(101),
     proposalId: word(++scenario.attempts), nonce, scanFrom: 98, approvalExpiresAt: 130 };
   // The SDK saves the transaction ID just before it submits.
@@ -155,7 +156,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   }
   return {
     id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
-    watchAccount: () => () => {}, async close() {}, cancelReview() {},
+    watchAccount: () => () => {}, async close() {}, cancelReview() { retained = undefined; },
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
       return { balance: scenario.balance ?? 0n, notes: [note], pending, syncHeight: pending ? 131 : 105,
@@ -220,12 +221,23 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       lifetime.throwIfAborted();
       wallet.onSignature();
       scenario.signatures++;
+      if (scenario.outcome === 'unpublished') {
+        retained = proposalId;
+        throw new ApprovalPublicationError(proposalId, new Error('Lost response'));
+      }
       progress('proving');
       await hold('finishProof');
       await submit(lifetime, progress);
       await hold('finishSubmission');
       pending = true;
       throw new PilotError('Synthetic submission error');
+    },
+    async resumeSignedApproval(proposalId, lifetime, progress) {
+      lifetime.throwIfAborted();
+      if (retained !== proposalId || proving !== 'local') throw new Error('Unexpected resume');
+      if (++scenario.resumes === 1) throw new LocalProverUnavailableError();
+      progress('proving');
+      await submit(lifetime, progress);
     },
     async retryProof(lifetime, progress) {
       delete scenario.outcome;

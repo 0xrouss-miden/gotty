@@ -266,35 +266,50 @@ function includedNote(bytes: Uint8Array, noteId: string, recipientId: string, fe
   return { note: full ?? committed, file };
 }
 
+type PaymentRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber'>;
+type PaymentInput = Pick<PrivateNoteFile, 'noteId' | 'recipientId' | 'bytes'>;
+
+/** Authenticate before touching the store or sending the note to its recipient. */
+async function confirmedPayment(
+  rpc: PaymentRpc, { noteId, recipientId, bytes }: PaymentInput, own: OwnNativeHandle, check: () => void, allowBareNote = false,
+) {
+  // The browser RPC takes ownership of the NoteId wrappers in the array.
+  const records = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+  check();
+  if (records.length > 1) throw new PilotError('Miden returned multiple notes for the private payment.');
+  const [fetched] = records;
+  if (!fetched) return;
+  const { note, file } = includedNote(bytes, noteId, recipientId, fetched, own, allowBareNote);
+  const proof = own(fetched.inclusionProof);
+  const inclusion = await verifyPrivateInclusion(rpc, noteId, proof, file, check);
+  return { note, proof, inclusion, recipientId };
+}
+
 export async function importPrivateP2id(
-  client: MidenClient, rpc: Pick<RpcClient, 'getNotesById'>, recipientId: string, faucetId: string,
+  client: MidenClient, rpc: PaymentRpc, recipientId: string, faucetId: string,
   bytes: Uint8Array, expectedNoteId: string, signal: AbortSignal,
 ): Promise<PrivateNoteImport> {
   const { noteId } = readPayment(bytes, expectedNoteId, recipientId, faucetId);
   const scope = nativeHandleScope(), { own } = scope;
   try {
     signal.throwIfAborted();
-    // The browser RPC takes ownership of the NoteId wrappers in the array.
-    const [fetched] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    const confirmed = await confirmedPayment(rpc, { noteId, recipientId, bytes }, own, () => signal.throwIfAborted());
     signal.throwIfAborted();
-    if (!fetched) return { noteId, status: 'awaiting-inclusion' };
-    const { note } = includedNote(bytes, noteId, recipientId, fetched, own, false);
-    return await storeAuthenticatedNote(client, note, own(fetched.inclusionProof), signal);
+    if (!confirmed) return { noteId, status: 'awaiting-inclusion' };
+    return await storeAuthenticatedNote(client, confirmed.note, confirmed.proof, signal);
   } finally { scope.close(); }
 }
 
 /** Hand an included note to its recipient through Note Transport, which keeps one copy of each note ID. */
 export async function relayPrivateNote(
-  notes: Pick<MidenClient['notes'], 'sendPrivate'>, rpc: Pick<RpcClient, 'getNotesById'>,
-  { noteId, recipientId, bytes }: Pick<PrivateNoteFile, 'noteId' | 'recipientId' | 'bytes'>, check: () => void,
+  notes: Pick<MidenClient['notes'], 'sendPrivate'>, rpc: PaymentRpc, payment: PaymentInput, check: () => void,
 ): Promise<boolean> {
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    const [fetched] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    const confirmed = await confirmedPayment(rpc, payment, own, check);
     check();
-    if (!fetched) return false;
-    const { note } = includedNote(bytes, noteId, recipientId, fetched, own, false);
-    await notes.sendPrivate({ note, to: recipientId, inclusionProof: own(fetched.inclusionProof) });
+    if (!confirmed) return false;
+    await notes.sendPrivate({ note: confirmed.note, to: confirmed.recipientId, inclusionProof: confirmed.proof });
     return true;
   } finally { scope.close(); }
 }
@@ -312,7 +327,7 @@ export async function findPrivateClaim(
   } finally { scope.close(); }
 }
 
-type ClaimRpc = Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber' | 'getNullifierCommitHeight'>;
+type ClaimRpc = PaymentRpc & Pick<RpcClient, 'getNullifierCommitHeight'>;
 export type VerifiedClaimInput = {
   noteId: string; senderId: string; nullifier: string; inclusion: { block: number; index: number }; serializedNote: string;
 };
@@ -358,16 +373,30 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
   signal.throwIfAborted();
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    const [fetched, extra] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    const confirmed = await confirmedPayment(rpc, { noteId, recipientId, bytes: noteBytes }, own, () => signal.throwIfAborted(), true);
     signal.throwIfAborted();
-    if (!fetched) throw new PrivateClaimUnavailableError('awaiting-inclusion', noteId);
-    if (extra) throw new PilotError('Miden returned multiple notes for the private payment.');
-    const { note, file } = includedNote(noteBytes, noteId, recipientId, fetched, own, true);
-    const proof = own(fetched.inclusionProof);
+    if (!confirmed) throw new PrivateClaimUnavailableError('awaiting-inclusion', noteId);
+    const { note, proof, inclusion } = confirmed;
+    const input = { noteId, senderId: own(own(note.metadata()).sender()).toString(), nullifier: own(note.nullifier()).toHex(),
+      inclusion, serializedNote: noteToBase64(note) };
+    await checkClaimUnspent(rpc, input, signal);
+    const imported = await storeAuthenticatedNote(client, note, proof, signal);
+    signal.throwIfAborted();
+    if (imported.status === 'consumed') throw new PrivateClaimUnavailableError('consumed', noteId);
+    return input;
+  } finally { scope.close(); }
+}
+
+/** Authenticate both the RPC proof and any proof carried by the file against the same block. */
+export async function verifyPrivateInclusion(
+  rpc: Pick<RpcClient, 'getBlockHeaderByNumber'>, noteId: string, proof: NoteInclusionProof, file: NoteFile | undefined, check: () => void,
+) {
+  const scope = nativeHandleScope(), { own } = scope;
+  try {
     const location = own(proof.location());
     const inclusion = { block: location.blockNum(), index: location.blockNoteTreeIndex() };
     const header = own(await rpc.getBlockHeaderByNumber(inclusion.block));
-    signal.throwIfAborted();
+    check();
     const root = own(header.noteRoot()), leaf = own(Word.fromHex(noteId));
     if (header.blockNum() !== inclusion.block || !own(proof.notePath()).verify(BigInt(inclusion.index), leaf, root)) {
       throw new PilotError('The private note has no inclusion proof in its Miden block.');
@@ -380,13 +409,7 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
         throw new PilotError('The file’s inclusion proof differs from the committed private note.');
       }
     }
-    const input = { noteId, senderId: own(own(note.metadata()).sender()).toString(), nullifier: own(note.nullifier()).toHex(),
-      inclusion, serializedNote: noteToBase64(note) };
-    await checkClaimUnspent(rpc, input, signal);
-    const imported = await storeAuthenticatedNote(client, note, proof, signal);
-    signal.throwIfAborted();
-    if (imported.status === 'consumed') throw new PrivateClaimUnavailableError('consumed', noteId);
-    return input;
+    return inclusion;
   } finally { scope.close(); }
 }
 

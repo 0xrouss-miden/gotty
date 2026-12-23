@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
-import type { TestContext } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { readPaymentRequest, type PaymentRequestFrame, type PaymentResponseFrame } from '../../src/dapp/protocol.ts';
+
+// The demo loads source. A merchant or wallet may load the compiled entry in a different frame.
+// Use the same wire fixtures to enforce the protocol on both sides of that build boundary.
+export function frameContracts<T>(source: T, packaged: T) {
+  return (name: string, run: (t: TestContext, api: T) => Promise<void>) => {
+    for (const [label, api] of [['source', source], ['packaged', packaged]] as const) {
+      test(label + ' · ' + name, { timeout: 5_000 }, t => run(t, api));
+    }
+  };
+}
 
 export const wallet = 'https://wallet.example';
 const merchant = 'https://shop.example';

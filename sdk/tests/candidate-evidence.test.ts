@@ -120,7 +120,9 @@ test('expired candidate inspection reconciles the signed window against the guar
     for (const name of ['getBlockHeaderByNumber', 'syncTransactions', 'getAccountProof'] as const) {
       t.mock.method(RpcClient.prototype, name, sources.rpc[name]);
     }
-    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    t.mock.method(MultisigClient.prototype, 'startSession', async (signer: EcdsaSigner) => ({
+      storeId: `${handle.guardianCommitment}:${signer.commitment}`.toLowerCase(),
+    }));
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     t.mock.method(RpcClient.prototype, 'syncNotes', async () => { throw new Error('Unavailable'); });
     async function openSession(t: TestContext) {

@@ -1,6 +1,6 @@
 import { connectMiden, fromTypedDataSigner } from '@gotty/miden';
 import { connectGuardianSigner } from '@gotty/miden/signer';
-import { MidenClient } from '@miden-sdk/miden-sdk';
+import { ChainAnchor, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 
 let session, ledger;
 const bytes = base64 => Uint8Array.fromBase64(base64);
@@ -23,8 +23,19 @@ window.importPayout = {
       return session.id;
     } finally { MidenClient.create = create; }
   },
-  import(fixture) {
-    return session.importPrivateNote(bytes(fixture.file), fixture.noteId, { faucetId: fixture.faucet });
+  async import(fixture) {
+    // Keep GetNotesById on gRPC. The issuer's serialized anchor supplies the exact mined header.
+    const read = RpcClient.prototype.getBlockHeaderByNumber;
+    RpcClient.prototype.getBlockHeaderByNumber = async block => {
+      if (!fixture.anchor) throw new Error('An absent payout has no block to read.');
+      const anchor = ChainAnchor.deserialize(bytes(fixture.anchor));
+      try {
+        if (block !== anchor.blockNum()) throw new Error('Expected the payout’s inclusion block.');
+        return anchor.blockHeader();
+      } finally { anchor.free(); }
+    };
+    try { return await session.importPrivateNote(bytes(fixture.file), fixture.noteId, { faucetId: fixture.faucet }); }
+    finally { RpcClient.prototype.getBlockHeaderByNumber = read; }
   },
   async claim(fixture) {
     try {

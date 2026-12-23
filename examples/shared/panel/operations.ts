@@ -1,6 +1,7 @@
 import type { AccountSnapshot, MidenSession, ProvingMode } from '@gotty/miden';
-import { ApprovalPublicationError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { WalletRequestError } from '@gotty/miden/miden/errors';
 import { isIncludedReceipt } from '@gotty/miden/operations';
+import { approvalAttempt } from '../approvalAttempt';
 import { isSwap, resumesApproval, type Binding, type PanelReview, type TrackedOperation } from './state';
 import { readSwap, saveSwap, SwapSaveError, type StoredSwap } from './swapCheckpoint';
 import type { Panel } from './useMidenPanel';
@@ -126,16 +127,20 @@ export function operationActions({ address, view, update, run }: Panel) {
       update(current, { checkStatus: true, unresolvedProposal: undefined, swapKind: current.swapKind, returnClaim, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined,
         snapshot: view.snapshot && { ...view.snapshot, receipt: undefined } });
       let keepSignedReview = false;
+      const { progress, retained } = approvalAttempt(session.signal, current.lifetime.signal);
       try {
-        if (resuming && view.restoredApprovalId !== review.id) await session.resumeSignedApproval(review.id, current.lifetime.signal);
-        else await session.authorize(review.id, current.lifetime.signal);
+        if (resuming && view.restoredApprovalId !== review.id) await session.resumeSignedApproval(review.id, current.lifetime.signal, progress);
+        else await session.authorize(review.id, current.lifetime.signal, progress);
       }
       catch (error) {
-        if (error instanceof ApprovalPublicationError && error.proposalId === review.id &&
-            !session.signal.aborted && !current.lifetime.signal.aborted) {
+        const reason = retained(error, review.id, resuming);
+        if (reason) {
           keepSignedReview = true;
-          update(current, { signedReviewId: review.id });
-          return;
+          if (reason === 'publication') {
+            update(current, { signedReviewId: review.id });
+            return;
+          }
+          // Startup precedes checkpointing. Restore any previous swap below and surface the error.
         }
         if (resuming && error instanceof SwapSaveError && error.beforeApproval) {
           throw new Error('The tab could not save the checkpoint for this signed approval. Check its status.', { cause: error });

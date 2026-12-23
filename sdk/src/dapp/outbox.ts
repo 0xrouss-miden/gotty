@@ -27,10 +27,13 @@ export function copySavedPrivatePayment(payment: SavedPrivatePayment): SavedPriv
     file: { ...payment.file, bytes: Uint8Array.from(payment.file.bytes) }, ...(payment.acknowledged && { acknowledged: true }) };
 }
 
+export function sameOutboxOperation(a: OperationHandle, b: OperationHandle): boolean {
+  return sameReviewedOperation(a, b) && a.txId === b.txId && a.txExpiresAt === b.txExpiresAt;
+}
+
 export function samePrivatePayment(a: SavedPrivatePayment, b: SavedPrivatePayment): boolean {
   const left = a.file, right = b.file;
-  return sameDeliveryKey(a.key, b.key) && a.fingerprint === b.fingerprint && sameReviewedOperation(a.operation, b.operation) &&
-    a.operation.txId === b.operation.txId && a.operation.txExpiresAt === b.operation.txExpiresAt &&
+  return sameDeliveryKey(a.key, b.key) && a.fingerprint === b.fingerprint && sameOutboxOperation(a.operation, b.operation) &&
     left.proposalId === right.proposalId && left.noteId === right.noteId && left.senderId === right.senderId &&
     left.recipientId === right.recipientId && left.faucetId === right.faucetId && left.amount === right.amount &&
     left.bytes.length === right.bytes.length && left.bytes.every((byte, i) => byte === right.bytes[i]);

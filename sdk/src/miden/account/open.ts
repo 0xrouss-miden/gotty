@@ -34,9 +34,15 @@ export function supportsSigner(policy: Pick<Multisig, 'threshold' | 'signers'>, 
     approver.commitment.toLowerCase() === signer.commitment.toLowerCase();
 }
 
-async function recoverAccount(
+// The multisig client exposes the requested ID separately from the account it decoded.
+function matchesAccount(account: Multisig, selected: string, signer: Signer, storeId: string): boolean {
+  return account.accountId === selected && withNativeHandles(own => own(account.account.id()).toString()) === selected &&
+    supportsSigner(account, signer) && storeId === account.guardianCommitment.toLowerCase() + ':' + signer.commitment.toLowerCase();
+}
+
+async function selectExistingAccount(
   client: MultisigClient, signer: Signer, ids: string[], selection: AccountSelection, signal: AbortSignal,
-): Promise<Multisig> {
+): Promise<string> {
   let candidates = ids;
   if (ids.length > 1 && selection.accountId === undefined) {
     // Lookup returns only IDs. Inspect each policy before offering a choice, and import only the chosen account.
@@ -51,9 +57,7 @@ async function recoverAccount(
     }));
     candidates = ids.filter((_, index) => compatible[index]);
   }
-  const id = await chooseAccount(candidates, selection, signal);
-  signal.throwIfAborted();
-  return client.load(id, signer);
+  return chooseAccount(candidates, selection, signal);
 }
 
 export function checkGuardianStatus(status: Pick<StatusResponse, 'status' | 'environment' | 'version' | 'sessions'>) {
@@ -117,9 +121,7 @@ export async function openAccount(
       throw error;
     });
     assertSession();
-    const id = withNativeHandles(own => own(account.account.id()).toString());
-    if (id !== known.accountId || account.accountId !== id || !supportsSigner(account, signer) ||
-        grant.storeId !== account.guardianCommitment.toLowerCase() + ':' + signer.commitment.toLowerCase()) {
+    if (!matchesAccount(account, known.accountId, signer, grant.storeId)) {
       reconnect.forget();
       throw new PilotError('This account does not match the selected wallet and Guardian. Reconnect to check available accounts.');
     }
@@ -128,7 +130,7 @@ export async function openAccount(
   const lookup = async () => {
     const { accounts } = await guardian.lookupAccountByKeyCommitment(signer.commitment);
     assertSession();
-    const ids = [...new Set(accounts.map(match => match.accountId))];
+    const ids = [...new Set(accounts.map(match => match.accountId.toLowerCase()))];
     // A later reload without an explicit ID must offer the chooser again.
     if (ids.length > 1) reconnect?.forget('multiple');
     return ids;
@@ -136,24 +138,20 @@ export async function openAccount(
   let ids = await lookup();
   assertSession();
 
-  let account: Multisig;
-  let recovered = ids.length > 0;
-  if (requested !== undefined && !ids.some(id => id.toLowerCase() === requested)) {
+  let created: Multisig | undefined;
+  if (requested !== undefined && !ids.includes(requested)) {
     throw new PilotError('The selected Miden account is unavailable for this wallet.');
   }
-  if (recovered) {
+  if (ids.length) {
     notify(() => progress('recovery'));
     assertSession();
-    await multisigs.startSession(signer, grantOptions);
-    assertSession();
-    account = await recoverAccount(multisigs, signer, ids, selection, signal);
   } else {
     const { commitment } = await guardian.getPubkey(signer.scheme);
     // The seed builds a reproducible account ID. Authorization still requires the private signer.
     const identity = new TextEncoder().encode(`gotty:testnet:v1:${signer.commitment}:${commitment}`);
     const seed = new Uint8Array(await crypto.subtle.digest('SHA-256', identity));
     assertSession();
-    account = await multisigs.create({
+    const account = await multisigs.create({
       threshold: 1,
       signerCommitments: [signer.commitment],
       guardianCommitment: commitment,
@@ -164,24 +162,26 @@ export async function openAccount(
     assertSession();
     try {
       await account.registerOnGuardian();
+      created = account;
     } catch (error) {
       assertSession();
       ids = await lookup();
       if (!ids.includes(account.accountId)) throw error;
-      recovered = true;
     }
     assertSession();
-    await multisigs.startSession(signer, grantOptions);
-    assertSession();
-    if (recovered) account = await recoverAccount(multisigs, signer, ids, selection, signal);
   }
 
-  if (!supportsSigner(account, signer)) {
-    throw new PilotError('The selected account requires a different signing policy.');
-  }
+  const grant = await multisigs.startSession(signer, grantOptions);
   assertSession();
+  const selected = created?.accountId ?? await selectExistingAccount(multisigs, signer, ids, selection, signal);
+  assertSession();
+  const account = created ?? await multisigs.load(selected, signer);
+  assertSession();
+  if (!matchesAccount(account, selected, signer, grant.storeId)) {
+    throw new PilotError('This account does not match the selected wallet and Guardian. Reconnect to check available accounts.');
+  }
   const remembered: Hint | undefined = signer.publicKey && ids.length <= 1
     ? { publicKey: signer.publicKey, accountId: account.accountId } : undefined;
   if (remembered) reconnect?.remember(remembered);
-  return { account, recovered, remembered };
+  return { account, recovered: !created, remembered };
 }

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const sdk = fileURLToPath(new URL('../', import.meta.url));
-const manifest: { exports: Record<string, string>; imports: { '#session-store': Record<string, string> } } =
+const manifest: { exports: Record<string, string>; imports: { '#session-store': Record<string, string> };
+  dependencies: Record<string, string>; peerDependencies: Record<string, string> } =
   JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'));
 
 const isDynamic = (name: string) => name.startsWith('@dynamic-labs-sdk/') || name.startsWith('@dynamic-labs/');
@@ -45,6 +46,26 @@ test('compiled SDK modules have no static import cycles or missing internal targ
   }
   const dist = join(sdk, 'dist');
   for (const file of readdirSync(dist, { recursive: true, encoding: 'utf8' })) if (file.endsWith('.js')) visit(join(dist, file));
+});
+
+test('all emitted imports, including lazy chunks and workers, resolve inside the package or to declared dependencies', () => {
+  const dist = join(sdk, 'dist');
+  const files = new Set(readdirSync(dist, { recursive: true, encoding: 'utf8' })
+    .filter(name => name.endsWith('.js')).map(name => resolve(dist, name)));
+  const dependencies = new Set([...Object.keys(manifest.dependencies), ...Object.keys(manifest.peerDependencies)]);
+  for (const file of files) {
+    const code = readFileSync(file, 'utf8');
+    const targets = ts.preProcessFile(code, true, true).importedFiles.map(entry => entry.fileName);
+    for (const match of code.matchAll(/new URL\(['"]([^'"]+)['"],\s*import\.meta\.url\)/g)) targets.push(match[1]);
+    for (const name of targets) {
+      if (name.startsWith('.')) assert.ok(files.has(resolve(dirname(file), name)), file + ' imports missing ' + name);
+      else if (name.startsWith('node:')) assert.equal(file, resolve(sdk, manifest.imports['#session-store'].node));
+      else if (name !== '#session-store') {
+        const pkg = name.split('/').slice(0, name.startsWith('@') ? 2 : 1).join('/');
+        assert.ok(dependencies.has(pkg), file + ' imports undeclared ' + name);
+      }
+    }
+  }
 });
 
 test('lightweight package entries leave Miden, proving and optional wallets behind their import boundaries', () => {

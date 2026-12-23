@@ -159,7 +159,9 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
     t.mock.method(api, 'getCanonicalNonce', async () => ({ accountId: recipientId, nonce: Number(receiver.nonce().asInt()), commitment: state.commitment }));
     t.mock.method(api, 'getDeltaHistory', async () => ({ entries: [] }));
     t.mock.method(api, 'getDeltaProposals', async () => []);
-    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    t.mock.method(MultisigClient.prototype, 'startSession', async () => ({
+      storeId: `${guardianCommitment}:${signer.commitment}`.toLowerCase(),
+    }));
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     t.mock.method(MidenClient, 'create', async () => device);
     t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));

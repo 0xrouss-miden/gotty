@@ -15,7 +15,7 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   const {
     accountFile, accountId, advance, chain, drafts, earlierOffer, guardian, guardianApi, header, listings, network,
     nextPayout, now, offeredToken, openDevice, otherDraft, otherFetched, otherNote, otherProof, otherToken, owner,
-    post, proof, secondId, session, state, taker,
+    post, proof, rpcNote, secondId, session, state, taker,
   } = await createGuardianFixture(t);
 
   const local = await openDevice(chain, accountFile);
@@ -82,6 +82,17 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   included = false;
   await assert.rejects(wallet.preparePrivateClaim(payout), unavailable('awaiting-inclusion'));
   included = true;
+  for (const prepare of [
+    () => wallet.preparePrivateClaim(payout),
+    () => wallet.preparePrivateFungibleClaim({ ...payout, expectedAssets: [{ faucetId: payout.faucetId, amount: payout.amount }] }),
+  ]) {
+    lookup.mock.mockImplementationOnce(async () => [new FetchedNote(rpcNote.noteId, otherNote.metadata(), otherProof)]);
+    await assert.rejects(prepare(), /does not match/i);
+    lookup.mock.mockImplementationOnce(async () => [otherFetched, new FetchedNote(otherNote.id(), otherNote.metadata(), otherProof)]);
+    await assert.rejects(prepare(), /multiple notes/i);
+  }
+  assert.equal(checkSpent.mock.callCount(), 0);
+  assert.equal(await local.notes.get(secondId), null);
   badProof = true;
   await assert.rejects(wallet.preparePrivateClaim(payout), /inclusion proof/i);
   assert.equal(checkSpent.mock.callCount(), 0);

@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { test, type TestContext } from 'node:test';
+import type { TestContext } from 'node:test';
 import type { MidenConsumeTransaction, MidenSendTransaction, MidenTransaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { BaseWalletAdapter, WalletReadyState } from '@miden-sdk/miden-wallet-adapter-base/dist/adapter.js';
 import { WalletNotConnectedError, WalletTransactionError } from '@miden-sdk/miden-wallet-adapter-base/dist/errors.js';
 import { AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
 import { bech32m } from '@scure/base';
-import { GottyPaymentOutputError, GottyPaymentStatusError, GottyPrivateClaimUnavailableError, GottyWalletAdapter, type GottyPrivateClaim, type GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
-import { paymentDisconnect, paymentReply, privateFileReply } from '../src/dapp/protocol.ts';
-import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
+import type { GottyPaymentStatusError, GottyPrivateClaim, GottyWalletAdapterOptions } from '../src/wallet-adapter.ts';
+import * as source from '../src/wallet-adapter.ts';
+import * as packaged from '@gotty/miden/wallet-adapter';
+import { paymentDisconnect, paymentError, paymentReply, privateFileReply } from '../src/dapp/protocol.ts';
+import { deferred, frameContracts, merchantFrame, wallet } from './helpers/payment-frame.ts';
+
+const adapterTest = frameContracts(source, packaged);
 
 // Independently generated AccountId / Address pairs from the browser MockChain fixture.
 const payer = { id: '0x9aa0b2fbbbf70d416310f9553d4772', address: 'mtst1azd2pvhmh0ms6strzru42028wgcddq9t' };
@@ -18,7 +22,8 @@ const send: MidenSendTransaction = { senderAddress: payer.id, recipientAddress: 
 const scope = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, AllowedPrivateData.None] as const;
 const included = { status: 'included', txId: '0x' + 'ab'.repeat(32), block: 47 } as const;
 
-async function selectAdapter(t: TestContext, getRequestId: GottyWalletAdapterOptions['getRequestId'], publicPaymentOutput?: GottyWalletAdapterOptions['publicPaymentOutput']) {
+async function selectAdapter(t: TestContext, GottyWalletAdapter: typeof source.GottyWalletAdapter,
+  getRequestId: GottyWalletAdapterOptions['getRequestId'], publicPaymentOutput?: GottyWalletAdapterOptions['publicPaymentOutput']) {
   const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId, publicPaymentOutput });
   t.after(() => adapter.disconnect());
   const frame = merchantFrame(t);
@@ -29,7 +34,7 @@ async function selectAdapter(t: TestContext, getRequestId: GottyWalletAdapterOpt
   return { ...frame, adapter };
 }
 
-test('official selection requires a supported public grant, reflects its address and releases on host revocation', async t => {
+adapterTest('official selection requires a supported public grant, reflects its address and releases on host revocation', async (t, { GottyWalletAdapter }) => {
   const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId: () => 'invoice' });
   assert.ok(adapter instanceof BaseWalletAdapter);
   assert.equal(adapter.readyState, WalletReadyState.Unsupported);
@@ -69,7 +74,7 @@ test('official selection requires a supported public grant, reflects its address
   assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
 
-test('WalletProvider asset discovery honors the selected scope without spending methods or an implicit upgrade', async t => {
+adapterTest('WalletProvider asset discovery honors the selected scope without spending methods or an implicit upgrade', async (t, { GottyWalletAdapter }) => {
   const adapter = new GottyWalletAdapter({ hostOrigin: wallet, fungibleAssets: true });
   t.after(() => adapter.disconnect());
   const frame = merchantFrame(t);
@@ -109,7 +114,7 @@ test('WalletProvider asset discovery honors the selected scope without spending 
   await assert.rejects(denied, { name: 'WalletPrivateDataPermissionError' });
 });
 
-test('the faucet returned by a balance read can be used in a send and a private claim', async t => {
+adapterTest('the faucet returned by a balance read can be used in a send and a private claim', async (t, { GottyWalletAdapter }) => {
   const expectedIssuer = '0x4cbdcaffe75f0a317482224dae6436';
   const adapter = new GottyWalletAdapter({
     hostOrigin: wallet, fungibleAssets: true, getRequestId: () => 'purchase',
@@ -139,7 +144,52 @@ test('the faucet returned by a balance read can be used in a send and a private 
   }
 });
 
-test('a failed merchant save cannot report a financial denial or acknowledge the private file', async t => {
+adapterTest('the adapter scopes private purchase and payout failures to their own saved IDs', async (t, { GottyWalletAdapter, GottyPaymentStatusError, GottyPrivateClaimUnavailableError }) => {
+  const purchase = t.mock.fn(() => 'purchase');
+  const adapter = new GottyWalletAdapter({
+    hostOrigin: wallet, getRequestId: () => assert.fail('Unexpected public purchase'),
+    privateP2idSend: { recipientId: recipient, getRequestId: purchase },
+    privateP2idClaim: { getRequestId: () => 'payout' },
+  });
+  t.after(() => adapter.disconnect());
+  const frame = merchantFrame(t);
+  const opening = adapter.connect(...scope);
+  const hello = frame.sent[0];
+  assert.ok(hello.version === 2 && hello.method === 'connect' && hello.expectedRecipientId);
+  frame.receive(paymentReply(hello, { address: payer.address, network: 'testnet', features: hello.requiredFeatures,
+    expectedRecipientId: hello.expectedRecipientId }));
+  await opening;
+  const payment = { ...send, noteType: 'private' } as const;
+  await assert.rejects(adapter.requestSend({ ...payment, recipientAddress: payer.id }), WalletTransactionError);
+  assert.equal(purchase.mock.callCount(), 0);
+  for (const [failure, status] of [['unavailable', 'unknown'], ['denied', 'denied']] as const) {
+    const attempt = adapter.requestSend(payment);
+    await nextTurn();
+    const request = frame.sent.at(-1)!;
+    assert.equal(request.method, 'requestPrivatePayment');
+    assert.equal(request.requestId, 'purchase');
+    frame.receive(paymentError(request, failure));
+    await assert.rejects(attempt, error => error instanceof GottyPaymentStatusError &&
+      error.requestId === request.requestId && error.status === status);
+  }
+  const payout = adapter.requestConsume!({
+    faucetId: faucet, noteId: '0x' + 'ab'.repeat(32), noteType: 'private', amount: 10, noteBytes: 'AQI=',
+  });
+  await nextTurn();
+  const claim = frame.sent.at(-1)!;
+  assert.equal(claim.method, 'requestPrivateClaim');
+  frame.receive(paymentError(claim, 'note_unavailable'));
+  await assert.rejects(payout, error => error instanceof GottyPrivateClaimUnavailableError && error.requestId === 'payout');
+  const lookup = adapter.getPaymentStatus('payout');
+  const check = frame.sent.at(-1)!;
+  assert.equal(check.method, 'getPaymentStatus');
+  assert.equal(check.requestId, 'payout');
+  frame.receive(paymentReply(check, included));
+  assert.deepEqual(await lookup, included);
+  assert.equal(purchase.mock.callCount(), 2);
+});
+
+adapterTest('a failed merchant save cannot report a financial denial or acknowledge the private file', async (t, { GottyWalletAdapter, GottyPaymentStatusError }) => {
   const adapter = new GottyWalletAdapter({
     hostOrigin: wallet, getRequestId: () => assert.fail('Delivery cannot reserve a public purchase.'),
     privateP2idSend: { recipientId: recipient, getRequestId: () => assert.fail('Delivery cannot fund a private purchase.') },
@@ -161,9 +211,9 @@ test('a failed merchant save cannot report a financial denial or acknowledge the
   assert.deepEqual(frame.sent.map(message => message.method), ['connect', 'getPrivatePaymentFile']);
 });
 
-test('only a supported send from the selected account can reserve an invoice and reach the host', async t => {
+adapterTest('only a supported send from the selected account can reserve an invoice and reach the host', async (t, { GottyWalletAdapter, GottyPaymentStatusError }) => {
   let currentInvoice = 'order:001', reservations = 0;
-  const { sent, receive, adapter } = await selectAdapter(t, (invoice, signal) => {
+  const { sent, receive, adapter } = await selectAdapter(t, GottyWalletAdapter, (invoice, signal) => {
     reservations++;
     assert.equal(signal.aborted, false);
     assert.equal(invoice.payload.senderAddress, payer.address);
@@ -215,10 +265,10 @@ test('only a supported send from the selected account can reserve an invoice and
   }
 });
 
-test('host closure during invoice storage cannot spend and a lost reply preserves the original invoice for lookup', async t => {
+adapterTest('host closure during invoice storage cannot spend and a lost reply preserves the original invoice for lookup', async (t, { GottyWalletAdapter, GottyPaymentStatusError }) => {
   const saved = deferred<string>();
   let invoiceSignal: AbortSignal | undefined;
-  const { receive, sent, adapter } = await selectAdapter(t, (_, signal) => {
+  const { receive, sent, adapter } = await selectAdapter(t, GottyWalletAdapter, (_, signal) => {
     invoiceSignal = signal;
     return saved.promise;
   });
@@ -246,9 +296,9 @@ test('host closure during invoice storage cannot spend and a lost reply preserve
   assert.equal(sent.filter(message => message.method === 'requestPayment').length, 1);
 });
 
-test('a failed or invalid invoice checkpoint cannot send and a subsequent payment preserves the host decision', async t => {
+adapterTest('a failed or invalid invoice checkpoint cannot send and a subsequent payment preserves the host decision', async (t, { GottyWalletAdapter, GottyPaymentStatusError }) => {
   let invoice = '';
-  const { adapter, sent, receive } = await selectAdapter(t, () => {
+  const { adapter, sent, receive } = await selectAdapter(t, GottyWalletAdapter, () => {
     if (!invoice) throw new Error('Storage quota reached');
     return invoice;
   });
@@ -268,8 +318,8 @@ test('a failed or invalid invoice checkpoint cannot send and a subsequent paymen
   }
 });
 
-test('a queued restore cannot disconnect a newer grant or announce an ordinarily closed grant', async t => {
-  const { adapter, sent, receive } = await selectAdapter(t, () => assert.fail('Restoring an address must never pay.'));
+adapterTest('a queued restore cannot disconnect a newer grant or announce an ordinarily closed grant', async (t, { GottyWalletAdapter }) => {
+  const { adapter, sent, receive } = await selectAdapter(t, GottyWalletAdapter, () => assert.fail('Restoring an address must never pay.'));
   const disconnected = t.mock.fn();
   adapter.on('disconnect', disconnected);
   const transition = (type: string) => window.dispatchEvent(Object.assign(new Event(type), { persisted: true }));
@@ -288,7 +338,7 @@ test('a queued restore cannot disconnect a newer grant or announce an ordinarily
   assert.deepEqual(sent.map(message => message.method), ['connect', 'disconnect', 'connect', 'disconnect']);
 });
 
-test('an output wait for a missing invoice, a timeout or a revoked payer cannot reach the payment host', async t => {
+adapterTest('an output wait for a missing invoice, a timeout or a revoked payer cannot reach the payment host', async (t, { GottyWalletAdapter }) => {
   const frame = merchantFrame(t);
   const slow = deferred<undefined>();
   const seen: AbortSignal[] = [];
@@ -323,10 +373,10 @@ test('an output wait for a missing invoice, a timeout or a revoked payer cannot 
   assert.deepEqual(frame.sent.map(message => message.method), ['connect']);
 });
 
-test('a synchronous invoice lookup cannot send a payment output request after its deadline', async t => {
+adapterTest('a synchronous invoice lookup cannot send a payment output request after its deadline', async (t, { GottyWalletAdapter, GottyPaymentOutputError }) => {
   let now = 100;
   t.mock.method(performance, 'now', () => now);
-  const { adapter, sent } = await selectAdapter(t, () => 'saved', { findInvoice() {
+  const { adapter, sent } = await selectAdapter(t, GottyWalletAdapter, () => 'saved', { findInvoice() {
     now += 20; // Parsing an invoice can occupy the thread past the timeout before a timer gets a turn.
     return { requestId: 'saved', transaction: { type: 'send', payload: send } as MidenTransaction };
   } });
@@ -335,9 +385,9 @@ test('a synchronous invoice lookup cannot send a payment output request after it
   assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
 
-test('the hash in a merchant lookup error cannot replace the hash passed to waitForTransaction', async t => {
+adapterTest('the hash in a merchant lookup error cannot replace the hash passed to waitForTransaction', async (t, { GottyWalletAdapter, GottyPaymentOutputError }) => {
   const other = new GottyPaymentOutputError('0x' + 'cd'.repeat(32), 'unavailable');
-  const { adapter, sent } = await selectAdapter(t, () => 'saved', { findInvoice() { throw other; } });
+  const { adapter, sent } = await selectAdapter(t, GottyWalletAdapter, () => 'saved', { findInvoice() { throw other; } });
   let emitted: unknown;
   adapter.once('error', error => { emitted = error; });
   await assert.rejects(adapter.waitForTransaction!(included.txId), (error: unknown) =>
@@ -345,7 +395,7 @@ test('the hash in a merchant lookup error cannot replace the hash passed to wait
   assert.deepEqual(sent.map(message => message.method), ['connect']);
 });
 
-test('a payout reservation sees only its account and terms, and a revoked grant cannot forward its note', async t => {
+adapterTest('a payout reservation sees only its account and terms, and a revoked grant cannot forward its note', async (t, { GottyWalletAdapter }) => {
   const saved = deferred<string>();
   const frame = merchantFrame(t);
   const reservations: { terms: GottyPrivateClaim; signal: AbortSignal }[] = [];
@@ -375,9 +425,9 @@ test('a payout reservation sees only its account and terms, and a revoked grant 
   assert.deepEqual(frame.sent.map(message => message.method), ['connect']);
 });
 
-test('a failed app reservation cannot report a wallet outcome for another order', async t => {
+adapterTest('a failed app reservation cannot report a wallet outcome for another order', async (t, { GottyWalletAdapter, GottyPaymentStatusError, GottyPrivateClaimUnavailableError }) => {
   const causes = [new GottyPrivateClaimUnavailableError('other-payout'), new GottyPaymentStatusError('other-purchase', 'denied')];
-  const { adapter, sent } = await selectAdapter(t, () => { throw causes.shift(); });
+  const { adapter, sent } = await selectAdapter(t, GottyWalletAdapter, () => { throw causes.shift(); });
   for (const cause of [...causes]) {
     let reported: unknown;
     adapter.once('error', error => { reported = error; });

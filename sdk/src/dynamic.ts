@@ -7,9 +7,10 @@ import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
 import { isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
 import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
-import { BaseError, createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
+import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
+import { AccountReadError, rpcCode } from './evm/provider.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 import { notify } from './notifications.ts';
 
@@ -66,9 +67,8 @@ export function fromDynamicWallet(options: {
     externalLifetime.abort(new DOMException('The selected Dynamic wallet disconnected.', 'AbortError'));
   }
   function checkExternalFailure(error: unknown, readingAccounts: boolean) {
-    const lostAccess = (cause: unknown) => typeof cause === 'object' && cause !== null && 'code' in cause &&
-      (cause.code === 4900 || (readingAccounts && cause.code === 4100));
-    if (error instanceof BaseError ? error.walk(lostAccess) : lostAccess(error)) {
+    const code = rpcCode(error);
+    if (code === 4900 || (readingAccounts && code === 4100)) {
       disconnectExternalWallet();
       externalLifetime.signal.throwIfAborted();
     }
@@ -99,7 +99,7 @@ export function fromDynamicWallet(options: {
       .catch((error: unknown) => {
         signal.throwIfAborted();
         checkExternalFailure(error, true);
-        throw new PilotError('Could not read the accounts connected to your Dynamic wallet. Try again.', { cause: error });
+        throw new AccountReadError('Could not read the accounts connected to your Dynamic wallet. Try again.', { cause: error });
       });
     signal.throwIfAborted();
     observeExternalAddresses(addresses);

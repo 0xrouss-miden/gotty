@@ -3,9 +3,66 @@ import { test } from 'node:test';
 import {
   FaucetType, FeltArray, FungibleAsset, MidenClient, Note, NoteAssets, NoteMetadata,
   NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, OutputNote,
-  type AccountId, type TransactionSummary,
+  type AccountId, type RpcClient, type TransactionSummary, type Word,
 } from '@miden-sdk/miden-sdk';
+import type { Multisig } from '@openzeppelin/miden-multisig-client';
+import type { Signer } from '@openzeppelin/guardian-client';
+import { buildLocalProposal } from '../src/miden/proposals/local.ts';
 import { reviewFungibleEffects, reviewPayment } from '../src/miden/transactions/vault-effects.ts';
+
+test('a claim authenticates one unambiguous input and releases each native result on early exit', async t => {
+  const released: string[] = [];
+  const handle = (name: string) => ({ free() { released.push(name); } });
+  const noteId = '0x' + '11'.repeat(32);
+  const note = { ...handle('note'), id: () => ({ ...handle('id'), toString: () => noteId }) };
+  const record = { ...handle('record'), isConsumed: () => false, isAuthenticated: () => false, toNote: () => note };
+  const sync = t.mock.fn(async () => { throw new Error('Sync interrupted'); });
+  const write = t.mock.fn(() => assert.fail('An unverified or canceled claim cannot write a note'));
+  const client = { notes: { get: async () => record, import: write }, syncChain: sync } as unknown as MidenClient;
+  const root = handle('root');
+  const header = { ...handle('header'), blockNum: () => 7, noteRoot: () => root };
+  const readBlock = t.mock.fn(async (height: number) => { assert.equal(height, 7); return header; });
+  const proof = (position: number) => ({
+    ...handle('proof'),
+    location: () => ({ ...handle('location'), blockNum: () => 7, blockNoteTreeIndex: () => position }),
+    notePath: () => ({ ...handle('path'), verify: (index: bigint, leaf: Word, target: object) =>
+      index === 3n && leaf.toHex() === noteId && target === root }),
+  });
+  const row = { ...handle('row'), noteId: { ...handle('returnedId'), toString: () => noteId }, inclusionProof: proof(3) };
+  const lookup = t.mock.fn(async () => [row]);
+  const rpc = { getNotesById: lookup, getBlockHeaderByNumber: readBlock } as unknown as RpcClient;
+  const prepare = (signal = new AbortController().signal) => buildLocalProposal(client, rpc,
+    { accountId: 'payer' } as Multisig, { scheme: 'ecdsa' } as Signer, 1, 'base', { noteId }, signal);
+
+  lookup.mock.mockImplementationOnce(async () => [row, { ...row, ...handle('extra') }]);
+  await assert.rejects(prepare(), /could not be authenticated/i);
+  assert.deepEqual(released.splice(0), ['extra', 'row', 'note', 'record']);
+  lookup.mock.mockImplementationOnce(async () => [{ ...row, noteId: { ...handle('returnedId'), toString: () => 'another' } }]);
+  await assert.rejects(prepare(), /could not be authenticated/i);
+  assert.deepEqual(released.splice(0), ['returnedId', 'row', 'note', 'record']);
+  const canceled = new AbortController();
+  lookup.mock.mockImplementationOnce(async () => { canceled.abort(); return [row]; });
+  await assert.rejects(prepare(canceled.signal), { name: 'AbortError' });
+  assert.deepEqual(released.splice(0), ['row', 'note', 'record']);
+  assert.equal(readBlock.mock.callCount(), 0);
+
+  lookup.mock.mockImplementationOnce(async () => [{ ...row, inclusionProof: proof(4) }]);
+  await assert.rejects(prepare(), /inclusion proof/i);
+  assert.deepEqual(released.splice(0), ['path', 'root', 'header', 'location', 'proof', 'returnedId', 'row', 'note', 'record']);
+  const duringBlock = new AbortController();
+  readBlock.mock.mockImplementationOnce(async () => { duringBlock.abort(); return header; });
+  await assert.rejects(prepare(duringBlock.signal), { name: 'AbortError' });
+  assert.deepEqual(released.splice(0), ['header', 'location', 'proof', 'returnedId', 'row', 'note', 'record']);
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(write.mock.callCount(), 0);
+
+  await assert.rejects(prepare(), /sync interrupted/i);
+  assert.deepEqual(released.splice(0), ['path', 'root', 'header', 'location', 'id', 'proof', 'returnedId', 'row', 'note', 'record']);
+  record.isConsumed = () => true;
+  await assert.rejects(prepare(), /no longer available/i);
+  assert.deepEqual(released, ['record']);
+  assert.equal(lookup.mock.callCount(), 6);
+});
 
 // The bindings only deserialize transaction summaries. Compose their read interface with real
 // note commitments and assets so the test can independently vary a proposed account effect.

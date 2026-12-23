@@ -215,7 +215,8 @@ export async function createGuardianFixture(t: TestContext) {
     }
     return delta;
   });
-  t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+  const guardianId = base.guardian.publicKey().toCommitment().toHex();
+  t.mock.method(MultisigClient.prototype, 'startSession', async () => ({ storeId: `${guardianId}:${signer.commitment}`.toLowerCase() }));
   t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
   t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
   const approvals = t.mock.method(signer, 'signCommitment', async (id: string) => {

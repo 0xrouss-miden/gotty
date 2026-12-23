@@ -188,16 +188,27 @@ async function readReceived(rpc: NodeReads, accountId: string, ids: string[], ch
   try {
     const fetched = (await rpc.getNotesById(ids.map(id => NoteId.fromHex(id)))).map(own);
     check();
-    const missing = new Set(ids), isPayee = payeeMatcher(accountId, own);
-    const received = fetched.flatMap(({ noteId, note, inclusionProof }) => {
-      const id = own(noteId).toString(), proof = own(inclusionProof);
-      if (!note) return [];
-      missing.delete(id);
-      if (!isPayee(own(own(note).recipient()))) return [];
-      const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
-      return [{ id, nullifier: own(note.nullifier()).toHex(), file: Uint8Array.from(file.serialize()) }];
-    });
-    return { missing: missing.size > 0, received };
+    // An unsolicited row cannot fill a gap. Keep ambiguous IDs pending and process their neighbors.
+    const rows = new Map<string, typeof fetched[number] | undefined>();
+    for (const row of fetched) {
+      const id = own(row.noteId).toString();
+      rows.set(id, rows.has(id) ? undefined : row);
+    }
+    const isPayee = payeeMatcher(accountId, own);
+    const received: ReceivedNote[] = [];
+    let missing = false;
+    for (const id of new Set(ids)) {
+      const row = rows.get(id), note = row?.note;
+      if (!row || !note || own(own(note).id()).toString() !== id || own(note.metadata()).noteType() !== NoteType.Public) {
+        missing = true;
+        continue;
+      }
+      if (!isPayee(own(note.recipient()))) continue;
+      const input = own(InputNote.authenticated(note, own(row.inclusionProof)));
+      const file = own(NoteFile.fromInputNote(input));
+      received.push({ id, nullifier: own(note.nullifier()).toHex(), file: Uint8Array.from(file.serialize()) });
+    }
+    return { missing, received };
   } finally { scope.close(); }
 }
 

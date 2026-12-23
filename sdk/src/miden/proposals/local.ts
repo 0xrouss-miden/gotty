@@ -10,7 +10,7 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError, WalletRequestError } from '../errors.ts';
-import { expectedNoteFile, storeAuthenticatedNote } from '../notes/private.ts';
+import { expectedNoteFile, storeAuthenticatedNote, verifyPrivateInclusion } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
 import { signedSummaryAnchor } from '../transactions/id.ts';
@@ -69,8 +69,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
   nonce: number, baseCommitment: string, terms: Terms, signal: AbortSignal): Promise<ReviewedProposal> {
   const accountId = account.accountId;
   const options = { accountId, signatureScheme: signer.scheme, approvalExpirationDelta: 32 };
-  const handles: { free(): void }[] = [];
-  function own<T extends { free(): void }>(handle: T): T { handles.push(handle); return handle; }
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     let built: Awaited<ReturnType<typeof buildP2idTransactionRequest>>;
     let metadata: ProposalMetadata;
@@ -92,17 +91,23 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
       wire = { ...metadata };
     } else {
       const record = await client.notes.get(terms.noteId);
-      if (!record || record.isConsumed()) throw new PilotError('The input note is no longer available.');
-      own(record);
+      if (record) own(record);
       signal.throwIfAborted();
+      if (!record || record.isConsumed()) throw new PilotError('The input note is no longer available.');
       const note = own(record.toNote());
       if (!record.isAuthenticated()) {
         // The private-claim disclosure already ran. Authenticate only this input, as the upstream consume builder does.
         signal.throwIfAborted();
-        const [fetched] = await rpc.getNotesById([note.id()]);
+        // The web RPC consumes the requested IDs. The caller owns every returned row.
+        const rows = (await rpc.getNotesById([note.id()])).map(own);
         signal.throwIfAborted();
-        if (!fetched || fetched.noteId.toString() !== terms.noteId ||
-            (await storeAuthenticatedNote(client, note, fetched.inclusionProof, signal)).status !== 'imported') {
+        if (rows.length !== 1 || own(rows[0].noteId).toString() !== terms.noteId) {
+          throw new PilotError('The input note could not be authenticated.');
+        }
+        const proof = own(rows[0].inclusionProof);
+        await verifyPrivateInclusion(rpc, terms.noteId, proof, undefined, () => signal.throwIfAborted());
+        signal.throwIfAborted();
+        if ((await storeAuthenticatedNote(client, note, proof, signal)).status !== 'imported') {
           throw new PilotError('The input note could not be authenticated.');
         }
       }
@@ -140,9 +145,7 @@ export async function buildLocalProposal(client: MidenClient, rpc: RpcClient, ac
       noteFile = expectedPrivateP2id(built.request, summary, boundBlockNum);
     }
     return { proposal, baseCommitment, metadata: guardianMetadata, published: false, noteFile };
-  } finally {
-    for (const handle of handles.reverse()) handle.free?.();
-  }
+  } finally { scope.close(); }
 }
 
 /** Every signed write and any recovery read must refer to the bytes and base that were reviewed. */
@@ -207,7 +210,9 @@ function inconclusiveResponse(error: unknown): boolean {
 
 /** A read can leave an earlier signed write unresolved. Policy, account and session refusals keep their own errors. */
 export function approvalReadError(draft: ReviewedProposal, error: unknown): unknown {
-  return draft.publicationUnknown && inconclusiveResponse(error)
+  const limited = error instanceof GuardianHttpError && error.status === 429 && error.isRetryable() &&
+    (error.code === null || error.code === 'rate_limit_exceeded');
+  return draft.publicationUnknown && (limited || inconclusiveResponse(error))
     ? new ApprovalPublicationError(draft.proposal.id, error) : error;
 }
 
@@ -276,13 +281,18 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
   // Only an attempted write can create this uncertainty. Resolve it by reading the original proposal.
   const recoverWrite = async (error: unknown): Promise<Proposal> => {
     check();
-    if (!inconclusiveResponse(error) && !(error instanceof GuardianHttpError && error.code === 'proposal_already_signed')) throw error;
+    if (!inconclusiveResponse(error) && !(error instanceof GuardianHttpError && error.code === 'proposal_already_signed')) {
+      // A rate limit rejects this delivery before processing it. It says nothing about a previous delivery.
+      throw approvalReadError(draft, error);
+    }
     draft.publicationUnknown = true;
     let response: DeltaObject;
     try { response = await get(); }
     catch (readError) {
       check();
-      if (!(readError instanceof GuardianHttpError && readError.code === 'proposal_not_found') && !inconclusiveResponse(readError)) throw readError;
+      if (!(readError instanceof GuardianHttpError && readError.code === 'proposal_not_found') && !inconclusiveResponse(readError)) {
+        throw approvalReadError(draft, readError);
+      }
       throw new ApprovalPublicationError(proposal.id, error);
     }
     check();

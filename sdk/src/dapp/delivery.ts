@@ -3,7 +3,7 @@ import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure,
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import type { PaymentJournal, PaymentRequestKey } from './journal.ts';
-import { copySavedPrivatePayment, sameDeliveryKey, samePrivatePayment, type PrivatePaymentOutbox, type SavedPrivatePayment } from './outbox.ts';
+import { copySavedPrivatePayment, sameDeliveryKey, sameOutboxOperation, samePrivatePayment, type PrivatePaymentOutbox, type SavedPrivatePayment } from './outbox.ts';
 import { requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 
@@ -53,7 +53,15 @@ type DeliverySession = Pick<MidenSession, 'id' | 'signal'> & Partial<Pick<MidenS
 const unavailable = { state: 'unavailable' } as const;
 const awaiting = { state: 'awaiting-funding' } as const;
 type FileReply = typeof unavailable | typeof awaiting | { state: 'ready'; noteId: string; noteBytes: string };
-type FundingSource = { saved: SavedPrivatePayment; operation: OperationHandle };
+type FundingSource = { saved: SavedPrivatePayment; operation: OperationHandle; reservation?: OperationHandle };
+
+// A restored profile can start without a journal. Once observed, its reservation can only gain the transaction.
+export function keepsReservation(previous?: OperationHandle, current?: OperationHandle): boolean {
+  if (!previous) return true;
+  return !!current && sameReviewedOperation(previous, current) &&
+    (current.txId === undefined) === (current.txExpiresAt === undefined) &&
+    (previous.txId === undefined || (previous.txId === current.txId && previous.txExpiresAt === current.txExpiresAt));
+}
 
 function fundingHandle(saved: OperationHandle, journal?: OperationHandle): OperationHandle {
   for (const handle of [saved, journal]) {
@@ -72,8 +80,18 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
   signal: AbortSignal, check: () => void) {
   const sessionLifetime = session.signal;
   // Only an explicit release of the original file on this grant can be acknowledged.
-  const released = new Map<string, { noteId: string; digest: string; proposalId: string; txId: string; block: number }>();
+  const released = new Map<string, { noteId: string; digest: string; operation: OperationHandle; reservation?: OperationHandle; txId: string; block: number }>();
   let reading: { id: string; result: Promise<FileReply> } | undefined;
+
+  async function readReservation(key: PaymentRequestKey, fingerprint: string | undefined) {
+    check();
+    const row = await journal.get(key);
+    check();
+    // A user-restored or shared outbox can exist in a new profile with an empty local journal.
+    if (!row) return;
+    if (row.denied || row.fingerprint !== fingerprint || !row.operation) throw new PaymentHostError('unavailable');
+    return { ...row.operation };
+  }
 
   async function original(key: PaymentRequestKey, purchase?: string): Promise<FundingSource | undefined> {
     check();
@@ -81,27 +99,24 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
     const saved = await permission.outbox.get(key);
     check();
     if (!saved) return;
-    if (purchase !== undefined && saved.fingerprint !== purchase) throw new PaymentHostError('conflict');
-    const scope = await privateRecipientScope(key, permission.recipientId);
-    check();
-    if (typeof saved.fingerprint !== 'string' || !saved.fingerprint.startsWith(scope)) return;
     if (!(saved.file?.bytes instanceof Uint8Array) || saved.file.bytes.length > 64 * 1024) throw new PaymentHostError('unavailable');
     const payment = copySavedPrivatePayment(saved);
+    if (purchase !== undefined && payment.fingerprint !== purchase) throw new PaymentHostError('conflict');
+    const scope = await privateRecipientScope(key, permission.recipientId);
+    check();
+    if (typeof payment.fingerprint !== 'string' || !payment.fingerprint.startsWith(scope)) return;
     await checkPrivatePayment(payment, key, permission.recipientId);
     check();
-    const reservation = await journal.get(key);
-    check();
-    // A user-restored or shared outbox can exist in a new profile with an empty local journal.
-    if (reservation && (reservation.denied || reservation.fingerprint !== payment.fingerprint || !reservation.operation)) {
-      throw new PaymentHostError('unavailable');
-    }
-    return { saved: payment, operation: fundingHandle(payment.operation, reservation?.operation) };
+    const checkpoint = await readReservation(key, payment.fingerprint);
+    return { saved: payment, operation: fundingHandle(payment.operation, checkpoint), reservation: checkpoint };
   }
 
-  async function stillBound(key: PaymentRequestKey, source: FundingSource, txId: string, block: number) {
+  async function stillBound(key: PaymentRequestKey, source: FundingSource) {
     const current = await original(key);
     check();
-    return current && samePrivatePayment(source.saved, current.saved) && matchesFunding(current.operation, txId, block);
+    if (!current || !samePrivatePayment(source.saved, current.saved) ||
+        !keepsReservation(source.reservation, current.reservation)) return;
+    return current;
   }
 
   async function receipt(key: PaymentRequestKey, source: FundingSource) {
@@ -109,20 +124,23 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
     const { saved, operation } = source;
     const proof = await session.getPrivateSendReceipt!({ operation: { ...operation }, file: copySavedPrivatePayment(saved).file, signal });
     check();
-    if (!proof) return;
-    const { noteId, txId, block } = proof;
+    const funded = proof && { noteId: proof.noteId, txId: proof.txId, block: proof.block };
+    const current = await stillBound(key, source);
+    if (!current) throw new PaymentHostError('unavailable');
+    if (!funded) return { funded, current };
+    const { noteId, txId, block } = funded;
     if (noteId !== saved.file.noteId || typeof txId !== 'string' || txId.length !== 66 || !/^0x[0-9a-f]{64}$/.test(txId) ||
         !Number.isSafeInteger(block) || block < 0 || block > 0xffffffff || !matchesFunding(operation, txId, block) ||
-        !await stillBound(key, source, txId, block)) throw new PaymentHostError('unavailable');
+        !matchesFunding(current.operation, txId, block)) throw new PaymentHostError('unavailable');
     check();
-    return { noteId, txId, block };
+    return { funded, current };
   }
 
   async function getFile(key: PaymentRequestKey): Promise<FileReply> {
     const entry = await original(key);
     if (!entry || !permission) return unavailable;
     const { file, operation } = entry.saved;
-    const funded = await receipt(key, entry);
+    const { funded, current } = await receipt(key, entry);
     if (!funded) return awaiting;
     check();
     const request = Object.freeze({ origin: key.origin, requestId: key.requestId, senderId: file.senderId,
@@ -130,18 +148,27 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
     const allowed = await withHostDecision(sessionLifetime, signal, () => permission.confirmDelivery(request, signal));
     if (allowed !== true) throw new PaymentHostError('denied');
     const digest = await privatePaymentDigest(file.bytes);
-    if (!await stillBound(key, entry, funded.txId, funded.block)) return unavailable;
+    const latest = await stillBound(key, current);
+    if (!latest || !matchesFunding(latest.operation, funded.txId, funded.block)) return unavailable;
     check();
-    released.set(key.requestId, { ...funded, digest, proposalId: operation.proposalId });
+    released.set(key.requestId, { ...funded, digest, operation, reservation: latest.reservation });
     return { state: 'ready', noteId: file.noteId, noteBytes: btoa(Array.from(file.bytes, byte => String.fromCharCode(byte)).join('')) };
   }
 
   return {
     reviewing: () => !!reading,
-    async existing(key: PaymentRequestKey, fingerprint?: string): Promise<PaymentRequestStatus | undefined> {
+    async existing(key: PaymentRequestKey, fingerprint?: string, expected?: OperationHandle): Promise<PaymentRequestStatus | undefined> {
       const saved = await original(key, fingerprint);
+      if (saved && !keepsReservation(expected, saved.reservation)) throw new PaymentHostError('unavailable');
+      const result = saved && await receipt(key, saved);
+      const funded = result?.funded;
+      if (expected) {
+        // Even a missing file or receipt must leave the last observed checkout checkpoint intact.
+        const latest = await readReservation(key, fingerprint);
+        if (!latest || !keepsReservation(result?.current.reservation ?? expected, latest) ||
+            (funded && !matchesFunding(latest, funded.txId, funded.block))) throw new PaymentHostError('unavailable');
+      }
       if (!saved) return;
-      const funded = await receipt(key, saved);
       return funded ? { status: 'included', txId: funded.txId, block: funded.block } : { status: 'unknown' };
     },
     file(key: PaymentRequestKey) {
@@ -157,10 +184,15 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
       const issued = released.get(key.requestId);
       if (!permission || !issued || issued.noteId !== noteId || issued.digest !== digest) return unavailable;
       const entry = await original(key);
-      if (!entry || entry.saved.file.noteId !== noteId || entry.operation.proposalId !== issued.proposalId ||
+      if (!entry || entry.saved.file.noteId !== noteId || !sameOutboxOperation(entry.saved.operation, issued.operation) ||
+          !keepsReservation(issued.reservation, entry.reservation) ||
           !matchesFunding(entry.operation, issued.txId, issued.block) || await privatePaymentDigest(entry.saved.file.bytes) !== digest) return unavailable;
+      const latest = await stillBound(key, entry);
+      if (!latest || issued !== released.get(key.requestId) || !keepsReservation(issued.reservation, latest.reservation) ||
+          !matchesFunding(latest.operation, issued.txId, issued.block)) return unavailable;
       check();
-      await permission.outbox.acknowledge(entry.saved, signal);
+      issued.reservation = latest.reservation;
+      await permission.outbox.acknowledge(latest.saved, signal);
       check();
       return { state: 'acknowledged' } as const;
     },

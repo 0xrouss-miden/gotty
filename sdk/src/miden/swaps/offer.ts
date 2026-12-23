@@ -3,13 +3,13 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
+import { matchesSerializedBytes, nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
 import { GOLDILOCKS_MODULUS } from '../notes/serial.ts';
 import { whileActive } from '../../lifetime.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
 import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
-import { storeAuthenticatedNote } from '../notes/private.ts';
+import { storeAuthenticatedNote, verifyPrivateInclusion } from '../notes/private.ts';
 import type { SwapAsset, SwapFillDisclosure, SwapFillOptions } from './types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 
@@ -72,6 +72,38 @@ export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: Acco
   });
 }
 
+export const isNoteId = (id: unknown): id is string => typeof id === 'string' && id.length === 66 && /^0x[0-9a-f]{64}$/i.test(id);
+
+/** Checkout and direct fills inspect the same canonical file before asking for disclosure. */
+export function readSwapOffer(bytes: Uint8Array, originalId: string, takerId: string, own: Own) {
+  if (!isNoteId(originalId)) throw new PilotError('Supply the original swap note ID.');
+  const noteId = originalId.toLowerCase();
+  let file: NoteFile;
+  try {
+    if (own(NoteId.fromHex(noteId)).toString() !== noteId) throw new Error();
+    file = own(NoteFile.deserialize(bytes));
+  } catch { throw new PilotError('Supply the original swap note file and ID.'); }
+  if (!matchesSerializedBytes(file, bytes)) throw new PilotError('The swap file contains data outside its canonical encoding.');
+  const full = file.note();
+  const details = full ?? file.noteDetails();
+  if (!details) throw new PilotError('The swap file has no offer details.');
+  const terms = readTerms(own(details));
+  if (full) {
+    const metadata = own(full.metadata());
+    if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
+        own(metadata.tag()).asU32() !== terms.tag || full.attachments().map(own).length) {
+      throw new PilotError('The offer ID or metadata differs from this private SWAP.');
+    }
+    const maker = own(metadata.sender());
+    return { file, details, noteId, terms, known: { maker: maker.toString(), payback: expectedPayback(terms, maker, takerId) } };
+  }
+  // A bare NoteDetails file can have a zero sync hint. Only the canonical header authenticates its tag.
+  const tag = file.noteTag();
+  const hint = tag && own(tag).asU32();
+  if (hint && hint !== terms.tag) throw new PilotError('The file tag differs from the swap asset pair.');
+  return { file, details, noteId, terms, known: undefined };
+}
+
 /** Decode locally. Look up only the selected ID after consent and authenticate the offer before sharing it with Guardian. */
 export async function authenticateSwapOffer<Mode extends ProvingMode>(
   client: MidenClient, rpc: Pick<RpcClient, 'getNotesById' | 'getBlockHeaderByNumber'>, network: ProvingServices<Mode>,
@@ -80,30 +112,7 @@ export async function authenticateSwapOffer<Mode extends ProvingMode>(
   signal.throwIfAborted();
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    let file: NoteFile, noteId: string;
-    try {
-      file = own(NoteFile.deserialize(noteBytes));
-      noteId = own(NoteId.fromHex(originalId)).toString();
-    } catch {
-      throw new PilotError('Supply the original swap note file and offer ID.');
-    }
-    const full = file.note();
-    const details = full ?? file.noteDetails();
-    if (!details) throw new PilotError('This file has no swap offer details.');
-    const terms = readTerms(own(details));
-    if (full) {
-      const metadata = own(full.metadata());
-      if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
-          own(metadata.tag()).asU32() !== terms.tag || full.attachments().map(own).length) {
-        throw new PilotError('The offer ID or metadata differs from this private SWAP.');
-      }
-      expectedPayback(terms, own(metadata.sender()), accountId);
-    } else {
-      // A bare NoteDetails file can have a zero sync hint. Only the canonical header authenticates its tag.
-      const tag = file.noteTag();
-      const hint = tag && own(tag).asU32();
-      if (hint && hint !== terms.tag) throw new PilotError('The file tag differs from the swap asset pair.');
-    }
+    const { file, noteId, details, terms } = readSwapOffer(noteBytes, originalId, accountId, own);
     const { pay, receive } = terms;
     const disclosure: SwapFillDisclosure<Mode> = {
       action: 'swap-fill', accountId, noteId, pay, receive,
@@ -129,14 +138,8 @@ export async function authenticateSwapOffer<Mode extends ProvingMode>(
     const maker = own(metadata.sender());
     const paybackNoteId = expectedPayback(terms, maker, accountId);
     const proof = own(fetched.inclusionProof);
-    const location = own(proof.location());
-    const inclusion = { block: location.blockNum(), index: location.blockNoteTreeIndex() };
-    const header = own(await rpc.getBlockHeaderByNumber(inclusion.block));
+    const inclusion = await verifyPrivateInclusion(rpc, noteId, proof, file, () => signal.throwIfAborted());
     signal.throwIfAborted();
-    if (header.blockNum() !== inclusion.block ||
-        !own(proof.notePath()).verify(BigInt(inclusion.index), own(Word.fromHex(noteId)), own(header.noteRoot()))) {
-      throw new PilotError('The swap offer has no matching proof in its Miden block.');
-    }
     const imported = await storeAuthenticatedNote(client, note, proof, signal);
     signal.throwIfAborted();
     if (imported.status === 'consumed') throw new PilotError('This swap offer has already been filled.');

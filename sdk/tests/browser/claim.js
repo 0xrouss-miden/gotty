@@ -83,7 +83,7 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
     api.getDeltaProposal = async () => delta;
     api.pushDelta = async ({ nonce }) => ({ accountId, nonce, ackScheme: 'ecdsa',
       ackPubkey: guardian.publicKey, ackSig: await guardian.signCommitment(id) });
-    MultisigClient.prototype.startSession = async () => {};
+    MultisigClient.prototype.startSession = async () => ({ storeId: `${guardian.commitment}:${owner}`.toLowerCase() });
     MultisigClient.prototype.endSession = async () => true;
     const rpc = RpcClient.prototype;
     rpc.getBlockHeaderByNumber = async () => anchor.blockHeader();

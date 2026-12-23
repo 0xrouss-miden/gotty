@@ -168,6 +168,30 @@ test('provider disconnection and loss of account access invalidate the binding e
   }
 });
 
+test('a refused account read is never a signature refusal, even after the signing prompt', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  for (const stage of ['before', 'after'] as const) {
+    let active = false, prompts = 0;
+    const refused = Object.assign(new Error('Account request canceled'), { code: 4001 });
+    const provider: Eip1193Provider = { async request(request) {
+      if (request.method === 'eth_accounts') {
+        if (active && (stage === 'before' || prompts)) throw refused;
+        return [account.address];
+      }
+      if (active) prompts++;
+      return account.signTypedData(JSON.parse(request.params[1]));
+    } };
+    const binding = await connectEvmSigner({
+      wallet: fromEip1193({ address: account.address, provider }), signal: new AbortController().signal,
+    });
+    active = true;
+    await assert.rejects(async () => binding.signer.signCommitment(commitment), { message: /Could not read/, cause: refused });
+    assert.equal(prompts, Number(stage === 'after'));
+    binding.assertActive();
+    binding.close();
+  }
+});
+
 test('apps can distinguish wallet refusal and unsupported RPCs through either connector input', async () => {
   const account = privateKeyToAccount(generatePrivateKey());
   const rejected = new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(new Error('Declined')) });

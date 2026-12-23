@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AccountId, Felt, FeltArray, MidenClient, Note, NoteAssets, NoteDetails, NoteFile, NoteMetadata, NoteRecipient,
-  NoteScript, NoteStorage, NoteTag, NoteType, RpcClient, VaultAsset, Word, type NoteId,
+  AccountId, Felt, FeltArray, FetchedNote, MidenClient, Note, NoteAssets, NoteDetails, NoteFile, NoteId, NoteMetadata, NoteRecipient,
+  NoteScript, NoteStorage, NoteTag, NoteType, RpcClient, VaultAsset, Word,
 } from '@miden-sdk/miden-sdk';
 import { Multisig } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, GuardianHttpError, type DeltaObject } from '@openzeppelin/guardian-client';
@@ -18,7 +18,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
   } = await createGuardianFixture(t);
   const changedDisclosure = () => assert.fail('The claim switched disclosure methods');
 
-  for (const boundary of ['disclosure', 'offer lookup', 'account preflight', 'proposal listing', 'preview height', 'local preview'] as const) {
+  for (const boundary of ['disclosure', 'offer lookup', 'offer block', 'account preflight', 'proposal listing', 'preview height', 'local preview'] as const) {
     await t.test(`ending a private fill during ${boundary} stops the review at that boundary`, async t => {
       const local = await openDevice(chain, accountFile);
       t.mock.method(MidenClient, 'create', async () => local);
@@ -32,7 +32,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
         if (at === boundary) { reached(); await pending; }
       }
       const lookup = t.mock.method(RpcClient.prototype, 'getNotesById', async () => { await pause('offer lookup'); return [rpcNote]; });
-      const block = t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => header);
+      const block = t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => { await pause('offer block'); return header; });
       const tail = guardianApi.getStateTail;
       t.mock.method(guardianApi, 'getStateTail', async function (this: GuardianHttpClient, id: string) {
         await pause('account preflight'); return tail.call(this, id);
@@ -66,12 +66,12 @@ test('a recovered session scopes private reads and publishes only authorized rev
       // Account reads queue behind the native work, even after the caller received its abort.
       await wallet.getHistory();
       assert.equal(lookup.mock.callCount(), boundary === 'disclosure' ? 0 : 1);
-      const imported = boundary !== 'disclosure' && boundary !== 'offer lookup';
-      assert.equal(block.mock.callCount(), imported ? 1 : 0);
+      const readBlock = boundary !== 'disclosure' && boundary !== 'offer lookup';
+      assert.equal(block.mock.callCount(), readBlock ? 1 : 0);
       assert.equal(list.mock.callCount(), boundary === 'proposal listing' ? 1 : 0);
       assert.equal(exported.mock.callCount(), 0);
       assert.equal(executed.mock.callCount(), boundary === 'local preview' ? 1 : 0);
-      assert.equal(Boolean(await local.notes.get(noteId)), imported);
+      assert.equal(Boolean(await local.notes.get(noteId)), readBlock && boundary !== 'offer block');
     });
   }
 
@@ -98,7 +98,7 @@ test('a recovered session scopes private reads and publishes only authorized rev
     const original = piece(issuer), expectedAsset = terms(original), input = supplied([original]);
     const changed = terms(piece(issuer, 9_007_199_254_740_992n));
     assert.equal(changed.vaultKey, expectedAsset.vaultKey);
-    const lookup = t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]) => {
+    const lookup = t.mock.method(RpcClient.prototype, 'getNotesById', async (ids: NoteId[]): Promise<FetchedNote[]> => {
       assert.deepEqual(ids.map(id => id.toString()), [input.noteId]);
       return [];
     });
@@ -137,6 +137,14 @@ test('a recovered session scopes private reads and publishes only authorized rev
       error instanceof PrivateClaimUnavailableError && error.reason === 'awaiting-inclusion' && error.noteId === input.noteId);
     assert.equal(prompts, 1);
     assert.equal(lookup.mock.callCount(), 1);
+    const block = t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber');
+    const prepare = () => session.preparePrivateNonFungibleClaim({ ...input, expectedAsset, confirmDisclosure: () => true });
+    lookup.mock.mockImplementationOnce(async () => [new FetchedNote(otherNote.id(), metadata, otherProof)]);
+    await assert.rejects(prepare(), /does not match/i);
+    const row = () => new FetchedNote(NoteId.fromHex(input.noteId), metadata, otherProof);
+    lookup.mock.mockImplementationOnce(async () => [row(), row()]);
+    await assert.rejects(prepare(), /multiple notes/i);
+    assert.equal(block.mock.callCount(), 0);
     assert.equal(approvals.mock.callCount(), signs);
   });
 

@@ -1,9 +1,9 @@
 import type { OperationHandle, OperationUpdate } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError, SpendingSignatureRejectedError } from '../miden/errors.ts';
-import { isIncludedReceipt, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
+import { isIncludedReceipt } from '../miden/operation-recovery/handle.ts';
 import { withHostDecision } from './decision.ts';
-import { privateRecipientScope, type PrivateSendPermission, type privateDelivery } from './delivery.ts';
+import { keepsReservation, privateRecipientScope, type PrivateSendPermission, type privateDelivery } from './delivery.ts';
 import {
   checkJournalConnection, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment,
 } from './journal.ts';
@@ -18,18 +18,27 @@ type Order = { key: PaymentRequestKey; fingerprint: string };
 export async function reservation(journal: PaymentJournal, order: Order, expected: OperationHandle, signal: AbortSignal) {
   const saved = await journal.get(order.key);
   signal.throwIfAborted();
-  if (saved?.fingerprint !== order.fingerprint || saved.denied || !saved.operation || !sameReviewedOperation(saved.operation, expected)) {
+  const operation = saved?.operation && Object.freeze({ ...saved.operation });
+  if (saved?.fingerprint !== order.fingerprint || saved.denied || !operation || !keepsReservation(expected, operation)) {
     throw new PaymentHostError('unavailable');
   }
-  return saved.operation;
+  return operation;
 }
 
-function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate {
-  return async (handle, signal) => {
-    checkJournalConnection(journal, handle.proposalId);
-    const saved = await reservation(journal, order, handle, signal);
-    if (handle.txId !== saved.txId || handle.txExpiresAt !== saved.txExpiresAt) throw new PaymentHostError('unavailable');
+// Keep the strongest verified checkpoint across wallet callbacks, including a lost response.
+function checkoutCheckpoint(journal: PaymentJournal, order: Order, initial: OperationHandle, verifyFile?: OperationUpdate) {
+  let operation = Object.freeze({ ...initial });
+  const verify: OperationUpdate = async (handle, signal) => {
+    const next = Object.freeze({ ...handle });
+    if (verifyFile) await verifyFile(next, signal);
+    checkJournalConnection(journal, next.proposalId);
+    const saved = await reservation(journal, order, next, signal);
+    if (!keepsReservation(operation, saved) || next.txId !== saved.txId || next.txExpiresAt !== saved.txExpiresAt) {
+      throw new PaymentHostError('unavailable');
+    }
+    operation = saved;
   };
+  return { verify, get operation() { return operation; } };
 }
 
 type OrderContext = {
@@ -49,16 +58,26 @@ export function createOrders(context: OrderContext) {
   let active: { order: Order; result: Promise<PaymentRequestStatus> } | undefined;
   const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
 
-  async function statusOf(saved?: SavedPayment): Promise<PaymentRequestStatus> {
+  async function statusOf(operation: OperationHandle): Promise<PaymentRequestStatus> {
     check();
-    if (saved?.denied) return { status: 'denied' };
-    if (!saved?.operation) return unknown;
-    const state = await session.getOperationStatus(saved.operation);
+    const state = await session.getOperationStatus(operation);
     check();
     if (state.status !== 'confirmed') return { status: state.status };
-    if (state.receipt.proposalId !== saved.operation.proposalId) return unknown;
-    if (!isIncludedReceipt(saved.operation, state.receipt)) return { status: 'confirmed' };
+    if (state.receipt.proposalId !== operation.proposalId) return unknown;
+    if (!isIncludedReceipt(operation, state.receipt)) return { status: 'confirmed' };
     return { status: 'included', txId: state.receipt.txId, block: state.receipt.block };
+  }
+
+  async function reconcile(order: Order, saved: OperationHandle): Promise<{ operation: OperationHandle; state: PaymentRequestStatus }> {
+    const operation = Object.freeze({ ...saved });
+    if (operation.version !== 1 || operation.accountId !== order.key.accountId || operation.network !== order.key.network ||
+        (operation.txId === undefined) !== (operation.txExpiresAt === undefined)) throw new PaymentHostError('unavailable');
+    const state = await statusOf(operation);
+    const current = await reservation(journal, order, operation, signal);
+    check();
+    // Another tab can add the transaction during lookup. Read that checkpoint once before reporting a terminal result.
+    if (operation.txId === undefined && current.txId !== undefined) return reconcile(order, current);
+    return { operation, state };
   }
 
   async function visible(key: PaymentRequestKey, fingerprint: string, features: readonly string[]) {
@@ -90,18 +109,24 @@ export function createOrders(context: OrderContext) {
       if (!send || !features.includes('privateP2idSend')) return unknown;
       return await delivery.existing(key) ?? unknown;
     }
-    if (!await visible(key, saved.fingerprint, features)) return unknown;
-    return existingStatus(key, saved);
+    const row = { ...saved, operation: saved.operation && { ...saved.operation } };
+    if (!await visible(key, row.fingerprint, features)) return unknown;
+    return existingStatus(key, row);
   }
 
   // Both entry paths have already matched the grant or the exact terms of this order.
-  async function existingStatus(key: PaymentRequestKey, saved: SavedPayment) {
-    const status = await statusOf(saved);
-    if (status.status === 'confirmed' && saved.fingerprint.startsWith('privateP2idSend:')) {
-      const funded = await delivery.existing(key, saved.fingerprint);
+  async function existingStatus(key: PaymentRequestKey, { fingerprint, denied, operation }: SavedPayment): Promise<PaymentRequestStatus> {
+    check();
+    if (denied) return { status: 'denied' };
+    if (!operation) return unknown;
+    const order = { key, fingerprint };
+    const { state, operation: checked } = await reconcile(order, operation);
+    if (state.status === 'confirmed' && fingerprint.startsWith('privateP2idSend:')) {
+      const funded = await delivery.existing(key, fingerprint, checked);
+      check();
       if (funded?.status === 'included') return funded;
     }
-    return status;
+    return state;
   }
 
   function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {
@@ -145,33 +170,25 @@ export function createOrders(context: OrderContext) {
     throw new PaymentHostError('invalid_request');
   }
 
-  async function savedStatus(order: Order): Promise<PaymentRequestStatus> {
-    const saved = await journal.get(order.key);
+  async function savedStatus(order: Order, review: CheckoutReview, expected: OperationHandle, error?: unknown): Promise<PaymentRequestStatus> {
+    const held = await reservation(journal, order, expected, signal);
+    if (review.kind !== 'claim' || !(error instanceof PrivateClaimUnavailableError) || error.noteId !== review.noteId) {
+      return existingStatus(order.key, { fingerprint: order.fingerprint, operation: held });
+    }
+    const { operation, state } = await reconcile(order, held);
     check();
-    return saved?.fingerprint === order.fingerprint ? existingStatus(order.key, saved) : unknown;
-  }
-
-  async function afterInterruption(order: Order, review: CheckoutReview, error: unknown): Promise<PaymentRequestStatus> {
-    if (review.kind !== 'claim' || !(error instanceof PrivateClaimUnavailableError) || error.noteId !== review.noteId) return savedStatus(order);
-    const held = await reservation(journal, order, review.operation, signal);
-    const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
-    check();
-    if (held.txId || state.status !== 'unknown') return state;
+    if (operation.txId !== undefined || state.status !== 'unknown') return state;
     throw new PaymentHostError('note_unavailable');
   }
 
-  async function resume(order: Order, review: CheckoutReview, verify: OperationUpdate): Promise<PaymentRequestStatus> {
-    const held = await reservation(journal, order, review.operation, signal);
-    const state = await statusOf({ fingerprint: order.fingerprint, operation: held });
+  async function resume(order: Order, review: CheckoutReview, checkpoint: ReturnType<typeof checkoutCheckpoint>): Promise<PaymentRequestStatus> {
+    const held = await reservation(journal, order, checkpoint.operation, signal);
+    const { operation, state } = await reconcile(order, held);
     check();
-    if (held.txId || state.status !== 'unknown') return state;
-    // Account reconciliation can outlive the local order or another tab can have recorded its transaction.
-    const latest = await reservation(journal, order, review.operation, signal);
-    check();
-    if (latest.txId) return statusOf({ fingerprint: order.fingerprint, operation: latest });
-    try { await session.resumeSignedApproval!(review.id, signal, undefined, verify); }
-    catch (error) { check(); return afterInterruption(order, review, error); }
-    return savedStatus(order);
+    if (operation.txId !== undefined || state.status !== 'unknown') return state;
+    try { await session.resumeSignedApproval!(review.id, signal, undefined, checkpoint.verify); }
+    catch (error) { check(); return savedStatus(order, review, checkpoint.operation, error); }
+    return savedStatus(order, review, checkpoint.operation);
   }
 
   async function approve<R extends CheckoutReview>(order: Order, review: R, confirm: Confirm<Approval<R>>,
@@ -187,14 +204,11 @@ export function createOrders(context: OrderContext) {
       const prior = await record(order, { operation: review.operation });
       if (prior) return prior;
       check();
-      const verifyOrder = verifyCheckout(journal, order);
-      const verify: OperationUpdate = verifyFile ? async (handle, lifetime) => {
-        await verifyFile(handle, lifetime);
-        await verifyOrder(handle, lifetime);
-      } : verifyOrder;
-      try { await session.authorize(review.id, signal, undefined, verify); }
+      const checkpoint = checkoutCheckpoint(journal, order, review.operation, verifyFile);
+      try { await session.authorize(review.id, signal, undefined, checkpoint.verify); }
       catch (error) {
         check();
+        if (checkpoint.operation.txId !== undefined) return savedStatus(order, review, checkpoint.operation, error);
         if (error instanceof SpendingSignatureRejectedError && error.proposalId === review.id &&
             await journal.denyUnsigned?.(order.key, order.fingerprint, review.operation, signal)) {
           check();
@@ -203,12 +217,12 @@ export function createOrders(context: OrderContext) {
         if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
           const chosen = await whileActive(signal, () => retry(approval, signal));
           check();
-          if (chosen === true) return resume(order, review, verify);
+          if (chosen === true) return resume(order, review, checkpoint);
         }
-        return afterInterruption(order, review, error);
+        return savedStatus(order, review, checkpoint.operation, error);
       }
       check();
-      return savedStatus(order);
+      return savedStatus(order, review, checkpoint.operation);
     });
   }
 

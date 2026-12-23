@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createDynamicClient, JwtVerifiedCredentialFormatEnum } from '@dynamic-labs-sdk/client';
 import { createWalletProviderEventEmitter, getCore, getWalletProviderRegistry, WalletProviderPriority } from '@dynamic-labs-sdk/client/core';
 import type { EvmWalletProvider } from '@dynamic-labs-sdk/evm';
+import { BaseError, InternalRpcError, UnknownRpcError } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { fromDynamicWallet, verifiedEvmWallets, type StepUpChallenge } from '../src/dynamic.ts';
 import { verifyEmbeddedSignature } from '../src/evm/dynamic-step-up.ts';
@@ -236,6 +237,73 @@ test('explicit loss of Dynamic provider account access ends an eventless binding
     if (terminal) assert.throws(active.assertActive, { name: 'AbortError' });
     active.close();
   }
+});
+
+test('wrapped Dynamic account failures revoke sibling bindings only on confirmed loss of access', async t => {
+  const canceled = Object.assign(new Error('Aborted', { cause: { code: 4900 } }), { name: 'AbortError' });
+  const wrapped = (code: number) => new InternalRpcError(Object.assign(new Error('Wallet request failed'), { code }));
+  const cycle = new Error('Unresolved request');
+  cycle.cause = cycle;
+  const nested = (depth: number) => Array.from({ length: depth }).reduce<Error>(
+    cause => new Error('Wrapped', { cause }), Object.assign(new Error('Disconnected'), { code: 4900 }));
+  for (const [failure, terminal] of [
+    [new Error('Disconnected', { cause: { code: 4900 } }), true],
+    [{ code: 'UNKNOWN_ERROR', info: { error: { code: 4100 } } }, true],
+    [new UnknownRpcError(new Error('Lost permission', { cause: { code: 4100 } })), true],
+    [wrapped(4900), true], [wrapped(4100), true], [wrapped(4001), false],
+    [new InternalRpcError(canceled), false],
+    [nested(7), true], [nested(8), false], [cycle, false],
+    [canceled, false],
+    [new BaseError('Wallet call interrupted', { cause: canceled }), false],
+    [new Error('Unavailable', { cause: { code: 429 } }), false],
+  ] as const) {
+    const { connect, state } = dynamicWallet(false);
+    const first = await connect(), sibling = await connect();
+    t.after(() => { first.close(); sibling.close(); });
+    const signed = t.mock.fn();
+    state.afterSignature = signed;
+    state.read = async () => { throw failure; };
+    await assert.rejects(async () => first.signer.signCommitment(commitment), terminal ? { name: 'AbortError' } : /Could not read/);
+    assert.equal(first.signal.aborted, terminal);
+    assert.equal(sibling.signal.aborted, terminal);
+    assert.equal(signed.mock.callCount(), 0);
+    state.read = undefined;
+    if (!terminal) assert.ok(await sibling.signer.signCommitment(commitment));
+  }
+});
+
+test('a refused Dynamic signature leaves another connection to the same wallet usable', async t => {
+  const { connect, state } = dynamicWallet(false);
+  const first = await connect(), sibling = await connect();
+  t.after(() => { first.close(); sibling.close(); });
+  state.signError = Object.assign(new Error('User declined'), { code: 4001 });
+  await assert.rejects(async () => first.signer.signCommitment(commitment), { code: 'wallet_request_rejected' });
+  state.signError = undefined;
+  assert.ok(await sibling.signer.signCommitment(commitment));
+  first.assertActive();
+});
+
+test('the compiled Dynamic connector distinguishes a post-sign read refusal from loss of the wallet', async t => {
+  const { connectEvmSigner } = await import('@gotty/miden');
+  const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
+  const { client, state } = dynamicWallet(false);
+  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
+  const signal = new AbortController().signal;
+  const first = await connectEvmSigner({ wallet, signal });
+  const sibling = await connectEvmSigner({ wallet, signal });
+  t.after(() => { first.close(); sibling.close(); });
+  const refused = Object.assign(new Error('Read canceled'), { code: 4001 });
+  const signed = t.mock.fn(() => { state.read = async () => { throw refused; }; });
+  state.afterSignature = signed;
+  await assert.rejects(async () => first.signer.signCommitment(commitment), { message: /Could not read/, cause: refused });
+  assert.equal(signed.mock.callCount(), 1);
+  state.read = undefined;
+  state.afterSignature = undefined;
+  assert.ok(await sibling.signer.signCommitment(commitment));
+  state.read = async () => { throw new InternalRpcError(Object.assign(new Error('Disconnected'), { code: 4900 })); };
+  await assert.rejects(async () => sibling.signer.signCommitment(commitment), { name: 'AbortError' });
+  assert.equal(first.signal.aborted, true);
+  assert.equal(sibling.signal.aborted, true);
 });
 
 test('a late address read from a closed Dynamic binding cannot revoke its active sibling', async () => {

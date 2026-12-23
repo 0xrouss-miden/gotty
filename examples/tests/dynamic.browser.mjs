@@ -780,6 +780,30 @@ test('Dynamic embedded wallet lookup refreshes the profile without rotating the 
   assert.deepEqual(await counts(), stopped);
 });
 
+test('Dynamic keeps a signed claim after local prover startup fails until the user resumes it again', async t => {
+  const { page, origin, button, sign } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  await page.getByLabel('Transaction proving').selectOption('local');
+  await button('Connect to Miden').click();
+  await page.evaluate(() => { window.signing.outcome = 'unpublished'; });
+  await button('Claim').click();
+  await button('Authorize with wallet').click();
+  await sign();
+  await page.evaluate(() => window.signing.lateResponse());
+  const counts = () => page.evaluate(() => {
+    const { metrics, signatures, resumes, submissions } = window.signing;
+    return [metrics.authorizations, signatures, resumes, submissions];
+  });
+  const resume = button('Resume signed approval');
+  await resume.click();
+  await page.getByRole('dialog').getByRole('alert').filter({ hasText: /Local proving/ }).waitFor();
+  assert.deepEqual(await counts(), [1, 1, 1, 0]);
+  await resume.click();
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await counts(), [1, 1, 2, 1]);
+});
+
 test('Dynamic demo explains signing prompts and isolates cancellation, retry and interrupted submission', async t => {
   const { page, origin, button, challenge, input, sign } = await dynamicFixture(t);
   async function start() {
