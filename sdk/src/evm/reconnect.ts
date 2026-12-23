@@ -106,7 +106,7 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
   if (session && !signal.aborted) {
     try {
       const tab = window.sessionStorage;
-      const { IndexedDbSessionKeyStore } = await import('@openzeppelin/miden-multisig-client');
+      const { IndexedDbSessionKeyStore } = await import('./guardian.ts');
       store = grantStore(new IndexedDbSessionKeyStore('gotty-guardian-grants'), tab, name, await digest([name, session]), signal);
     } catch { /* Without tab storage, reconnect with a fresh grant. */ }
   }

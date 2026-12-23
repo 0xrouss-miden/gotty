@@ -59,6 +59,7 @@ export type View = {
   stage?: string;
   error?: string;
   checkStatus?: boolean;
+  unresolvedProposal?: string;
   leaving?: boolean;
   restoredSwap?: 'saved' | OperationStatus['status'];
   swapReceipt?: Receipt;

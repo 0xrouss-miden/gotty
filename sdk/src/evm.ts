@@ -3,7 +3,6 @@ import { bindProvider, rpcCode } from './evm/provider.ts';
 import type { EvmSignerSession, EvmWallet, ProviderWallet, TypedDataWallet } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
 import { WalletRequestError } from './miden/errors.ts';
-import { bindGuardianSigner } from './evm/guardian.ts';
 
 export type { Eip1193Provider, EvmSignerSession, EvmWallet, SignTypedData } from './evm/types.ts';
 
@@ -81,7 +80,11 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       assertActive();
     };
     if (publicKey) await whileActive(signal, checkWallet);
-    const signer = await whileActive(signal, () => bindGuardianSigner(wallet.address, signTypedData, assertActive, publicKey, forgetInvalidKey));
+    const signer = await whileActive(signal, async () => {
+      const { address } = wallet;
+      const { bindGuardianSigner } = await import('./evm/guardian.ts');
+      return bindGuardianSigner(address, signTypedData, assertActive, publicKey, forgetInvalidKey);
+    });
     assertActive();
     return { signer, signal, assertActive, checkWallet, close };
   } catch (error) {

@@ -22,7 +22,6 @@ import {
 import { copyPrivateConsume } from '../dapp/swap.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { GottyPaymentOutputError, GottyPaymentStatusError, GottyPrivateClaimUnavailableError } from './errors.ts';
-import { deserializePaymentOutput } from './output.ts';
 import type {
   AdapterConnection, AdapterOptions, FindInvoice, GottyPaymentInvoice, GottyWalletAdapterOptions, PaymentMethod, ReadAssets,
   ReserveClaim, ReservePrivatePayment, SendPayload, SendTransaction,
@@ -324,6 +323,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
       check();
       if (!output || output.txId !== hash) throw new GottyPaymentOutputError(hash, 'unavailable');
       const payment = transaction.payload;
+      const { deserializePaymentOutput } = await whileActive(signal, () => import('./output.ts'));
       const note = await deserializePaymentOutput(output, { payer: accountIdHex(connection.address),
         recipient: accountIdHex(payment.recipientAddress), faucet: accountIdHex(payment.faucetId), amount: BigInt(payment.amount) }, signal, check);
       try {

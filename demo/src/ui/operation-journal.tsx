@@ -118,6 +118,9 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, jour
     <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row saved-operation">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
         {result.status === 'confirmed' && <small>{result.receipt.block === undefined ? 'Guardian confirmed the proposal. Inclusion is unverified.' : `Included in block ${result.receipt.block}`}</small>}
+        {result.status === 'unknown' && <small>{operation.txId
+          ? 'Keep this order open. Refresh to check the original transaction and block before paying again.'
+          : 'No transaction ID was saved. Check the original wallet and the recipient’s records before paying again.'}</small>}
         {result.status === 'pending' && pastApprovalWindow(operation.approvalExpiresAt, observedBlock) && <small>Approval window closed. Select this operation and inspect its status.</small>}
         <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
       {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}

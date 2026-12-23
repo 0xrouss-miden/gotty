@@ -156,7 +156,7 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
     t.mock.method(api, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: recipientId }] }));
     t.mock.method(api, 'getState', async () => state);
     t.mock.method(api, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions: true }));
-    t.mock.method(api, 'getCanonicalNonce', async () => ({ nonce: Number(receiver.nonce().asInt()), commitment: state.commitment }));
+    t.mock.method(api, 'getCanonicalNonce', async () => ({ accountId: recipientId, nonce: Number(receiver.nonce().asInt()), commitment: state.commitment }));
     t.mock.method(api, 'getDeltaHistory', async () => ({ entries: [] }));
     t.mock.method(api, 'getDeltaProposals', async () => []);
     t.mock.method(MultisigClient.prototype, 'startSession', async () => {});

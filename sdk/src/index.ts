@@ -1,6 +1,5 @@
 import { bindEvmWallet, type EvmWallet } from './evm.ts';
 import type { ReconnectOptions } from './evm/types.ts';
-import { browserReconnection } from './evm/reconnect.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
 import { midenTestnet, snapshotNetwork } from './miden/network.ts';
@@ -103,8 +102,13 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
   signal.throwIfAborted();
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
-  const reconnect = preference === undefined ? undefined
-    : await whileActive(active, () => browserReconnection(preference, config, wallet.address, active));
+  const reconnect = preference === undefined ? undefined : await whileActive(active, async () => {
+    const { address } = wallet;
+    const { profile, session } = preference;
+    const { browserReconnection } = await import('./evm/reconnect.ts');
+    active.throwIfAborted();
+    return browserReconnection({ profile, session }, config, address, active);
+  });
   const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey, reconnect?.forget).catch(error => {
     lifetime.abort();
     throw error;

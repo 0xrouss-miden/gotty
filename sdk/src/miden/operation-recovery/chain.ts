@@ -23,12 +23,10 @@ export async function readOperationDelta<T>(guardian: GuardianHttpClient, operat
       throw new PilotError('Guardian returned a delta for a different account or nonce.');
     }
     const bytes = Uint8Array.from(atob(delta.deltaPayload.txSummary.data), char => char.charCodeAt(0));
-    const summary = TransactionSummary.deserialize(bytes);
-    try {
-      const commitment = summary.toCommitment();
-      try { return inspect(delta, summary, commitment.toHex()); }
-      finally { commitment.free?.(); }
-    } finally { summary.free?.(); }
+    return withNativeHandles(own => {
+      const summary = own(TransactionSummary.deserialize(bytes));
+      return inspect(delta, summary, own(summary.toCommitment()).toHex());
+    });
   } catch (error) {
     if (invalidEvidence === 'ignore') return null;
     throw error;
@@ -37,30 +35,32 @@ export async function readOperationDelta<T>(guardian: GuardianHttpClient, operat
 
 export async function rpcTip(rpc: Pick<RpcClient, 'getBlockHeaderByNumber'>): Promise<number> {
   const tip = await rpc.getBlockHeaderByNumber();
-  try { return tip.blockNum(); } finally { tip.free?.(); }
+  try {
+    const height = tip.blockNum();
+    if (!isBlock(height)) throw new PilotError('The Miden RPC returned an invalid block height.');
+    return height;
+  } finally { tip.free?.(); }
 }
 
-export async function scanOperation(
+/** An invalid response cannot prove absence, even if none of its rows match. */
+async function scanOperation(
   rpc: RpcClient, operation: OperationHandle, from: number, tip: number,
-): Promise<ChainEvidence> {
+): Promise<ChainEvidence | undefined> {
+  if (!isBlock(tip)) return;
   const end = Math.min(tip, operation.txExpiresAt ?? tip);
   if (!operation.txId || from > end) return { tip, scannedThrough: Math.min(from - 1, end) };
   const records = await rpc.syncTransactions(from, end, [AccountId.fromHex(operation.accountId)]);
-  try {
-    const record = records.find(item => {
-      const block = item.blockNum();
-      if (!isBlock(block) || block < from || block > end) return false;
-      const id = item.id();
-      try {
-        if (id.toHex() !== operation.txId) return false;
-        const account = item.accountId();
-        try { return account.toString() === operation.accountId; }
-        finally { account.free?.(); }
-      }
-      finally { id.free?.(); }
-    });
-    return { tip, scannedThrough: end, block: record?.blockNum() };
-  } finally { for (const record of records) record.free?.(); }
+  return withNativeHandles(own => {
+    let block: number | undefined;
+    for (const item of records.map(own)) {
+      const height = item.blockNum();
+      if (!isBlock(height) || height < from || height > end || own(item.accountId()).toString() !== operation.accountId) return;
+      if (own(item.id()).toHex() !== operation.txId) continue;
+      if (block !== undefined) return;
+      block = height;
+    }
+    return { tip, scannedThrough: end, block };
+  });
 }
 
 /** Find this payer's exact transaction from its signed anchor through the earliest applicable expiry. */
@@ -80,7 +80,7 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
   if (proof) {
     const { block: height, root } = proof;
     if (height < operation.scanFrom || height > end) return null;
-    const { block } = await scanOperation(rpc, operation, height, height);
+    const block = (await scanOperation(rpc, operation, height, height))?.block;
     check();
     if (block === undefined) return null;
     const inclusion = await rpc.getBlockHeaderByNumber(block);
@@ -93,9 +93,10 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
   // Older approvals can have no expiry. Stop at the first matching account transaction or on cancellation.
   const pageSize = 128;
   for (let from = operation.scanFrom; from <= end; from += pageSize) {
-    const { block } = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
+    const page = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
     check();
-    if (block !== undefined) return block;
+    if (!page) return null;
+    if (page.block !== undefined) return page.block;
   }
   return null;
 }
@@ -111,8 +112,9 @@ export function resolveOperation(
 ): OperationStatus {
   const same = delta?.proposalId === handle.proposalId;
   if (delta?.status === 'canonical' && !same) {
-    // Contradictory sources (or a mixed-up saved txId) cannot identify a receipt.
-    return { status: chain?.block !== undefined ? 'unknown' : 'replaced' };
+    // A competing proposal cannot settle a saved execution while its lookup is unavailable or contradictory.
+    if (handle.txId && (!chain || chain.tip < handle.scanFrom || chain.block !== undefined)) return { status: 'unknown' };
+    return { status: 'replaced' };
   }
   const canonicalTxId = same && delta?.status === 'canonical' ? delta.txId : undefined;
   const boundToProposal = canonicalTxId !== undefined ? canonicalTxId === handle.txId : localExecution;
@@ -127,7 +129,7 @@ export function resolveOperation(
     return { status: 'pending' };
   }
   if ((delta === null || (same && delta?.status === 'discarded')) && proofMissedWindow(handle, chain) &&
-      canonicalNonce !== undefined && canonicalNonce < handle.nonce) {
+      canonicalNonce !== undefined && Number.isSafeInteger(canonicalNonce) && canonicalNonce >= 0 && canonicalNonce < handle.nonce) {
     return { status: 'expired' };
   }
   return { status: 'unknown' };
@@ -140,8 +142,7 @@ export async function inspectOperation(
 ) {
   async function readChain() {
     if (!handle.txId) return undefined;
-    if (activeAttempt) return scanOperation(rpc, handle, from, activeAttempt.tip);
-    return scanOperation(rpc, handle, from, await rpcTip(rpc));
+    return scanOperation(rpc, handle, from, activeAttempt?.tip ?? await rpcTip(rpc));
   }
   const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle, (stored, summary, proposalId) => {
     const evidence: DeltaEvidence = { proposalId, status: stored.status.status };
@@ -154,20 +155,21 @@ export async function inspectOperation(
   if (deltaRead.status === 'rejected') {
     const error = deltaRead.reason;
     if (error instanceof PilotError ||
-        (error instanceof GuardianHttpError && error.status < 500 && error.status !== 429)) throw error;
+        (error instanceof GuardianHttpError && error.status < 500 && error.status !== 408 && error.status !== 429)) throw error;
   }
   const delta = deltaRead.status === 'fulfilled' ? deltaRead.value : undefined;
   let chain = chainRead.status === 'fulfilled' ? chainRead.value : undefined;
   let canonicalNonce = activeAttempt?.canonicalNonce;
   if (canonicalNonce === undefined && (delta === null || delta?.status === 'discarded') && proofMissedWindow(handle, chain)) {
     // A missing delta can also mean Guardian could not read the transaction that won this nonce.
-    canonicalNonce = await guardian.getCanonicalNonce(handle.accountId).then(head => head.nonce, () => undefined);
+    canonicalNonce = await guardian.getCanonicalNonce(handle.accountId)
+      .then(head => head.accountId === handle.accountId ? head.nonce : undefined, () => undefined);
   }
-  // An incremental cursor can pass a transaction before the RPC indexes it. Recheck the
-  // original window before reporting expiry, even if this poll had no new blocks to scan.
+  // The cursor may have passed a late index entry. Recheck the original window before
+  // settling a canonical delta or declaring expiry, even when the tip hasn't advanced.
   const checkExpiry = (delta === null || delta?.status === 'discarded') && canonicalNonce !== undefined &&
     canonicalNonce < handle.nonce && handle.txExpiresAt !== undefined && chain !== undefined && chain.tip > handle.txExpiresAt;
-  if (checkExpiry && from > handle.scanFrom && chain && chain.block === undefined) {
+  if ((checkExpiry || delta?.status === 'canonical') && from > handle.scanFrom && chain && chain.block === undefined) {
     chain = await scanOperation(rpc, handle, handle.scanFrom, chain.tip).catch(() => undefined);
   }
   // An inclusion that disagrees with Guardian's expired, unchanged account needs reconciliation.

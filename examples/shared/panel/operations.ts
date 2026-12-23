@@ -1,4 +1,4 @@
-import type { MidenSession, ProvingMode } from '@gotty/miden';
+import type { AccountSnapshot, MidenSession, ProvingMode } from '@gotty/miden';
 import { ApprovalPublicationError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { isIncludedReceipt } from '@gotty/miden/operations';
 import { isSwap, resumesApproval, type Binding, type PanelReview, type TrackedOperation } from './state';
@@ -39,6 +39,32 @@ export function operationActions({ address, view, update, run }: Panel) {
     if (account.status === 'rejected') throw account.reason;
   }
 
+  async function checkPayment(session: MidenSession<ProvingMode>, current: Binding, payment: TrackedOperation, snapshot: AccountSnapshot) {
+    const { handle } = payment;
+    const matching = snapshot.receipt?.proposalId === handle.proposalId ? snapshot.receipt : undefined;
+    if (matching && isIncludedReceipt(handle, matching)) payment.receipt = matching;
+    const show = (receipt = payment.receipt, unresolved = false) => update(current, {
+      snapshot: { ...snapshot, receipt, expired: receipt || unresolved ? false : snapshot.expired },
+      checkStatus: false, unresolvedProposal: unresolved ? handle.proposalId : undefined,
+    });
+    // A pending refresh already reconciled the live attempt. Preserve its explicit proof and resend actions.
+    if (payment.receipt?.block !== undefined || snapshot.pending || snapshot.retryProof || snapshot.retrySubmission) {
+      show();
+      return;
+    }
+    // Account refresh can return an earlier order's receipt. Look up this handle even if the two differ.
+    update(current, { snapshot: { ...snapshot, receipt: undefined }, checkStatus: true });
+    const result = await session.getOperationStatus(handle);
+    if (current.payment !== payment) return;
+    if (result.status === 'confirmed') {
+      if (result.receipt.proposalId !== handle.proposalId) throw new Error('The saved receipt has a different proposal ID.');
+      payment.receipt = isIncludedReceipt(handle, result.receipt) ? result.receipt : { proposalId: handle.proposalId };
+    } else if (matching) {
+      payment.receipt ??= { proposalId: handle.proposalId };
+    }
+    show(payment.receipt, !payment.receipt && (result.status === 'unknown' || result.status === 'pending'));
+  }
+
   function refresh() {
     void run('Checking Miden…', async (session, current) => {
       const payment = current.payment;
@@ -55,38 +81,8 @@ export function operationActions({ address, view, update, run }: Panel) {
         return;
       }
       const snapshot = await session.refresh();
-      // Refresh already reconciles an in-flight submission. Only a matching Guardian
-      // receipt can be enriched with a block and transaction link below.
-      if (payment && snapshot.receipt?.proposalId !== payment.handle.proposalId) {
-        update(current, { snapshot: { ...snapshot, receipt: payment.receipt }, checkStatus: false });
-        return;
-      }
-      const showSnapshot = (receipt = snapshot.receipt) => update(current, {
-        snapshot: { ...snapshot, receipt }, checkStatus: false,
-      });
-      if (!payment) {
-        showSnapshot();
-        return;
-      }
-      if (snapshot.receipt && isIncludedReceipt(payment.handle, snapshot.receipt)) {
-        payment.receipt = snapshot.receipt;
-        showSnapshot(payment.receipt);
-        return;
-      }
-      if (!payment.handle.txId) {
-        showSnapshot({ proposalId: payment.handle.proposalId });
-        return;
-      }
-      if (!payment.receipt) {
-        // Show the latest balance and height even if the separate receipt lookup fails.
-        update(current, { snapshot: { ...snapshot, receipt: undefined }, checkStatus: true });
-        const status = await session.getOperationStatus(payment.handle);
-        if (current.payment !== payment) return;
-        if (status.status === 'confirmed' && isIncludedReceipt(payment.handle, status.receipt)) {
-          payment.receipt = status.receipt;
-        }
-      }
-      showSnapshot(payment.receipt ?? { proposalId: payment.handle.proposalId });
+      if (payment) await checkPayment(session, current, payment, snapshot);
+      else update(current, { snapshot, checkStatus: false });
     });
   }
   function resendTransaction(txId: string) {
@@ -127,7 +123,7 @@ export function operationActions({ address, view, update, run }: Panel) {
       const returnResult = view.checkedReturn?.result;
       const returnClaim = review.kind === 'claim' && 'faucetId' in review && returnResult?.status === 'imported' && returnResult.noteId === review.noteId
         ? { proposalId: review.id, noteId: review.noteId } : undefined;
-      update(current, { checkStatus: true, swapKind: current.swapKind, returnClaim, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined,
+      update(current, { checkStatus: true, unresolvedProposal: undefined, swapKind: current.swapKind, returnClaim, restoredSwap: undefined, swapReceipt: undefined, swapRejected: false, replacement: undefined,
         snapshot: view.snapshot && { ...view.snapshot, receipt: undefined } });
       let keepSignedReview = false;
       try {

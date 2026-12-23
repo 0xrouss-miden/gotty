@@ -202,7 +202,8 @@ export class AccountState {
     const tail = await guardian.getStateTail(this.#id);
     signal.throwIfAborted();
     // Another device can advance the canonical account between these two Guardian reads.
-    if (preflight && !tail.queue.length && canonicalWord(preflight.commitment) !== canonicalWord(tail.state.commitment)) {
+    if (tail.state.accountId !== this.#id ||
+        (preflight && !tail.queue.length && canonicalWord(preflight.commitment) !== canonicalWord(tail.state.commitment))) {
       throw new AccountConflictError('account_state_changed');
     }
     const local = await this.#io.client.accounts.get(this.#id);
@@ -214,10 +215,13 @@ export class AccountState {
       const matchesTail = fetchPrivateNotes && !tail.queue.length && localNonce !== undefined &&
         Number.isSafeInteger(localNonce) && localCommitment === canonicalWord(tail.state.commitment);
       const canonical = preflight ?? (matchesTail
-        ? { nonce: localNonce, commitment: tail.state.commitment }
+        ? { accountId: this.#id, nonce: localNonce, commitment: tail.state.commitment }
         : await guardian.getCanonicalNonce(this.#id));
-      const nonce = localNonce ?? canonical.nonce;
       signal.throwIfAborted();
+      if (canonical.accountId !== this.#id || !Number.isSafeInteger(canonical.nonce) || canonical.nonce < 0) {
+        throw new AccountConflictError('account_state_changed');
+      }
+      const nonce = localNonce ?? canonical.nonce;
       await this.#io.transactions.reconcile(canonical, localCommitment, forResubmission);
       const pending = tail.queue.length > 0 || !tail.acceptsSubmissions || nonce !== canonical.nonce ||
         localCommitment !== canonicalWord(canonical.commitment) || this.#io.transactions.pending;

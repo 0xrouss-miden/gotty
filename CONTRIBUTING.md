@@ -22,11 +22,13 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |
 | `npm run check:api` | Public types against the [dev.1 baseline](./scripts/api/README.md) and runtime exports |
 | `npm run test:orders` | Recover the [same order](./sdk/examples/durable-orders/README.md) after reopening SQLite and the wallet |
+| `npm run test:coverage` | Run the Node suite twice with separate V8 reports for loaded SDK TypeScript and compiled JavaScript |
+| `npm run check:performance` | Install the archive in a clean Vite app, measure five entries and check the first local wallet prompt in Chrome |
 | `npm run test:demo` | Vite startup before the first build |
 | `npm run build` | SDK compilation and static demo build in `demo/dist/` |
 | `npm run test:examples` | Wallet prompts, backup and recovery in Chrome |
 
-The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically.
+The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
 
 ### Check the installed package
 
@@ -41,6 +43,18 @@ The examples use a separate install. Run `npm run build --workspace ./sdk` and t
 | `npm run check:testnet` | Live Guardian status, Miden sync and fee asset, stopping before account lookup |
 
 To include the last check in a full run, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** in the manual GitHub workflow.
+
+### Coverage and performance
+
+The [coverage job](./.github/workflows/sdk.yml) pins Node 22.23.3. Some tests import source and others exercise the builds. The reports overlap and neither includes browser code that only runs in Chromium, Safari or a worker. Compare like filters on the same Node version. At `81904bd` the source run covered 78.53% of lines and the compiled run covered 64.81%. The floors in [package.json](./package.json) allow for small differences in branches reached between runs. The storage tests use an in-memory IndexedDB in Node. The browser suites separately hold a real connection past the deletion deadline and switch the checkout between two payers.
+
+Full verification applies [consumer budgets](./scripts/performance/consumer.test.mjs) to the same archive it installs for Next.js and checkout. To compare two local archives, set `GOTTY_BASELINE_TARBALL` to the earlier one and `GOTTY_SDK_TARBALL` to the current one and run `npm run check:performance`. Only the current build has to meet the size and time limits. Initial JS follows static imports. Deferred chunks, worker assets and the 22,111,842-byte Miden WASM are reported separately. Vite can emit worker and WASM assets while tree-shaking the host out of the frame. The Chrome checks measure actual requests and reject a simulated key discovery prompt before account lookup. The broad time limits catch stalls on shared runners. Use the byte and request counts to compare changes.
+
+### Build diagnostics
+
+The [browser build plugin](./scripts/client-build.ts) groups two repeated Rollup diagnostics by dependency. React Query, Base UI, Headless UI and Turnstile ship `use client` directives for server component boundaries. The demo and examples are browser-only. Rollup ignores misplaced purity comments in Privy, ox and Zod, which can retain extra code. Counts remain visible. Other diagnostics pass through unchanged, including the size warning for Miden's deferred JavaScript. The [checkout build test](./examples/tests/checkout-build.test.mjs) checks that the optional React signer and Miden runtime stay out of both merchant entry graphs.
+
+The pinned Miden runtime requests glob 11. Dynamic's MetaMask dependencies request the former QR package and uuid 9. Coinbase's client still requests axios-retry, and the Safe Apps SDK used by the examples requests the retired Safe gateway SDK. The lockfiles preserve their declared ranges. Recheck these chains with `npm ls --all glob @paulmillr/qr uuid axios-retry` and `npm ls --prefix examples --all glob axios-retry @safe-global/safe-gateway-typescript-sdk` when upgrading the clients. The native MockChain binding can also report missing MASM source files during simulation. Keep that diagnostic visible and check the test outcome separately.
 
 ### Check wallets without a person
 

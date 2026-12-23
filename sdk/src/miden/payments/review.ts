@@ -1,3 +1,4 @@
+import type { Account, TransactionSummary } from '@miden-sdk/miden-sdk';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
@@ -17,18 +18,56 @@ import { requireFullOutput } from '../transactions/private-output.ts';
 import { reviewFungibleEffects, reviewNonFungibleClaimEffects } from '../transactions/vault-effects.ts';
 import type { RecallReview, RecallableSendReview, Review } from './types.ts';
 
+type ReviewIntent = PaymentIntent | PrivateClaimIntent | NonFungibleClaimIntent | RecallIntent;
+type PaymentReview = Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview;
+
+// Include the native asset debit or credit from this operation before checking the fee.
+function verifyPaymentFee(io: Preparation, local: Account, summary: TransactionSummary, intent: ReviewIntent, noteId: string) {
+  verifyPaymentAccount(summary, local, intent.kind);
+  let nativeChange = 0n, fee: bigint;
+  if ('asset' in intent) {
+    fee = reviewNonFungibleClaimEffects(summary, { accountId: io.id, feeFaucetId: io.tokenId,
+      inputId: noteId, inclusion: intent.authenticated.inclusion, asset: intent.asset });
+  } else {
+    const changes: readonly (readonly [string, bigint])[] = intent.kind === 'send' ? [[intent.faucetId, -intent.amount]]
+      : (intent.authenticated ? intent.assets : [intent.note]).map(asset => [asset.faucetId, asset.amount] as const);
+    fee = reviewFungibleEffects(summary, { accountId: io.id, feeFaucetId: io.tokenId, changes,
+      inputId: intent.kind === 'claim' ? noteId : undefined, outputId: intent.kind === 'send' ? noteId : undefined,
+      inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
+    nativeChange = changes.find(([id]) => id === io.tokenId)?.[1] ?? 0n;
+  }
+  if (readBalance(local, io.tokenId) + nativeChange < fee) throw new InsufficientBalanceError('fee', 'Insufficient native balance to pay the transaction fee.');
+  return fee;
+}
+
+function claimReview(common: Pick<Review, 'id' | 'fee' | 'feeFaucetId' | 'expiresAt' | 'operation'>,
+  intent: Extract<ReviewIntent, { kind: 'claim' }>): PaymentReview {
+  const { operation: { accountId, scanFrom }, expiresAt } = common;
+  const noteId = intent.note.id;
+  if ('recall' in intent) {
+    const { recipientId, reclaimAtBlock, faucetId, amount, txId, block } = intent.recall;
+    if (scanFrom < reclaimAtBlock || expiresAt === undefined) throw new PilotError('The proposal is outside the recovery window.');
+    return Object.freeze({ ...common, kind: 'recall', visibility: 'public', expiresAt, noteId,
+      senderId: accountId, recipientId, reclaimAtBlock, faucetId, amount, funding: Object.freeze({ txId, block }) });
+  }
+  if (intent.authenticated) {
+    return Object.freeze({ ...common, kind: 'claim', visibility: 'private', noteId, senderId: intent.authenticated.senderId,
+      recipientId: accountId, ...('asset' in intent ? { asset: intent.asset } : { assets: intent.assets }) });
+  }
+  return Object.freeze({ ...common, kind: 'claim', visibility: intent.note.visibility, noteId,
+    faucetId: intent.note.faucetId, amount: intent.note.amount });
+}
+
 export function reviewPayment(io: Preparation, intent: RecallableSendIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<RecallableSendReview>;
 export function reviewPayment(io: Preparation, intent: RecallIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<RecallReview>;
 export function reviewPayment(io: Preparation, intent: PrivateClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateFungibleClaimReview>;
 export function reviewPayment(io: Preparation, intent: NonFungibleClaimIntent, reusePendingProposal: boolean, caller?: AbortSignal): Promise<PrivateNonFungibleClaimReview>;
 export function reviewPayment(io: Preparation, intent: PaymentIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<Review>;
-export async function reviewPayment(io: Preparation, intent: PaymentIntent | PrivateClaimIntent | NonFungibleClaimIntent | RecallIntent, reusePendingProposal?: boolean, caller?: AbortSignal):
-  Promise<Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview> {
+export async function reviewPayment(io: Preparation, intent: ReviewIntent, reusePendingProposal?: boolean, caller?: AbortSignal): Promise<PaymentReview> {
   const signal = sessionSignal(io.authority.signal, caller);
   io.check(signal);
   return io.accountState.withReadyAccount(signal, async ({ nonce, local, localCommitment }) => {
-    const balance = (id: string) => readBalance(local, id);
-    if (intent.kind === 'send' && intent.amount > balance(intent.faucetId)) throw new InsufficientBalanceError('asset', 'Insufficient balance.');
+    if (intent.kind === 'send' && intent.amount > readBalance(local, intent.faucetId)) throw new InsufficientBalanceError('asset', 'Insufficient balance.');
     const { draft, summary } = await proposalFor(io, intent, nonce, localCommitment, reusePendingProposal, signal);
     try {
       io.check(signal);
@@ -41,36 +80,14 @@ export async function reviewPayment(io: Preparation, intent: PaymentIntent | Pri
         await verifyInputProposal(io.client, io.authority.signer, noteId, proposal, summary, () => io.check(signal));
         io.check(signal);
       }
-      verifyPaymentAccount(summary, local, intent.kind);
-      let nativeChange = 0n, fee: bigint;
-      if ('asset' in intent) {
-        fee = reviewNonFungibleClaimEffects(summary, { accountId: io.id, feeFaucetId: io.tokenId,
-          inputId: noteId, inclusion: intent.authenticated.inclusion, asset: intent.asset });
-      } else {
-        const changes: readonly (readonly [string, bigint])[] = intent.kind === 'send' ? [[intent.faucetId, -intent.amount]]
-          : (intent.authenticated ? intent.assets : [intent.note]).map(asset => [asset.faucetId, asset.amount] as const);
-        fee = reviewFungibleEffects(summary, { accountId: io.id, feeFaucetId: io.tokenId, changes,
-          inputId: intent.kind === 'claim' ? noteId : undefined, outputId: intent.kind === 'send' ? noteId : undefined,
-          inclusion: intent.kind === 'claim' ? intent.authenticated?.inclusion : undefined });
-        nativeChange = changes.find(([id]) => id === io.tokenId)?.[1] ?? 0n;
-      }
-      if (balance(io.tokenId) + nativeChange < fee) throw new InsufficientBalanceError('fee', 'Insufficient native balance to pay the transaction fee.');
+      const fee = verifyPaymentFee(io, local, summary, intent, noteId);
       const expiresAt = summaryApprovalExpirationBlockNum(summary);
       const bound = signedSummaryAnchor(summary).block;
       const common = { id: proposal.id, fee, feeFaucetId: io.tokenId, expiresAt, operation: operationFor(io, proposal, bound, expiresAt) };
       let file: PrivateNoteFile | undefined;
-      let review: Review | RecallableSendReview | RecallReview | PrivateFungibleClaimReview | PrivateNonFungibleClaimReview;
-      if ('recall' in intent) {
-        const { recipientId, reclaimAtBlock, faucetId, amount, txId, block } = intent.recall;
-        if (bound < reclaimAtBlock || expiresAt === undefined) throw new PilotError('The proposal is outside the recovery window.');
-        review = Object.freeze({ ...common, kind: 'recall', visibility: 'public', expiresAt, noteId,
-          senderId: io.id, recipientId, reclaimAtBlock, faucetId, amount, funding: Object.freeze({ txId, block }) });
-      } else if (intent.kind === 'claim') {
-        review = intent.authenticated
-          ? Object.freeze({ ...common, kind: 'claim', visibility: 'private', noteId, senderId: intent.authenticated.senderId,
-            recipientId: io.id, ...('asset' in intent ? { asset: intent.asset } : { assets: intent.assets }) })
-          : Object.freeze({ ...common, kind: 'claim', visibility: intent.note.visibility, noteId,
-            faucetId: intent.note.faucetId, amount: intent.note.amount });
+      let review: PaymentReview;
+      if (intent.kind === 'claim') {
+        review = claimReview(common, intent);
       } else {
         const { faucetId, amount } = intent;
         const payment = { ...common, kind: 'send' as const, recipient: testnetAddress(intent.recipient), faucetId, amount };

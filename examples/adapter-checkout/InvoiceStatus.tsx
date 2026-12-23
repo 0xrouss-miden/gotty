@@ -25,10 +25,19 @@ export function InvoiceStatus({ adapter, invoice, database, busy, refresh }: Pro
     setInterrupted(false);
     async function follow() {
       try {
-        const result = await waitForPaymentStatus(requestId => adapter.getPaymentStatus(requestId), id, { signal });
+        let confirmed = status === 'confirmed' || Boolean(transactionId);
+        const result = await waitForPaymentStatus(async requestId => {
+          const reply = await adapter.getPaymentStatus(requestId);
+          if (!confirmed && reply.status === 'confirmed' && !signal.aborted && adapter.address === payer) {
+            confirmed = true;
+            await recordStatus(invoice, reply, undefined, database);
+            if (!signal.aborted && adapter.address === payer) await update();
+          }
+          return reply;
+        }, id, { signal });
         if (signal.aborted || adapter.address !== payer) return;
         // A terminal response cannot erase a previously observed transaction. Ask the user to reconcile it.
-        if ((transactionId && result.status !== 'included') || (status === 'confirmed' && result.status === 'denied')) {
+        if (confirmed && result.status !== 'included') {
           setInterrupted(true);
           return;
         }
@@ -40,15 +49,16 @@ export function InvoiceStatus({ adapter, invoice, database, busy, refresh }: Pro
     }
     void follow();
     return () => scope.abort();
-  }, [adapter, busy, database, id, payer, status, transactionId, waiting]);
+    // Saving an intermediate confirmation leaves this poll and its original deadline in place.
+  }, [adapter, busy, database, id, payer, transactionId, waiting]);
 
   const detail = busy ? 'Waiting for the wallet host…'
-    : waiting && interrupted ? 'Automatic checks stopped. Check this order again for the receipt.'
+    : waiting && interrupted ? 'Automatic checks stopped. Check this order again for the receipt. Confirm the outcome with the recipient before paying again.'
     : waiting ? 'Checking this order for a transaction ID and block…'
-    : status === 'unknown' ? 'The outcome is unverified. Check the original order before trying again.'
+    : status === 'unknown' ? 'The outcome is unverified. Check the original order with the same account. If it stays unresolved, compare wallet history with the recipient’s records before paying again.'
     : status === 'denied' ? 'The wallet host declined this request.' : undefined;
   return <>
-    <dd role="status">{invoice.transactionId && status !== 'included' ? 'included (block unavailable)' : status}</dd>
+    <dd role="status">{invoice.transactionId && status !== 'included' ? 'Transaction ID saved, awaiting block' : status}</dd>
     {detail && <dd>{detail}</dd>}
   </>;
 }

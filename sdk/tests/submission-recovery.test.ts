@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MidenClient, RpcClient, TransactionSummary, Word } from '@miden-sdk/miden-sdk';
+import { MidenClient, RpcClient, TransactionId, TransactionSummary, Word } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner, MultisigClient } from '@openzeppelin/miden-multisig-client';
 import type { DeltaObject, ExecutionDelta, ProposalToSign, Signer } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
@@ -27,8 +27,9 @@ test('a proof can only be resent under the original reservation', async t => {
   // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
   const unrelatedDraft = drafts.get(otherDraft.id)!;
   for (const mode of [
-    'resend', 'lost response', 'late index', 'included during scan', 'filled by another account', 'other executor', 'replaced', 'second failure',
-    'spent locally', 'spent before proof retry', 'spent during proof retry', 'proof retry',
+    'resend', 'lost response', 'late index', 'late confirmation', 'late conflict', 'included during scan',
+    'filled by another account', 'other executor', 'replaced', 'second failure',
+    'spent locally', 'spent before proof retry', 'spent during proof retry', 'proof retry', 'mismatched proof',
     'reservation lost during input read', 'expires during input read',
     'apply failure', 'cancel after acceptance', 'expired', 'expires during scan', 'session ended', 'logout during retry save', 'checkpoint failure', 'missing transaction reservation', 'rejected',
     'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read', 'local prover unavailable',
@@ -55,7 +56,7 @@ test('a proof can only be resent under the original reservation', async t => {
       let base = commitment;
       t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
         if (requestAuth) await guarded.signAccountIdWithTimestamp(accountId, Date.now());
-        return { nonce: Number(account.nonce().asInt()), commitment: base };
+        return { accountId, nonce: Number(account.nonce().asInt()), commitment: base };
       });
       t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
       t.mock.method(guardianApi, 'getDelta', async () => ({ ...reported, status: { status, timestamp: now } }));
@@ -129,11 +130,15 @@ test('a proof can only be resent under the original reservation', async t => {
           const submit = proven.submit.bind(proven);
           const id = proven.proof.id().toHex();
           assert.equal(proven.result.id().toHex(), id);
+          if (mode === 'mismatched proof') {
+            assert.notEqual(id, secondId);
+            t.mock.method(proven.proof, 'id', () => TransactionId.fromHex(secondId));
+          }
           t.mock.method(proven, 'submit', async () => {
             submissions++;
             if (mode === 'rejected') throw new Error('Invalid transaction proof');
             const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
-            const loseReply = mode === 'lost response' || mode === 'late index';
+            const loseReply = mode === 'lost response' || mode === 'late index' || mode === 'late confirmation' || mode === 'late conflict';
             if (mode === 'second failure' || (submissions === 1 && !loseReply && !proofRetry && mode !== 'included during scan' && mode !== 'apply failure' && mode !== 'cancel after acceptance')) throw unknown;
             const accepted = await submit();
             deliveredId = id;
@@ -247,6 +252,12 @@ test('a proof can only be resent under the original reservation', async t => {
         mode === 'expires checking checkout' ? /expired before submission/i :
         mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
       const authorization = session.authorize(review.id, caller.signal, undefined, verify);
+      if (mode === 'mismatched proof') {
+        await assert.rejects(authorization, /proof does not match the reviewed execution/i);
+        assert.deepEqual(checkpoints, [review.operation]);
+        assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies], [1, 1, 0, 0]);
+        return;
+      }
       if (proofRetry) {
         await assert.rejects(authorization, /Prover offline/);
         const reads = nullifiers.mock.callCount();
@@ -386,6 +397,24 @@ test('a proof can only be resent under the original reservation', async t => {
         // Guardian is still a candidate. Only this native session has witnessed the exact execution.
         assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'pending');
         assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
+      } else if (mode === 'late confirmation' || mode === 'late conflict') {
+        // The RPC has already reported this height, but indexed the transaction after the first refresh.
+        indexed = false;
+        assert.equal((await session.refresh()).receipt, undefined);
+        indexed = true;
+        status = 'canonical';
+        if (mode === 'late conflict') reported = unrelatedDraft;
+        const snapshot = await session.refresh();
+        const included = { proposalId: review.id, txId, block: landed!.block };
+        assert.deepEqual(snapshot.receipt, mode === 'late confirmation' ? included : undefined);
+        assert.equal(snapshot.expired, false);
+        assert.deepEqual(ranges, [[review.operation.scanFrom, head], [review.operation.scanFrom, head]]);
+        if (mode === 'late conflict') {
+          assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'unknown');
+          // A disagreement keeps the original attempt available for a later read.
+          reported = drafts.get(review.id)!;
+          assert.deepEqual((await session.refresh()).receipt, included);
+        }
       } else if (mode === 'late index') {
         indexed = false;
         assert.equal((await session.refresh()).receipt, undefined);

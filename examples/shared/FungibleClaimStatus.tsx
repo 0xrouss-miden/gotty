@@ -80,8 +80,11 @@ export function OperationTracker({ session, handles, ordinary = false, disabled 
     <button className="secondary" disabled={disabled || loading || (!selected && !file)} onClick={() => void check()}>{ordinary ? 'Check saved operation' : 'Check claim operation status'}</button>
     {error && <p role="alert">{error}</p>}
     {visible && <p role="status">Proposal <code>{visible.handle.proposalId}</code>{' '}
-      {visible.status.status === 'confirmed' ? visible.status.receipt.block === undefined ? 'confirmed by Guardian.' :
+      {visible.status.status === 'confirmed' ? visible.status.receipt.block === undefined ? 'confirmed by Guardian. Inclusion is unverified. Check the original transaction and block before paying again.' :
         <>included in block {visible.status.receipt.block}. <a href={`https://testnet.midenscan.com/tx/${visible.status.receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>
-        : `status: ${visible.status.status}.`}</p>}
+        : `status: ${visible.status.status}.`}
+      {(visible.status.status === 'unknown' || visible.status.status === 'pending') &&
+        (visible.handle.txId ? ' Check this transaction again. Keep the order open until you verify the receipt.'
+          : ' No transaction ID was saved. Check the original wallet and the recipient’s records before approving another payment.')}</p>}
   </details></section>;
 }

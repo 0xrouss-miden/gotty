@@ -7,7 +7,7 @@ import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { Address, MidenClient, NetworkId, RpcClient } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
-import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openOrderDatabase, sqliteOrders } from '../examples/durable-orders/sqlite.ts';
@@ -111,10 +111,9 @@ test('one order and one proposal survive conflicting writers and a server restar
   } finally { restarted.close(); }
 });
 
-test('a lost payment response and fresh device reuse the recorded order without another approval', async t => {
-  const { db, open, close } = await database(t);
-  const { accountFile, accountId, advance, chain, drafts, guardian, guardianApi, network, now,
-    openDevice, owner, request, requestedToken } = await createGuardianFixture(t);
+async function localInvoice(t: TestContext) {
+  const fixture = await createGuardianFixture(t);
+  const { accountFile, accountId, chain, network, openDevice, owner, requestedToken } = fixture;
   const payer = await openDevice(chain, accountFile);
   const create = t.mock.method(MidenClient, 'create', async () => payer);
   const openWallet = MidenPilotWallet.open;
@@ -125,13 +124,27 @@ test('a lost payment response and fresh device reuse the recorded order without 
   t.mock.method(payer, 'feeFaucetId', async () => requestedToken.id());
   t.mock.method(globalThis, 'fetch', () => assert.fail('The payment must remain on the mock chain'));
   const signer = privateKeyToAccount(bytesToHex(owner.serialize().subarray(1)));
-  const store = sqliteOrders(db, 'customer');
   // Wallets such as Bread supply a routed address. The order keeps that exact
   // spelling, even though the SDK review displays the canonical account address.
   const receiver = (await payer.accounts.create()).id();
   const recipient = Address.fromAccountId(receiver, 'BasicWallet').toBech32(NetworkId.testnet());
   const order = { id: 'checkout-1', accountId, recipient, usdcx: '0.000005' };
   const signal = new AbortController().signal;
+  async function onFreshDevice() {
+    const device = await openDevice(chain, accountFile);
+    create.mock.mockImplementation(async () => device);
+    t.mock.method(device, 'feeFaucetId', async () => requestedToken.id());
+    return device;
+  }
+  return { ...fixture, signer, create, order, signal, receiver, payer, onFreshDevice };
+}
+
+test('a lost payment response and fresh device reuse the recorded order without another approval', async t => {
+  const { db, open, close } = await database(t);
+  const { accountId, advance, drafts, guardian, guardianApi, now, request, signer, create, order,
+    signal, receiver, payer, onFreshDevice } = await localInvoice(t);
+  const store = sqliteOrders(db, 'customer');
+  const { recipient } = order;
   let signatures = 0;
   const wallet = fromTypedDataSigner({ address: signer.address, async signTypedData(data) {
     if (data.primaryType === 'MidenTransaction') {
@@ -143,12 +156,6 @@ test('a lost payment response and fresh device reuse the recorded order without 
   const opts = { wallet, signal, order, store };
   assert.deepEqual(await payOrCheckOrder(opts), { status: 'not_started' });
   assert.equal(create.mock.callCount(), 0);
-  async function onFreshDevice() {
-    const device = await openDevice(chain, accountFile);
-    create.mock.mockImplementation(async () => device);
-    t.mock.method(device, 'feeFaucetId', async () => requestedToken.id());
-  }
-
   const broken = new Error('Reservation refused');
   for (const choice of ['decline', 'unavailable']) {
     await onFreshDevice();
@@ -264,6 +271,17 @@ test('a lost payment response and fresh device reuse the recorded order without 
       },
     } });
     const resume = { ...opts, wallet: secondWallet, store: sqliteOrders(reopened, 'customer'), confirm };
+    await t.test('a missing index response leaves the same checkpoint for another device', async t => {
+      await onFreshDevice();
+      const view = new AbortController();
+      const scans = t.mock.method(RpcClient.prototype, 'syncTransactions', async () => {
+        setImmediate(() => view.abort());
+        throw new Error('RPC unavailable');
+      });
+      await assert.rejects(payOrCheckOrder({ ...resume, signal: view.signal }), { name: 'AbortError' });
+      assert.equal(scans.mock.callCount(), 1);
+      assert.deepEqual(await resume.store.load(order, signal), operation);
+    });
     await t.test('an included transaction alone cannot verify payment of the invoice', async t => {
       await onFreshDevice();
       t.mock.method(MidenPilotWallet.prototype, 'getPublicPaymentOutput', async () => null);
@@ -275,4 +293,130 @@ test('a lost payment response and fresh device reuse the recorded order without 
     assert.equal(signatures, 1);
     assert.equal(confirm.mock.callCount(), 1);
   } finally { reopened.close(); }
+});
+
+test('each payment interruption reopens just the original order in a clean session', async t => {
+  const { accountId, advance, commitment, controls, drafts, guardian, guardianApi, now, order, post, request,
+    signal, signer, onFreshDevice } = await localInvoice(t);
+  const ack = new EcdsaSigner(guardian);
+  const stages = [
+    'reservation reply', 'spending signature reply', 'approval publication reply', 'Guardian execution reply',
+    'local execution', 'proof', 'transaction write', 'transaction write reply', 'submission reply', 'local apply',
+  ] as const;
+  type Stage = typeof stages[number];
+
+  for (const stage of stages) await t.test(stage, async t => {
+    const { db, close, open } = await database(t);
+    const store = sqliteOrders(db, 'customer');
+    const device = await onFreshDevice();
+    const reference = (await device.transactions.captureAnchor(request)).blockHeader();
+    const seen: Stage[] = [];
+    function step(current: Stage) {
+      seen.push(current);
+      if (current === stage) throw new Error('Interrupted at ' + stage);
+    }
+    let review: Review;
+    const confirm = t.mock.fn(async (value: Review) => { review = value; return true; });
+    let spendingPrompts = 0;
+    const wallet = fromTypedDataSigner({ address: signer.address, async signTypedData(data) {
+      if (data.primaryType !== 'MidenTransaction') return signer.signTypedData(data);
+      spendingPrompts++;
+      assert.deepEqual(await store.load(order, signal), review.operation);
+      const signature = await signer.signTypedData(data);
+      step('spending signature reply');
+      return signature;
+    } });
+
+    // Lose the response after the service accepted the signature. Its immediate follow-up read also fails.
+    t.mock.method(guardianApi, 'pushDeltaProposal', async (proposal: DeltaProposalRequest) => {
+      const result = await post(proposal);
+      if (stage === 'approval publication reply') controls.loseRead = true;
+      step('approval publication reply');
+      return result;
+    });
+    t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => {
+      const ackSig = await ack.signCommitment(review.id);
+      step('Guardian execution reply');
+      return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig };
+    });
+    const execute = device.transactions.executeRequest.bind(device.transactions);
+    let landed: { txId: string; block: number; newCommitment: string } | undefined;
+    t.mock.method(device.transactions, 'executeRequest', async (...args: Parameters<typeof execute>) => {
+      step('local execution');
+      const execution = await execute(...args);
+      const prove = execution.prove.bind(execution);
+      t.mock.method(execution, 'prove', async () => {
+        step('proof');
+        const proven = await prove(); // MockChain's local prover.
+        const submit = proven.submit.bind(proven);
+        t.mock.method(proven, 'submit', async () => {
+          const saved = await store.load(order, signal) as OperationHandle;
+          const txId = proven.proof.id().toHex();
+          assert.deepEqual(saved, { ...review.operation, txId, txExpiresAt: proven.proof.expirationBlockNumber() });
+          const accepted = await submit();
+          // Observe the block without applying the result to the payer's local store.
+          await advance(device);
+          landed = { txId, block: await device.getSyncHeight(),
+            newCommitment: accepted.result.executedTransaction().finalAccountHeader().to_commitment().toHex() };
+          step('submission reply');
+          t.mock.method(accepted, 'apply', async () => step('local apply'));
+          return accepted;
+        });
+        return proven;
+      });
+      return execution;
+    });
+
+    await assert.rejects(payOrCheckOrder({ wallet, order, signal, confirm, store: {
+      ...store,
+      async reserve(...args) { await store.reserve(...args); step('reservation reply'); },
+      async update(...args) {
+        step('transaction write');
+        await store.update(...args);
+        step('transaction write reply');
+      },
+    } }));
+    const expected = stages.slice(0, stages.indexOf(stage) + 1);
+    assert.deepEqual(seen, expected);
+    close();
+
+    // Only the server database and service evidence survive. The next client has no proof, note or local transaction.
+    const reopened = open();
+    try {
+      const recovered = sqliteOrders(reopened, 'customer');
+      const saved = await recovered.load(order, signal) as OperationHandle;
+      assert.equal(saved.proposalId, review!.id);
+      assert.equal(Boolean(saved.txId), seen.includes('transaction write reply'));
+      if (!saved.txId) assert.deepEqual(saved, review!.operation);
+      const candidate = seen.includes('Guardian execution reply');
+      t.mock.method(guardianApi, 'getDelta', async () => {
+        if (!candidate) throw new GuardianHttpError(404, 'Not found', JSON.stringify({
+          code: 'delta_not_found', message: 'No delta', meta: { retryable: false },
+        }));
+        return { ...drafts.get(saved.proposalId)!, newCommitment: landed?.newCommitment,
+          status: { status: landed ? 'canonical' : saved.txId ? 'discarded' : 'candidate', timestamp: now } };
+      });
+      // For a committed checkpoint with a lost write response, observe a complete missed window.
+      t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ accountId, nonce: saved.nonce - 1, commitment }));
+      t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (height?: number) =>
+        height === reference.blockNum() || !saved.txId ? reference : { blockNum: () => landed?.block ?? saved.txExpiresAt! + 1 });
+      t.mock.method(RpcClient.prototype, 'syncTransactions', async () => landed ? [{
+        id: () => ({ toHex: () => landed!.txId }), blockNum: () => landed!.block, accountId: () => ({ toString: () => accountId }),
+      }] : []);
+      const fresh = await onFreshDevice();
+      assert.equal((await fresh.transactions.list()).length, 0);
+      const result = await payOrCheckOrder({ wallet, order, signal, confirm, store: recovered });
+      if (landed) {
+        assert.deepEqual(result, { status: 'included', receipt: { proposalId: saved.proposalId, txId: landed.txId, block: landed.block } });
+      } else if (saved.txId) {
+        assert.deepEqual(result, { status: 'expired' });
+      } else {
+        assert.deepEqual(result, { status: 'proposal_only', proposalStatus: candidate ? 'pending' : 'unknown' });
+      }
+      assert.equal(confirm.mock.callCount(), 1);
+      assert.equal(spendingPrompts, stage === 'reservation reply' ? 0 : 1);
+      assert.deepEqual(seen, expected, 'Recovery must not repeat any spending, proving or submission step.');
+      assert.deepEqual(await recovered.load(order, signal), saved);
+    } finally { reopened.close(); }
+  });
 });

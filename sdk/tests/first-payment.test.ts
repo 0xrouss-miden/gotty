@@ -237,6 +237,10 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     assert.equal(scans.mock.callCount(), 0);
     scans.mock.mockImplementationOnce(async () => []);
     assert.equal(await get(), null);
+    // Two heights for the same transaction conflict. A canonical proposal still cannot tell us which block paid this invoice.
+    scans.mock.mockImplementationOnce(async () => [operation.scanFrom, block].map(height =>
+      ({ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => height })));
+    assert.deepEqual(await reader.getOperationStatus(operation), { status: 'confirmed', receipt: { proposalId: review.id } });
     const aborted = new AbortController();
     deltas.mock.mockImplementationOnce(async () => { aborted.abort(); return canonical; });
     await assert.rejects(reader.getPublicPaymentOutput({ ...original, signal: aborted.signal }), { name: 'AbortError' });

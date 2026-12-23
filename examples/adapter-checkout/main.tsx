@@ -135,7 +135,7 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
   }
 
   const showNew = ready && (creating || invoices.length === 0);
-  const terminal = selected && (selected.transactionId || ['included', 'expired', 'replaced', 'denied'].includes(selected.status.status));
+  const terminal = selected && ['included', 'expired', 'replaced', 'denied'].includes(selected.status.status);
   const resumable = selected && checkedUnknown && sameTerms(selected, checkedUnknown) && !selected.transactionId &&
     selected.status.status === 'unknown';
   const terms = showNew ? { title, recipient, faucetId, amount } : selected;

@@ -178,7 +178,7 @@ export async function createGuardianFixture(t: TestContext) {
   t.mock.method(guardianApi, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions: controls.acceptsSubmissions }));
   t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
     if (controls.losePreflight) { controls.losePreflight = false; throw new Error('Account status unavailable'); }
-    return { nonce: Number(account.nonce().asInt()), commitment };
+    return { accountId, nonce: Number(account.nonce().asInt()), commitment };
   });
   const listings = t.mock.method(guardianApi, 'getDeltaProposals', async () => [...drafts.values()]);
   t.mock.method(guardianApi, 'getDeltaProposal', async (_account: string, id: string) => {

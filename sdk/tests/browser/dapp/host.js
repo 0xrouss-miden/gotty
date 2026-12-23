@@ -114,7 +114,7 @@ async function preparePrivatePayment(options) {
 }
 
 const session = {
-  id: sender.id, address: sender.address, signal: lifetime.signal, tokenId: native,
+  id: sender.id, address: sender.address, signal: lifetime.signal, tokenId: native, balance: 1_000n,
   async getPublicPaymentOutput({ txId }) {
     const row = chain().find(record => record.txId === txId);
     return row && publicOutput ? { txId, block: row.block, noteId: publicOutput.id, bytes: Uint8Array.from(publicOutput.bytes) } : null;
@@ -128,7 +128,7 @@ const session = {
     if (typeof options.amount !== 'bigint') throw Error('Expected base units.');
     const operation = nextOperation(), id = operation.proposalId;
     effects.prepares.push({ amount: String(options.amount), id });
-    if (options.amount > 1_000n) throw Error('Insufficient synthetic account balance.');
+    if (options.amount > this.balance) throw Error('Insufficient synthetic account balance.');
     outstanding = { kind: 'send', visibility: 'public', id, recipient: recipient.address, faucetId: issuer.id, amount: options.amount,
       fee: 126n, feeFaucetId: native, operation };
     if (reviewChanges) Object.assign(outstanding, reviewChanges);
@@ -307,6 +307,10 @@ window.lab = {
   interruptPrivateFileAt(stage) { loseFileAt = stage; },
   savedDelivery(id) { return outbox.get({ origin: merchantOrigin, requestId: id, accountId: sender.id, network: 'testnet' }); },
   grantAgain() { stopSharing = shareFrame(); },
+  grantBeforeInclusion() {
+    // Both stores can charge the payer. This grant cannot yet see the receipt in the mock ledger.
+    stopSharing = shareFrame({ ...session, balance: 10_000n, async getOperationStatus() { return { status: 'unknown' }; } });
+  },
   grantOtherAccount() { stopSharing = shareFrame({ ...session, ...recipient }); },
   includeFromOtherExecutor() { otherExecutor = true; },
   payoutUnavailable(reason) { payoutUnavailable = reason; },

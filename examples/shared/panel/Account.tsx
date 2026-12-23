@@ -25,6 +25,7 @@ const restoredOfferText = {
 
 function Confirmation({ receipt, label = 'Confirmed' }: { receipt: Receipt; label?: string }) {
   return <p role="status">{label}{receipt.block === undefined ? ' by Guardian' : ` in block ${receipt.block}`}.
+    {receipt.block === undefined && ' Check the original operation for its transaction ID and block before paying again.'}
     {receipt.txId && <> <a href={`https://testnet.midenscan.com/tx/${receipt.txId}`} target="_blank" rel="noreferrer">View transaction</a></>}</p>;
 }
 
@@ -84,6 +85,8 @@ export function Account({ session, view, busy, paymentBlocked, canPrepare, refre
       : snapshot?.pending ? <p role="status"><PendingUpdate snapshot={snapshot} operations={view.originalOperations} /></p>
       : snapshot?.expired ? <p role="status">Transaction expired.</p>
       : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
+    {view.unresolvedProposal && view.unresolvedProposal !== snapshot?.receipt?.proposalId &&
+      <p role="status">Operation <code>{view.unresolvedProposal}</code> is unresolved. Check its saved record and confirm the outcome with the recipient before paying again.</p>}
     {snapshot?.recoveryIncomplete && <p role="status">{recoveryStatus(snapshot.recoveryError, 'Check status')}</p>}
     <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} disabled={!canPrepare}
       prepare={preparePiece} /></Suspense>

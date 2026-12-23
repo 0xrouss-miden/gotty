@@ -31,6 +31,7 @@ export async function installConsumer(dir, signal, { archive, dependencies = [] 
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   await runNode([npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund',
     '--prefer-offline', resolve(archive), ...dependencies], { cwd: dir, signal });
+  return resolve(archive);
 }
 
 // Keep the shared install fixture usable without loading a browser or Rollup's native bindings.

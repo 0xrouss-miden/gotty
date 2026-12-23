@@ -25,9 +25,9 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment, history = [
       if (state.refreshFailed) throw new Error('Status unavailable');
       const notes = mode === 'wallet-claim' ? [{ id: 'public-note', amount: 100n, sender: original.accountId }] : [];
       return { balance: state.balance ?? 0n, history: [], notes, syncHeight: state.height ?? 90, pending: Boolean(state.pending),
-        historyUnavailable: state.historyUnavailable, recoveryIncomplete: Boolean(state.recoveryError), recoveryError: state.recoveryError,
-        receipt: state.pending ? undefined : mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
-          : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
+        expired: state.expired, historyUnavailable: state.historyUnavailable, recoveryIncomplete: Boolean(state.recoveryError), recoveryError: state.recoveryError,
+        receipt: state.pending ? undefined : state.checkoutReceipt ?? (mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
+          : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined),
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
         guardian: { nonce: 1, commitment: original.guardianCommitment } };
     },

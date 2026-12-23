@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FaucetType, MidenClient } from '@miden-sdk/miden-sdk';
-import { resolveOperation } from '../src/miden/operation-recovery/chain.ts';
+import { Endpoint, FaucetType, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
+import { GuardianHttpClient, GuardianHttpError } from '@openzeppelin/guardian-client';
+import { inspectOperation, resolveOperation } from '../src/miden/operation-recovery/chain.ts';
 import { readOperationHandle } from '../src/miden/operation-recovery/handle.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
@@ -52,6 +53,8 @@ test('same-nonce operations and transaction hashes are distinguished in restored
       { status: 'confirmed', receipt: { proposalId } });
   }
   assert.deepEqual(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }, included), { status: 'unknown' });
+  assert.deepEqual(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }), { status: 'unknown' });
+  assert.deepEqual(resolveOperation(handle, { proposalId: other, status: 'canonical' }), { status: 'replaced' });
 });
 
 test('canonical note and account commitments reproduce Miden execution IDs for a new and an existing account', async t => {
@@ -82,4 +85,64 @@ test('approval expiry or missing evidence cannot establish non-inclusion of a br
   assert.equal(resolveOperation(broadcast, null, exhausted, handle.nonce).status, 'unknown');
   assert.equal(resolveOperation(broadcast, null, exhausted).status, 'unknown');
   assert.equal(resolveOperation(broadcast, null, exhausted, handle.nonce - 1).status, 'expired');
+  assert.equal(resolveOperation(broadcast, { proposalId, status: 'discarded' }, exhausted, handle.nonce - 1).status, 'expired');
+  assert.equal(resolveOperation(broadcast, { proposalId: other, status: 'discarded' }, exhausted, handle.nonce - 1).status, 'unknown');
+  assert.equal(resolveOperation(broadcast, { proposalId: other, status: 'canonical' }, { tip: 49, scannedThrough: 49 }).status, 'unknown');
+  assert.equal(resolveOperation(broadcast, { proposalId, status: 'pending' }, exhausted, handle.nonce - 1).status, 'pending');
+});
+
+test('expiry needs a complete scan and the original account’s canonical nonce', async t => {
+  const accountId = '0x' + '11'.repeat(15);
+  const operation = { ...broadcast, accountId };
+  const guardian = new GuardianHttpClient('https://guardian.invalid'), rpc = new RpcClient(new Endpoint('https://rpc.invalid'));
+  const delta = t.mock.method(guardian, 'getDelta', async () => {
+    throw new GuardianHttpError(404, 'Not found', JSON.stringify({
+      code: 'delta_not_found', message: 'No delta', meta: { retryable: false },
+    }));
+  });
+  const head = { accountId, nonce: operation.nonce - 1, commitment: other };
+  const canonical = t.mock.method(guardian, 'getCanonicalNonce', async () => head);
+  const header = t.mock.method(rpc, 'getBlockHeaderByNumber', async () => ({ blockNum: () => operation.txExpiresAt + 1 }));
+  const row = (height: number, payer = accountId, id = operation.txId) =>
+    ({ blockNum: () => height, accountId: () => ({ toString: () => payer }), id: () => ({ toHex: () => id }) });
+  const scans = t.mock.method(rpc, 'syncTransactions', async () => [row(60, accountId, other)]);
+  const read = async () => (await inspectOperation(operation, guardian, rpc, operation.scanFrom)).result.status;
+  assert.equal(await read(), 'expired');
+  for (const change of [{ accountId: handle.accountId }, { nonce: -1 }, { nonce: 0.5 }]) {
+    canonical.mock.mockImplementationOnce(async () => ({ ...head, ...change }));
+    assert.equal(await read(), 'unknown');
+  }
+  canonical.mock.mockImplementationOnce(async () => { throw new Error('Guardian unavailable'); });
+  assert.equal(await read(), 'unknown');
+  const calls = canonical.mock.callCount();
+  for (const status of [408, 429, 503]) {
+    delta.mock.mockImplementationOnce(async () => { throw new GuardianHttpError(status, 'Unavailable', ''); });
+    assert.equal(await read(), 'unknown');
+  }
+  const refused = new GuardianHttpError(403, 'Forbidden', '');
+  delta.mock.mockImplementationOnce(async () => { throw refused; });
+  await assert.rejects(read(), error => error === refused);
+  for (const record of [row(49), row(91), row(65.5), row(65, handle.accountId)]) {
+    scans.mock.mockImplementationOnce(async () => [record]);
+    assert.equal(await read(), 'unknown');
+  }
+  for (const tip of [Infinity, 2 ** 32, 99.5]) {
+    header.mock.mockImplementationOnce(async () => ({ blockNum: () => tip }));
+    assert.equal(await read(), 'unknown');
+  }
+  assert.equal(canonical.mock.callCount(), calls, 'An incomplete scan cannot establish expiry.');
+
+  // A stale local cursor may cover the entire window. A failed rescan or a
+  // conflicting entry in that range cannot authorize treating this payment as expired.
+  const recheck = async () => (await inspectOperation(operation, guardian, rpc, operation.txExpiresAt + 1,
+    { tip: operation.txExpiresAt + 1, canonicalNonce: head.nonce })).result.status;
+  for (const rows of [[row(60)], [row(60), row(61)]]) {
+    scans.mock.mockImplementationOnce(async () => rows);
+    assert.equal(await recheck(), 'unknown');
+    assert.deepEqual(scans.mock.calls.at(-1)?.arguments.slice(0, 2), [operation.scanFrom, operation.txExpiresAt]);
+  }
+  scans.mock.mockImplementationOnce(async () => { throw new Error('RPC unavailable'); });
+  assert.equal(await recheck(), 'unknown');
+  assert.equal(await recheck(), 'expired');
+  assert.equal(canonical.mock.callCount(), calls, 'The live attempt already read this account head.');
 });

@@ -1,7 +1,11 @@
-import type { Eip712Signer, Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
+import { Eip712Signer, type Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
 import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
 import type { Address, TypedDataDefinition } from 'viem';
 import type { SignTypedData } from './types.ts';
+
+// Both entry points load this module on demand. Naming the two dependencies here
+// keeps unrelated signers and the account client out of the first wallet prompt.
+export { IndexedDbSessionKeyStore } from '@openzeppelin/miden-multisig-client';
 
 export async function bindGuardianSigner(
   address: Address,
@@ -30,7 +34,6 @@ export async function bindGuardianSigner(
       return signature;
     },
   });
-  const { Eip712Signer } = await import('@openzeppelin/miden-multisig-client');
   assertActive();
   // The official constructor validates the key and derives the selected EVM address.
   let signer: Eip712Signer;

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { build } from 'vite';
 import { consumerProject, installConsumer, launchChrome, launchConsumer, root, subtest } from './consumer.mjs';
 import { issuer, native, recipient, sender } from './dapp/accounts.js';
+import { testPayerSwitch } from './dapp/checkout.mjs';
 import { offerId, paybackId } from './dapp/swap-offer.js';
 import { testPayoutImport } from './payout-import.mjs';
 import { testLocalProver } from './local-prover.mjs';
@@ -52,6 +53,7 @@ async function bundle(dir, signal) {
     define: {
       'import.meta.env.VITE_CHECKOUT_HOST_ORIGIN': 'window.fixtureHost',
       'import.meta.env.VITE_CHECKOUT_RECIPIENT': 'window.fixtureRecipient',
+      'import.meta.env.VITE_CHECKOUT_FAUCET_ID': 'window.fixtureFaucet',
     },
     resolve: { alias: [{ find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' }] },
     build: { target: 'esnext', outDir: join(dir, 'dist', 'react'), rollupOptions: { input: ['wallet.html', 'adapter-checkout/index.html', 'checkout/index.html'].map(path => join(dir, path)) } } });
@@ -262,6 +264,10 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       fresh(async page => testPrivateSendAdapter(page, origins, (await start(page, origins)).partner, decide)));
     await subtest(t, 'the React merchant inbox isolates another recipient and the classic checkout, and recovers the original by address alias', () =>
       fresh(async page => testMerchantInbox(page, origins, (await start(page, origins)).partner, decide)));
+    for (const checkout of ['classic', 'React']) {
+      await subtest(t, checkout + ' checkout isolates a second payer and recovers the first payer’s order without another charge', () =>
+        fresh(async page => testPayerSwitch(page, origins, (await start(page, origins)).partner, decide, checkout)));
+    }
     await subtest(t, 'a private merchant saves the funded original after reload and acknowledges only successful delivery', async () => fresh(async page => {
       const partner = await privateMerchant(page, origins);
       assert.deepEqual(await partner.evaluate(id => window.merchant.receive(id), orders.approved), { state: 'unavailable' });

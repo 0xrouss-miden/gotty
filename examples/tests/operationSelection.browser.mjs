@@ -347,12 +347,46 @@ test('operation selection and portable originals in Chromium', async t => {
     await check.click();
     await warning.waitFor({ state: 'detached' });
     // The last account receipt belongs to the previous payment, not this request.
+    await page.getByText(/is unresolved/).filter({ hasText: imported.proposalId }).waitFor();
+    const { txId, txExpiresAt, ...approval } = imported;
+    assert.deepEqual(await page.evaluate(() => window.selection.lastStatus), approval);
     assert.equal(await confirmation.count(), 0);
     assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
     assert.equal(await alert.count(), 0);
     assert.deepEqual(await paymentLocks(), [false, false, false]);
     await reviewTransfer(page);
     assert.equal(await page.evaluate(() => window.selection.requests), 1);
+  });
+
+  await t.test('a fresh status read recovers an interrupted claim even when the account receipt belongs to another order', async test => {
+    const page = await open(test, 'wallet-claim');
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    await page.getByRole('button', { name: 'Review claim', exact: true }).click();
+    await page.getByRole('button', { name: 'Authorize with wallet' }).click();
+    await page.getByText('Submission interrupted').waitFor();
+    const check = page.getByRole('button', { name: 'Check status', exact: true });
+    await check.click();
+    const unresolved = page.getByRole('status').filter({ hasText: /is unresolved/ }).filter({ hasText: imported.proposalId });
+    await unresolved.waitFor();
+    assert.equal(await page.getByRole('link', { name: 'View transaction' }).count(), 0);
+    // A separate checkout can settle while the previous claim still needs reconciliation.
+    await page.route('http://localhost:5174/checkout/', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+    await page.getByRole('button', { name: 'Open merchant checkout' }).click();
+    const other = operation(4);
+    await page.evaluate(({ proposalId, txId }) => { window.selection.checkoutReceipt = { proposalId, txId, block: 124 }; }, other);
+    await page.getByRole('button', { name: 'Close checkout' }).click();
+    const checkout = page.getByRole('status').filter({ hasText: 'Confirmed in block 124.' });
+    await checkout.waitFor();
+    assert.equal(await checkout.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + other.txId);
+    assert.equal(await unresolved.isVisible(), true);
+    await page.evaluate(() => { window.selection.expired = true; window.selection.settled = true; });
+    await check.click();
+    const receipt = page.getByRole('status').filter({ hasText: 'Confirmed in block 128.' });
+    await receipt.waitFor();
+    assert.equal(await unresolved.count(), 0);
+    assert.equal(await page.getByText('Transaction expired.').count(), 0);
+    assert.equal(await receipt.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + imported.txId);
+    assert.deepEqual(await page.evaluate(() => [window.selection.lastStatus, window.selection.requests]), [imported, 1]);
   });
 
   await t.test('a failed transaction lookup keeps new payments blocked until the saved receipt resolves', async test => {

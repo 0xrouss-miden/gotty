@@ -7,7 +7,7 @@ import '../shared/styles.css';
 
 type PaymentHost = PaymentHostConnection | SwapPaymentHostConnection | PrivateClaimHostConnection | PrivateSendHostConnection;
 type PaymentStatus = PaymentRequestStatus;
-type OrderHandle = { id: string; account: string };
+type OrderHandle = { id: string; account: string; confirmed?: true };
 type Purchase = OrderHandle & { recipient: string; faucetId: string; amount: number };
 type Order = Purchase | OrderHandle;
 const isPurchase = (order: Order): order is Purchase => 'recipient' in order;
@@ -40,6 +40,7 @@ let host: PaymentHost | undefined;
 let lifetime: AbortController | undefined;
 let waiting: AbortController | undefined;
 let purchase: Order | undefined;
+let unsavedConfirmation: Order | undefined;
 let status: PaymentStatus | undefined;
 let checkedUnknown: Order | undefined;
 let reselecting: Order | undefined;
@@ -92,7 +93,7 @@ async function openSavedOrder() {
 }
 
 const statusText = {
-  unknown: 'The host has no verified result for this request. Check again with the same account.',
+  unknown: 'The host has no verified result for this request. Check again with the same account. If it stays unresolved, compare wallet history with the recipient’s records before paying again.',
   pending: payout ? 'Payout claim pending. You can check this request again.' : 'Payment pending. You can check this request again.',
   denied: payout ? 'Payout claim denied.' : 'Payment denied.',
   expired: payout ? 'Payout claim expired.' : 'Payment request expired.',
@@ -103,21 +104,51 @@ const statusText = {
     : 'The public payment transaction was included. Claiming its note is a separate transaction.',
 };
 
+function sameOrder(a: Order, b: Order) {
+  return a.id === b.id && a.account === b.account && (isPurchase(a) ? isPurchase(b) &&
+    a.recipient === b.recipient && a.faucetId === b.faucetId && a.amount === b.amount : !isPurchase(b));
+}
+
 function readPurchase(): Order | undefined {
-  const saved = sessionStorage.getItem(purchaseKey);
-  if (saved === null) return;
-  const value = JSON.parse(saved);
+  const raw = sessionStorage.getItem(purchaseKey);
+  if (raw === null) return;
+  const value = JSON.parse(raw);
   if (!value || !isPaymentRequestId(value.id) || typeof value.account !== 'string' || !value.account) {
     throw new Error('Invalid saved order');
   }
-  if (privateMode) return { id: value.id, account: value.account };
-  if (typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
-      !Number.isSafeInteger(value.amount) || value.amount <= 0) throw new Error('Invalid saved purchase');
-  return value;
+  if (!privateMode && (typeof value.recipient !== 'string' || !value.recipient || typeof value.faucetId !== 'string' || !value.faucetId ||
+      !Number.isSafeInteger(value.amount) || value.amount <= 0)) throw new Error('Invalid saved purchase');
+  const saved: Order = privateMode ? { id: value.id, account: value.account, ...(value.confirmed === true && { confirmed: true }) } : value;
+  if (unsavedConfirmation && sameOrder(saved, unsavedConfirmation)) saved.confirmed = true;
+  return saved;
 }
 
 function terminalStatus() {
   return status?.status === 'included' || status?.status === 'expired' || status?.status === 'denied' || status?.status === 'replaced';
+}
+
+// Keep a proposal confirmation across reloads. A missing reply or a conflicting
+// denial cannot make this order resumable. Only a fresh read can supply the block.
+function showResult(order: Order, next: PaymentStatus) {
+  const saved = readPurchase();
+  if (!saved || !sameOrder(saved, order)) throw new Error('Saved order changed');
+  if (next.status === 'included' || next.status === 'confirmed') {
+    order.confirmed = true;
+    if (!saved.confirmed || unsavedConfirmation) {
+      try {
+        sessionStorage.setItem(purchaseKey, JSON.stringify({ ...saved, confirmed: true }));
+        unsavedConfirmation = undefined;
+      } catch {
+        unsavedConfirmation = order;
+        error.textContent = 'Could not save this confirmation. Keep the order ID and receipt before reloading. Check the original payment with the host.';
+      }
+    }
+  } else if (order.confirmed || saved.confirmed) {
+    error.textContent = 'The latest reply could not verify the confirmed proposal. Check the original transaction and block with the wallet host.';
+    status = { status: 'confirmed' };
+    return;
+  }
+  status = next;
 }
 
 function render() {
@@ -247,8 +278,15 @@ async function followPayment(selected: PaymentHost, order: Order) {
   const scope = new AbortController();
   waiting = scope;
   try {
-    const result = await waitForPaymentStatus(id => selected.getPaymentStatus(id), order.id, { signal: scope.signal });
-    if (!scope.signal.aborted && selected === host && order === purchase) { status = result; render(); }
+    const result = await waitForPaymentStatus(async id => {
+      const reply = await selected.getPaymentStatus(id);
+      if (reply.status === 'confirmed' && !order.confirmed && !scope.signal.aborted && selected === host && order === purchase) {
+        showResult(order, reply);
+        render();
+      }
+      return reply;
+    }, order.id, { signal: scope.signal });
+    if (!scope.signal.aborted && selected === host && order === purchase) { showResult(order, result); render(); }
   } catch {
     if (!scope.signal.aborted && selected === host && order === purchase) {
       error.textContent = 'The result is still unverified. Check this request again.';
@@ -268,9 +306,9 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
   render();
   try {
     const next = await readResult();
-    if (active === lifetime && status?.status !== 'included') {
-      status = next;
-      if (action === 'check' && next.status === 'unknown') checkedUnknown = purchase;
+    if (active === lifetime && purchase && status?.status !== 'included') {
+      showResult(purchase, next);
+      if (action === 'check' && status?.status === 'unknown') checkedUnknown = purchase;
       if (host && purchase && (next.status === 'pending' || next.status === 'confirmed')) void followPayment(host, purchase);
     }
   } catch (failure) {
@@ -373,7 +411,7 @@ async function submitNote() {
     if (active.signal.aborted || host !== selected) return;
     if (previous) {
       const saved = readPurchase();
-      if (previous.id !== id || saved?.id !== id || saved.account !== selected.address) {
+      if (previous.id !== id || saved?.id !== id || saved.confirmed || saved.account !== selected.address) {
         throw new Error('The saved order, private file or terms differ. Check the order status again before resuming.');
       }
       await track('resume', () => submit(id, transaction));
@@ -407,8 +445,7 @@ resume.addEventListener('click', () => {
   if (!selected || !order || checkedUnknown !== order || selected.address !== order.account || busy) return;
   try {
     const saved = readPurchase();
-    if (!saved || saved.id !== order.id || saved.account !== order.account || (isPurchase(order) &&
-        (!isPurchase(saved) || saved.recipient !== order.recipient || saved.faucetId !== order.faucetId || saved.amount !== order.amount))) {
+    if (!saved || saved.confirmed || !sameOrder(saved, order)) {
       throw new Error('Saved purchase changed');
     }
   } catch {
@@ -430,7 +467,9 @@ resume.addEventListener('click', () => {
 startAnother.addEventListener('click', () => {
   if (!host || !purchase || host.address !== purchase.account || busy || !terminalStatus()) return;
   try {
-    if (readPurchase()?.id === purchase.id) sessionStorage.removeItem(purchaseKey);
+    const previous = readPurchase();
+    if (previous && sameOrder(previous, purchase)) sessionStorage.removeItem(purchaseKey);
+    unsavedConfirmation = undefined;
     purchase = readPurchase();
   } catch {
     error.textContent = 'Could not clear the previous purchase from this tab.';

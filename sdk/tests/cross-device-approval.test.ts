@@ -258,7 +258,7 @@ test('a second device can finish only the original approved creation', async t =
           stateJson: { data: Buffer.from(funded.serialize()).toString('base64') } };
         t.mock.method(guardianApi, 'getState', async () => current);
         t.mock.method(guardianApi, 'getStateTail', async () => ({ state: current, queue: [], acceptsSubmissions: true }));
-        t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(funded.nonce().asInt()), commitment: current.commitment }));
+        t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ accountId: current.accountId, nonce: Number(funded.nonce().asInt()), commitment: current.commitment }));
       }
       const firstDevice = await openDevice(ledger, opening), secondDevice = await openDevice(ledger, opening);
       const factory = t.mock.method(MidenClient, 'create', async () => firstDevice);

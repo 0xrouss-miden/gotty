@@ -40,6 +40,24 @@ test('a newer empty Guardian tail stops preparation before a stale account can b
   session.cancelReview(review.id);
 });
 
+test('a different account cannot supply the canonical nonce or the empty queue used to settle a payment', async t => {
+  const { session, guardianApi, state, maker, pay, account, approvals } = await createGuardianFixture(t);
+  const send = () => session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 1n });
+  const head = t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({
+    accountId: first, nonce: Number(account.nonce().asInt()), commitment: state.commitment,
+  }));
+  await assert.rejects(send(), { code: 'account_state_changed' });
+  head.mock.restore();
+  const tail = t.mock.method(guardianApi, 'getStateTail', async () => ({
+    state: { ...state, accountId: second }, queue: [], acceptsSubmissions: true,
+  }));
+  await assert.rejects(session.refresh(), { code: 'account_state_changed' });
+  await assert.rejects(send(), { code: 'account_state_changed' });
+  assert.equal(approvals.mock.callCount(), 0);
+  tail.mock.restore();
+  session.cancelReview((await send()).id);
+});
+
 test('history preserves opaque cursors and distinguishes missing history from an empty account', async t => {
   const { session, guardianApi, accountId } = await createGuardianFixture(t);
   const cursor = 'a+b/2=';

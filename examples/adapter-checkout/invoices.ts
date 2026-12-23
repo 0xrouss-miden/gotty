@@ -104,9 +104,9 @@ export function recordStatus(key: Invoice, status: PaymentRequestStatus, txId?: 
       const transactionId = status.status === 'included' ? status.txId : txId ?? invoice.transactionId;
       if (invoice.transactionId && transactionId !== invoice.transactionId) { store.transaction.abort(); return; }
       if (invoice.status.status === 'included') return;
-      const privateOrder = database === payouts || database === privatePayments;
-      if (privateOrder && status.status === 'denied' && ['confirmed', 'expired', 'replaced'].includes(invoice.status.status)) return;
-      if (privateOrder && ['confirmed', 'denied', 'expired', 'replaced'].includes(invoice.status.status) &&
+      if (invoice.status.status === 'confirmed' && status.status !== 'included' && !txId) return;
+      if (status.status === 'denied' && ['expired', 'replaced'].includes(invoice.status.status)) return;
+      if (['denied', 'expired', 'replaced'].includes(invoice.status.status) &&
           (status.status === 'pending' || status.status === 'unknown') && !txId) return;
       if (transactionId && status.status !== 'included') {
         store.put({ ...invoice, transactionId, status: { status: 'confirmed' } });

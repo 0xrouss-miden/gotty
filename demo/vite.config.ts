@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+import { reportClientWarnings } from '../scripts/client-build';
 
 export default defineConfig(({ command }) => ({
+  plugins: [reportClientWarnings()],
   build: { target: 'esnext' },
   worker: { format: 'es' },
   optimizeDeps: {

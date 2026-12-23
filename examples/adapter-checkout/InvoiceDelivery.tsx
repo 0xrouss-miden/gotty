@@ -100,7 +100,7 @@ export function InvoiceDelivery({ adapter, invoice, host, payer, recipient, busy
         const key = await checkInvoice(signal);
         await downloadDelivery(key.scope, key.order, signal);
       })}>Download saved note</button>}
-      {file?.acknowledged && invoice.transactionId && <button className="secondary" disabled={busy} onClick={startAnother}>Start another purchase</button>}
+      {file?.acknowledged && invoice.status.status === 'included' && <button className="secondary" disabled={busy} onClick={startAnother}>Start another purchase</button>}
     </div>
     {message && <p role="status">{message}</p>}
   </section>;

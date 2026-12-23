@@ -149,7 +149,7 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   t.mock.method(guardianApi, 'getState', async () => canonicalState);
   t.mock.method(guardianApi, 'getStateTail', async () => ({ state: canonicalState, queue: [], acceptsSubmissions: true }));
   t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({
-    nonce: Number(updatedAccount.nonce().asInt()), commitment: canonicalState.commitment,
+    accountId, nonce: Number(updatedAccount.nonce().asInt()), commitment: canonicalState.commitment,
   }));
   let canonical = false;
   t.mock.method(guardianApi, 'getDelta', async () => ({ ...drafts.get(approved.id)!, newCommitment: committed.finalAccountState().toHex(),

@@ -14,9 +14,7 @@ test('merchant checkouts against a simulated host in a separate origin', async t
   await once(host, 'listening');
   t.after(() => host.close());
   const wallet = 'http://127.0.0.1:' + host.address().port;
-  const { browser, origin } = await browserFixture(t, ['checkout', 'adapter-checkout'], [
-    { find: /^@miden-sdk\/miden-sdk$/, replacement: '@miden-sdk/miden-sdk/lazy' },
-  ], {
+  const { browser, origin } = await browserFixture(t, 'checkout', [], {
     'import.meta.env.VITE_CHECKOUT_HOST_ORIGIN': JSON.stringify(wallet),
     'import.meta.env.VITE_CHECKOUT_RECIPIENT': JSON.stringify(recipient),
     'import.meta.env.VITE_CHECKOUT_FAUCET_ID': JSON.stringify('0x4cbdcaffe75f0a317482224dae6436'),
@@ -102,12 +100,96 @@ test('merchant checkouts against a simulated host in a separate origin', async t
     const { page, frame, button } = await open(test, 'adapter-checkout/', 'included', ['confirmed', 'replaced', 'included']);
     await button('Pay for day pass').click();
     await frame.getByText('Automatic checks stopped.', { exact: false }).waitFor();
+    await frame.getByText('Transaction ID saved, awaiting block').waitFor();
+    assert.equal(await button('Start another purchase').count(), 0);
     const { reads, writes } = await page.evaluate(() => window.orders);
     assert.equal(writes.length, 1);
     assert.deepEqual(reads, [writes[0], writes[0]]);
     await button('Check invoice status').click();
     await frame.getByText('128', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.orders.reads), [writes[0], writes[0], writes[0]]);
+  });
+
+  await t.test('a confirmed proposal survives reconnect and a weaker checkout reply without another approval', async test => {
+    const { page, frame, button, connect } = await open(test, 'checkout/', 'confirmed', ['busy', 'unknown', 'included']);
+    await button('Request payment').click();
+    await frame.getByText(/Payment confirmed by the host/).waitFor();
+    await page.waitForFunction(() => window.orders.reads.length === 1);
+    await page.evaluate(() => window.revoke());
+    await connect.click();
+    await button('Check payment status').click();
+    await frame.getByText(/latest reply could not verify/).waitFor();
+    assert.equal(await button('Resume this request').isVisible(), false);
+    await button('Check payment status').click();
+    await frame.getByText(txId).waitFor();
+    const { reads, writes } = await page.evaluate(() => window.orders);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(reads, Array(3).fill(writes[0]));
+  });
+
+  await t.test('the classic checkout retains an intermediate confirmation across reload and an unknown read', async test => {
+    const { page, frame, button, connect } = await open(test, 'checkout/', 'pending', ['confirmed', 'unknown', 'included']);
+    await button('Request payment').click();
+    await frame.getByText(/Payment confirmed by the host/).waitFor();
+    await frame.locator('body').evaluate(() => location.reload());
+    await connect.click();
+    await button('Check payment status').click();
+    await frame.getByText(/latest reply could not verify/).waitFor();
+    assert.equal(await button('Resume this request').isVisible(), false);
+    await button('Check payment status').click();
+    await frame.getByText(txId).waitFor();
+    assert.equal(await frame.locator('#block').innerText(), '128');
+    const { reads, writes } = await page.evaluate(() => window.orders);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(reads, Array(3).fill(writes[0]));
+  });
+
+  await t.test('a failed confirmation write leaves the exact receipt visible and the original order locked', async test => {
+    const { page, frame, button, connect } = await open(test, 'checkout/', 'included', ['unknown']);
+    await frame.locator('body').evaluate(() => {
+      const save = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith('gotty:checkout:') && JSON.parse(value).confirmed) throw new DOMException('Full', 'QuotaExceededError');
+        return save.call(this, key, value);
+      };
+    });
+    await button('Request payment').click();
+    await frame.getByText(/Could not save this confirmation/).waitFor();
+    await frame.getByText(txId).waitFor();
+    assert.equal(await frame.locator('#block').innerText(), '128');
+    await page.evaluate(() => window.revoke());
+    await connect.click();
+    await button('Check payment status').click();
+    await frame.getByText(/latest reply could not verify/).waitFor();
+    assert.equal(await button('Resume this request').isVisible(), false);
+    assert.equal(await page.evaluate(() => window.orders.writes.length), 1);
+  });
+
+  await t.test('a polled adapter confirmation survives reload, unknown and conflicting terminal replies', async test => {
+    const { page, frame, button, connect } = await open(test, 'adapter-checkout/', 'pending', ['confirmed']);
+    await button('Pay for day pass').click();
+    await frame.getByText('confirmed', { exact: true }).waitFor();
+    await page.evaluate(() => window.revoke());
+    await connect.waitFor();
+    await frame.locator('body').evaluate(() => location.reload());
+    await page.evaluate(() => { window.orders.replies = ['unknown', 'replaced']; });
+    await connect.click();
+    await frame.getByText('Automatic checks stopped.', { exact: false }).waitFor();
+    await frame.getByText('confirmed', { exact: true }).waitFor();
+    assert.equal(await button('Start another purchase').count(), 0);
+    assert.equal(await button('Resume this invoice').count(), 0);
+    await page.evaluate(() => { window.orders.replies = ['expired', 'replaced']; });
+    await button('Check invoice status').click();
+    await page.waitForFunction(() => window.orders.replies.length === 0);
+    await frame.getByText('Automatic checks stopped.', { exact: false }).waitFor();
+    assert.equal(await button('Start another purchase').count(), 0);
+    await page.evaluate(() => { window.orders.replies = ['included']; });
+    await button('Check invoice status').click();
+    await frame.getByText(txId).waitFor();
+    await frame.getByText('128', { exact: true }).waitFor();
+    const { reads, writes } = await page.evaluate(() => window.orders);
+    assert.equal(writes.length, 1);
+    assert.deepEqual([...new Set(reads)], writes);
   });
 
   await t.test('an unknown invoice requires a manual check and a denial ends that order', async test => {

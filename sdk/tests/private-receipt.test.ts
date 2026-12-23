@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
 import {
   FetchedNote, InputNote, MidenClient, Note, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteTag,
   NoteType, RpcClient, TransactionId, Word, type NoteId,
@@ -9,6 +10,10 @@ import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-c
 import type { MidenSession, PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { listFungibleNotes } from '../src/miden/account/assets.ts';
+import { privateDelivery, privateSendFingerprint } from '../src/dapp/delivery.ts';
+import { privatePaymentDigest } from '../src/dapp/delivery-digest.ts';
+import { createPaymentJournal } from '../src/dapp/journal.ts';
+import { createPrivatePaymentOutbox } from '../src/dapp/outbox.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
@@ -35,7 +40,7 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
   const gate = new AbortController();
   const preflight = t.mock.method(guardianApi, 'getCanonicalNonce', async () => {
     gate.abort();
-    return { nonce: Number(taker.nonce().asInt()), commitment };
+    return { accountId, nonce: Number(taker.nonce().asInt()), commitment };
   });
   await assert.rejects(first.prepareSend({ ...options, signal: gate.signal }), { name: 'AbortError' });
   await first.getHistory();
@@ -133,6 +138,36 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
   assert.deepEqual(await waiting, expected);
   assert.deepEqual(await lookup(full, enriched), expected);
   assert.deepEqual(scans.mock.calls.at(-1)!.arguments.slice(0, 2), [includedBlock, includedBlock]);
+
+  await t.test('a restored merchant file needs fresh delivery consent, never a new spending signature', async t => {
+    globalThis.indexedDB = new IDBFactory();
+    const key = { network: minimal.network, accountId, origin: 'https://merchant.example', requestId: 'original' };
+    const { recipientId, faucetId, amount, noteId, bytes } = file;
+    const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, amount);
+    const outbox = createPrivatePaymentOutbox();
+    await outbox.save({ key, operation: minimal, fingerprint, file }, second.signal);
+    const consent = t.mock.fn(() => true);
+    const grant = () => privateDelivery({ recipientId, outbox: createPrivatePaymentOutbox(), confirmDelivery: consent },
+      second, createPaymentJournal(), second.signal, () => second.signal.throwIfAborted());
+    const delivery = grant();
+    const digest = await privatePaymentDigest(bytes);
+    assert.deepEqual(await delivery.existing(key), { status: 'included', txId: enriched.txId, block: includedBlock });
+    assert.equal(consent.mock.callCount(), 0);
+    assert.deepEqual(await delivery.acknowledge(key, noteId, digest), { state: 'unavailable' });
+    const release = delivery.file(key);
+    assert.equal(delivery.file(key), release);
+    assert.throws(() => delivery.file({ ...key, requestId: 'another' }), { code: 'busy' });
+    assert.deepEqual(await release, { state: 'ready', noteId, noteBytes: Buffer.from(bytes).toString('base64') });
+    assert.equal(consent.mock.callCount(), 1);
+    assert.deepEqual(await delivery.acknowledge(key, noteId, 'wrong'), { state: 'unavailable' });
+    assert.deepEqual(await grant().acknowledge(key, noteId, digest), { state: 'unavailable' });
+    assert.equal((await outbox.get(key))?.acknowledged, undefined);
+    assert.deepEqual(await delivery.acknowledge(key, noteId, digest), { state: 'acknowledged' });
+    assert.equal((await outbox.get(key))?.acknowledged, true);
+    consent.mock.mockImplementation(() => false);
+    await assert.rejects(grant().file(key), { code: 'denied' });
+    assert.equal(sign.mock.callCount(), 1);
+  });
 
   await t.test('a device without the saved file rebuilds the same bytes from Guardian', async () => {
     const payment = { nonce: minimal.nonce, noteId: file.noteId };

@@ -6,6 +6,7 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { whileActive } from '../../lifetime.ts';
 import { canonicalWord } from '../address.ts';
 import { PilotError } from '../errors.ts';
+import { withNativeHandles } from '../native-handles.ts';
 import { proveLocally, startLocalProver } from '../proving/local-prover.ts';
 import { notify } from '../../notifications.ts';
 import { sameReviewedOperation } from '../operation-recovery/handle.ts';
@@ -142,8 +143,13 @@ export class TransactionLifecycle {
       ? await proveLocally(execution, signal, worker)
       : await execution.prove({ prover: TransactionProver.newRemoteProver(prover.url, 35_000n) });
     check();
+    const txId = withNativeHandles(own => own(execution.id).toHex());
+    // The local worker checks this before returning. Bind remote results before saving an execution or submitting it.
+    if (prover.mode !== 'local' && withNativeHandles(own => own(proof.proof.id()).toHex()) !== txId) {
+      proof.proof.free?.();
+      throw new PilotError('The proof does not match the reviewed execution.');
+    }
     const expiration = proof.proof.expirationBlockNumber();
-    const txId = execution.id.toHex();
     const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.saveOperation(operation, signal);
     check();
@@ -295,34 +301,34 @@ export class TransactionLifecycle {
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
     if (result.status === 'confirmed') {
       this.#recordConfirmation(attempt, operation, result.receipt);
-    } else if (result.status === 'expired' || result.status === 'replaced') {
+      return;
+    }
+    if (result.status === 'expired' || result.status === 'replaced') {
       this.#state = result.status === 'expired' ? { kind: 'expired' } : { kind: 'idle' };
-    } else if (!operation.txId && delta !== undefined && (delta?.proposalId !== operation.proposalId || delta.status === 'discarded' ||
+      return;
+    }
+    if (!operation.txId && delta !== undefined && (delta?.proposalId !== operation.proposalId || delta.status === 'discarded' ||
         (operation.approvalExpiresAt !== undefined && tip >= operation.approvalExpiresAt))) {
       // This client did not broadcast. Future prepares still check the authoritative queue.
       this.#state = { kind: 'idle' };
-    } else {
-      if (attempt.phase.kind === 'executed') {
-        attempt.phase.eligible = !operation.txId && delta?.proposalId === operation.proposalId &&
-          delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce &&
-          canonicalWord(canonical.commitment) === attempt.initialCommitment && localCommitment === attempt.initialCommitment &&
-          await this.#inputAvailable(attempt);
-        return;
-      }
-      if (attempt.phase.kind !== 'uncertain') return;
-      const submission = attempt.phase;
-      submission.eligible = false;
-      if (tip >= submission.txExpiresAt || localTip >= submission.txExpiresAt) {
+      return;
+    }
+
+    // Both retry actions require the same candidate, predecessor account and unspent input.
+    // Only resubmission must also rule out a previous delivery of this exact proof.
+    const phase = attempt.phase;
+    if (phase.kind !== 'executed' && phase.kind !== 'uncertain') return;
+    phase.eligible = false;
+    if (phase.kind === 'uncertain') {
+      if (tip >= phase.txExpiresAt || localTip >= phase.txExpiresAt) {
         attempt.phase = { kind: 'tracking' };
         return;
       }
-      const candidate = delta?.proposalId === operation.proposalId && delta.status === 'candidate';
-      const scannedToTip = chain?.scannedThrough === tip && chain.block === undefined &&
-        tip >= Math.max(localTip, operation.scanFrom, previouslyScanned);
-      const sameAccount = canonicalNonce + 1 === operation.nonce && canonicalWord(canonical.commitment) === attempt.initialCommitment &&
-        localCommitment === attempt.initialCommitment;
-      if (!candidate || !scannedToTip || !sameAccount) return;
-      submission.eligible = await this.#inputAvailable(attempt);
-    }
+      if (chain?.scannedThrough !== tip || chain.block !== undefined || tip < Math.max(localTip, operation.scanFrom, previouslyScanned)) return;
+    } else if (operation.txId) return;
+    if (delta?.proposalId !== operation.proposalId || delta.status !== 'candidate' ||
+        canonicalNonce + 1 !== operation.nonce || canonicalWord(canonical.commitment) !== attempt.initialCommitment ||
+        localCommitment !== attempt.initialCommitment) return;
+    phase.eligible = await this.#inputAvailable(attempt);
   }
 }

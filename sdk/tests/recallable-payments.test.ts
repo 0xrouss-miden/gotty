@@ -416,7 +416,7 @@ test('a public EVM session reviews recallable funding and refuses recovery when 
     stateJson: { data: Buffer.from(latest.serialize()).toString('base64') } };
   t.mock.method(guardianApi, 'getState', async () => canonicalState);
   t.mock.method(guardianApi, 'getStateTail', async () => ({ state: canonicalState, queue: [], acceptsSubmissions: true }));
-  t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ nonce: Number(latest.nonce().asInt()), commitment: canonicalState.commitment }));
+  t.mock.method(guardianApi, 'getCanonicalNonce', async () => ({ accountId, nonce: Number(latest.nonce().asInt()), commitment: canonicalState.commitment }));
   t.mock.method(guardianApi, 'getDelta', async () => ({ ...drafts.get(funding.id)!, newCommitment: funded.finalAccountState().toHex(),
     status: { status: 'canonical', timestamp: now } }));
   t.mock.method(rpc, 'syncTransactions', async (from: number, to: number) => from <= included && included <= to

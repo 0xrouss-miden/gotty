@@ -44,6 +44,7 @@ export default function Page() {
       setStatus(JSON.stringify({ unexpected: 'connected' }));
     } catch (error) {
       setStatus(JSON.stringify({ input, prompts, retained: listeners.size, name: error?.name, code: error?.code,
+        ...(error instanceof AggregateError && { failures: error.errors.map(e => e.name), cause: String(error.cause) }),
         ...(error?.code !== 'wallet_request_rejected' && { message: String(error) }) }));
     } finally { lifetime.abort(); }
   }
