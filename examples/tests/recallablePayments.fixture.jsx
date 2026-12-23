@@ -8,11 +8,12 @@ import { selectPrivyWallet } from './privyWallet.fixture.mjs';
 
 const root = createRoot(document.getElementById('root'));
 window.openRecallHost = ({ wallet, accountId, recipient, issuer, creation, recall, noteId, fundingTx, recoveryTx, privy }) => {
-  const state = window.payments = { created: 0, recoveries: 0, approvals: 0, resumes: 0, signatures: 0, broadcasts: 0 };
+  const state = window.payments = { created: 0, recoveries: 0, approvals: 0, resumes: 0, signatures: 0, broadcasts: 0, connections: 0 };
   const pause = async event => {
     if (state.hold === event) await new Promise(resolve => { state.release = resolve; });
   };
   window.connectFixtureSession = async ({ wallet: signer, signal, proving, onOperationUpdate }) => {
+    state.connections++;
     let active, retained, verifyCheckpoint, proof;
     state.updateOperation = handle => onOperationUpdate(handle, signal);
     const submitted = async (operation, progress, verify) => {

@@ -2,14 +2,18 @@ import {
   AccountId, InputNote, NoteFile, NoteId, NoteTag, NoteType, Word, type MidenClient, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
+import { rpcTip } from '../operation-recovery/chain.ts';
+import { isBlock } from '../operation-recovery/handle.ts';
+import { storedNoteStatus } from '../notes/stored.ts';
 import { payeeMatcher, payeeScripts } from './assets.ts';
 import type { AccountSnapshot } from './types.ts';
 
 type Interval = [from: number, to: number];
+type PendingPayment = { id: string; file?: Uint8Array };
 /** The covered blocks, inclusive, minus any intervals whose listed notes the RPC omitted. */
 export type SearchedNotes = { from: number; to: number; open: string[]; scripts: string; pending?: Interval[] };
 
-type NodeReads = Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeights'>;
+type NodeReads = Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeights' | 'getBlockHeaderByNumber'>;
 type SearchServices = {
   rpc: NodeReads;
   accountId: string;
@@ -31,8 +35,8 @@ export class NoteSearch {
   readonly #scripts = payeeScripts().join();
   #searched: SearchedNotes;
   readonly #open = new Set<string>();
-  readonly #found: Uint8Array[] = [];
-  readonly #failedImports = new Set<Uint8Array>();
+  readonly #found: PendingPayment[] = [];
+  readonly #failedImports = new Set<PendingPayment>();
   #failed = false;
   #running?: Promise<void>;
   #complete = false;
@@ -63,19 +67,40 @@ export class NoteSearch {
   async importFound({ notes }: Pick<MidenClient, 'notes'>): Promise<boolean> {
     this.#io.check();
     // Each import makes several requests. Leave the rest for the next call, so many payments cannot hold up the account.
-    for (const bytes of this.#found.splice(0, 10)) {
-      let file: NoteFile | undefined;
-      try {
-        file = NoteFile.deserialize(bytes);
-        await notes.import(file);
-        this.#failedImports.delete(bytes);
-      } catch {
-        this.#failedImports.add(bytes);
-        this.#found.push(bytes);
-      } finally { file?.free?.(); }
+    for (let left = Math.min(this.#found.length, 10); left > 0; left--) {
+      const payment = this.#found.shift()!;
+      if (await this.#import(notes, payment).catch(() => false)) this.#failedImports.delete(payment);
+      else {
+        this.#failedImports.add(payment);
+        this.#found.push(payment);
+      }
       this.#io.check();
     }
     return this.#complete && !this.#found.length;
+  }
+
+  async #import(notes: MidenClient['notes'], payment: PendingPayment): Promise<boolean> {
+    const { rpc, accountId, check } = this.#io;
+    if (!payment.file) {
+      const { received } = await readReceived(rpc, accountId, [payment.id], check);
+      check();
+      if (!received.length) return false;
+      payment.file = received[0].file;
+    }
+    const scope = nativeHandleScope(), { own } = scope;
+    try {
+      const imported = await notes.import(own(NoteFile.deserialize(payment.file)));
+      check();
+      // Import can return the requested ID while storing an invalid proof. Ask for fresh
+      // evidence on the next pass without scanning the tag or repeating a neighbor's import.
+      if (imported !== payment.id) return false;
+      const record = await notes.get(payment.id);
+      if (record) own(record);
+      check();
+      if (storedNoteStatus(record, payment.id)) return true;
+      delete payment.file;
+      return false;
+    } finally { scope.close(); }
   }
 
   async #search(): Promise<void> {
@@ -129,10 +154,19 @@ export class NoteSearch {
     if (!received.length) return missing ? undefined : 0;
     check();
     const spent = await readSpent(rpc, received.map(note => note.nullifier), check);
-    for (const { id, nullifier, file } of received) {
-      if (spent.has(nullifier) || this.#open.has(id)) continue;
+    // A concurrent claim can be newer than the search snapshot. Read the tip once for that batch.
+    const tip = [...spent.values()].some(height => isBlock(height) && height > this.#io.height)
+      ? await rpcTip(rpc) : this.#io.height;
+    check();
+    for (const { id, nullifier, file, block } of received) {
+      if (spent.has(nullifier)) {
+        const height = spent.get(nullifier);
+        if (!isBlock(height) || height < block || height > tip) missing = true;
+        continue;
+      }
+      if (this.#open.has(id)) continue;
       this.#open.add(id);
-      this.#found.push(file);
+      this.#found.push({ id, file });
     }
     return missing ? undefined : received.length;
   }
@@ -180,7 +214,7 @@ async function listPublicNotes(rpc: NodeReads, accountId: string, from: number, 
   } finally { scope.close(); }
 }
 
-type ReceivedNote = { id: string; nullifier: string; file: Uint8Array };
+type ReceivedNote = { id: string; nullifier: string; file: Uint8Array; block: number };
 
 /** Process every returned payment even if a different note in this batch was omitted. */
 async function readReceived(rpc: NodeReads, accountId: string, ids: string[], check: () => void) {
@@ -204,19 +238,30 @@ async function readReceived(rpc: NodeReads, accountId: string, ids: string[], ch
         continue;
       }
       if (!isPayee(own(note.recipient()))) continue;
-      const input = own(InputNote.authenticated(note, own(row.inclusionProof)));
+      const proof = own(row.inclusionProof);
+      const block = own(proof.location()).blockNum();
+      const input = own(InputNote.authenticated(note, proof));
       const file = own(NoteFile.fromInputNote(input));
-      received.push({ id, nullifier: own(note.nullifier()).toHex(), file: Uint8Array.from(file.serialize()) });
+      received.push({ id, block, nullifier: own(note.nullifier()).toHex(), file: Uint8Array.from(file.serialize()) });
     }
     return { missing, received };
   } finally { scope.close(); }
 }
 
-async function readSpent(rpc: NodeReads, nullifiers: string[], check: () => void): Promise<Set<string>> {
+async function readSpent(rpc: NodeReads, nullifiers: string[], check: () => void) {
   const scope = nativeHandleScope(), { own } = scope;
   try {
     const updates = (await rpc.getNullifierCommitHeights(nullifiers.map(value => Word.fromHex(value)), 0)).map(own);
     check();
-    return new Set(updates.map(update => own(update.nullifier()).toHex()));
+    const requested = new Set(nullifiers);
+    const spent = new Map<string, number | undefined>();
+    for (const update of updates) {
+      const key = own(update.nullifier()).toHex();
+      if (!requested.has(key)) continue;
+      const height = update.blockNum();
+      // Conflicting rows keep the range pending regardless of their order.
+      spent.set(key, spent.has(key) && spent.get(key) !== height ? undefined : height);
+    }
+    return spent;
   } finally { scope.close(); }
 }

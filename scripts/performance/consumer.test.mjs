@@ -86,7 +86,32 @@ async function declineDiscovery() {
   throw new Error('A declined wallet request opened a session');
 }
 
-async function sample(browser, origin, consumer, graph) {
+// A returning host login can still have a public hint after the provider has disconnected.
+// Install a legacy hint on this isolated origin. The account read must stop before key validation.
+async function revokedLogin() {
+  const { connectMiden, fromEip1193 } = globalThis.gottySample;
+  const address = '0x' + '1'.repeat(40);
+  const reconnect = { profile: 'fixture', session: 'reload' };
+  const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+    tokenId: 'fixture', proverUrl: 'https://prover.invalid' };
+  const fields = [reconnect.profile, address, network.guardianUrl, network.rpcUrl, network.tokenId, network.proverUrl, ''];
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(fields)));
+  const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem('gotty:reconnect:1:' + key, JSON.stringify({
+    publicKey: '0x02' + '22'.repeat(32), accountId: '0x' + '33'.repeat(15),
+  }));
+  const methods = [];
+  const wallet = fromEip1193({ address, provider: { async request({ method }) { methods.push(method); return []; } } });
+  const start = performance.now();
+  try { await connectMiden({ wallet, network, reconnect, signal: new AbortController().signal }); }
+  catch (error) {
+    if (error.name !== 'AbortError') throw error;
+    return { methods, ms: Number((performance.now() - start).toFixed(2)) };
+  }
+  throw new Error('A revoked wallet opened a session');
+}
+
+async function sample(browser, origin, consumer, graph, revoked = false) {
   const page = await browser.newPage({ serviceWorkers: 'block' });
   const requests = [];
   try {
@@ -107,6 +132,16 @@ async function sample(browser, origin, consumer, graph) {
     assert.deepEqual(requests.slice().sort(), graph.initial, 'Only static JS should load before connection');
     const startup = { initialRequests: requests.length, readyMs: ready.ms };
     if (consumer.path) return startup;
+    if (revoked) {
+      const refused = await page.evaluate(revokedLogin);
+      assert.deepEqual(refused.methods, ['eth_accounts']);
+      const js = requests.filter(name => graph.chunks.has(name));
+      const wasmRequests = requests.filter(name => name === graph.wasm).length;
+      assert.equal(requests.length, js.length + wasmRequests, 'Unexpected request during wallet access check');
+      return { ms: refused.ms, jsRequests: js.length, jsBytes: sum(js, name => bytes(graph.chunks.get(name))),
+        wasmRequests, runtimeChunks: js.filter(name => graph.chunks.get(name).moduleIds.some(id =>
+          /\/(?:@miden-sdk\/miden-sdk|@openzeppelin)\//.test(id))).length };
+    }
     const first = await page.evaluate(declineDiscovery);
     assert.deepEqual(first.methods, ['eth_accounts', 'eth_signTypedData_v4']);
     const cold = requests.slice();
@@ -160,7 +195,12 @@ async function measure(t, archive, enforce) {
           for (const metric of ['readyMs', 'discoveryMs']) metrics[metric] = samples.map(s => s[metric]).sort((a, b) => a - b)[1];
           metrics.throughDiscoveryJS = Math.max(...samples.map(s => s.throughDiscoveryJS));
         }
-        check.diagnostic(JSON.stringify({ path: consumer.path || '.', ...metrics, samples }));
+        const revoked = !consumer.path ? await sample(browser, origin, consumer, graph, true) : undefined;
+        check.diagnostic(JSON.stringify({ path: consumer.path || '.', ...metrics, samples, revoked }));
+        if (enforce && revoked) {
+          assert.equal(revoked.wasmRequests, 0, 'A revoked returning wallet should not download WASM');
+          assert.equal(revoked.runtimeChunks, 0, 'Check returning wallet access before loading Guardian or Miden');
+        }
         if (enforce) budget(metrics, {
           ...consumer, wasm: 22_500_000, throughDiscoveryJS: 680_000, readyMs: 1_000, discoveryMs: 5_000,
         });

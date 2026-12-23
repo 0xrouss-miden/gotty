@@ -255,6 +255,32 @@ test('recallable USDCx payments in the wallet host', async t => {
     assert.deepEqual(await read(page, 'Download recovery operation handle'), { ...recall, txId: recoveryTx, txExpiresAt: 142 });
   });
 
+  await t.test('Privy checks access before opening even a session that needs no signatures', async test => {
+    const page = await (await profile(test)).newPage();
+    await page.goto(origin);
+    await page.evaluate(options => { window.openRecallHost(options); window.payments.deselected = true; }, { ...config, privy: true });
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    await page.waitForFunction(() => window.payments.connections || document.querySelector('[role="alert"]'), null, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => window.payments.connections), 0);
+    assert.match(await page.getByRole('alert').textContent(), /changed or disconnected/);
+  });
+
+  for (const [phase, code] of [['before', 4001], ['after', 4001], ['after', 4100], ['before', 4900]]) {
+    await t.test(`Privy handles account read error ${code} ${phase} the prompt`, async test => {
+      const page = await open(await profile(test), { ...config, privy: true });
+      await prepareSend(page);
+      await page.evaluate(([phase, code]) => {
+        window.payments[phase === 'before' ? 'readFailure' : 'afterPrompt'] = code;
+      }, [phase, code]);
+      await button(page, 'Authorize with wallet').click();
+      const alert = page.getByRole('alert').first();
+      await alert.waitFor();
+      assert.match(await alert.textContent(), code === 4001 ? /Could not read the connected/ : /changed or disconnected/);
+      assert.deepEqual(await page.evaluate(() => [window.payments.prompts, window.payments.broadcasts]), [Number(phase === 'after'), 0]);
+      assert.equal(await page.getByRole('button', { name: 'Connect to Miden' }).count(), Number(code !== 4001));
+    });
+  }
+
   await t.test('Privy checks the recovery block again after its account lookup and before the wallet prompt', async test => {
     for (const tip of [149, 150]) {
       const page = await open(await profile(test), { ...config, privy: true });

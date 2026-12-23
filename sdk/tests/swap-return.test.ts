@@ -191,7 +191,12 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
   assert.deepEqual(await recover(), { status: 'imported', noteId: returnId, block: h });
   assert.deepEqual(await recover(), { status: 'imported', noteId: returnId, block: h });
   await fresh.transactions.consume({ account: maker.id(), notes: [returnId] });
+  await t.test('a maker cannot start a second claim while the return is being consumed', async () => {
+    assert.equal((await fresh.notes.get(returnId))?.isProcessing(), true);
+    await assert.rejects(recover(), { code: 'account_busy' });
+  });
   await mine(fresh);
+  assert.deepEqual(await recover(), { status: 'consumed', noteId: returnId, block: h });
   assert.equal(await fresh.accounts.getBalance(maker.id(), want.id()), 23n);
   assert.deepEqual(await recover({}, await freshDevice(fresh)), { status: 'consumed', noteId: returnId, block: h });
 });

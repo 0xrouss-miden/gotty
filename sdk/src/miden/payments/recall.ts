@@ -4,6 +4,7 @@ import { accountId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { AccountConflictError, PilotError, RecallUnavailableError } from '../errors.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
+import { storedNoteStatus } from '../notes/stored.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { readOperationHandle } from '../operation-recovery/handle.ts';
 import { readRecallableFunding } from '../operation-recovery/recallable-output.ts';
@@ -60,8 +61,9 @@ export async function prepareRecall(io: Preparation,
     const existing = await io.client.notes.get(noteId);
     try {
       check();
-      if (existing?.isConsumed()) throw new RecallUnavailableError(noteId, { reason: 'spent' });
-      if (!existing?.isAuthenticated()) {
+      const status = storedNoteStatus(existing, noteId);
+      if (status === 'consumed') throw new RecallUnavailableError(noteId, { reason: 'spent' });
+      if (!status) {
         const file = NoteFile.deserialize(funded.authenticatedNoteFile);
         try {
           const imported = await io.client.notes.import(file);

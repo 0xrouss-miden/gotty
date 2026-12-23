@@ -10,9 +10,11 @@ import type { GottyPaymentStatusError, GottyPrivateClaim, GottyWalletAdapterOpti
 import * as source from '../src/wallet-adapter.ts';
 import * as packaged from '@gotty/miden/wallet-adapter';
 import { paymentDisconnect, paymentError, paymentReply, privateFileReply } from '../src/dapp/protocol.ts';
-import { deferred, frameContracts, merchantFrame, wallet } from './helpers/payment-frame.ts';
+import { captureReports } from './helpers/notification-reports.ts';
+import { entryContracts } from './helpers/entry-contracts.ts';
+import { deferred, merchantFrame, wallet } from './helpers/payment-frame.ts';
 
-const adapterTest = frameContracts(source, packaged);
+const adapterTest = entryContracts(source, packaged);
 
 // Independently generated AccountId / Address pairs from the browser MockChain fixture.
 const payer = { id: '0x9aa0b2fbbbf70d416310f9553d4772', address: 'mtst1azd2pvhmh0ms6strzru42028wgcddq9t' };
@@ -316,6 +318,36 @@ adapterTest('a failed or invalid invoice checkpoint cannot send and a subsequent
     await assert.rejects(request, error => error instanceof GottyPaymentStatusError &&
       error.requestId === invoice && error.status === status && errors.at(-1) === error);
   }
+});
+
+adapterTest('a throwing error listener cannot replace the original order or its unresolved status', async (t, { GottyWalletAdapter, GottyPaymentStatusError }) => {
+  const { adapter, sent, receive } = await selectAdapter(t, GottyWalletAdapter, () => 'original');
+  const reports = captureReports(t);
+  const other = new GottyPaymentStatusError('different', 'denied');
+  adapter.once('error', () => { throw other; });
+  const attempt = adapter.requestSend(send);
+  await nextTurn();
+  receive(paymentError(sent.at(-1)!, 'unavailable'));
+  await assert.rejects(attempt, error => error instanceof GottyPaymentStatusError && error.requestId === 'original' && error.status === 'unknown');
+  assert.deepEqual(reports, [other]);
+  assert.deepEqual(sent.map(message => message.method), ['connect', 'requestPayment']);
+});
+
+adapterTest('listener failures cannot close a new connection or prevent explicit disconnect', async (t, { GottyWalletAdapter }) => {
+  const frame = merchantFrame(t);
+  const reports = captureReports(t);
+  const adapter = new GottyWalletAdapter({ hostOrigin: wallet, getRequestId: () => 'invoice' });
+  const opening = new Error('Opening notification'), closing = new Error('Closing notification');
+  adapter.once('connect', () => { throw opening; });
+  const connection = adapter.connect(...scope);
+  frame.receive(paymentReply(frame.sent[0], { address: payer.address, network: 'testnet' }));
+  await connection;
+  assert.equal(adapter.address, payer.address);
+  adapter.once('disconnect', () => { throw closing; });
+  await adapter.disconnect();
+  assert.equal(adapter.address, null);
+  assert.deepEqual(reports, [opening, closing]);
+  assert.deepEqual(frame.sent.map(message => message.method), ['connect', 'disconnect']);
 });
 
 adapterTest('a queued restore cannot disconnect a newer grant or announce an ordinarily closed grant', async (t, { GottyWalletAdapter }) => {

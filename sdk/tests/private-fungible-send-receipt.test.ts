@@ -142,6 +142,20 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
       accountId, guardianCommitment, tokenId: native.toString(), guardian, rpc, notes: chain.notes, signal: new AbortController().signal,
       read: action => action(), check() {}, transactions: { status: unused, privateReceipt: unused },
     });
+    await t.test('a sender does not record a final claim from an impossible consumption height', async t => {
+      const read = () => delivery.isPrivateNoteClaimed({ nonce: operation.nonce, noteId: original.noteId });
+      const spent = t.mock.method(rpc, 'getNullifierCommitHeight', async (): Promise<number | undefined> => undefined);
+      assert.equal(await read(), false);
+      assert.ok(operation.scanFrom < included.blockNum());
+      for (const height of [operation.scanFrom - 1, operation.scanFrom, 0x1_0000_0000, NaN]) {
+        spent.mock.mockImplementationOnce(async () => height);
+        await assert.rejects(read(), /invalid.*consumption block/i);
+      }
+      spent.mock.mockImplementationOnce(async () => included.blockNum() + 1);
+      await assert.rejects(read(), /invalid.*consumption block/i);
+      spent.mock.mockImplementationOnce(async () => included.blockNum());
+      assert.equal(await read(), true);
+    });
     assert.ok(await delivery.deliverPrivateNote({ nonce: operation.nonce, noteId: original.noteId }));
     const device = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await chain.serializeMockChain()),
       serializedNoteTransport: await chain.serializeMockNoteTransportNode() });

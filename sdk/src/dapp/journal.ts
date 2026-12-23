@@ -17,7 +17,9 @@ export interface PaymentJournal {
 }
 
 type Row = PaymentRequestKey & SavedPayment;
-type Reservation = { key: PaymentRequestKey; fingerprint: string; operation: OperationHandle; checkpointed?: boolean };
+type ReservedPayment = { fingerprint: string; operation: OperationHandle };
+type Reservation = ReservedPayment & { key: PaymentRequestKey; checkpointed?: boolean };
+type KnownDecision = ReservedPayment | { fingerprint: string; denied: true };
 // The initial reservation already contains the proposal. Reading it back by itself
 // cannot tell us whether connectMiden actually called this journal before signing.
 const sessionReservations = new WeakMap<OperationUpdate, Map<string, Reservation>>();
@@ -30,12 +32,13 @@ export function checkJournalConnection(journal: PaymentJournal, proposalId: stri
 }
 const storeName = 'payments';
 const keyParts = (key: PaymentRequestKey) => [key.origin, key.network, key.accountId, key.requestId];
+const completeCheckpoint = ({ txId, txExpiresAt }: OperationHandle) => (txId === undefined) === (txExpiresAt === undefined);
 
-function matchesReservation(row: Row | undefined, reservation: Reservation): row is Row & { operation: OperationHandle } {
+function matchesReservation(row: Row | undefined, reservation: ReservedPayment): row is Row & { operation: OperationHandle } {
   const { operation, fingerprint } = reservation;
   return !!row?.operation && !row.denied && row.fingerprint === fingerprint && sameReviewedOperation(row.operation, operation) &&
-    (row.operation.txId === undefined) === (row.operation.txExpiresAt === undefined) &&
-    (!operation.txId || (operation.txId === row.operation.txId && operation.txExpiresAt === row.operation.txExpiresAt));
+    completeCheckpoint(row.operation) &&
+    (operation.txId === undefined || (operation.txId === row.operation.txId && operation.txExpiresAt === row.operation.txExpiresAt));
 }
 
 /** A known order's row was lost. Its fingerprint stays at the wallet origin. */
@@ -76,18 +79,34 @@ async function transaction<T>(mode: IDBTransactionMode, initial: T,
 
 /** Use one instance per wallet session for both the frame and connectMiden. Tabs share the durable rows. */
 export function createPaymentJournal(): PaymentJournal {
-  const byOrder = new Map<string, Reservation>();
+  // Readers remember the strongest decision they saw. Only the winning tab owns the proposal callbacks.
+  const byOrder = new Map<string, KnownDecision>();
   const byProposal = new Map<string, Reservation>();
+  function keepsDecision(row: Row | undefined, previous: KnownDecision) {
+    if (!row?.denied) return 'operation' in previous && matchesReservation(row, previous);
+    if (row.operation || row.fingerprint !== previous.fingerprint) return false;
+    // The owner can close an unsigned reservation while another tab is watching.
+    return 'denied' in previous || (previous.operation.txId === undefined && byProposal.get(previous.operation.proposalId) !== previous);
+  }
+
   const journal: PaymentJournal = {
     get(key) {
       const parts = keyParts(key);
+      const id = JSON.stringify(parts);
       return transaction<SavedPayment | undefined>('readonly', undefined, (store, result, fail) => {
         const request = store.get(parts);
         request.onsuccess = () => {
           const row = request.result as Row | undefined;
-          const reservation = byOrder.get(JSON.stringify(parts));
-          if (reservation && !matchesReservation(row, reservation)) return fail(new UnavailableReservation(reservation.fingerprint));
-          if (row) result({ fingerprint: row.fingerprint, operation: row.operation, denied: row.denied });
+          const previous = byOrder.get(id);
+          if (previous && !keepsDecision(row, previous)) return fail(new UnavailableReservation(previous.fingerprint));
+          if (!row) return;
+          const { fingerprint, operation, denied } = row;
+          if (denied) byOrder.set(id, { fingerprint, denied });
+          else if (operation) {
+            if (previous && 'operation' in previous) previous.operation = { ...operation };
+            else byOrder.set(id, { fingerprint, operation: { ...operation } });
+          }
+          result({ fingerprint, operation, denied });
         };
       });
     },
@@ -97,26 +116,33 @@ export function createPaymentJournal(): PaymentJournal {
       if (reservation && (key.accountId !== reservation.operation.accountId || key.network !== reservation.operation.network)) {
         throw new Error('The payment belongs to a different account.');
       }
-      if (byOrder.has(orderId) || (reservation && byProposal.has(reservation.operation.proposalId))) return false;
+      if (reservation && !completeCheckpoint(reservation.operation)) throw new Error('Save the transaction ID and expiry together.');
+      const taken = () => byOrder.has(orderId) || (reservation && byProposal.has(reservation.operation.proposalId));
+      if (taken()) return false;
       const row: Row = reservation ? { ...reservation.key, fingerprint, operation: reservation.operation } : { ...key, fingerprint, denied: true };
       try {
-        await transaction('readwrite', undefined, store => { store.add(row); });
+        const added = await transaction('readwrite', false, (store, result) => {
+          // A pending read can observe the old decision while the database is being reopened.
+          if (taken()) return;
+          store.add(row);
+          result(true);
+        });
+        if (!added) return false;
       } catch (error) {
         if (error instanceof DOMException && error.name === 'ConstraintError') return false;
         throw error;
       }
-      if (reservation) {
-        byOrder.set(orderId, reservation);
-        byProposal.set(reservation.operation.proposalId, reservation);
-      }
+      byOrder.set(orderId, reservation ?? { fingerprint, denied: true });
+      if (reservation) byProposal.set(reservation.operation.proposalId, reservation);
       return true;
     },
     async denyUnsigned(key, fingerprint, operation, signal) {
       signal.throwIfAborted();
       const id = JSON.stringify(keyParts(key));
-      const reservation = byOrder.get(id);
-      if (!reservation || reservation.fingerprint !== fingerprint || !sameReviewedOperation(reservation.operation, operation) ||
-          operation.txId !== undefined || reservation.operation.txId !== undefined) return false;
+      const reservation = byProposal.get(operation.proposalId);
+      if (!reservation || byOrder.get(id) !== reservation ||
+          reservation.fingerprint !== fingerprint || !sameReviewedOperation(reservation.operation, operation) ||
+          operation.txId !== undefined || operation.txExpiresAt !== undefined || reservation.operation.txId !== undefined) return false;
       const changed = await transaction('readwrite', false, (store, result, fail) => {
         const read = store.get(keyParts(reservation.key));
         read.onsuccess = () => {
@@ -129,7 +155,7 @@ export function createPaymentJournal(): PaymentJournal {
         };
       });
       if (changed) {
-        byOrder.delete(id);
+        byOrder.set(id, { fingerprint, denied: true });
         byProposal.delete(reservation.operation.proposalId);
       }
       return changed;
@@ -139,7 +165,7 @@ export function createPaymentJournal(): PaymentJournal {
       const reservation = byProposal.get(handle.proposalId);
       if (!reservation) return; // Native wallet operations and orders won by another tab have their own checkpoints.
       const next = { ...handle };
-      if (!sameReviewedOperation(next, reservation.operation) || (next.txId === undefined) !== (next.txExpiresAt === undefined)) {
+      if (!sameReviewedOperation(next, reservation.operation) || !completeCheckpoint(next)) {
         throw new UnavailableReservation(reservation.fingerprint);
       }
       await transaction('readwrite', undefined, (store, _result, fail) => {

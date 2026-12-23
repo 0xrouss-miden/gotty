@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { createAccountAuthority } from '../src/miden/guardian/authority.ts';
+import { entryContracts } from './helpers/entry-contracts.ts';
 import { EventEmitter } from 'node:events';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { BaseError, MethodNotFoundRpcError, recoverTypedDataAddress, UserRejectedRequestError, type TypedDataDefinition } from 'viem';
-import { connectGuardianSigner, type SignTypedData } from '../src/signer.ts';
-import { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provider } from '../src/index.ts';
+import { connectGuardianSigner as sourceSigner, type SignTypedData } from '../src/signer.ts';
+import { connectGuardianSigner as packagedSigner } from '@gotty/miden/signer';
+import * as sourceApi from '../src/index.ts';
+import * as packagedApi from '@gotty/miden';
+import type { Eip1193Provider } from '../src/index.ts';
+
+const signerTest = entryContracts(sourceSigner, packagedSigner);
+const walletTest = entryContracts(sourceApi, packagedApi);
 
 const commitment = `0x01${'00'.repeat(31)}`;
 
-test('typed-data callbacks keep their class receiver and also accept standalone functions', async () => {
+walletTest('typed-data callbacks keep their class receiver and also accept standalone functions', async (_, { connectEvmSigner, fromTypedDataSigner }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   class Wallet {
     readonly address = account.address;
@@ -28,7 +35,7 @@ test('typed-data callbacks keep their class receiver and also accept standalone 
   assert.equal(wallet.active, false);
 });
 
-test('Guardian sends the unchanged transaction typed data to the selected wallet', async () => {
+signerTest('Guardian sends the unchanged transaction typed data to the selected wallet', async (_, connectGuardianSigner) => {
   const account = privateKeyToAccount(generatePrivateKey());
   let signed: TypedDataDefinition | undefined;
   const signer = await connectGuardianSigner(account.address, async data => {
@@ -42,7 +49,7 @@ test('Guardian sends the unchanged transaction typed data to the selected wallet
   assert.equal(await recoverTypedDataAddress({ ...signed!, signature: signature as `0x${string}` }), account.address);
 });
 
-test('Guardian rejects a replacement wallet and a modified transaction signature', async () => {
+signerTest('Guardian rejects a replacement wallet and a modified transaction signature', async (_, connectGuardianSigner) => {
   const selected = privateKeyToAccount(generatePrivateKey());
   const other = privateKeyToAccount(generatePrivateKey());
   let sign: SignTypedData = selected.signTypedData;
@@ -53,7 +60,7 @@ test('Guardian rejects a replacement wallet and a modified transaction signature
   await assert.rejects(signer.signCommitment(commitment), /different key/);
 });
 
-test('ending the host session cancels an outstanding typed-data approval', async () => {
+walletTest('ending the host session cancels an outstanding typed-data approval', async (_, { connectEvmSigner, fromTypedDataSigner }) => {
   const selected = privateKeyToAccount(generatePrivateKey());
   const lifetime = new AbortController();
   let sign: SignTypedData = selected.signTypedData;
@@ -75,7 +82,7 @@ test('ending the host session cancels an outstanding typed-data approval', async
   await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
 });
 
-test('a signer reporting an already disconnected wallet releases its subscription before discovery', async () => {
+walletTest('a signer reporting an already disconnected wallet releases its subscription before discovery', async (_, { connectEvmSigner, fromTypedDataSigner }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   let signatures = 0, subscriptions = 0;
   const wallet = fromTypedDataSigner({
@@ -92,7 +99,7 @@ test('a signer reporting an already disconnected wallet releases its subscriptio
   assert.equal(signatures, 0);
 });
 
-test('the provider signs for the host-selected account and a primary-account switch closes the binding', async () => {
+walletTest('the provider signs for the host-selected account and a primary-account switch closes the binding', async (_, { connectEvmSigner, fromEip1193 }) => {
   const selected = privateKeyToAccount(generatePrivateKey());
   const primary = privateKeyToAccount(generatePrivateKey()).address;
   const events = new EventEmitter();
@@ -119,7 +126,7 @@ test('the provider signs for the host-selected account and a primary-account swi
   assert.equal(events.listenerCount('accountsChanged') + events.listenerCount('disconnect'), 0);
 });
 
-test('a provider without events cannot return an approval after revoking the selected account', async () => {
+walletTest('a provider without events cannot return an approval after revoking the selected account', async (_, { connectEvmSigner, fromEip1193 }) => {
   const selected = privateKeyToAccount(generatePrivateKey());
   let accounts = [selected.address];
   let signs = 0;
@@ -139,7 +146,7 @@ test('a provider without events cannot return an approval after revoking the sel
   assert.equal(signs, 2);
 });
 
-test('provider disconnection and loss of account access invalidate the binding even without events', async () => {
+walletTest('provider disconnection and loss of account access invalidate the binding even without events', async (_, { connectEvmSigner, fromEip1193 }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   for (const [method, code, terminal] of [
     ['eth_accounts', 4100, true], ['eth_accounts', 4900, true],
@@ -168,7 +175,7 @@ test('provider disconnection and loss of account access invalidate the binding e
   }
 });
 
-test('a refused account read is never a signature refusal, even after the signing prompt', async () => {
+walletTest('a refused account read is never a signature refusal, even after the signing prompt', async (_, { connectEvmSigner, fromEip1193 }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   for (const stage of ['before', 'after'] as const) {
     let active = false, prompts = 0;
@@ -192,7 +199,7 @@ test('a refused account read is never a signature refusal, even after the signin
   }
 });
 
-test('apps can distinguish wallet refusal and unsupported RPCs through either connector input', async () => {
+walletTest('apps can distinguish wallet refusal and unsupported RPCs through either connector input', async (_, { connectEvmSigner, fromEip1193, fromTypedDataSigner }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   const rejected = new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(new Error('Declined')) });
   const unavailable = new MethodNotFoundRpcError(new Error('Unavailable'), { method: 'eth_signTypedData_v4' });
@@ -234,4 +241,75 @@ test('apps can distinguish wallet refusal and unsupported RPCs through either co
     binding.close();
     failure = undefined;
   }
+});
+
+walletTest('replacing a bound signing callback invalidates the session before the next request', async (t, { connectEvmSigner, fromTypedDataSigner }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const wallet = fromTypedDataSigner({ address: account.address, signTypedData: account.signTypedData });
+  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+  const replacement = t.mock.fn(account.signTypedData);
+  Object.assign(wallet, { signTypedData: replacement });
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+  assert.equal(binding.signal.aborted, true);
+  assert.equal(replacement.mock.callCount(), 0);
+});
+
+walletTest('a provider replaced during its last account check cannot receive the spending request', async (_, { connectEvmSigner, fromEip1193 }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  let changed = false, prompts = 0;
+  const provider: Eip1193Provider = { async request(request) {
+    if (request.method === 'eth_accounts') {
+      if (changed) Object.assign(wallet, { provider: { ...provider } });
+      return [account.address];
+    }
+    prompts++;
+    return account.signTypedData(JSON.parse(request.params[1]));
+  } };
+  const wallet = fromEip1193({ address: account.address, provider });
+  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+  assert.equal(prompts, 1);
+  changed = true;
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
+  assert.equal(prompts, 1);
+});
+
+for (const step of ['provider', 'signer', 'host']) {
+  walletTest('a checkpoint read failure before a ' + step + ' prompt is not a wallet decision',
+    async (t, { connectEvmSigner, fromEip1193, fromTypedDataSigner }) => {
+      const proposal = { accountId: '0xb9ed5b35ce20a1016f70b64e54aad7', commitment, txSummary: 'AQ==',
+        guardianEndpoint: 'https://guardian.invalid' };
+      const account = privateKeyToAccount(generatePrivateKey());
+      const sign = t.mock.fn(account.signTypedData);
+      const wallet = step === 'provider' ? fromEip1193({ address: account.address, provider: { async request(request) {
+        return request.method === 'eth_accounts' ? [account.address] : sign(JSON.parse(request.params[1]));
+      } } }) : fromTypedDataSigner({ address: account.address, async signTypedData(data, _signal, check) {
+        await check?.();
+        return sign(data);
+      } });
+      const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+      t.after(() => binding.close());
+      const initial = sign.mock.callCount();
+      const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
+      for (const code of [4001, 4900]) {
+        const failure = new Error('Order storage unavailable', { cause: { code } });
+        let checks = 0;
+        const approve = authority.approve(proposal, binding.signal, () => Promise.resolve(authority.signer.signCommitment(proposal.commitment)),
+          async () => { if (++checks === (step === 'host' ? 3 : 2)) throw failure; });
+        await assert.rejects(approve, error => error === failure);
+        assert.equal(binding.signal.aborted, false);
+        assert.equal(sign.mock.callCount(), initial);
+      }
+    });
+}
+
+walletTest('a typed signature is discarded if its connector changes while the approval is open', async (_, { connectEvmSigner, fromTypedDataSigner }) => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const wallet = fromTypedDataSigner({ address: account.address, async signTypedData(data) {
+    const signature = await account.signTypedData(data);
+    if (data.primaryType === 'MidenTransaction') Object.assign(wallet, { signTypedData: account.signTypedData });
+    return signature;
+  } });
+  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+  await assert.rejects(Promise.resolve(binding.signer.signCommitment(commitment)), { name: 'AbortError' });
+  assert.equal(binding.signal.aborted, true);
 });

@@ -19,23 +19,51 @@ async function digest(fields: string[]) {
 }
 
 function read(storage: Storage, key: string) {
-  try { return storage.getItem(key); } catch { return null; }
+  // Only a successful read returning null establishes that a legacy key is absent.
+  try { return storage.getItem(key); } catch { return undefined; }
 }
 
 function clear(storage: Storage, key: string, value: string) {
   try { if (read(storage, key) === value) storage.removeItem(key); } catch { /* Storage is optional. */ }
 }
 
-function parseHint(raw: string | null, generation: string | null): Hint | undefined {
+function parseSelection(raw: string | null | undefined): { generation: string | null; hint?: Hint } | undefined {
   if (!raw) return;
   try {
     const value = JSON.parse(raw);
-    if ((value?.generation ?? null) !== generation) return;
+    const generation = value?.generation ?? null;
+    if (generation !== null && typeof generation !== 'string') return;
+    if (generation !== null && Object.keys(value).length === 1) return { generation };
     if (typeof value?.publicKey === 'string' && /^0x0[23][a-f0-9]{64}$/i.test(value.publicKey) &&
         typeof value.accountId === 'string' && /^0x[a-f0-9]{30}$/.test(value.accountId)) {
-      return { publicKey: value.publicKey, accountId: value.accountId, notes: value.notes };
+      return { generation, hint: { publicKey: value.publicKey, accountId: value.accountId, notes: value.notes } };
     }
   } catch { /* Discover normally on malformed local data. */ }
+}
+
+// Keep the generation identifiable even between selections. Older clients ignore a
+// record with no account. Never replace a hint that another tab has already saved.
+function markEmpty(storage: Storage, key: string, generation: string) {
+  if (read(storage, key) === null) storage.setItem(key, JSON.stringify({ generation }));
+}
+
+function sameAccount(a: Hint, b: Hint) {
+  return a.accountId === b.accountId && a.publicKey === b.publicKey;
+}
+
+// Only used to retire a selection after multiple matches, never to resume or write one.
+function canRetireSelection(raw: string | null | undefined, current: string | null | undefined,
+  generation: string | null | undefined, active: string | null | undefined) {
+  if (generation !== undefined && active !== undefined) return generation === active;
+  if (current === undefined) return false;
+  // An unchanged value may itself be stale. Rotate the marker to stop a pending write.
+  if (current === null || current === raw) return true;
+  const before = parseSelection(raw), after = parseSelection(current);
+  if (!after?.hint || (active !== undefined && after.generation !== active)) return false;
+  // Without a previous marker or hint, only a first-use write can be identified.
+  const expected = generation === undefined ? before?.generation ?? null : generation;
+  if (after.generation !== expected) return false;
+  return !before?.hint || before.generation !== expected || sameAccount(before.hint, after.hint);
 }
 
 /** Only a matching host login in this tab can resume the last grant. Never serialize a signing key. */
@@ -52,11 +80,17 @@ export function grantStore(db: SessionKeyStore, tab: Storage, profile: string, l
   }
   return {
     async load(id) {
-      if (signal.aborted || !read(tab, profile)) return null;
+      if (signal.aborted) return null;
+      const saved = read(tab, profile);
+      if (!saved) return null;
+      let publicKey: unknown;
+      try { publicKey = JSON.parse(saved)?.[2]; } catch { return null; }
+      if (typeof publicKey !== 'string' || saved !== marker(id, publicKey)) return null;
+      // Logout must also retire a matching grant while IndexedDB is blocked.
+      track(id, publicKey);
       const record = await db.load(key(id)).catch(() => null);
-      if (!record || record.id !== key(id) || signal.aborted ||
-          read(tab, profile) !== marker(id, record.publicKey)) return null;
-      track(id, record.publicKey);
+      if (signal.aborted || !record || record.id !== key(id) || record.publicKey !== publicKey ||
+          read(tab, profile) !== saved) return null;
       if (!Number.isSafeInteger(record.expiresAt) || record.privateKey?.type !== 'private' ||
           record.privateKey.extractable !== false || record.privateKey.algorithm?.name !== 'ECDSA' ||
           (record.privateKey.algorithm as EcKeyAlgorithm).namedCurve !== 'P-256') {
@@ -84,6 +118,18 @@ export function grantStore(db: SessionKeyStore, tab: Storage, profile: string, l
   };
 }
 
+// Importing the Guardian store also initializes Miden WASM. A rejected wallet check never needs it.
+function grantDatabase(): SessionKeyStore {
+  let database: Promise<SessionKeyStore> | undefined;
+  const open = () => database ??= import('./guardian.ts')
+    .then(({ IndexedDbSessionKeyStore }) => new IndexedDbSessionKeyStore('gotty-guardian-grants'));
+  return {
+    async load(id) { return (await open()).load(id); },
+    async save(record) { await (await open()).save(record); },
+    async remove(id, publicKey) { await (await open()).remove(id, publicKey); },
+  };
+}
+
 export async function browserReconnection(options: ReconnectOptions, network: MidenNetwork, address: string,
   signal: AbortSignal): Promise<Reconnection | undefined> {
   const { profile, session } = options;
@@ -101,34 +147,60 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
   const generationKey = name + ':generation';
   let raw = read(local, name);
   const generation = read(local, generationKey);
-  const hint = parseHint(raw, generation);
+  const readable = raw !== undefined && generation !== undefined;
+  const parsed = parseSelection(raw);
+  const hint = parsed && parsed.generation === generation ? parsed.hint : undefined;
+  // Earlier versions left only the marker after forgetting an account.
+  const needsRepair = raw === null ? generation !== null : !parsed || parsed.generation !== generation;
   let store: SessionKeyStore | undefined;
-  if (session && !signal.aborted) {
+  if (readable && session && !signal.aborted) {
     try {
       const tab = window.sessionStorage;
-      const { IndexedDbSessionKeyStore } = await import('./guardian.ts');
-      store = grantStore(new IndexedDbSessionKeyStore('gotty-guardian-grants'), tab, name, await digest([name, session]), signal);
+      store = grantStore(grantDatabase(), tab, name, await digest([name, session]), signal);
     } catch { /* Without tab storage, reconnect with a fresh grant. */ }
   }
   return {
     hint, store,
     remember({ publicKey, accountId, notes }) {
       // A search finishing in another tab must not resurrect a forgotten selection.
-      if (signal.aborted || read(local, name) !== raw || read(local, generationKey) !== generation) return;
+      if (signal.aborted || !readable || read(local, name) !== raw || read(local, generationKey) !== generation) return;
       try {
+        // A stale or damaged record cannot identify the generation to a concurrent
+        // chooser. Repair it first and leave caching to the next discovery.
+        if (needsRepair) {
+          if (typeof raw === 'string') clear(local, name, raw);
+          if (generation) markEmpty(local, name, generation);
+          return;
+        }
         const next = JSON.stringify({ publicKey, accountId, notes, generation });
         local.setItem(name, next);
+        // An invalidation can race the write across tabs. Leave a newer choice alone.
+        const active = read(local, generationKey);
+        if (active !== generation) {
+          clear(local, name, next);
+          if (active) markEmpty(local, name, active);
+          return;
+        }
         raw = next;
       } catch { /* No persistent hints. */ }
     },
     forget(reason) {
       const current = read(local, name);
-      if (read(local, generationKey) !== generation) return;
-      const saved = parseHint(current, generation);
-      if (reason !== 'multiple' && hint && saved && (saved.accountId !== hint.accountId || saved.publicKey !== hint.publicKey)) return;
+      const active = read(local, generationKey);
+      if (reason === 'multiple') {
+        if (!canRetireSelection(raw, current, generation, active)) return;
+      } else {
+        if (!readable || current === undefined || active !== generation) return;
+        const saved = parseSelection(current);
+        if (hint && saved?.hint && saved.generation === generation && !sameAccount(saved.hint, hint)) return;
+      }
       if (current) clear(local, name, current);
       // Even if no hint exists yet, invalidate concurrent first-time discoveries.
-      try { local.setItem(generationKey, crypto.randomUUID()); } catch { /* Storage is optional. */ }
+      try {
+        const next = crypto.randomUUID();
+        local.setItem(generationKey, next);
+        markEmpty(local, name, next);
+      } catch { /* Storage is optional. */ }
     },
   };
 }

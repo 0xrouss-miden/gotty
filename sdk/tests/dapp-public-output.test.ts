@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { test, type TestContext } from 'node:test';
-import { attachPaymentFrame, type PaymentFrameOptions } from '../src/dapp/host.ts';
+import type { TestContext } from 'node:test';
+import { entryContracts } from './helpers/entry-contracts.ts';
+import { attachPaymentFrame as installed } from '@gotty/miden/dapp';
+import { attachPaymentFrame as source, type PaymentFrameOptions } from '../src/dapp/host.ts';
 import type { SavedPayment } from '../src/dapp/journal.ts';
 import type { PublicPaymentOutput } from '../src/dapp/protocol.ts';
 import { deferred, hostFrame } from './helpers/payment-frame.ts';
@@ -24,7 +26,9 @@ const invoice = (requestId = 'purchase-1', txId = first.txId, bill: unknown = tr
   method: 'getPublicPaymentOutput', requestId, txId, transaction: bill,
 });
 
-function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2idSend?: PaymentFrameOptions['privateP2idSend']) {
+const hostTest = entryContracts(source, installed);
+
+function frameHost(t: TestContext, attach: typeof source, reader: ReadOutput, enabled = true, privateP2idSend?: PaymentFrameOptions['privateP2idSend']) {
   const { element, replies, header, ask, send } = hostFrame(t, origin, hostOrigin);
   const life = new AbortController();
   const rows = new Map<string, SavedPayment>([['purchase-1', { fingerprint, operation: { ...first } }],
@@ -36,7 +40,7 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2
     get: async key => key.origin === origin && key.accountId === payer.id && key.network === 'testnet' ? rows.get(key.requestId) : undefined,
     decide: unexpected, onOperationUpdate: unexpected,
   };
-  attachPaymentFrame({ frame: element, expectedOrigin: origin,
+  attach({ frame: element, expectedOrigin: origin,
     publicPaymentOutput: enabled, privateP2idSend, session, signal: life.signal, confirmPayment: unexpected, reviewRequest: unexpected, journal });
   async function open() {
     const reply = await ask({ method: 'connect', requiredFeatures: ['publicPaymentOutput'] });
@@ -45,12 +49,12 @@ function frameHost(t: TestContext, reader: ReadOutput, enabled = true, privateP2
   return { rows, session, replies, life, header, open, ask, send, journal };
 }
 
-test('the host binds the frozen private recipient before sharing an address or reading an invoice', async t => {
+hostTest('the host binds the frozen private recipient before sharing an address or reading an invoice', async (t, attach) => {
   for (const mode of ['wrong first pin', 'remove pin', 'add pin', 'change pin', 'add pin after refusal'] as const) await t.test(mode, async t => {
     const unexpected = () => assert.fail('A recipient negotiation must not start a financial operation.');
     const permission = { recipientId: transaction.payload.recipientAddress, outbox: { get: unexpected, save: unexpected, acknowledge: unexpected },
       confirmDisclosure: unexpected, confirmPayment: unexpected, confirmDelivery: unexpected };
-    const frame = frameHost(t, unexpected, false, permission);
+    const frame = frameHost(t, attach, unexpected, false, permission);
     permission.recipientId = issuer;
     const journalRead = t.mock.method(frame.journal, 'get', unexpected);
     const connect = (pin?: string) => frame.send(frame.header({ method: 'connect', requiredFeatures: ['privateP2idSend'],
@@ -80,7 +84,7 @@ test('the host binds the frozen private recipient before sharing an address or r
   });
 });
 
-test('two legacy journal rows with identical public terms release only their own output, under a new grant', { timeout: 5000 }, async t => {
+hostTest('two legacy journal rows with identical public terms release only their own output, under a new grant', async (t, attach) => {
   const read = t.mock.fn<ReadOutput>(async ({ txId, operation, recipientId, faucetId, amount }) => {
     assert.equal(recipientId, recipient);
     assert.equal(faucetId, issuer);
@@ -88,7 +92,7 @@ test('two legacy journal rows with identical public terms release only their own
     assert.equal(txId, operation.txId);
     return { ...nativeOutput, txId, noteId: operation.nonce === 1 ? word(50) : word(51) };
   });
-  const { rows, open, ask, send, header, replies } = frameHost(t, read);
+  const { rows, open, ask, send, header, replies } = frameHost(t, attach, read);
   await open();
   send(header(invoice()), 'https://someone-else.example');
   send(header(invoice()), origin, {});
@@ -114,9 +118,9 @@ test('two legacy journal rows with identical public terms release only their own
   assert.equal(read.mock.callCount(), 2);
 });
 
-test('a replaced or removed reservation cannot release an output after the native read began', { timeout: 5000 }, async t => {
+hostTest('a replaced or removed reservation cannot release an output after the native read began', async (t, attach) => {
   let replace: () => void = () => {};
-  const { rows, open, ask } = frameHost(t, async () => { replace(); return nativeOutput; });
+  const { rows, open, ask } = frameHost(t, attach, async () => { replace(); return nativeOutput; });
   await open();
   const changes = [{ proposalId: word(200) }, { guardianCommitment: word(17) }, { nonce: 2 }, { scanFrom: 12 },
     { approvalExpiresAt: 48 }, { txId: second.txId }, { txExpiresAt: 41 }, { accountId: recipient }];
@@ -131,13 +135,13 @@ test('a replaced or removed reservation cannot release an output after the nativ
   }
 });
 
-test('cancelling an output read targets its grant and invoice, suppresses late replies and allows a later read', { timeout: 5000 }, async t => {
+hostTest('cancelling an output read targets its grant and invoice, suppresses late replies and allows a later read', async (t, attach) => {
   const started = deferred<AbortSignal>(), delayed = deferred<PublicPaymentOutput>();
   const read = t.mock.fn<ReadOutput>(async ({ signal }) => {
     started.resolve(signal!);
     return delayed.promise;
   });
-  const { open, send, ask, header, replies, life } = frameHost(t, read);
+  const { open, send, ask, header, replies, life } = frameHost(t, attach, read);
   await open();
   const readFrame = header(invoice());
   send(readFrame);
@@ -159,10 +163,10 @@ test('cancelling an output read targets its grant and invoice, suppresses late r
   assert.deepEqual(reply.result, { txId: first.txId, noteId: word(50), block: 33, noteBytes: 'AwU=' });
 });
 
-test('the host enforces its own read deadline and drops the result after selection changes', { timeout: 5000 }, async t => {
+hostTest('the host enforces its own read deadline and drops the result after selection changes', async (t, attach) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let started = deferred<AbortSignal>(), delayed = deferred<PublicPaymentOutput>();
-  const { open, ask, send, header, replies, session } = frameHost(t, async ({ signal }) => {
+  const { open, ask, send, header, replies, session } = frameHost(t, attach, async ({ signal }) => {
     started.resolve(signal!);
     return delayed.promise;
   });
@@ -188,9 +192,9 @@ test('the host enforces its own read deadline and drops the result after selecti
   assert.deepEqual(replies.map(reply => reply.type), ['result', 'error', 'event']);
 });
 
-test('a host requires explicit permission to share a public output, even when the session can read it', { timeout: 5000 }, async t => {
+hostTest('a host requires explicit permission to share a public output, even when the session can read it', async (t, attach) => {
   const read = t.mock.fn<ReadOutput>(async () => nativeOutput);
-  const { ask } = frameHost(t, read, false);
+  const { ask } = frameHost(t, attach, read, false);
   const refused = await ask({ method: 'connect', requiredFeatures: ['publicPaymentOutput'] });
   assert.equal(refused.type, 'error');
   assert.equal(refused.code, 'unsupported_feature');
@@ -200,14 +204,14 @@ test('a host requires explicit permission to share a public output, even when th
   assert.equal(read.mock.callCount(), 0);
 });
 
-test('a host checks elapsed time after storage and verification even when queued timers have not run', { timeout: 5000 }, async t => {
+hostTest('a host checks elapsed time after storage and verification even when queued timers have not run', async (t, attach) => {
   let clock = 0, stall: 'journal' | 'native' | 'none' = 'journal';
   t.mock.method(performance, 'now', () => clock);
   const read = t.mock.fn<ReadOutput>(async () => {
     if (stall === 'native') clock += 60_000;
     return nativeOutput;
   });
-  const { open, ask, journal } = frameHost(t, read);
+  const { open, ask, journal } = frameHost(t, attach, read);
   const original = journal.get.bind(journal);
   t.mock.method(journal, 'get', async (...args: Parameters<typeof original>) => {
     if (stall === 'journal') clock += 60_001;

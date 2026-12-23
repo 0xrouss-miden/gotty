@@ -69,6 +69,9 @@ export function guardGuardianExecution<T>(guardian: GuardianHttpClient, check: (
   ], execute);
 }
 
+// A local refusal before fetch must never look like a lost HTTP reply to the publication handler.
+class DispatchBlockedError extends PilotError {}
+
 /** Recheck every signed delivery, including the client's automatic replay retries. */
 export function guardGuardianDispatch<T>(guardian: GuardianHttpClient, check: () => void,
   beforeWrite: ((kind: 'approval' | 'execution') => Promise<void>) | undefined, run: () => Promise<T>): Promise<T> {
@@ -82,13 +85,17 @@ export function guardGuardianDispatch<T>(guardian: GuardianHttpClient, check: ()
     if (!approval && !execution) throw new PilotError('Unsupported Guardian payment route.');
     if (beforeWrite) {
       const grant = guardian.getSession();
-      await beforeWrite(approval ? 'approval' : 'execution');
+      try { await beforeWrite(approval ? 'approval' : 'execution'); }
+      catch (cause) { throw new DispatchBlockedError('The payment stopped before dispatch.', { cause }); }
       check();
       if (guardian.getSession() !== grant) throw new PilotError('The Guardian session changed before dispatch.');
       check();
     }
     return send(path, init);
-  }, run);
+  }, run).catch(error => {
+    if (error instanceof DispatchBlockedError) throw error.cause;
+    throw error;
+  });
 }
 
 type CandidatePost = {

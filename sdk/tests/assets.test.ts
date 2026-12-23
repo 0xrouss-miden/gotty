@@ -73,7 +73,8 @@ test('a new device opens during a slow search and finds only the payments its ac
       });
     },
     async getNullifierCommitHeights(nullifiers: Word[]) {
-      return nullifiers.filter(value => spent.includes(value.toHex())).map(value => ({ nullifier: () => value }));
+      const height = await device.getSyncHeight();
+      return nullifiers.filter(value => spent.includes(value.toHex())).map(value => ({ nullifier: () => value, blockNum: () => height }));
     },
   };
   const host = new AbortController();

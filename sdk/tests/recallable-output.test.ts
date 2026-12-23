@@ -10,6 +10,8 @@ import { buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionReque
 import { midenTestnet } from '../src/index.ts';
 import { readRecallableFunding } from '../src/miden/operation-recovery/recallable-output.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
+import { prepareRecall } from '../src/miden/payments/recall.ts';
+import type { Preparation } from '../src/miden/proposals/preparation.ts';
 import { mintCallbackFungible } from './helpers/callback-fungible-funding.ts';
 
 test('a fresh payer recovers one publicly funded P2IDE and its authenticated input from the original handle', async t => {
@@ -150,6 +152,15 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
   while (await chain.getSyncHeight() < reclaimAtBlock) await mine();
   const reclaim = await buildConsumeNotesTransactionRequestFromNotes(chain, [imported.note()!], { accountId: senderId });
   await submit(reclaim.request);
+  await t.test('a pending local recovery stops before opening another review while the RPC still reports unspent', async () => {
+    assert.equal((await chain.notes.get(noteId))?.isProcessing(), true);
+    const io = { id: senderId, tokenId: faucetId, guardian, rpc, client: chain, transactions: { pending: false },
+      authority: { signal: new AbortController().signal }, check() {},
+      accountState: { guardianCommitment, withReadyAccount: () => assert.fail('Attempted to prepare a second recovery') },
+      prepareNote: (_signal: AbortSignal, prepare: () => Promise<unknown>) => prepare(),
+    } as unknown as Preparation;
+    await assert.rejects(prepareRecall(io, { operation: handle, noteId }), { code: 'account_busy' });
+  });
   await mine();
   assert.equal((await chain.notes.get(noteId))!.isConsumed(), true);
   assert.equal(await chain.accounts.getBalance(payer, faucet), 99n);

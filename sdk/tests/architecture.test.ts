@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -11,6 +11,30 @@ const manifest: { exports: Record<string, string>; imports: { '#session-store': 
   JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'));
 
 const isDynamic = (name: string) => name.startsWith('@dynamic-labs-sdk/') || name.startsWith('@dynamic-labs/');
+
+test('host apps and integration examples import only public SDK entries, including lazy and type imports', () => {
+  const entries = new Set(Object.keys(manifest.exports).map(entry => '@gotty/miden' + entry.slice(1)));
+  // The demo and the guides have source aliases. A path that works through those aliases
+  // may be unavailable when the same component is copied into an installed consumer.
+  for (const root of ['../demo/src', 'guides', 'examples', '../examples/privy', '../examples/reown',
+    '../examples/shared', '../examples/checkout', '../examples/adapter-checkout']) {
+    const dir = resolve(sdk, root);
+    for (const relative of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.[cm]?[jt]sx?$/.test(relative)) continue;
+      const file = join(dir, relative);
+      for (const { fileName: name } of ts.preProcessFile(readFileSync(file, 'utf8'), true, true).importedFiles) {
+        if (name === '@gotty/miden' || name.startsWith('@gotty/miden/')) {
+          assert.ok(entries.has(name), file + ' imports unsupported SDK entry ' + name);
+        } else if (name.startsWith('.')) {
+          const target = resolve(dirname(file), name);
+          for (const internal of ['src', 'dist']) {
+            assert.ok(!target.startsWith(join(sdk, internal) + sep), file + ' imports SDK internals via ' + name);
+          }
+        }
+      }
+    }
+  }
+});
 
 // Inspect static imports and re-exports in emitted JS. A type-only edge or an
 // on-demand import must not make a checkout frame pay for the account client.

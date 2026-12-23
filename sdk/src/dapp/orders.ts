@@ -56,6 +56,7 @@ type OrderContext = {
 export function createOrders(context: OrderContext) {
   const { session, journal, origin, sessionLifetime, signal, check, send, delivery } = context;
   let active: { order: Order; result: Promise<PaymentRequestStatus> } | undefined;
+  const recovering = new Map<string, number>();
   const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
 
   async function statusOf(operation: OperationHandle): Promise<PaymentRequestStatus> {
@@ -97,6 +98,19 @@ export function createOrders(context: OrderContext) {
   async function getStatus(requestId: string, features: readonly string[]): Promise<PaymentRequestStatus> {
     const key = keyFor(requestId);
     if (active?.order.key.requestId === requestId) return await visible(key, active.order.fingerprint, features) ? { status: 'pending' } : unknown;
+    if (!send || !features.includes('privateP2idSend')) return readStatus(key, features);
+    // A profile without a journal can learn of an earlier payment during this read. Keep
+    // the same invoice out of review until all its outstanding outbox lookups settle.
+    recovering.set(requestId, (recovering.get(requestId) ?? 0) + 1);
+    try { return await readStatus(key, features); }
+    finally {
+      const remaining = recovering.get(requestId)! - 1;
+      if (remaining) recovering.set(requestId, remaining);
+      else recovering.delete(requestId);
+    }
+  }
+
+  async function readStatus(key: PaymentRequestKey, features: readonly string[]): Promise<PaymentRequestStatus> {
     let saved: SavedPayment | undefined;
     try { saved = await journal.get(key); }
     catch (error) {
@@ -115,12 +129,15 @@ export function createOrders(context: OrderContext) {
   }
 
   // Both entry paths have already matched the grant or the exact terms of this order.
-  async function existingStatus(key: PaymentRequestKey, { fingerprint, denied, operation }: SavedPayment): Promise<PaymentRequestStatus> {
+  async function existingStatus(key: PaymentRequestKey, row: SavedPayment): Promise<PaymentRequestStatus> {
     check();
+    const { fingerprint, denied, operation } = row;
+    delivery.checkOrder(key, fingerprint, row);
     if (denied) return { status: 'denied' };
     if (!operation) return unknown;
     const order = { key, fingerprint };
     const { state, operation: checked } = await reconcile(order, operation);
+    delivery.checkOrder(key, fingerprint, { fingerprint, operation: checked }, state);
     if (state.status === 'confirmed' && fingerprint.startsWith('privateP2idSend:')) {
       const funded = await delivery.existing(key, fingerprint, checked);
       check();
@@ -131,7 +148,7 @@ export function createOrders(context: OrderContext) {
 
   function place(order: Order, review: () => Promise<PaymentRequestStatus>): Promise<PaymentRequestStatus> {
     check();
-    if (delivery.reviewing()) throw new PaymentHostError('busy');
+    if (delivery.reviewing() || recovering.has(order.key.requestId)) throw new PaymentHostError('busy');
     if (active) {
       if (active.order.key.requestId !== order.key.requestId) throw new PaymentHostError('busy');
       if (active.order.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
@@ -140,7 +157,10 @@ export function createOrders(context: OrderContext) {
     const start = async () => {
       const prior = await journal.get(order.key);
       check();
-      if (!prior) return review();
+      if (!prior) {
+        delivery.checkOrder(order.key, order.fingerprint);
+        return review();
+      }
       if (prior.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
       return existingStatus(order.key, prior);
     };
@@ -151,8 +171,10 @@ export function createOrders(context: OrderContext) {
 
   async function record(order: Order, decision: PaymentDecision): Promise<PaymentRequestStatus | undefined> {
     check();
+    delivery.checkOrder(order.key, order.fingerprint);
     const reserved = await journal.decide(order.key, order.fingerprint, decision);
     check();
+    delivery.checkOrder(order.key, order.fingerprint);
     if (reserved) return;
     const winner = await journal.get(order.key);
     check();

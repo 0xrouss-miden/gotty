@@ -45,6 +45,8 @@ test('same-nonce operations and transaction hashes are distinguished in restored
   assert.deepEqual(resolveOperation(broadcast, null, included), { status: 'unknown' });
   assert.deepEqual(resolveOperation(broadcast, null, included, undefined, true),
     { status: 'confirmed', receipt: { proposalId, txId: broadcast.txId, block: 75 } });
+  assert.deepEqual(resolveOperation(broadcast, null, { ...included, block: broadcast.scanFrom }, undefined, true),
+    { status: 'unknown' });
   assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'candidate' }, included), { status: 'pending' });
   assert.deepEqual(resolveOperation(broadcast, { proposalId, status: 'canonical', txId: broadcast.txId }, included),
     { status: 'confirmed', receipt: { proposalId, txId: broadcast.txId, block: 75 } });

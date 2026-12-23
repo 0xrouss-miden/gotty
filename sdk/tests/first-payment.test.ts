@@ -237,6 +237,10 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     assert.equal(scans.mock.callCount(), 0);
     scans.mock.mockImplementationOnce(async () => []);
     assert.equal(await get(), null);
+    await t.test('the signed reference block cannot contain the public payment itself', async () => {
+      scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => operation.scanFrom }]);
+      assert.equal(await get(), null);
+    });
     // Two heights for the same transaction conflict. A canonical proposal still cannot tell us which block paid this invoice.
     scans.mock.mockImplementationOnce(async () => [operation.scanFrom, block].map(height =>
       ({ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => height })));
@@ -256,9 +260,40 @@ test('first-payment checkpoints and public outputs survive UI errors and reloads
     assert.deepEqual(included, { status: 'included', receipt: { proposalId: review.id, txId, block } });
     assert.equal(spendingSignatures, 1);
 
+    await t.test('a version 1 checkpoint without an expiry cannot widen the signed interval', async t => {
+      const { scanFrom, approvalExpiresAt } = operation;
+      assert.ok(approvalExpiresAt && scanFrom > 0);
+      const legacy = { ...operation, scanFrom: scanFrom - 1, approvalExpiresAt: undefined, txExpiresAt: approvalExpiresAt + 1 };
+      assert.deepEqual(await reader.getOperationStatus(legacy), { status: 'confirmed', receipt: included.receipt });
+      t.mock.method(tip, 'blockNum', () => legacy.txExpiresAt);
+      for (const height of [scanFrom - 1, scanFrom, scanFrom + 1, approvalExpiresAt, approvalExpiresAt + 1]) {
+        scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => height }]);
+        const status = await reader.getOperationStatus(legacy);
+        assert.equal(status.status, 'confirmed');
+        const eligible: boolean = height > scanFrom && height <= approvalExpiresAt;
+        assert.equal(status.receipt.block, eligible ? height : undefined);
+        assert.equal(status.receipt.txId, eligible ? txId : undefined);
+      }
+    });
+
+    const rawSummary = Buffer.from(canonical.deltaPayload.txSummary.data, 'base64');
+    await t.test('a contradictory Guardian summary cannot settle the saved account or displace its proposal', async () => {
+      // The first 15 bytes after the account version encode its ID.
+      const foreign = Buffer.from(rawSummary);
+      const offset = foreign.indexOf(taker.serialize().subarray(1, 16));
+      assert.ok(offset > 0);
+      foreign.set(maker.serialize().subarray(1, 16), offset);
+      assert.equal(TransactionSummary.deserialize(foreign).accountDelta().id().toString(), maker.id().toString());
+      for (const data of [foreign, Buffer.concat([rawSummary, Buffer.of(0)])]) {
+        deltas.mock.mockImplementationOnce(async () => ({ ...canonical, deltaPayload: { ...canonical.deltaPayload,
+          txSummary: { data: data.toString('base64') } } }));
+        scans.mock.mockImplementationOnce(async () => []);
+        assert.equal((await reader.getOperationStatus(operation)).status, 'unknown');
+      }
+    });
+
     // Protocol 0.19 serializes a Partial as metadata, recipient digest, assets and attachments.
     // Its public JS bindings can parse a Partial but do not expose a constructor. Change only this output's representation.
-    const rawSummary = Buffer.from(canonical.deltaPayload.txSummary.data, 'base64');
     const rawNote = Buffer.from(note.serialize());
     const at = rawSummary.indexOf(rawNote);
     const metadataEnd = 1 + 1 + 15 + 4; // version, note type, sender ID, tag

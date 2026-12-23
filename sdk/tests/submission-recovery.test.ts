@@ -204,7 +204,8 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal(signatures.mock.callCount(), 1);
         // A later startup can reuse the retained signature. Even a ready worker may fail during proving.
         allowStartup!();
-        await assert.rejects(session.resumeSignedApproval(review.id), /local proving failed/i);
+        const verify = () => { if (!reservationAvailable) throw new Error('Order reservation lost'); };
+        await assert.rejects(session.resumeSignedApproval(review.id, undefined, undefined, verify), /local proving failed/i);
         assert.equal((await session.refresh()).retryProof, true);
         const syncChain = local.syncChain.bind(local);
         const sync = t.mock.method(local, 'syncChain');
@@ -225,6 +226,9 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal(walletAuth.mock.callCount(), authBefore);
         assert.equal(progress.mock.callCount(), 0);
         requestAuth = false;
+        reservationAvailable = false;
+        await assert.rejects(session.retryProof(), /order reservation lost/i);
+        reservationAvailable = true;
         await assert.rejects(session.retryProof(), /local proving failed/i);
         assert.deepEqual(checkpoints, [review.operation]);
         assert.equal(post.mock.callCount(), priorCreates + 2);
@@ -236,7 +240,10 @@ test('a proof can only be resent under the original reservation', async t => {
         return;
       }
       let releaseSave!: () => void, saving: AbortSignal | undefined;
+      let verified: OperationHandle | undefined;
       const verify = (handle: OperationHandle, active: AbortSignal) => {
+        verified = handle;
+        if (!reservationAvailable) throw new Error('Order lost its transaction');
         if (!handle.txId || handle.txExpiresAt === undefined) return;
         if (mode === 'logout during retry save' && submissions > 0) {
           saving = active;
@@ -244,7 +251,7 @@ test('a proof can only be resent under the original reservation', async t => {
           lifetime.abort();
           return save;
         }
-        if (!reservationAvailable || mode === 'missing transaction reservation') throw new Error('Order lost its transaction');
+        if (mode === 'missing transaction reservation') throw new Error('Order lost its transaction');
         if (mode === 'expires checking checkout' || (mode === 'expires checking checkout resend' && submissions > 0)) head = handle.txExpiresAt;
         if (mode === 'reservation lost during height read') dropOnNextTip = true;
       };
@@ -274,6 +281,18 @@ test('a proof can only be resent under the original reservation', async t => {
         }
         assert.equal((await session.refresh()).retryProof, mode !== 'spent locally');
         if (mode === 'spent before proof retry') spentAt = head;
+        if (mode === 'proof retry') {
+          spentAt = head + 1;
+          await assert.rejects(session.retryProof(), /invalid.*consumption block/i);
+          spentAt = undefined;
+          assert.equal((await session.refresh()).retryProof, true);
+          assert.deepEqual([proofs, signatures.mock.callCount(), submissions], [1, 1, 0]);
+          reservationAvailable = false;
+          await assert.rejects(session.retryProof(), /order lost its transaction/i);
+          assert.equal(proofs, 1, 'A stale checkout must not send the witness for another proof');
+          assert.deepEqual(checkpoints, [review.operation]);
+          reservationAvailable = true;
+        }
         if (mode === 'proof retry') await session.retryProof();
         else if (interruptedInput) await assert.rejects(session.retryProof(),
           mode === 'expires during input read' ? /expired before submission/i : /order lost its transaction/i);
@@ -281,8 +300,17 @@ test('a proof can only be resent under the original reservation', async t => {
         if (!interruptedInput) assert.equal((await session.refresh()).retryProof, false);
         assert.equal(signatures.mock.callCount(), 1);
         assert.equal(proofs, mode === 'spent locally' || mode === 'spent before proof retry' ? 1 : 2);
-        assert.equal(nullifiers.mock.callCount() - reads, mode === 'spent locally' ? 0 : mode === 'spent before proof retry' ? 1 : 2);
+        const inputReads = mode === 'spent locally' ? 0 : mode === 'spent before proof retry' ? 1 : 2;
+        assert.equal(nullifiers.mock.callCount() - reads, inputReads + (mode === 'proof retry' ? 2 : 0));
         assert.equal(submissions, mode === 'proof retry' ? 1 : 0);
+        if (mode === 'reservation lost during input read') {
+          // The proof was saved, but never submitted. A retry must check the enriched handle.
+          verified = undefined;
+          await assert.rejects(session.retryProof(), /order lost its transaction/i);
+          assert.ok(checkpoints[1]?.txId);
+          assert.deepEqual(verified, checkpoints[1]);
+          assert.equal(proofs, 2);
+        }
         return;
       }
       if (mode === 'cancel after acceptance') {
@@ -310,6 +338,13 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
       }
       if (mode === 'resend') {
+        for (const height of [head + 1, review.operation.scanFrom - 1]) {
+          spentAt = height;
+          await assert.rejects(session.retrySubmission(txId), /invalid.*consumption block/i);
+          spentAt = undefined;
+          assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
+          assert.deepEqual([proofs, signatures.mock.callCount(), submissions], [1, 1, 1]);
+        }
         const scansBeforeRead = ranges.length;
         await assert.rejects(session.getFungibleBalances(), { code: 'account_busy' });
         assert.equal(ranges.length, scansBeforeRead, 'a pending vault read never scans for the transaction');

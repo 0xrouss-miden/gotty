@@ -186,14 +186,17 @@ export class ReviewApproval {
       if (verifyInput) await verifyInput(active).catch(readFailed);
       this.#io.check(active);
     };
-    const verify = async (newApproval = false, active = signal) => {
+    const verifyReservation = verifyCheckpoint && ((active: AbortSignal) =>
+      whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed));
+    const verify = async (kind?: 'approval' | 'execution', active = signal) => {
       this.#io.check(active);
-      if (verifyCheckpoint) await whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed);
-      await checkConditions(active, newApproval ? 'approval' : undefined);
+      if (verifyReservation) await verifyReservation(active);
+      await checkConditions(active, kind);
+      // The last chain read can outlast the reservation, even before the spending prompt.
+      if (verifyReservation && ((kind && hasHeightLimit) || verifyInput)) await verifyReservation(active);
     };
-    // At HTTP dispatch only read Miden. A new authenticated Guardian read could supersede the
-    // timestamp of the request that is about to be sent.
-    const beforeDispatch = needsPreflight ? (kind: 'approval' | 'execution') => checkConditions(signal, kind) : undefined;
+    // A fresh Guardian read here would supersede the signed request timestamp.
+    const beforeDispatch = needsPreflight ? verify : undefined;
     const validateState = async (beforeWrite = false) => {
       const { pending, nonce, localCommitment, syncHeight } = await this.#io.sync(signal).catch(readFailed);
       if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
@@ -220,11 +223,11 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify(true, active) : undefined;
+    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('approval', active) : undefined;
     const beforePublish = async () => {
-      if (verifyCheckpoint) await whileActive(signal, () => verifyCheckpoint(review.operation, signal)).catch(readFailed);
+      if (verifyReservation) await verifyReservation(signal);
       await validateState(true);
-      await verify(true);
+      await verify('approval');
     };
     return { validateState, verifyInput, verify, beforePrompt, beforePublish, beforeDispatch };
   }

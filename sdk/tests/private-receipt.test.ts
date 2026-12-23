@@ -124,6 +124,8 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
   headers.mock.mockImplementationOnce(async () => blockHeader);
   assert.equal(await lookup(), null);
   assert.equal(scans.mock.callCount(), priorScans);
+  scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => minimal.scanFrom }]);
+  assert.equal(await lookup(), null);
   scans.mock.mockImplementationOnce(async () => [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => includedBlock + 1 }]);
   assert.equal(await lookup(), null);
   scans.mock.mockImplementationOnce(async () => []);
@@ -265,8 +267,10 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
     assert.equal(claims.mock.callCount(), 0, 'the node learns nothing before Guardian confirms the payment');
     assert.equal(await second.isPrivateNoteClaimed(payment), false);
     claims.mock.mockImplementationOnce(async () => includedBlock + 1);
+    await assert.rejects(second.isPrivateNoteClaimed(payment), /invalid.*consumption block/i);
+    claims.mock.mockImplementationOnce(async () => includedBlock);
     assert.equal(await second.isPrivateNoteClaimed(payment), true);
-    assert.equal(claims.mock.callCount(), 2);
+    assert.equal(claims.mock.callCount(), 3);
 
     claims.mock.mockImplementationOnce(async () => { throw new Error('Node unavailable'); });
     await assert.rejects(second.isPrivateNoteClaimed(payment), /Node unavailable/);

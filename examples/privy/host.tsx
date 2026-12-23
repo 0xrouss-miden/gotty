@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { PrivyProvider, usePrivy, useWallets, type ConnectedWallet } from '@privy-io/react-auth';
-import { createWalletClient, custom, isAddress } from 'viem';
+import { createWalletClient, custom, isAddress, ProviderDisconnectedError, UnauthorizedProviderError } from 'viem';
 import { WalletPanel } from '../shared/WalletPanel';
 import { watchWalletSelection } from '../shared/walletSelection';
 
@@ -26,12 +26,22 @@ async function getSelectedSigner(wallet: ConnectedWallet, lifetime: AbortControl
 
   async function checkSelected(signingSignal: AbortSignal) {
     // Each approval needs its own observation, including a retry while an older read drains.
-    const accounts = await client.request({ method: 'eth_accounts' }, { dedupe: false });
+    const accounts = await client.request({ method: 'eth_accounts' }, { dedupe: false }).catch(error => {
+      signingSignal.throwIfAborted();
+      if (error instanceof UnauthorizedProviderError || error instanceof ProviderDisconnectedError) {
+        lifetime.abort();
+        signal.throwIfAborted();
+      }
+      // Even a 4001 here concerns the account read. The wallet might already have signed.
+      throw new Error('Could not read the connected Ethereum accounts.');
+    });
     signingSignal.throwIfAborted();
     checkAccounts(accounts);
     signingSignal.throwIfAborted();
   }
 
+  // A remembered login may open without calling the signer.
+  await checkSelected(signal);
   return fromTypedDataSigner({ address, signTypedData: async (data, signingSignal, beforePrompt) => {
     await checkSelected(signingSignal);
     await beforePrompt?.();

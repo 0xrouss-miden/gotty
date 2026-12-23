@@ -9,7 +9,10 @@ import { validateAmount } from '../amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
 import { matchesSerializedBytes, noteAssetCount, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
+import { hasSpend, type SpendRpc } from './spend.ts';
+import { isBlock } from '../operation-recovery/handle.ts';
 import type { PrivateInboxNote } from './inbox.ts';
+import { storedNoteStatus } from './stored.ts';
 import type {
   PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteFile, PrivateNoteImport,
 } from './types.ts';
@@ -316,29 +319,33 @@ export async function relayPrivateNote(
 
 /** Look for the claim of a sent note. The node receives a prefix of its nullifier, not its ID. */
 export async function findPrivateClaim(
-  rpc: Pick<RpcClient, 'getNullifierCommitHeight'>,
-  { senderId, recipientId, bytes }: Pick<PrivateNoteFile, 'senderId' | 'recipientId' | 'bytes'>,
+  rpc: SpendRpc, { senderId, recipientId, bytes }: Pick<PrivateNoteFile, 'senderId' | 'recipientId' | 'bytes'>, check: () => void,
 ): Promise<boolean> {
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    const { details } = paymentSource(bytes, own, false);
+    const { details, file } = paymentSource(bytes, own, false);
     const nullifier = own(expectedPrivatePaymentNote(details, recipientId, senderId, own).nullifier());
-    return await rpc.getNullifierCommitHeight(nullifier, 0) !== undefined;
+    // The signed reference block precedes funding. Keep the private prefix lookup
+    // from zero so an inconsistent earlier spend is detected, not treated as absent.
+    const anchor = file?.afterBlockNum();
+    if (!isBlock(anchor)) throw new PilotError('The sent note is missing its funding anchor.');
+    return await hasSpend(rpc, nullifier, anchor + 1, check, 0);
   } finally { scope.close(); }
 }
 
-type ClaimRpc = PaymentRpc & Pick<RpcClient, 'getNullifierCommitHeight'>;
+type ClaimRpc = PaymentRpc & SpendRpc;
 export type VerifiedClaimInput = {
   noteId: string; senderId: string; nullifier: string; inclusion: { block: number; index: number }; serializedNote: string;
 };
 
-export async function checkClaimUnspent(rpc: Pick<RpcClient, 'getNullifierCommitHeight'>, input: VerifiedClaimInput, signal: AbortSignal) {
+export async function checkClaimUnspent(rpc: SpendRpc, input: VerifiedClaimInput, signal: AbortSignal) {
   signal.throwIfAborted();
   const nullifier = Word.fromHex(input.nullifier);
   try {
-    const spent = await rpc.getNullifierCommitHeight(nullifier, input.inclusion.block);
-    signal.throwIfAborted();
-    if (spent != null) throw new PrivateClaimUnavailableError('consumed', input.noteId);
+    const { block } = input.inclusion;
+    if (await hasSpend(rpc, nullifier, block, () => signal.throwIfAborted())) {
+      throw new PrivateClaimUnavailableError('consumed', input.noteId);
+    }
   } finally { nullifier.free?.(); }
 }
 
@@ -426,22 +433,20 @@ export async function storeAuthenticatedNote(
     const previous = await client.notes.get(noteId);
     if (previous) own(previous);
     signal.throwIfAborted();
-    if (!previous?.isAuthenticated() && !previous?.isConsumed()) {
-      // From Miden 0.19 the browser borrows the file. Keep it alive through the import.
-      const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
-      const imported = await client.notes.import(file);
-      signal.throwIfAborted();
-      if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
-      (await client.syncChain()).free?.();
-      signal.throwIfAborted();
-    }
+    const status = storedNoteStatus(previous, noteId);
+    if (status) return { noteId, status };
+    // From Miden 0.19 the browser borrows the file. Keep it alive through the import.
+    const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
+    const imported = await client.notes.import(file);
+    signal.throwIfAborted();
+    if (imported !== noteId) throw new PilotError('Miden imported a different note ID.');
+    (await client.syncChain()).free?.();
+    signal.throwIfAborted();
     const record = await client.notes.get(noteId);
     if (record) own(record);
     signal.throwIfAborted();
-    if (record?.isConsumed()) return { noteId, status: 'consumed' };
-    if (!record?.isAuthenticated() || record.isInclusionPending() || record.state() === InputNoteState.Invalid) {
-      throw new PilotError('Miden could not authenticate this note. Retry with the original file and note ID.');
-    }
-    return { noteId, status: 'imported' };
+    const final = storedNoteStatus(record, noteId);
+    if (!final) throw new PilotError('Miden could not authenticate this note. Retry with the original file and note ID.');
+    return { noteId, status: final };
   } finally { scope.close(); }
 }

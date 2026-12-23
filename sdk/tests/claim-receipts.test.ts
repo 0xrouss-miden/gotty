@@ -106,6 +106,10 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   const crossedProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(otherNote, proof)).serialize());
   await assert.rejects(wallet.preparePrivateClaim({ ...payout, noteBytes: crossedProof }), /file.*inclusion proof/i);
   spent = block + 1;
+  await assert.rejects(wallet.preparePrivateClaim(payout), /invalid.*consumption block/i);
+  // Only a node that has reached the reported consumption can settle the claim.
+  const tip = t.mock.method(rpc, 'getBlockHeaderByNumber', async (n?: number) =>
+    n === undefined ? { blockNum: () => block + 2 } : header);
   await assert.rejects(wallet.preparePrivateClaim(payout), unavailable('consumed'));
   assert.equal(await local.notes.get(secondId), null);
   spent = undefined;
@@ -126,6 +130,7 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   await assert.rejects(wallet.authorize(review.id), unavailable('consumed'));
   assert.equal(sign.mock.callCount(), 0);
   wallet.cancelReview(review.id);
+  tip.mock.restore();
   spent = undefined;
   const approved = await wallet.preparePrivateClaim(rawPayout);
   assert.equal(approved.senderId, otherNote.metadata().sender().toString());
@@ -165,8 +170,12 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   let canonical = false;
   t.mock.method(guardianApi, 'getDelta', async () => ({ ...drafts.get(approved.id)!, newCommitment: committed.finalAccountState().toHex(),
     status: { status: canonical ? 'canonical' : 'candidate', timestamp: now } }));
-  t.mock.method(rpc, 'getBlockHeaderByNumber', async (n?: number) => n === undefined ? { blockNum: () => committed.blockNum() } : header);
-  t.mock.method(rpc, 'syncTransactions', async (from: number, to: number) => committed.blockNum() >= from && committed.blockNum() <= to ? [committed] : []);
+  // The local record's blockNum is the reference block. The RPC reports inclusion.
+  const inclusionBlock = committed.transactionStatus().getBlockNum()!;
+  assert.ok(inclusionBlock > handle.scanFrom);
+  const indexed = { id: () => committed.id(), accountId: () => committed.accountId(), blockNum: () => inclusionBlock };
+  t.mock.method(rpc, 'getBlockHeaderByNumber', async (n?: number) => n === undefined ? { blockNum: () => inclusionBlock } : header);
+  t.mock.method(rpc, 'syncTransactions', async (from: number, to: number) => inclusionBlock >= from && inclusionBlock <= to ? [indexed] : []);
   const laterNote = nextPayout.result.executedTransaction().userOutputNotes()[0].intoFull()!;
   const laterId = laterNote.id().toString();
   const laterRecord = (await chain.notes.get(laterId))!;
@@ -177,7 +186,7 @@ test('successive private P2ID claims each need consent and an exact receipt rele
   await assert.rejects(wallet.preparePrivateClaim(later), { code: 'account_busy' });
   canonical = true;
   assert.equal((await wallet.getOperationStatus({ ...handle, proposalId: earlierOffer.id })).status, 'unknown');
-  const firstReceipt = { status: 'confirmed', receipt: { proposalId: approved.id, txId: handle.txId, block: committed.blockNum() } };
+  const firstReceipt = { status: 'confirmed', receipt: { proposalId: approved.id, txId: handle.txId, block: inclusionBlock } };
   assert.deepEqual(await wallet.getOperationStatus({ ...handle, scanFrom: handle.scanFrom - 1 }), firstReceipt);
   await assert.rejects(wallet.preparePrivateClaim(later), { code: 'account_busy' });
   assert.equal(disclose.mock.callCount(), 0);

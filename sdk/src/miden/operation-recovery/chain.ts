@@ -1,17 +1,20 @@
 import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
-import { withNativeHandles } from '../native-handles.ts';
+import { matchesSerializedBytes, withNativeHandles } from '../native-handles.ts';
 import { inOperationWindow, isBlock } from './handle.ts';
-import { transactionIdFromDelta } from '../transactions/id.ts';
+import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
 
 import type { OperationHandle, OperationStatus } from './types.ts';
 
-type DeltaEvidence = { proposalId: string; status: DeltaStatus['status']; txId?: string };
+type DeltaEvidence = {
+  proposalId: string; status: DeltaStatus['status']; txId?: string;
+  signedWindow?: Pick<OperationHandle, 'scanFrom' | 'approvalExpiresAt'>;
+};
 type ChainEvidence = { block?: number; scannedThrough: number; tip: number };
 
 export async function readOperationDelta<T>(guardian: GuardianHttpClient, operation: Pick<OperationHandle, 'accountId' | 'nonce'>,
-  inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string) => T,
+  inspect: (delta: DeltaObject, summary: TransactionSummary, proposalId: string, bytes: Uint8Array) => T,
   invalidEvidence: 'reject' | 'ignore' = 'reject'): Promise<T | null> {
   const delta = await guardian.getDelta(operation.accountId, operation.nonce).catch(error => {
     if (error instanceof GuardianHttpError && error.code === 'delta_not_found') return null;
@@ -25,7 +28,10 @@ export async function readOperationDelta<T>(guardian: GuardianHttpClient, operat
     const bytes = Uint8Array.from(atob(delta.deltaPayload.txSummary.data), char => char.charCodeAt(0));
     return withNativeHandles(own => {
       const summary = own(TransactionSummary.deserialize(bytes));
-      return inspect(delta, summary, own(summary.toCommitment()).toHex());
+      const change = own(summary.accountDelta());
+      if (!matchesSerializedBytes(summary, bytes) || own(change.id()).toString() !== operation.accountId ||
+          own(change.nonceDelta()).asInt() !== 1n) throw new Error('Guardian returned an inconsistent transaction summary.');
+      return inspect(delta, summary, own(summary.toCommitment()).toHex(), bytes);
     });
   } catch (error) {
     if (invalidEvidence === 'ignore') return null;
@@ -63,7 +69,7 @@ async function scanOperation(
   });
 }
 
-/** Find this payer's exact transaction from its signed anchor through the earliest applicable expiry. */
+/** Find this payer's exact transaction after its signed anchor through the earliest applicable expiry. */
 export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandle,
   funding: { approvalExpiresAt?: number; boundBlock: string }, check: () => void,
   proof?: { block: number; root: string }): Promise<number | null> {
@@ -79,7 +85,7 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
   const end = Math.min(tip, funding.approvalExpiresAt ?? tip, operation.txExpiresAt ?? tip);
   if (proof) {
     const { block: height, root } = proof;
-    if (height < operation.scanFrom || height > end) return null;
+    if (height <= operation.scanFrom || height > end) return null;
     const block = (await scanOperation(rpc, operation, height, height))?.block;
     check();
     if (block === undefined) return null;
@@ -96,7 +102,7 @@ export async function findPaymentBlock(rpc: RpcClient, operation: OperationHandl
     const page = await scanOperation(rpc, operation, from, Math.min(from + pageSize - 1, end));
     check();
     if (!page) return null;
-    if (page.block !== undefined) return page.block;
+    if (page.block !== undefined) return page.block > operation.scanFrom ? page.block : null;
   }
   return null;
 }
@@ -118,7 +124,12 @@ export function resolveOperation(
   }
   const canonicalTxId = same && delta?.status === 'canonical' ? delta.txId : undefined;
   const boundToProposal = canonicalTxId !== undefined ? canonicalTxId === handle.txId : localExecution;
-  if (boundToProposal && chain && inOperationWindow(handle, chain.block)) {
+  // The scan cursor is inclusive. Only the signed reference (also known on a live
+  // execution without Guardian) must strictly precede the transaction.
+  const reference = delta?.signedWindow?.scanFrom ?? (localExecution ? handle.scanFrom : undefined);
+  if (boundToProposal && chain && inOperationWindow(handle, chain.block) &&
+      (reference === undefined || chain.block > reference) &&
+      (!delta?.signedWindow || inOperationWindow(delta.signedWindow, chain.block))) {
     return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: chain.block } };
   }
   if (same && delta?.status === 'canonical') {
@@ -144,8 +155,14 @@ export async function inspectOperation(
     if (!handle.txId) return undefined;
     return scanOperation(rpc, handle, from, activeAttempt?.tip ?? await rpcTip(rpc));
   }
-  const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle, (stored, summary, proposalId) => {
+  const [deltaRead, chainRead] = await Promise.allSettled([readOperationDelta(guardian, handle, (stored, summary, proposalId, bytes) => {
     const evidence: DeltaEvidence = { proposalId, status: stored.status.status };
+    if (proposalId === handle.proposalId && handle.txId) {
+      // Older handles can omit the approval expiry or start their scan before the signed block.
+      const expiry = withNativeHandles(own => summary.userParams().map(own)[0].asInt());
+      evidence.signedWindow = { scanFrom: signedSummaryAnchor(summary, bytes).block,
+        approvalExpiresAt: expiry === 0n ? undefined : Number(expiry) };
+    }
     if (proposalId === handle.proposalId && evidence.status === 'canonical' && handle.txId && stored.newCommitment) {
       try { evidence.txId = transactionIdFromDelta(stored.nonce, stored.prevCommitment, stored.newCommitment, summary); }
       catch { /* An incomplete account transition still permits a proposal-only receipt. */ }

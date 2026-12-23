@@ -4,9 +4,10 @@ import { test, type TestContext } from 'node:test';
 import { connectPaymentHost as source } from '../src/dapp/client.ts';
 import { connectPaymentHost as packaged } from '@gotty/miden/dapp';
 import { paymentDisconnect, paymentError, paymentReply, privateAckReply, privateFileReply, readPaymentRequest, readPaymentResponse, type PaymentRequestFrame } from '../src/dapp/protocol.ts';
-import { merchantFrame, deferred, frameContracts, wallet } from './helpers/payment-frame.ts';
+import { entryContracts } from './helpers/entry-contracts.ts';
+import { merchantFrame, deferred, wallet } from './helpers/payment-frame.ts';
 
-const clientTest = frameContracts(source, packaged);
+const clientTest = entryContracts(source, packaged);
 const account = { address: '0x' + '12'.repeat(15), network: 'testnet' } as const;
 const transaction = { type: 'send', payload: { senderAddress: account.address, recipientAddress: '0x' + '23'.repeat(15),
   faucetId: '0x' + '34'.repeat(15), noteType: 'public', amount: 10, recallBlocks: undefined } };

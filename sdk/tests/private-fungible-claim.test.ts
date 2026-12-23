@@ -76,7 +76,11 @@ test('a second device authenticates and consumes one private P2ID carrying two d
       assert.deepEqual(ids.map(value => value.toString()), [id]);
       return [new FetchedNote(note.id(), metadata, proof)];
     },
-    async getBlockHeaderByNumber(height?: number | null) { assert.equal(height, inclusion.block); return header; },
+    async getBlockHeaderByNumber(height?: number | null) {
+      if (height === undefined) return (await device.transactions.captureAnchor(send)).blockHeader();
+      assert.equal(height, inclusion.block);
+      return header;
+    },
     async getNullifierCommitHeight(nullifier: Word, from: number) {
       assert.equal(nullifier.toHex(), note.nullifier().toHex());
       assert.equal(from, inclusion.block);
@@ -105,6 +109,16 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   const wrongProof = Uint8Array.from(NoteFile.fromInputNote(InputNote.authenticated(note, deposits[0].inclusionProof()!)).serialize());
   await assert.rejects(authenticate(wrongProof), /inclusion proof/);
   assert.equal(await device.notes.get(id), null);
+  await t.test('a spend before the authenticated funding block cannot settle this claim', async t => {
+    t.mock.method(rpc, 'getNullifierCommitHeight', async () => inclusion.block - 1);
+    await assert.rejects(authenticate(expected), /invalid.*consumption block/i);
+    assert.equal(await device.notes.get(id), null);
+  });
+  await t.test('a spend above the current tip cannot settle this claim', async t => {
+    t.mock.method(rpc, 'getNullifierCommitHeight', async () => inclusion.block + 1);
+    await assert.rejects(authenticate(expected), /invalid.*consumption block/i);
+    assert.equal(await device.notes.get(id), null);
+  });
   for (const bytes of [expected, raw, committed]) {
     const verified = await authenticate(bytes);
     assert.deepEqual(verified, { noteId: id, senderId: sender.toString(), nullifier: note.nullifier().toHex(), inclusion,
@@ -131,6 +145,10 @@ test('a second device authenticates and consumes one private P2ID carrying two d
     advice.insert(key, new FeltArray(signer.sign(commitment).toPreparedSignature(commitment)));
   }
   await device.transactions.submit(receiver, request.extendAdviceMap(advice));
+  await t.test('a pending two-issuer claim is unavailable until its transaction settles', async () => {
+    assert.equal((await device.notes.get(id))?.isProcessing(), true);
+    await assert.rejects(authenticate(expected), { code: 'account_busy' });
+  });
   await mine(device);
   for (const { faucetId, amount } of terms) assert.equal(await device.accounts.getBalance(receiver, faucetId), amount);
   assert.equal((await device.notes.get(id))!.isConsumed(), true);

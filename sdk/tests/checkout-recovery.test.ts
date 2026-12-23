@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import * as packaged from '@gotty/miden/dapp';
+import * as source from '../src/dapp.ts';
 import {
   AccountId, Felt, FeltArray, FungibleAsset, Note, NoteAssets, NoteFile, NoteMetadata, NoteRecipient, NoteScript, NoteStorage,
   NoteTag, NoteType, OutputNote,
@@ -9,10 +12,11 @@ import { privateDelivery, privateSendFingerprint } from '../src/dapp/delivery.ts
 import { privatePaymentDigest } from '../src/dapp/delivery-digest.ts';
 import { UnavailableReservation, type PaymentJournal, type SavedPayment } from '../src/dapp/journal.ts';
 import { createOrders } from '../src/dapp/orders.ts';
-import { copyPrivatePayment, copyPublicPayment } from '../src/dapp/payment.ts';
-import type { OperationHandle, OperationUpdate } from '../src/index.ts';
+import { copyPrivatePayment, copyPublicPayment, paymentFingerprint } from '../src/dapp/payment.ts';
+import type { OperationHandle, OperationUpdate, SavePrivateNoteFile, SendOptions } from '../src/index.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../src/miden/errors.ts';
-import { deferred } from './helpers/payment-frame.ts';
+import { entryContracts } from './helpers/entry-contracts.ts';
+import { deferred, hostFrame } from './helpers/payment-frame.ts';
 import { createGuardianFixture } from './helpers/swap-fixture.ts';
 
 const origin = 'https://merchant.example';
@@ -28,7 +32,7 @@ const review = { id: proposal.proposalId, operation: proposal, kind: 'send', vis
   recipient: recipientId, faucetId, fee: 0n, feeFaucetId: faucetId, expiresAt: undefined } as const;
 const unexpected = async () => assert.fail('This status read must never authorize, reserve, deliver or sign.');
 const journal: PaymentJournal = { get: async () => undefined, decide: unexpected, onOperationUpdate: unexpected };
-const delivery = { reviewing: () => false, existing: unexpected, file: unexpected, acknowledge: unexpected };
+const delivery = { reviewing: () => false, observedPayment: () => false, checkOrder() {}, existing: unexpected, file: unexpected, acknowledge: unexpected };
 const context = { origin, check: () => {}, sessionLifetime: signal, signal, delivery };
 
 function payment(senderAddress: string, recipientAddress: string, issuer: string, noteType = 'public') {
@@ -253,6 +257,85 @@ function privateFile(amount = 1n) {
   return { noteId, bytes, senderId: accountId, recipientId, proposalId: proposal.proposalId, faucetId, amount };
 }
 
+// Reload between the demo's source entry and the installed SDK. Only durable data crosses the boundary.
+for (const [label, writer, reader] of [['source to package', source, packaged], ['package to source', packaged, source]] as const) {
+  test(label + ' · a private checkout recovers a lost reply and requires fresh delivery consent before acknowledgement',
+    { timeout: 5000 }, async t => {
+      globalThis.indexedDB = new IDBFactory();
+      const { ask, element } = hostFrame(t, origin, 'https://wallet.example');
+      const file = privateFile();
+      const { requestId } = key;
+      const request = { method: 'requestPrivatePayment', requestId, transaction: payment(accountId, recipientId, faucetId, 'private') };
+      const ack = { method: 'ackPrivatePaymentFile', requestId, noteId: file.noteId, digest: await privatePaymentDigest(file.bytes) };
+      const included = { status: 'included', txId: transaction.txId, block: 14 };
+      const connect = async () => {
+        const reply = await ask({ method: 'connect', requiredFeatures: ['privateP2idSend'], expectedRecipientId: recipientId });
+        assert.equal(reply.type, 'result');
+      };
+      const result = async (fields: object) => {
+        const reply = await ask(fields);
+        assert.equal(reply.type, 'result');
+        return reply.result;
+      };
+      const journal = writer.createPaymentJournal(), outbox = writer.createPrivatePaymentOutbox();
+      let save!: SavePrivateNoteFile;
+      const prepareSend = async (input: SendOptions | string) => {
+        assert.ok(typeof input === 'object' && input.visibility === 'private' && input.saveNoteFile);
+        assert.ok(await input.confirmDisclosure({
+          action: 'send', accountId, recipientId, faucetId, amount: 1n,
+          guardian: { url: origin, receives: 'payment-details-and-salt' },
+          prover: { url: origin, receives: 'transaction-witness' }, validators: { receives: 'transaction-inputs' },
+          rpc: { url: origin, receives: 'sync-queries-and-proven-transaction', noteLookup: 'output-note-id' },
+        }, signal));
+        save = input.saveNoteFile;
+        return { ...review, visibility: 'private', noteId: file.noteId } as const;
+      };
+      const verified: OperationHandle[] = [];
+      const authorize = t.mock.fn(async (_id: string, _caller?: AbortSignal, _progress?: unknown, verify?: OperationUpdate) => {
+        await save(file, signal);
+        for (const handle of [proposal, transaction]) {
+          await journal.onOperationUpdate(handle, signal);
+          await verify!(handle, signal);
+          verified.push(handle);
+        }
+        throw new Error('Lost broadcast reply');
+      });
+      const session = { id: accountId, address: accountId, tokenId: faucetId, signal, cancelReview() {},
+        prepareSend, authorize, getOperationStatus: async () => ({ status: 'unknown' } as const), getPrivateSendReceipt: async () => null };
+      const frame = { frame: element, expectedOrigin: origin, signal, reviewRequest: unexpected, confirmPayment: unexpected };
+      const close = writer.attachPaymentFrame({ ...frame, session, journal, privateP2idSend: {
+        recipientId, outbox, confirmDisclosure: () => true, confirmPayment: () => true, confirmDelivery: unexpected,
+      } });
+      await connect();
+      assert.deepEqual(await result(request), { status: 'unknown' });
+      assert.deepEqual(verified, [proposal, transaction]);
+      assert.deepEqual(await result({ method: 'getPrivatePaymentFile', requestId }), { state: 'awaiting-funding' });
+      close();
+      const restored = reader.createPaymentJournal();
+      assert.deepEqual((await restored.get(key))?.operation, transaction);
+      const confirmDelivery = t.mock.fn(() => true);
+      const stop = reader.attachPaymentFrame({ ...frame, journal: restored, session: {
+        ...session, prepareSend: unexpected, authorize: unexpected,
+        getOperationStatus: async () => ({ status: 'confirmed', receipt: { proposalId: proposal.proposalId } }),
+        getPrivateSendReceipt: async () => ({ txId: transaction.txId, noteId: file.noteId, block: 14 }),
+      }, privateP2idSend: { recipientId, outbox: reader.createPrivatePaymentOutbox(),
+        confirmPayment: unexpected, confirmDisclosure: unexpected, confirmDelivery } });
+      await connect();
+      assert.deepEqual(await result(request), included);
+      assert.deepEqual(await result({ method: 'getPaymentStatus', requestId }), included);
+      assert.deepEqual(await result(ack), { state: 'unavailable' });
+      assert.deepEqual(await result({ method: 'getPrivatePaymentFile', requestId }),
+        { state: 'ready', noteId: file.noteId, noteBytes: Buffer.from(file.bytes).toString('base64') });
+      assert.deepEqual(await result({ ...ack, digest: '0'.repeat(64) }), { state: 'unavailable' });
+      assert.equal((await outbox.get(key))?.acknowledged, undefined);
+      assert.deepEqual(await result(ack), { state: 'acknowledged' });
+      assert.equal((await outbox.get(key))?.acknowledged, true);
+      assert.equal(confirmDelivery.mock.callCount(), 1);
+      assert.equal(authorize.mock.callCount(), 1);
+      stop();
+    });
+}
+
 test('a private fallback must keep the reconciled reservation even when no funding receipt is returned', async () => {
   const file = privateFile();
   const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, file.amount);
@@ -405,4 +488,222 @@ test('a shared outbox cannot acknowledge a substituted operation after releasing
   operation = transaction;
   assert.deepEqual(await grant.acknowledge(key, noteId, digest), { state: 'acknowledged' });
   assert.equal(acknowledge.mock.callCount(), 1);
+});
+
+for (const observed of ['before release', 'during status'] as const) {
+  test('private delivery retains the transaction first observed ' + observed, async t => {
+    const file = privateFile();
+    const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, file.amount);
+    const digest = await privatePaymentDigest(file.bytes);
+    let operation: OperationHandle | undefined = observed === 'before release' ? transaction : proposal;
+    const store = { ...journal, get: async () => operation && { fingerprint, operation } };
+    const acknowledge = t.mock.fn(async () => {});
+    const outbox = { save: unexpected, get: async () => ({ key, fingerprint, operation: proposal, file }), acknowledge };
+    const session = { id: accountId, signal, getPrivateSendReceipt: async () => ({ noteId: file.noteId, block: 14, txId: transaction.txId }) };
+    const confirmDelivery = t.mock.fn(() => true);
+    const grant = privateDelivery({ recipientId, outbox, confirmDelivery }, session, store, signal, () => {});
+    assert.equal((await grant.file(key)).state, 'ready');
+    if (observed === 'during status') {
+      operation = transaction;
+      assert.deepEqual(await grant.existing(key, fingerprint), { status: 'included', txId: transaction.txId, block: 14 });
+    }
+    for (operation of [undefined, proposal, { ...transaction, txExpiresAt: 19 }]) {
+      await assert.rejects(grant.existing(key, fingerprint), { code: 'unavailable' });
+      assert.equal((await grant.file(key)).state, 'unavailable');
+      assert.deepEqual(await grant.acknowledge(key, file.noteId, digest), { state: 'unavailable' });
+    }
+    assert.equal(confirmDelivery.mock.callCount(), 1);
+    assert.equal(acknowledge.mock.callCount(), 0);
+    operation = transaction;
+    assert.equal((await grant.file(key)).state, 'ready');
+    assert.equal(confirmDelivery.mock.callCount(), 2);
+    assert.deepEqual(await grant.acknowledge(key, file.noteId, digest), { state: 'acknowledged' });
+  });
+}
+
+const frameTest = entryContracts(source.attachPaymentFrame, packaged.attachPaymentFrame);
+frameTest('losing a shared outbox after an included status cannot reopen a payment before delivery', async (t, attach) => {
+  const { ask, element } = hostFrame(t, origin, 'https://wallet.example');
+  const { requestId } = key;
+  const file = privateFile();
+  const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, file.amount);
+  const saved = { key, fingerprint, operation: proposal, file };
+  let visible = true, interrupted = true;
+  const outbox = { save: unexpected, async get() {
+    if (interrupted) throw new Error('Outbox unavailable');
+    return visible ? saved : undefined;
+  }, acknowledge: unexpected };
+  const reviewRequest = t.mock.fn(() => false);
+  const prepareSend = t.mock.fn(unexpected);
+  let row: SavedPayment | undefined;
+  const publicTx = { ...transaction, nonce: 2, proposalId: '0x' + '66'.repeat(32), txId: '0x' + '77'.repeat(32) };
+  const getPublicPaymentOutput = t.mock.fn(async () => ({ txId: publicTx.txId, block: 15,
+    noteId: '0x' + '88'.repeat(32), bytes: Uint8Array.of(3, 5) }));
+  const session = { id: accountId, address: accountId, tokenId: faucetId, signal, cancelReview() {},
+    prepareSend, authorize: unexpected, getOperationStatus: unexpected, getPublicPaymentOutput,
+    getPrivateSendReceipt: async () => ({ noteId: file.noteId, block: 14, txId: transaction.txId }) };
+  const close = attach({ frame: element, expectedOrigin: origin, signal, session,
+    journal: { ...journal, get: async () => row }, publicPaymentOutput: true,
+    reviewRequest, confirmPayment: unexpected, privateP2idSend: {
+      recipientId, outbox, confirmPayment: unexpected, confirmDisclosure: unexpected, confirmDelivery: unexpected,
+    } });
+  t.after(close);
+  assert.equal((await ask({ method: 'connect', requiredFeatures: ['privateP2idSend', 'publicPaymentOutput'], expectedRecipientId: recipientId })).type, 'result');
+  const result = async (fields: object) => {
+    const reply = await ask({ ...fields, requestId });
+    assert.equal(reply.type, 'result');
+    return reply.result;
+  };
+  const request = { method: 'requestPrivatePayment', transaction: payment(accountId, recipientId, faucetId, 'private') };
+  const included = { status: 'included', txId: transaction.txId, block: 14 };
+  const lookup = await ask({ method: 'getPaymentStatus', requestId });
+  assert.equal(lookup.type, 'error');
+  interrupted = false;
+  const replay = await ask({ method: 'requestPayment', requestId, transaction: payment(accountId, recipientId, faucetId) });
+  assert.equal(reviewRequest.mock.callCount(), 0);
+  assert.equal(replay.type, 'error');
+  assert.equal(replay.code, 'unavailable');
+  assert.deepEqual(await result({ method: 'getPaymentStatus' }), included);
+  const publicReplay = await ask({ method: 'requestPayment', requestId, transaction: payment(accountId, recipientId, faucetId) });
+  assert.equal(reviewRequest.mock.callCount(), 0);
+  assert.equal(publicReplay.type, 'error');
+  assert.equal(publicReplay.code, 'conflict');
+  row = { fingerprint: await paymentFingerprint({ to: recipientId, faucetId, amount: 1n, visibility: 'public' }), operation: publicTx };
+  assert.equal(await result({ method: 'getPublicPaymentOutput', txId: publicTx.txId,
+    transaction: payment(accountId, recipientId, faucetId) }), null);
+  assert.equal(getPublicPaymentOutput.mock.callCount(), 0);
+  row = undefined;
+  const digest = await privatePaymentDigest(file.bytes);
+  assert.deepEqual(await result({ method: 'ackPrivatePaymentFile', noteId: file.noteId, digest }), { state: 'unavailable' });
+  visible = false;
+  const lost = await ask({ ...request, requestId });
+  assert.equal(lost.type, 'error');
+  assert.equal(lost.code, 'unavailable');
+  assert.deepEqual(await result({ method: 'getPrivatePaymentFile' }), { state: 'unavailable' });
+  visible = true;
+  assert.deepEqual(await result(request), included);
+  assert.equal(prepareSend.mock.callCount(), 0);
+});
+
+test('journal status cannot replace the funding observed in a restored private outbox', async () => {
+  const file = privateFile();
+  const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, file.amount);
+  const saved = { key, fingerprint, operation: proposal, file };
+  const outbox = { save: unexpected, get: async () => saved, acknowledge: unexpected };
+  const receipt = { noteId: file.noteId, block: 14, txId: transaction.txId };
+  let reportedBlock = receipt.block;
+  const session = { id: accountId, signal, getPrivateSendReceipt: async () => receipt, authorize: unexpected,
+    getOperationStatus: async (operation: OperationHandle) => ({ status: 'confirmed' as const,
+      receipt: { proposalId: operation.proposalId, txId: operation.txId, block: reportedBlock } }) };
+  let row: SavedPayment | undefined;
+  const store = { ...journal, get: async () => row };
+  const delivery = privateDelivery({ recipientId, outbox, confirmDelivery: unexpected }, session, store, signal, () => {});
+  const orders = createOrders({ ...context, session, send: { recipientId }, delivery, journal: store });
+  const status = () => orders.getStatus(key.requestId, ['privateP2idSend']);
+  const included = { status: 'included', txId: transaction.txId, block: 14 };
+  assert.deepEqual(await status(), included);
+  for (row of [{ fingerprint, denied: true as const }, { fingerprint, operation: { ...transaction, txId: proposal.proposalId } },
+    { fingerprint, operation: { ...transaction, nonce: 2 } }]) {
+    await assert.rejects(status(), { code: 'unavailable' });
+    await assert.rejects(orders.place({ key, fingerprint }, unexpected), { code: 'unavailable' });
+  }
+  row = { fingerprint, operation: transaction };
+  reportedBlock++;
+  await assert.rejects(status(), { code: 'unavailable' });
+  reportedBlock = receipt.block;
+  assert.deepEqual(await status(), included);
+  row = undefined;
+  await assert.rejects(status(), { code: 'unavailable' });
+});
+
+test('a checkout cannot approve while the same invoice is being recovered from a shared outbox', async t => {
+  const file = privateFile();
+  const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, file.amount);
+  const outbox = { save: unexpected, get: async () => ({ key, fingerprint, operation: proposal, file }), acknowledge: unexpected };
+  const lookup = deferred<void>(), finishLookup = deferred<void>(), deciding = deferred<void>(), finishDecision = deferred<void>();
+  let row: SavedPayment | undefined, reads = 0;
+  const store: PaymentJournal = { ...journal, async get() {
+    if (++reads === 2) {
+      lookup.resolve();
+      await finishLookup.promise;
+    }
+    return row;
+  }, async decide(_key, fingerprint, decision) {
+    deciding.resolve();
+    await finishDecision.promise;
+    row = { fingerprint, ...decision };
+    return true;
+  } };
+  const authorize = t.mock.fn(async () => {});
+  const session = { id: accountId, signal, authorize, getOperationStatus: async () => ({ status: 'unknown' as const }),
+    getPrivateSendReceipt: async () => ({ noteId: file.noteId, block: 14, txId: transaction.txId }) };
+  const delivery = privateDelivery({ recipientId, outbox, confirmDelivery: unexpected }, session, store, signal, () => {});
+  const orders = createOrders({ ...context, session, send: { recipientId }, delivery, journal: store });
+  const order = { key, fingerprint: await paymentFingerprint({ to: recipientId, faucetId, amount: 1n, visibility: 'public' }) };
+  const status = orders.getStatus(key.requestId, ['privateP2idSend']);
+  await lookup.promise;
+  const approve = t.mock.fn(() => orders.approve(order, review, () => true));
+  const pay = async () => orders.place(order, approve);
+  const attempt = pay().then(() => 'paid', (error: { code: string }) => error.code);
+  await Promise.race([attempt, deciding.promise]);
+  finishLookup.resolve();
+  try { assert.deepEqual(await status, { status: 'included', txId: transaction.txId, block: 14 }); }
+  finally { finishDecision.resolve(); }
+  const outcome = await attempt;
+  assert.equal(authorize.mock.callCount(), 0);
+  assert.equal(approve.mock.callCount(), 0);
+  assert.equal(outcome, 'busy');
+  assert.equal(row, undefined);
+  await assert.rejects(pay(), { code: 'conflict' });
+});
+
+test('private status lookups hold only their own invoice until the last read finishes, including a failure', async () => {
+  const first = deferred<void>(), second = deferred<void>();
+  let calls = 0;
+  const store: PaymentJournal = { ...journal, async get({ requestId }): Promise<SavedPayment | undefined> {
+    if (requestId !== key.requestId) return;
+    if (++calls === 1) { await first.promise; return; }
+    if (calls === 2) { await second.promise; throw new Error('Journal interrupted'); }
+  } };
+  const session = { id: accountId, authorize: unexpected, getOperationStatus: unexpected };
+  const orders = createOrders({ ...context, session, send: { recipientId },
+    journal: store, delivery: { ...delivery, existing: async () => undefined } });
+  const a = orders.getStatus(key.requestId, ['privateP2idSend']);
+  const b = orders.getStatus(key.requestId, ['privateP2idSend']);
+  const place = (requestId: string) => orders.place({ key: { ...key, requestId }, fingerprint: 'f'.repeat(64) },
+    async () => ({ status: 'pending' }));
+  assert.deepEqual(await place('other'), { status: 'pending' });
+  first.resolve();
+  assert.deepEqual(await a, { status: 'unknown' });
+  assert.throws(() => place(key.requestId), { code: 'busy' });
+  second.resolve();
+  await assert.rejects(b, /Journal interrupted/);
+  assert.deepEqual(await place(key.requestId), { status: 'pending' });
+});
+
+test('after an interrupted outbox read only a successful private lookup opens that invoice for public review', async t => {
+  const requestId = key.requestId;
+  let offline = true;
+  const get = t.mock.fn(async () => {
+    if (offline) throw new Error('Outbox unavailable');
+    return undefined;
+  });
+  const session = { id: accountId, signal, authorize: unexpected, getOperationStatus: unexpected, getPrivateSendReceipt: unexpected };
+  const outbox = { save: unexpected, get, acknowledge: unexpected };
+  const delivery = privateDelivery({ recipientId, outbox, confirmDelivery: unexpected }, session, journal, signal, () => {});
+  const orders = createOrders({ ...context, session, send: { recipientId }, delivery, journal });
+  const review = t.mock.fn(async () => ({ status: 'pending' as const }));
+  const pay = (id: string) => orders.place({ key: { ...key, requestId: id }, fingerprint: 'f'.repeat(64) }, review);
+  const retry = () => orders.getStatus(requestId, ['privateP2idSend']);
+  await assert.rejects(retry(), /Outbox unavailable/);
+  offline = false;
+  assert.deepEqual(await orders.getStatus(requestId, []), { status: 'unknown' });
+  await assert.rejects(pay(requestId), { code: 'unavailable' });
+  assert.equal(review.mock.callCount(), 0);
+  assert.deepEqual(await pay('independent'), { status: 'pending' });
+  assert.equal(get.mock.callCount(), 1);
+  assert.deepEqual(await retry(), { status: 'unknown' });
+  assert.deepEqual(await pay(requestId), { status: 'pending' });
+  assert.equal(get.mock.callCount(), 2);
+  assert.equal(review.mock.callCount(), 2);
 });

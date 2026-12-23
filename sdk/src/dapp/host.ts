@@ -41,14 +41,16 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
   if (!peer || !frame.isConnected || frame.ownerDocument.defaultView !== window || window.top !== window ||
       origin === window.location.origin) throw new PaymentHostError('invalid_request');
   const lifetime = new AbortController();
-  const selectedSession = session.signal;
+  const selectedSession = session.signal, selectedId = session.id, selectedAddress = session.address;
+  function selected() {
+    return session.id === selectedId && session.address === selectedAddress && session.signal === selectedSession;
+  }
   const signal = AbortSignal.any([hostSignal, selectedSession, lifetime.signal]);
   signal.throwIfAborted();
   frameGrants.get(frame)?.();
-  // The previous grant's onClose can end the wallet session or remove the frame.
+  // Closing a grant can synchronously select another wallet or attach its replacement.
   signal.throwIfAborted();
-  if (!frame.isConnected || frame.contentWindow !== peer) throw new PaymentHostError('disconnected');
-  const selectedId = session.id, selectedAddress = session.address;
+  if (!frame.isConnected || frame.contentWindow !== peer || !selected() || frameGrants.has(frame)) throw new PaymentHostError('disconnected');
   const outputReads = new Map<string, { requestId: string; txId: string; controller: AbortController }>();
   let connection: { nonce: string; version: 1 | 2; features?: GrantedFeatures; expectedRecipientId?: string } | undefined;
   let closed = false;
@@ -74,7 +76,7 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
     finally { if (onClose) notify(onClose); }
   }
   function check() {
-    if (!frame.isConnected || frame.contentWindow !== peer || session.id !== selectedId || session.address !== selectedAddress || session.signal !== selectedSession) close();
+    if (!frame.isConnected || frame.contentWindow !== peer || !selected()) close();
     signal.throwIfAborted();
   }
 
@@ -158,13 +160,14 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
       try { response = paymentError(message, code); }
       catch { response = paymentError(message, 'unavailable'); }
     }
-    if (!signal.aborted && frame.isConnected && frame.contentWindow === peer && connection?.nonce === message.nonce && connection.version === message.version) peer?.postMessage(response, origin);
+    try { check(); } catch { return; }
+    if (connection?.nonce === message.nonce && connection.version === message.version) peer?.postMessage(response, origin);
   }
 
   function onMessage(event: MessageEvent) {
     if (closed || signal.aborted || !event.isTrusted || event.source !== peer || event.origin !== origin ||
         !frame.isConnected || frame.contentWindow !== peer) return;
-    if (session.id !== selectedId || session.address !== selectedAddress || session.signal !== selectedSession) { close(); return; }
+    if (!selected()) { close(); return; }
     const message = readPaymentRequest(event.data);
     if (!message) return;
     if (message.method === 'connect') {

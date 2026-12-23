@@ -33,7 +33,7 @@ export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined 
   }
 }
 
-export function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void) {
+export function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void, assertActive: () => void) {
   let primary: string | undefined;
   // The host may have selected any exposed account, including a non-primary one.
   function checkAccounts(accounts: unknown) {
@@ -81,6 +81,7 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
     await checkAuthorized(active);
     if (beforePrompt) await beforePrompt();
     active.throwIfAborted();
+    assertActive();
     const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] }, active);
     await checkAuthorized(active);
     return signature;

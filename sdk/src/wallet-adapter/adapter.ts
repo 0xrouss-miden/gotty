@@ -21,6 +21,7 @@ import {
 } from '../dapp/protocol.ts';
 import { copyPrivateConsume } from '../dapp/swap.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { notify } from '../notifications.ts';
 import { GottyPaymentOutputError, GottyPaymentStatusError, GottyPrivateClaimUnavailableError } from './errors.ts';
 import type {
   AdapterConnection, AdapterOptions, FindInvoice, GottyPaymentInvoice, GottyWalletAdapterOptions, PaymentMethod, ReadAssets,
@@ -163,10 +164,10 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
         if (this.#connection === connection) {
           this.#connection = undefined;
           this.#includedInvoices.clear();
-          this.emit('disconnect');
+          notify(() => { this.emit('disconnect'); });
         }
       }, { once: true });
-      this.emit('connect', connection.address, allowed);
+      notify(() => { this.emit('connect', connection.address, allowed); });
     } catch (reason) {
       window.removeEventListener('pagehide', hide);
       opened?.close();
@@ -186,7 +187,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
       queueMicrotask(() => {
         if (this.#restore !== restore) return;
         this.#restore = undefined;
-        if (event.persisted) this.emit('disconnect');
+        if (event.persisted) notify(() => { this.emit('disconnect'); });
       });
     }, { once: true, signal: restore.signal });
   }
@@ -352,7 +353,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
   }
 
   #report(error: WalletError) {
-    this.emit('error', error);
+    notify(() => { this.emit('error', error); });
     return error;
   }
 }

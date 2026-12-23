@@ -145,12 +145,25 @@ test('a fresh recipient authenticates the selected faucet and claims its private
   await assert.rejects(receive(changedAmount), /on-chain commitment/);
   assert.equal((await fresh.notes.list()).length, 0, 'failed imports must leave no input note, including details-only records');
 
+  await t.test('a stale local read cannot report another authenticated payment as this import', async t => {
+    const neighbor = forFaucet(other.id().toString())!;
+    assert.ok(neighbor.isAuthenticated());
+    const lookup = t.mock.method(fresh.notes, 'get', async () => neighbor);
+    await assert.rejects(receive(original), /different note ID/i);
+    assert.equal(lookup.mock.callCount(), 1);
+  });
+
   assert.deepEqual(await receive(original), { noteId, status: 'imported' });
   assert.equal((await receive(original)).status, 'imported');
   const committed = Uint8Array.from(NoteFile.fromInputNote(issued.toInputNote()).serialize());
   assert.equal((await receive(committed)).status, 'imported');
   assert.deepEqual((await fresh.notes.listAvailable({ account: recipient.id() })).map(record => record.id()?.toString()), [noteId]);
   await fresh.transactions.consume({ account: recipient.id(), notes: [noteId] });
+  await t.test('a pending local claim leaves neither an available payment nor a final receipt', async () => {
+    assert.equal((await fresh.notes.get(noteId))?.isProcessing(), true);
+    assert.equal((await fresh.notes.listAvailable({ account: recipient.id() })).length, 0);
+    await assert.rejects(receive(original), { code: 'account_busy' });
+  });
   await fresh.proveBlock();
   await fresh.syncChain();
   assert.equal((await receive(original)).status, 'consumed');

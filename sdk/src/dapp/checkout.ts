@@ -86,6 +86,8 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
         throw error;
       });
       checkRead();
+      // A shared outbox may already identify this invoice as private even without a journal row.
+      if (delivery.observedPayment(requestId)) return;
       const op = row?.operation;
       if (!op || row.denied || row.fingerprint !== order.fingerprint || op.version !== 1 || op.network !== order.key.network ||
           op.accountId !== order.key.accountId || op.txId !== txId || op.txExpiresAt === undefined ||

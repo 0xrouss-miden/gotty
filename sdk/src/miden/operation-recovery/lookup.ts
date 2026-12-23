@@ -81,7 +81,7 @@ export class OperationRecovery {
   }
 
   async isPrivateNoteClaimed(options: PrivateNoteOptions): Promise<boolean> {
-    return await this.#privateNote(options, file => findPrivateClaim(this.#io.rpc, file)) ?? false;
+    return await this.#privateNote(options, (file, check) => findPrivateClaim(this.#io.rpc, file, check)) ?? false;
   }
 
   /** Read Guardian's copy of a sent payment and use it in the same turn of the read queue. */

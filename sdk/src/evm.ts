@@ -6,6 +6,15 @@ import { WalletRequestError } from './miden/errors.ts';
 
 export type { Eip1193Provider, EvmSignerSession, EvmWallet, SignTypedData } from './evm/types.ts';
 
+// Keep checkpoint failures out of both the connector's and the SDK's wallet error handling.
+class PromptCheckError extends Error {
+  readonly reason: unknown;
+  constructor(reason: unknown) {
+    super('Could not verify the payment before signing.');
+    this.reason = reason;
+  }
+}
+
 export function fromEip1193({ address, provider }: ProviderWallet): EvmWallet {
   if (!isAddress(address)) throw new Error('Invalid EVM address.');
   return { address, provider };
@@ -25,12 +34,22 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
   return bindEvmWallet(wallet, hostSignal);
 }
 
-export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string, forgetInvalidKey?: () => void):
+/** An adapter may be updated in place while the host is reconnecting or awaiting consent. */
+export function walletSelection(wallet: EvmWallet) {
+  const { address } = wallet;
+  const connector = () => 'provider' in wallet ? wallet.provider : wallet.signTypedData;
+  const selected = connector();
+  return () => wallet.address === address && connector() === selected;
+}
+
+export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string, forgetInvalidKey?: () => void,
+  selected = walletSelection(wallet)):
   Promise<EvmSignerSession & { signer: { readonly publicKey: string }; checkWallet(): Promise<void> }> {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([hostSignal, lifetime.signal]);
   function assertActive() {
     signal.throwIfAborted();
+    if (!selected()) { disconnect(); throw signal.reason; }
     if ('signTypedData' in wallet) {
       try { wallet.assertActive?.(); }
       catch (error) { lifetime.abort(error); throw error; }
@@ -47,7 +66,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       signal.throwIfAborted();
     }
     const sign = 'provider' in wallet
-      ? bindProvider(wallet, signal, disconnect)
+      ? bindProvider(wallet, signal, disconnect, assertActive)
       : async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
         if (beforePrompt) await beforePrompt();
         active.throwIfAborted();
@@ -56,12 +75,20 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       };
     const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => {
       const active = operation ? AbortSignal.any([signal, operation]) : signal;
+      const check = beforePrompt && (async () => {
+        try { await beforePrompt(); }
+        catch (error) {
+          if (rpcCode(error) === undefined) throw error;
+          throw new PromptCheckError(error);
+        }
+      });
       try {
-        const signature = await whileActive(active, () => sign(data, active, beforePrompt));
+        const signature = await whileActive(active, () => sign(data, active, check));
         if (!isHex(signature)) throw new Error('The wallet returned an invalid EIP-712 signature.');
         return signature;
       } catch (error) {
         active.throwIfAborted();
+        if (error instanceof PromptCheckError) throw error.reason;
         if (error instanceof WalletRequestError) throw error;
         const code = rpcCode(error);
         if (code === 4900) {

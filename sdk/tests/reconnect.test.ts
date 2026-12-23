@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { connectMiden as connectPackaged } from '@gotty/miden';
+import { MidenPilotWallet } from '@gotty/miden/miden';
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import { AccountId, Address, MidenClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError } from '@openzeppelin/guardian-client';
@@ -387,4 +390,303 @@ test('public hints are isolated by user, address and endpoints and tolerate unav
   assert.equal((await open())!.hint, undefined);
   Object.defineProperty(win, 'localStorage', { get() { throw Error('disabled'); } });
   assert.equal(await open(), undefined);
+});
+
+test('logout while a login grant is loading retires only that grant, even if a newer one arrives first', async () => {
+  const f = await fixture();
+  await (await f.connect()).open();
+  const [record] = f.records.values();
+  for (const replace of [false, true]) {
+    const { db, records } = database();
+    const tab = storage(), host = new AbortController();
+    const current = grantStore(db, tab, 'profile', 'login', host.signal);
+    await grantStore(db, tab, 'profile', 'login', new AbortController().signal).save(record);
+    let resolve!: (value: StoredSessionKey) => void;
+    db.load = () => new Promise(done => { resolve = done; });
+    const [original] = records.values();
+    const pending = current.load(record.id);
+    host.abort();
+    if (replace) await grantStore(db, tab, 'profile', 'new login', new AbortController().signal)
+      .save({ ...record, publicKey: 'replacement' });
+    resolve(original);
+    assert.equal(await pending, null);
+    assert.equal(tab.length, Number(replace));
+    assert.equal(records.size, Number(replace));
+    if (replace) assert.equal(records.get(original.id)?.publicKey, 'replacement');
+  }
+});
+
+test('a failed storage read cannot revive an invalidated legacy hint or overwrite a newer selection', async t => {
+  const f = await fixture();
+  const localStorage = storage(), get = localStorage.getItem;
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const open = async () => browserReconnection({ profile: 'current' }, midenTestnet, f.account.address, new AbortController().signal);
+  const old = await open();
+  (await open())!.remember({ ...f.hint, accountId: otherId });
+  const key = localStorage.key(0)!;
+  const blocked = () => { throw new DOMException('Storage disabled', 'SecurityError'); };
+  localStorage.getItem = name => name === key ? blocked() : get(name);
+  old!.remember(f.hint);
+  localStorage.getItem = get;
+  assert.equal((await open())?.hint?.accountId, otherId);
+  (await open())!.forget('multiple');
+  localStorage.setItem(key, JSON.stringify(f.hint));
+  assert.equal((await open())?.hint, undefined);
+  localStorage.getItem = name => name === key ? get(name) : blocked();
+  assert.equal((await open())?.hint, undefined);
+  localStorage.getItem = get;
+  localStorage.removeItem(key + ':generation');
+  assert.equal((await open())?.hint?.accountId, id, 'legacy records with a known absent generation remain usable');
+});
+
+test('an adapter replaced while reconnect preferences load cannot receive a discovery prompt', async t => {
+  const f = await fixture();
+  const address = f.account.address;
+  for (const change of ['address', 'provider', 'callback']) {
+    const request = t.mock.fn(async () => { throw new Error('Unexpected request'); });
+    const wallet = change === 'callback' ? fromTypedDataSigner({ address, signTypedData: request })
+      : fromEip1193({ address, provider: { request } });
+    const pending = connectMiden({ wallet, signal: new AbortController().signal, reconnect: { profile: 'login' } });
+    if (change === 'address') Object.assign(wallet, { address: privateKeyToAccount(generatePrivateKey()).address });
+    if (change === 'provider') Object.assign(wallet, { provider: { request } });
+    if (change === 'callback') Object.assign(wallet, { signTypedData: request });
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(request.mock.callCount(), 0);
+  }
+});
+
+test('a packaged reload uses the existing non-exportable grant and clears its marker if opening fails', async t => {
+  const f = await fixture();
+  await (await f.connect()).open();
+  const [record] = f.records.values();
+  const sessionStorage = storage();
+  Object.defineProperty(globalThis, 'window', { value: { localStorage: storage(), sessionStorage }, configurable: true });
+  globalThis.indexedDB = new IDBFactory();
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); Reflect.deleteProperty(globalThis, 'indexedDB'); });
+  const reconnect = { profile: 'fixture', session: 'host login' };
+  const address = f.account.address;
+  const writer = await browserReconnection(reconnect, midenTestnet, address, new AbortController().signal);
+  writer!.remember(f.hint);
+  await writer!.store!.save(record);
+  const stop = new Error('Stop before contacting the account services');
+  const open = t.mock.method(MidenPilotWallet, 'open', async (...args: unknown[]) => {
+    const { reconnect: reader } = args[4] as { reconnect: Reconnection };
+    assert.equal(reader.hint?.accountId, id);
+    const restored = await reader.store!.load(record.id);
+    assert.equal(restored?.privateKey.extractable, false);
+    assert.ok(restored?.publicKey === record.publicKey);
+    throw stop;
+  });
+  const request = t.mock.fn(async ({ method }: { method: string }) => {
+    assert.equal(method, 'eth_accounts');
+    return [address];
+  });
+  await assert.rejects(connectPackaged({ wallet: fromEip1193({ address, provider: { request } }),
+    signal: new AbortController().signal, reconnect }), error => error === stop);
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(sessionStorage.length, 0);
+  assert.equal(await writer!.store!.load(record.id), null);
+});
+
+for (const stage of ['opening', 'forgetting', 'forgetting the generation']) {
+  test('multiple accounts invalidate a known generation even when a read fails while ' + stage, async t => {
+    const f = await fixture();
+    const localStorage = storage(), get = localStorage.getItem;
+    Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+    const open = () => browserReconnection({ profile: 'current' }, midenTestnet, f.account.address, new AbortController().signal);
+    (await open())!.remember(f.hint);
+    const key = localStorage.key(0)! + (stage === 'forgetting the generation' ? ':generation' : '');
+    let blocked = stage === 'opening';
+    localStorage.getItem = name => {
+      if (blocked && name === key) throw new DOMException('Storage disabled', 'SecurityError');
+      return get(name);
+    };
+    const current = await open();
+    blocked = stage !== 'opening';
+    current?.forget('multiple');
+    localStorage.getItem = get;
+    assert.equal((await open())?.hint, undefined);
+  });
+}
+
+test('a generation read failure permits only invalidating the same hint after multiple accounts are found', async t => {
+  const f = await fixture();
+  const localStorage = storage(), get = localStorage.getItem;
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const reconnect = { profile: 'current', session: 'login' };
+  const open = () => browserReconnection(reconnect, midenTestnet, f.account.address, new AbortController().signal);
+  let blocked = false;
+  localStorage.getItem = name => {
+    if (blocked && name.endsWith(':generation')) throw new DOMException('Storage disabled', 'SecurityError');
+    return get(name);
+  };
+  (await open())!.remember(f.hint);
+  blocked = true;
+  const stale = await open();
+  assert.equal(stale?.hint, undefined);
+  assert.equal(stale?.store, undefined);
+  blocked = false;
+  (await open())!.remember({ ...f.hint, accountId: otherId });
+  stale?.forget('multiple');
+  assert.equal((await open())?.hint?.accountId, otherId);
+
+  let recovered = false;
+  const stop = new Error('Stopped after account selection');
+  const mock = t.mock.method(MidenPilotWallet, 'open', async (...args: unknown[]) => {
+    const { reconnect: reader } = args[4] as { reconnect?: Reconnection };
+    assert.equal(reader?.hint, undefined);
+    assert.equal(reader?.store, undefined);
+    blocked = !recovered;
+    reader?.forget('multiple');
+    blocked = false;
+    throw stop;
+  });
+  const wallet = fromTypedDataSigner({ address: f.account.address, signTypedData: f.account.signTypedData });
+  for (recovered of [true, false]) {
+    (await open())!.remember(f.hint);
+    blocked = true;
+    await assert.rejects(connectPackaged({ wallet, signal: new AbortController().signal, reconnect }), error => error === stop);
+    assert.equal((await open())?.hint, undefined);
+  }
+  assert.equal(mock.mock.callCount(), 2);
+});
+
+test('updating the note search in another tab cannot keep a stale account selection after multiple matches', async t => {
+  const f = await fixture();
+  const localStorage = storage(), get = localStorage.getItem;
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  let blocked = false;
+  localStorage.getItem = name => {
+    if (blocked && name.endsWith(':generation')) throw new DOMException('Storage disabled', 'SecurityError');
+    return get(name);
+  };
+  for (const stage of ['opening', 'forgetting', 'both']) {
+    const open = async () => (await browserReconnection({ profile: stage }, midenTestnet, f.account.address, new AbortController().signal))!;
+    (await open()).remember(f.hint);
+    const writer = await open();
+    blocked = stage !== 'forgetting';
+    const selecting = await open();
+    blocked = false;
+    writer.remember({ ...f.hint, notes: { to: 110 } });
+    assert.equal((await open()).hint?.notes?.to, 110);
+    blocked = stage !== 'opening';
+    selecting.forget('multiple');
+    blocked = false;
+    assert.equal((await open()).hint, undefined, stage);
+
+    // Re-selecting the very same account in a new generation makes it a different choice.
+    (await open()).remember(f.hint);
+    const next = await open();
+    next.forget('multiple');
+    (await open()).remember({ ...f.hint, notes: { to: 111 } });
+    blocked = true;
+    selecting.forget('multiple');
+    blocked = false;
+    assert.equal((await open()).hint?.notes?.to, 111);
+  }
+});
+
+for (const seeded of [false, true]) {
+  test('a generation read failure during invalidation stops a pending ' + (seeded ? 'notes refresh' : 'first selection'), async t => {
+    const f = await fixture();
+    const localStorage = storage(), get = localStorage.getItem, save = localStorage.setItem;
+    Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+    const open = async () => (await browserReconnection({ profile: 'current' }, midenTestnet, f.account.address, new AbortController().signal))!;
+    for (const stage of ['before', 'during', 'after']) {
+      if (seeded) (await open()).remember(f.hint);
+      const writer = await open(), selecting = await open();
+      const invalidate = () => {
+        localStorage.getItem = key => {
+          if (key.endsWith(':generation')) throw new DOMException('Storage disabled', 'SecurityError');
+          return get(key);
+        };
+        try { selecting.forget('multiple'); }
+        finally { localStorage.getItem = get; }
+      };
+      if (stage === 'before') invalidate();
+      if (stage === 'during') {
+        localStorage.setItem = (key, value) => {
+          localStorage.setItem = save;
+          invalidate();
+          save(key, value);
+        };
+      }
+      writer.remember({ ...f.hint, notes: { to: 110 } });
+      if (stage === 'after') invalidate();
+      const fresh = await open();
+      assert.equal(fresh.hint, undefined, stage);
+      fresh.remember({ ...f.hint, accountId: otherId });
+      invalidate();
+      assert.equal((await open()).hint?.accountId, otherId, stage);
+      (await open()).forget('multiple');
+    }
+  });
+}
+
+test('multiple matches retire concurrent first-use writes even if the opening generation read failed', async t => {
+  const f = await fixture();
+  const localStorage = storage(), get = localStorage.getItem;
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const open = async () => (await browserReconnection({ profile: 'first' }, midenTestnet, f.account.address, new AbortController().signal))!;
+  for (const state of ['empty', 'retired', 'previous version', 'stale', 'damaged']) for (const recover of [true, false]) {
+    localStorage.clear();
+    if (state !== 'empty') {
+      (await open()).remember(f.hint);
+      const key = localStorage.key(0)!, old = get(key)!;
+      (await open()).forget('multiple');
+      if (state === 'previous version') localStorage.removeItem(key);
+      if (state === 'stale') localStorage.setItem(key, old);
+      if (state === 'damaged') localStorage.setItem(key, '{');
+    }
+    const writer = await open();
+    const blocked = (key: string) => {
+      if (key.endsWith(':generation')) throw new DOMException('Storage disabled', 'SecurityError');
+      return get(key);
+    };
+    localStorage.getItem = blocked;
+    const selecting = await open();
+    localStorage.getItem = get;
+    writer.remember(f.hint);
+    if (!recover) localStorage.getItem = blocked;
+    selecting.forget('multiple');
+    localStorage.getItem = get;
+    assert.equal((await open()).hint, undefined, state);
+    (await open()).remember(f.hint);
+    localStorage.getItem = blocked;
+    selecting.forget('multiple');
+    localStorage.getItem = get;
+    assert.equal((await open()).hint?.accountId, id);
+  }
+});
+
+test('successive interruptions during a write cannot carry a discarded selection into the next generation', async t => {
+  const f = await fixture();
+  const localStorage = storage(), get = localStorage.getItem, save = localStorage.setItem;
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const open = async () => (await browserReconnection({ profile: 'repeat' }, midenTestnet, f.account.address, new AbortController().signal))!;
+  for (let turn = 0; turn < 3; turn++) {
+    const writer = await open(), selecting = await open();
+    localStorage.setItem = (key, value) => {
+      localStorage.setItem = save;
+      localStorage.getItem = name => {
+        if (name.endsWith(':generation')) throw new DOMException('Storage disabled', 'SecurityError');
+        return get(name);
+      };
+      try { selecting.forget('multiple'); }
+      finally { localStorage.getItem = get; }
+      save(key, value);
+    };
+    writer.remember(f.hint);
+    assert.equal((await open()).hint, undefined, 'interruption ' + turn);
+  }
+  (await open()).remember({ ...f.hint, accountId: otherId });
+  assert.equal((await open()).hint?.accountId, otherId);
 });

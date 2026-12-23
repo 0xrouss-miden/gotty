@@ -9,7 +9,8 @@ const word = (value: unknown): value is string => typeof value === 'string' && /
 export const isBlock = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff;
 
-export function inOperationWindow(operation: OperationHandle, block: unknown): block is number {
+export function inOperationWindow(operation: Pick<OperationHandle, 'scanFrom' | 'approvalExpiresAt' | 'txExpiresAt'>,
+  block: unknown): block is number {
   const { scanFrom, approvalExpiresAt, txExpiresAt } = operation;
   return isBlock(block) && isBlock(scanFrom) && block >= scanFrom &&
     (approvalExpiresAt === undefined || (isBlock(approvalExpiresAt) && block <= approvalExpiresAt)) &&

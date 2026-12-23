@@ -9,6 +9,76 @@ import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
+test('a spending prompt still needs its reservation after the final height check', async t => {
+  const { session, controls, maker, pay, approvals, header, post } = await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  const review = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n,
+    reusePendingProposal: false });
+  let checked = false, lost = false;
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => {
+    if (checked) lost = true;
+    return header;
+  });
+  const failure = new Error('Order lost during the last read');
+  const writes = post.mock.callCount();
+  await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+    checked = true;
+    if (lost) throw failure;
+  }), error => error === failure);
+  assert.equal(approvals.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+test('each Guardian write still needs its order after the client authenticates the request', async t => {
+  const { session, controls, maker, pay, guardianApi, signer, approvals, publishOverHttp, header } = await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  for (const boundary of ['approval', 'replay', 'height', 'execution'] as const) {
+    await t.test(boundary, async t => {
+      const preflight = t.mock.method(guardianApi, 'getStateTail');
+      const review = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n,
+        reusePendingProposal: false });
+      t.after(() => session.cancelReview(review.id));
+      const client = preflight.mock.calls.at(-1)?.this;
+      assert.ok(client instanceof GuardianHttpClient);
+      const prior = client.getSession();
+      const before = approvals.mock.callCount();
+      const grant = new GuardianSession(await WebCryptoSessionKey.generate(), signer.commitment,
+        Math.floor(Date.now() / 1000) + 3600, 'checkout');
+      client.setSession(grant);
+      t.after(() => client.setSession(prior));
+      if (boundary !== 'execution') t.mock.method(client, 'pushDeltaProposal', publishOverHttp);
+      const sign = grant.signRequest.bind(grant);
+      const sent: string[] = [];
+      let reserved = true;
+      const auth = t.mock.method(grant, 'signRequest', async (...args: Parameters<typeof sign>) => {
+        const signature = await sign(...args);
+        if (boundary !== 'height' && (boundary !== 'replay' || sent.length)) reserved = false;
+        return signature;
+      });
+      if (boundary === 'height') t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => {
+        if (auth.mock.callCount()) reserved = false;
+        return header;
+      });
+      t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL) => {
+        sent.push(new URL(String(url)).pathname);
+        if (boundary === 'replay' && sent.length === 1) return Response.json({
+          code: 'authentication_replay', message: 'Use a fresh timestamp', meta: { retryable: false },
+        }, { status: 401 });
+        return Response.json({ code: 'invalid_request', message: 'Unexpected write' }, { status: 400 });
+      });
+      const lost = new Error('The checkout no longer holds the order');
+      const error = await session.authorize(review.id, undefined, undefined, handle => {
+        assert.deepEqual(handle, review.operation);
+        if (!reserved) throw lost;
+      }).catch(error => error);
+      assert.equal(auth.mock.callCount(), boundary === 'replay' ? 2 : 1);
+      assert.deepEqual(sent, boundary === 'replay' ? ['/delta/proposal'] : []);
+      assert.equal(error, lost);
+      assert.equal(approvals.mock.callCount(), before + 1);
+    });
+  }
+});
+
 test('a rate limit cannot resolve an earlier lost approval response or trigger another signature', async t => {
   const { session, controls, maker, pay, guardianApi, approvals, device, accountId, guardian, post, advance } =
     await createGuardianFixture(t);

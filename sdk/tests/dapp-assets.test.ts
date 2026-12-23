@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { attachPaymentFrame, type FungibleAssetsFrameOptions } from '../src/dapp/host.ts';
+import { attachPaymentFrame as attachPackaged } from '@gotty/miden/dapp';
 import { accountIdHex } from '../src/dapp/account-id.ts';
 import type { AssetResultFrame } from '../src/dapp/protocol.ts';
 import { captureReports } from './helpers/notification-reports.ts';
+import { entryContracts } from './helpers/entry-contracts.ts';
 import { deferred, hostFrame } from './helpers/payment-frame.ts';
 
+const hostTest = entryContracts(attachPaymentFrame, attachPackaged);
 const origin = 'https://commerce.example', wallet = 'https://wallet.example';
 const payer = { id: '0x9aa0b2fbbbf70d416310f9553d4772', address: 'mtst1azd2pvhmh0ms6strzru42028wgcddq9t' };
 const asset = { faucetId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0_qr7qqq9wr6w', amount: '9007199254740993' };
@@ -48,6 +51,62 @@ test('a rejected host notification does not interfere with replacing or closing 
   current();
   await nextTurn();
   assert.deepEqual(reports, [replaced, closed]);
+});
+
+hostTest('a new selection made during grant replacement is the only one that can answer the frame', async (t, attach) => {
+  const frame = hostFrame(t, origin, wallet);
+  const { signal } = new AbortController();
+  const options = {
+    frame: frame.element, expectedOrigin: origin, signal,
+    session: { ...payer, signal, getFungibleBalances: async () => [] },
+    fungibleAssets: { confirmDisclosure: () => true },
+  };
+  const selected = { ...options.session, id: '0x1f54dec1b1066fc120cf25e9d6731a', address: 'mtst1aq04fhkpkyrxlsfqeuj7n4nnrg7fhlmu' };
+  const closed = t.mock.fn();
+  const old = attach({ ...options, onClose: () => { attach({ ...options, session: selected, onClose: closed }); } });
+  assert.throws(() => attach(options), { code: 'disconnected' });
+  old();
+  const connect = () => frame.send(frame.header({ method: 'connect', requiredFeatures: ['fungibleAssets'] }));
+  connect();
+  assert.deepEqual(frame.replies.map(r => r.type === 'result' && r.result), [
+    { address: selected.address, network: 'testnet', features: ['fungibleAssets'] },
+  ]);
+  const stop = attach(options);
+  assert.equal(closed.mock.callCount(), 1);
+  stop();
+  connect();
+  assert.deepEqual(frame.replies.map(r => r.type), ['result', 'event']);
+});
+
+hostTest('a failed status lookup after selection changes disconnects the frame without replying for the old payer', async (t, attach) => {
+  const frame = hostFrame(t, origin, wallet);
+  const { signal } = new AbortController();
+  const unexpected = () => assert.fail('A status read cannot start a payment.');
+  const started = deferred<void>(), finish = deferred<void>();
+  const session = { ...payer, signal, tokenId: asset.faucetId, prepareSend: unexpected, authorize: unexpected, cancelReview: unexpected,
+    getOperationStatus: async () => { started.resolve(); await finish.promise; throw new Error('Session closed'); } };
+  const operation = { version: 1, network: 'testnet', accountId: payer.id, guardianCommitment: '0x' + '11'.repeat(32),
+    proposalId: '0x' + '22'.repeat(32), nonce: 1, scanFrom: 10, approvalExpiresAt: 16 } as const;
+  const journal = { onOperationUpdate: unexpected, decide: unexpected, get: async () => ({ fingerprint: 'a'.repeat(64), operation }) };
+  attach({ frame: frame.element, expectedOrigin: origin, signal, session, journal, reviewRequest: unexpected, confirmPayment: unexpected });
+  await frame.ask({ version: 1, method: 'connect' });
+  frame.send(frame.header({ version: 1, method: 'getPaymentStatus', requestId: 'original' }));
+  await started.promise;
+  session.id = '0x1f54dec1b1066fc120cf25e9d6731a';
+  finish.resolve();
+  await nextTurn();
+  assert.deepEqual(frame.replies.map(r => r.type), ['result', 'event']);
+});
+
+hostTest('closing a prior grant cannot switch the payer chosen for the next one', async (t, attach) => {
+  const frame = hostFrame(t, origin, wallet);
+  const { signal } = new AbortController();
+  const session = { ...payer, signal, getFungibleBalances: async () => [] };
+  const options = { frame: frame.element, expectedOrigin: origin, signal, session, fungibleAssets: { confirmDisclosure: () => true } };
+  attach({ ...options, onClose: () => { session.id = '0x1f54dec1b1066fc120cf25e9d6731a'; } });
+  assert.throws(() => attach(options), { code: 'disconnected' });
+  frame.send(frame.header({ method: 'connect', requiredFeatures: ['fungibleAssets'] }));
+  assert.equal(frame.replies.length, 0);
 });
 
 test('one session keeps its balance and payment dialogs distinct across frames and releases the turn on revocation', { timeout: 5000 }, async t => {

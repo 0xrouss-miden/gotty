@@ -8,6 +8,7 @@ import { canonicalWord } from '../address.ts';
 import { PilotError } from '../errors.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { proveLocally, startLocalProver } from '../proving/local-prover.ts';
+import { hasSpend } from '../notes/spend.ts';
 import { notify } from '../../notifications.ts';
 import { sameReviewedOperation } from '../operation-recovery/handle.ts';
 import { inspectOperation, rpcTip } from '../operation-recovery/chain.ts';
@@ -38,7 +39,7 @@ type ApprovedOperation = {
 // the exact proof, and neither capability can be restored from an operation handle.
 type Phase =
   | { kind: 'preparing' }
-  | { kind: 'executed'; execution: TransactionExecution; eligible: boolean }
+  | { kind: 'executed'; execution: TransactionExecution; eligible: boolean; checkpoint?: OperationHandle }
   | { kind: 'tracking' }
   | { kind: 'uncertain'; proof: TransactionProof; txId: string; txExpiresAt: number; eligible: boolean };
 
@@ -132,11 +133,17 @@ export class TransactionLifecycle {
   async #proveAndSubmit(attempt: Attempt, signal: AbortSignal, progress: Progress, worker?: Worker): Promise<void> {
     const check = () => this.#io.check(signal);
     if (attempt.phase.kind !== 'executed') throw new Error('Execute the transaction locally before proving it.');
-    const { execution, eligible: retry } = attempt.phase;
+    const phase = attempt.phase;
+    const { execution, eligible: retry } = phase;
     const checkInput = attempt.verifyRecallInput ?? (retry && attempt.inputNoteId
       ? (active: AbortSignal) => this.#verifyRetryInput(attempt, active) : undefined);
     check();
     if (checkInput) await checkInput(signal);
+    check();
+    // Execution or an earlier proof can outlive the order. Recheck the latest saved checkpoint
+    // before sharing the witness, without treating a successful save as a broadcast.
+    const verify = attempt.verifyCheckpoint;
+    if (verify) await whileActive(signal, () => verify(phase.checkpoint ?? attempt.operation, signal));
     check();
     const prover = this.#io.prover;
     const proof = prover.mode === 'local'
@@ -152,11 +159,11 @@ export class TransactionLifecycle {
     const expiration = proof.proof.expirationBlockNumber();
     const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.saveOperation(operation, signal);
+    phase.checkpoint = operation;
     check();
     // Both the store and the input lookup can outlast the proof or the reservation.
     if (checkInput) await checkInput(signal);
     check();
-    const verify = attempt.verifyCheckpoint;
     if (verify) await whileActive(signal, () => verify(operation, signal));
     check();
     if (await rpcTip(this.#io.rpc) >= expiration) throw new PilotError('The proof expired before submission.');
@@ -271,9 +278,9 @@ export class TransactionLifecycle {
     if (!hex) throw new PilotError('Cannot check the input note. Refresh the transaction status.');
     const nullifier = Word.fromHex(hex);
     try {
-      const height = await this.#io.rpc.getNullifierCommitHeight(nullifier, attempt.operation.scanFrom);
-      this.#io.check(signal);
-      if (height !== undefined) consumed();
+      const { scanFrom } = attempt.operation;
+      // An inconsistent node response stops this attempt without discarding the retained proof.
+      if (await hasSpend(this.#io.rpc, nullifier, scanFrom, () => this.#io.check(signal))) consumed();
     } finally { nullifier.free?.(); }
   }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { FaucetType, FetchedNote, MidenClient, Note, NoteId, NoteRecipient, NoteType, Word, type NoteFile, type NoteTag } from '@miden-sdk/miden-sdk';
+import { FaucetType, FetchedNote, InputNoteState, MidenClient, Note, NoteId, NoteRecipient, NoteType, Word, type NoteFile, type NoteTag } from '@miden-sdk/miden-sdk';
 import { payeeScripts } from '../src/miden/account/assets.ts';
 import { NoteSearch, type SearchedNotes } from '../src/miden/account/note-search.ts';
 import { prepareClaim } from '../src/miden/payments/prepare.ts';
@@ -53,14 +53,20 @@ async function busyTag(t: TestContext) {
         return new FetchedNote(id, note.metadata(), proof, note);
       });
     },
+    async getBlockHeaderByNumber() { return { blockNum: () => height }; },
     async getNullifierCommitHeights(nullifiers: Word[]) {
-      return nullifiers.filter(value => spent.has(value.toHex())).map(value => ({ nullifier: () => value }));
+      return nullifiers.filter(value => spent.has(value.toHex())).map(value => ({ nullifier: () => value, blockNum: (): number => height }));
     },
   };
   const imported: string[] = [], refuse: Error[] = [];
   const store = { notes: { async import(file: NoteFile) {
     if (refuse.length) throw refuse.pop();
-    imported.push(file.note()!.id().toString());
+    const id = file.note()!.id().toString();
+    imported.push(id);
+    return id;
+  }, async get(id: string) {
+    return imported.includes(id) ? { id: () => NoteId.fromHex(id), state: () => InputNoteState.Committed,
+      isProcessing: () => false, isConsumed: () => false, isInclusionPending: () => false, isAuthenticated: () => true } : null;
   } } };
   type Services = ConstructorParameters<typeof NoteSearch>[0];
   const search = (options: Partial<Services> = {}) => {
@@ -201,6 +207,68 @@ test('a public search retries ambiguous rows without importing a different or un
   }
 });
 
+test('a successful import with a crossed proof retries only that public note, even after a reload', async t => {
+  const chain = await MidenClient.createMock();
+  t.after(() => chain[Symbol.asyncDispose]());
+  await chain.syncChain();
+  const payee = (await chain.accounts.create()).id();
+  const faucet = (await chain.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 0, maxSupply: 100n })).id();
+  for (const amount of [1n, 2n]) await chain.transactions.mint({ account: faucet, to: payee, amount, type: 'public' });
+  await chain.proveBlock();
+  await chain.syncChain();
+  const records = await chain.notes.listAvailable({ account: payee });
+  const [first, second] = records, id = first.id()!.toString(), neighbor = second.id()!.toString();
+  const account = await chain.accounts.export(payee);
+  const device = async () => {
+    const client = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await chain.serializeMockChain()) });
+    t.after(() => client[Symbol.asyncDispose]());
+    await client.syncChain();
+    await client.accounts.import({ file: account });
+    return client;
+  };
+  const reads: string[][] = [];
+  let crossed = true;
+  const rpc = {
+    async syncNotes() {
+      return { notes: () => records.map(record => ({ noteType: () => NoteType.Public, noteId: () => record.id() })) };
+    },
+    async getNotesById(ids: NoteId[]) {
+      reads.push(ids.map(String));
+      return ids.map(requested => {
+        const record = requested.toString() === id ? first : second;
+        const proof = crossed ? second.inclusionProof() : record.inclusionProof();
+        return new FetchedNote(requested, record.metadata()!, proof!, record.toNote());
+      });
+    },
+    async getNullifierCommitHeights() { return []; },
+  };
+  const height = await chain.getSyncHeight();
+  let saved: SearchedNotes | undefined;
+  const search = () => new NoteSearch({ rpc: rpc as unknown as ConstructorParameters<typeof NoteSearch>[0]['rpc'],
+    height, accountId: payee.toString(), check() {}, saved, save(value) { saved = value; } });
+  const client = await device(), run = search();
+  await run.resume();
+  assert.equal(await run.importFound(client), false);
+  assert.equal(run.error, 'import_failed');
+  assert.deepEqual((await client.notes.listAvailable({ account: payee })).map(note => note.id()!.toString()), [neighbor]);
+  assert.deepEqual(saved?.open, [id, neighbor]);
+
+  assert.equal(await run.importFound(client), false);
+  assert.equal(run.error, 'import_failed');
+  assert.deepEqual(saved?.open, [id, neighbor]);
+  crossed = false;
+  await run.resume();
+  assert.equal(await run.importFound(client), true);
+  assert.equal(run.error, undefined);
+  assert.deepEqual(reads, [[id, neighbor], [id], [id]]);
+  assert.equal((await client.notes.listAvailable({ account: payee })).length, 2);
+
+  const reopened = await device(), next = search();
+  await next.resume();
+  assert.equal(await next.importFound(reopened), true);
+  assert.equal((await reopened.notes.listAvailable({ account: payee })).length, 2);
+});
+
 test('abort before the first block lookup stops a new search without contacting the RPC', async t => {
   const f = await busyTag(t);
   const stop = new AbortController();
@@ -326,4 +394,47 @@ test('a claim by note ID tells an unfinished search from a missing payment', asy
   await assert.rejects(claim(false), /still looking for earlier payments/);
   await assert.rejects(claim(true), /no longer available/);
   assert.deepEqual(steps, ['import', 'list', 'import', 'list']);
+});
+
+test('a public search retries an inconsistent spend instead of permanently skipping the payment', async t => {
+  const f = await busyTag(t);
+  const target = f.mine[2].note.nullifier().toHex();
+  const original = f.rpc.getNullifierCommitHeights;
+  let heights = [f.height + 1];
+  f.rpc.getNullifierCommitHeights = async words => {
+    const rows = await original(words);
+    const word = words.find(value => value.toHex() === target);
+    if (word) for (const height of heights) rows.push({ nullifier: () => word, blockNum: () => height });
+    return rows;
+  };
+  const search = f.search();
+  await search.run.resume();
+  assert.equal(search.run.error, 'missing_notes');
+  assert.equal(await search.importFound(), false);
+  assert.deepEqual(f.imported, [f.old]);
+  const saved = search.saves.at(-1)!;
+  assert.ok(saved.pending?.length);
+  const next = f.search({ saved });
+  for (heights of [[f.mine[2].proof.location().blockNum() - 1], [f.height + 1, f.height], [f.height, f.height - 1]]) {
+    await next.run.resume();
+    assert.equal(next.run.error, 'missing_notes');
+  }
+  f.rpc.getNullifierCommitHeights = original;
+  await next.run.resume();
+  assert.equal(await next.importFound(), true);
+  assert.ok(f.imported.includes(f.recent));
+  assert.equal(next.run.error, undefined);
+});
+
+test('a spend above the search snapshot is valid when the chain has advanced', async t => {
+  const f = await busyTag(t);
+  const updated = f.height + 1;
+  const tip = t.mock.method(f.rpc, 'getBlockHeaderByNumber', async () => ({ blockNum: () => updated }));
+  f.rpc.getNullifierCommitHeights = async words => words.filter(word => f.spent.has(word.toHex()))
+    .map(word => ({ nullifier: () => word, blockNum: () => updated }));
+  const { run, saves } = f.search();
+  await run.resume();
+  assert.equal(run.error, undefined);
+  assert.equal(tip.mock.callCount(), 1);
+  assert.deepEqual(saves.at(-1)?.open, [f.recent, f.old]);
 });
