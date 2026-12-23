@@ -4,7 +4,7 @@ import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, C
 import { explorerUrl, faucetUrl } from '../config.ts';
 import type { AccountSnapshot, HistoryPage, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
-import { deliveredAt, ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
+import { deliveredAt, ImportNoteForm, isClaimed, useClaimChecks, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
@@ -30,6 +30,7 @@ type DashboardProps = {
   snapshot?: AccountSnapshot;
   pendingOperations: readonly OperationHandle[];
   busy: boolean;
+  paused: boolean;
   status?: string;
   error?: string;
   noteNotice?: string;
@@ -44,7 +45,7 @@ type DashboardProps = {
   loadActivity: (cursor: string | undefined, show: (page: HistoryPage) => void) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const [loaded, setLoaded] = useState<HistoryPage>();
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
@@ -69,9 +70,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
       .flatMap(({ note, incoming }) => note.assets.flatMap(asset =>
         asset.kind === 'fungible' && asset.amount !== undefined
           ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp, nonce: entry.nonce,
-            to: incoming ? undefined : note.recipient, delivered: deliveredAt(note.noteId),
+            to: incoming ? undefined : note.recipient, delivered: deliveredAt(note.noteId), claimed: isClaimed(note.noteId),
             isPrivate: !incoming && note.tag === 'p2id' && note.noteType === 'private' && note.assets.length === 1 }] : []));
   });
+  useClaimChecks(wallet, history.filter(entry => entry.isPrivate).map(({ nonce, id }) => ({ nonce, noteId: id })), paused);
   const writeDisabled = busy || !snapshot || snapshot.pending;
   const resubmission = snapshot?.retrySubmission;
 
@@ -151,8 +153,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             <code>{entry.id}</code>
           </details>
           {entry.isPrivate && <div className="note-actions">
-            {entry.delivered && <small>Delivered to Note Transport · <Time value={entry.delivered} /></small>}
-            <button className="button secondary small" disabled={busy} onClick={() => deliverNote(entry.nonce, entry.id, entry.to)}>{entry.delivered ? 'Deliver again' : 'Deliver note'}</button>
+            {entry.claimed ? <small>Claimed by the recipient</small> : <>
+              {entry.delivered && <small>Delivered to Note Transport · <Time value={entry.delivered} /></small>}
+              <button className="button secondary small" disabled={busy} onClick={() => deliverNote(entry.nonce, entry.id, entry.to)}>{entry.delivered ? 'Deliver again' : 'Deliver note'}</button>
+            </>}
             <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>
           </div>}
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}

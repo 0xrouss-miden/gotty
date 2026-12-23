@@ -87,7 +87,7 @@ export class WaasOnboardingIncompleteError extends Error {}
 
 const scenario = window.signing = {
   authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
-  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [],
+  connections: 0, signatures: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [], claimChecks: [],
 };
 const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
@@ -174,6 +174,14 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       scenario.deliveries.push([nonce, noteId]);
       if (scenario.relayFailure) throw new Error('private fixture relay');
       return !scenario.awaitingNode;
+    },
+    async isPrivateNoteClaimed({ nonce, noteId, signal }) {
+      scenario.claimChecks.push([nonce, noteId]);
+      scenario.claimSignal = signal;
+      if (scenario.claimPending) await new Promise(() => {});
+      signal.throwIfAborted();
+      if (scenario.claimFailure) throw new Error('private fixture node');
+      return Boolean(scenario.claimed?.includes(noteId));
     },
     async prepareSend({ to, amount, faucetId, visibility, confirmDisclosure, ...rest }) {
       if (visibility !== 'private' || Object.keys(rest).length) throw new Error('Unexpected payment');

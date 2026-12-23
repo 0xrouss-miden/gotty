@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { PilotError, type PrivateNoteDisclosure, type ProvingMode } from '@gotty/miden';
+import { useEffect, useReducer, useRef, useState } from 'react';
+import { PilotError, type MidenSession, type PrivateNoteDisclosure, type ProvingMode } from '@gotty/miden';
 import { ProverDetails } from '../../../examples/shared/Proving.tsx';
 import { amountText } from '../assets.ts';
 import { midenConfig } from '../config.ts';
@@ -99,6 +99,48 @@ export function deliveredAt(noteId: string) {
   try { return localStorage.getItem(deliveryKey(noteId)); } catch { return null; }
 }
 
+const claimKey = (noteId: string) => `gotty:claimed-notes/v1/${noteId}`;
+// A claim is final. This page also remembers it, in case the browser blocks storage.
+const claims = new Set<string>();
+
+function saveClaim(noteId: string) {
+  claims.add(noteId);
+  try { localStorage.setItem(claimKey(noteId), 'true'); } catch { /* The next visit asks again. */ }
+}
+
+export function isClaimed(noteId: string) {
+  try { return claims.has(noteId) || localStorage.getItem(claimKey(noteId)) !== null; } catch { return false; }
+}
+
+/** Look for claims of the private payments on screen when nothing else is open, and when the user returns to the page. */
+export function useClaimChecks(wallet: MidenSession<ProvingMode>, payments: { nonce: number; noteId: string }[], paused: boolean) {
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const shown = JSON.stringify(payments);
+  useEffect(() => {
+    if (paused) return;
+    const life = new AbortController(), { signal } = life;
+    let checking = false;
+    async function check() {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        // Guardian limits requests. Check the ten newest unclaimed payments and stop at the first failure.
+        for (const { nonce, noteId } of payments.filter(({ noteId }) => !isClaimed(noteId)).slice(0, 10)) {
+          if (!await wallet.isPrivateNoteClaimed({ nonce, noteId, signal })) continue;
+          saveClaim(noteId);
+          redraw();
+        }
+      } catch { /* The next check tries again. */ }
+      checking = false;
+    }
+    const requestCheck = () => void check();
+    requestCheck();
+    window.addEventListener('focus', requestCheck, { signal });
+    document.addEventListener('visibilitychange', requestCheck, { signal });
+    return () => life.abort();
+  }, [wallet, shown, paused]);
+}
+
 /** Ask before the details of an earlier payment reach Note Transport. */
 export function DeliveryDialog({ recipientId, busy, error, delivered, accept, close }: {
   recipientId?: string; busy: boolean; error?: string; delivered?: string; accept: () => void; close: () => void;
@@ -128,7 +170,7 @@ export function DisclosureDialog({ data, accept, cancel }: {
       <div className="long-detail"><dt>Guardian</dt><dd>{service(data.guardian.url)} receives {data.guardian.receives === 'full-input-note'
         ? 'the full private note you are claiming' : 'the payment details and note salt'} when you approve a new proposal.</dd></div>
       <div className="long-detail"><ProverDetails prover={data.prover} /></div>
-      <div className="long-detail"><dt>Miden RPC</dt><dd>{service(data.rpc.url)} receives tracked account IDs, note tags and nullifier prefixes during sync. It can see the {data.rpc.noteLookup === 'output-note-id' ? 'output note ID' : 'input note ID when needed'} and receives the proven transaction.</dd></div>
+      <div className="long-detail"><dt>Miden RPC</dt><dd>{service(data.rpc.url)} receives tracked account IDs and note tags during sync, and nullifier prefixes to check whether notes were claimed. It can see the {data.rpc.noteLookup === 'output-note-id' ? 'output note ID' : 'input note ID when needed'} and receives the proven transaction.</dd></div>
       <div className="long-detail"><dt>Validators</dt><dd>The validator set can decrypt the transaction inputs submitted through Miden RPC.</dd></div>
       {data.action === 'send' && <NoteTransportDetails />}
     </dl>

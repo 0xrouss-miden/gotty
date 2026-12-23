@@ -85,6 +85,8 @@ For a private transfer, choose whether to use Note Transport, which stores the n
 
 A delivered payment shows the date of its last delivery. Only this browser remembers it, so another device still offers **Deliver note**. **Deliver again** does not send another payment. It matters only once the service has deleted the note, by default 30 days after the first delivery. The service then stores a new copy, also without encryption.
 
+Once the demo finds the recipient's claim, **Claimed by the recipient** replaces the delivery date and button. It looks for claims when the account opens, after each action and when you return to the page. Each time it checks the ten newest private payments on screen without a known claim, because Guardian limits requests. Miden's node receives a prefix of each note's nullifier. This browser remembers the claims it finds. You can still download the note file for your records.
+
 A recipient with a file opens **Receive**, selects it, confirms the expected token issuer and selects **Verify and import**. They can then review and authorize the claim. Older USDCx note files can use the native issuer shown in the form.
 
 Record **Pilot diagnostics** while connected. A disconnect hides the panel. A new connection resets the signing prompt count and the latest proof and submission times when signer identification starts.

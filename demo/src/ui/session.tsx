@@ -8,7 +8,7 @@ import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenge
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
-import { DeliveryDialog, DisclosureDialog, downloadNoteFile, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
+import { DeliveryDialog, DisclosureDialog, downloadNoteFile, isClaimed, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -313,11 +313,13 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     connected => connected.getPrivateNoteFile({ nonce, noteId }), file => {
       if (!file || !('assets' in file)) throw new PilotError('Guardian did not return this private note. Try again.');
       downloadNoteFile(noteId, file.bytes, file.assets[0].faucetId);
-      setNoteNotice('Note file downloaded. Share it with your recipient through a private channel.');
+      setNoteNotice('Note file downloaded.' + (isClaimed(noteId) ? '' : ' Share it with your recipient through a private channel.'));
     });
 
   const deliverNote = (nonce: number, noteId: string) => readAccount('delivery', 'Unable to deliver this note. Try again, or download its note file.',
     async connected => {
+      // Another tab can find the claim while this dialog is open.
+      if (isClaimed(noteId)) throw new PilotError('The recipient has already claimed this note.');
       if (!await connected.deliverPrivateNote({ nonce, noteId })) throw new PilotError('Miden has not confirmed this payment yet. Try again in a moment.');
       saveDelivery(noteId);
     }, () => setNoteNotice('Note delivered to Note Transport. A wallet that uses this service can find it the next time it syncs.'));
@@ -613,7 +615,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       {!accessStep && reconnect && !externalCredential && verifiedWallets().length > 1 &&
         <button className="text-button" disabled={accessBusy} onClick={() => void connect()}>Choose another wallet</button>}
     </AccessLayout> : <>
-      <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)}
+      <Dashboard key={wallet.id} wallet={wallet} evmAddress={evmAddress} snapshot={currentSnapshot} busy={Boolean(stage)} paused={journalBusy}
         pendingOperations={journal.pendingOperations}
         status={stage && labels[stage]} noteNotice={noteNotice} error={panel || review ? undefined : error} refresh={() => void refresh()}
         retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}

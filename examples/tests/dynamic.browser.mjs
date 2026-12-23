@@ -178,6 +178,123 @@ test('recovered activity identifies equal payments by note without a transaction
   assert.deepEqual(await calls(), [[[1, ids[2]]], 0, 0]);
 });
 
+test('the demo shows which private payments were claimed without a wallet request', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  const ids = ['a', 'b', 'c'].map(value => '0x' + value.repeat(64));
+  const payments = [[3, ids[0]], [1, ids[2]]];
+  const rows = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Confirmed activity' }) }).getByRole('listitem');
+  async function open(changes) {
+    await page.goto(origin);
+    await page.evaluate(([ids, changes]) => {
+      const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];
+      Object.assign(window.signing, changes, { history: ids.map((noteId, index) => ({ nonce: 3 - index, status: 'canonical',
+        timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [], inputNotes: [],
+        outputNotes: [{ noteId, tag: 'p2id', noteType: index === 1 ? 'public' : 'private', assets, recipient: '0x' + '55'.repeat(15) }] })) });
+    }, [ids, changes]);
+    await button('Connect to Miden').click();
+  }
+  const change = (changes, event) => page.evaluate(([changes, event]) => {
+    Object.assign(window.signing, changes);
+    (event === 'focus' ? window : document).dispatchEvent(new Event(event));
+  }, [changes, event]);
+  // Each check names the payments it asked about, in order. The public one is never among them.
+  async function asked(expected) {
+    await page.waitForFunction(count => window.signing.claimChecks.length >= count, expected.length);
+    assert.deepEqual(await page.evaluate(() => window.signing.claimChecks.splice(0)), expected);
+  }
+  // The payer can still download the note of a claimed payment.
+  async function claimed(...expected) {
+    if (expected.length) await rows.filter({ hasText: 'Claimed by the recipient' }).nth(expected.length - 1).waitFor();
+    assert.deepEqual(await rows.evaluateAll(rows => rows.map(row => [...row.querySelectorAll('.note-actions > *')].map(item => item.textContent))),
+      ids.map((id, index) => index === 1 ? [] : [expected.includes(id) ? 'Claimed by the recipient' : 'Deliver note', 'Download note file']));
+  }
+
+  // The claim replaces the delivery.
+  await page.goto(origin);
+  await page.evaluate(id => localStorage.setItem('gotty:delivered-notes/v1/' + id, '2026-01-02T12:00:00Z'), ids[2]);
+  await open({ claimed: [ids[2]] });
+  await claimed(ids[2]);
+  await asked(payments);
+  // A claim is final, so a reload keeps it without asking again.
+  await open({ claimed: [] });
+  await asked([payments[0]]);
+  await claimed(ids[2]);
+  // The user comes back after the recipient claimed.
+  await change({ claimed: [ids[0]] }, 'focus');
+  await claimed(ids[0], ids[2]);
+  await asked([payments[0]]);
+  await change({}, 'focus');
+  await asked([]);
+
+  // A failure stops the check without an error on the page. A hidden page asks nothing.
+  await page.evaluate(() => localStorage.clear());
+  await open({ claimFailure: true });
+  await asked([payments[0]]);
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
+  await change({ claimFailure: false, claimed: ids }, 'visibilitychange');
+  await asked([]);
+  await claimed();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  // A browser that blocks storage still shows the claims.
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new DOMException('private fixture', 'SecurityError'); };
+  });
+  await change({}, 'visibilitychange');
+  await claimed(ids[0], ids[2]);
+  await asked(payments);
+  await change({}, 'focus');
+  await asked([]);
+
+  // An open dialog pauses the checks, so they never compete with a payment for Guardian's requests.
+  await open({});
+  await asked(payments);
+  await rows.first().getByRole('button', { name: 'Deliver note' }).click();
+  await change({ claimed: ids }, 'focus');
+  await asked([]);
+  await claimed();
+  // Another tab finds the claim first. This dialog must not hand over the note.
+  const dialog = page.getByRole('dialog');
+  await page.evaluate(id => localStorage.setItem('gotty:claimed-notes/v1/' + id, 'true'), ids[0]);
+  await dialog.getByRole('button', { name: 'Deliver note' }).click();
+  await dialog.getByRole('alert').filter({ hasText: 'The recipient has already claimed this note.' }).waitFor();
+  await asked([]);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await claimed(ids[0], ids[2]);
+  await asked([payments[1]]);
+  // The recipient no longer needs the file.
+  await change({ noteFile: { nonce: 3, noteId: ids[0], assets: [{ faucetId: '0x' + '44'.repeat(15) }], bytes: [1] } }, 'focus');
+  await Promise.all([page.waitForEvent('download'), rows.first().getByRole('button', { name: 'Download note file' }).click()]);
+  await page.getByText('Note file downloaded.', { exact: true }).waitFor();
+
+  // An action takes over from a check in progress.
+  await page.evaluate(() => localStorage.clear());
+  await open({ claimPending: true });
+  await asked([payments[0]]);
+  const signal = await page.evaluateHandle(() => window.signing.claimSignal);
+  await change({}, 'focus');
+  await asked([]);
+  await button('Refresh').click();
+  await asked([payments[0]]);
+  assert.equal(await signal.evaluate(({ aborted }) => aborted), true);
+
+  // Each check covers the ten newest payments without a known claim.
+  await open({});
+  await asked(payments);
+  const many = Array.from({ length: 12 }, (_, index) => [30 - index, '0x' + index.toString(16).padStart(64, '0')]);
+  await page.evaluate(many => {
+    const [{ outputNotes: [note], ...entry }] = window.signing.history;
+    window.signing.history = many.map(([nonce, noteId]) => ({ ...entry, nonce, outputNotes: [{ ...note, noteId }] }));
+    window.signing.claimed = [many[0][1]];
+  }, many);
+  await button('Refresh').click();
+  await asked(many.slice(0, 10));
+  await change({}, 'focus');
+  await asked(many.slice(1, 11));
+  assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
+});
+
 test('the demo delivers a private note once it confirms and follows the last choice', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(5000);
