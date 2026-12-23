@@ -15,7 +15,7 @@ function JournalHost({ session, wallet, snapshot }) {
   </>;
 }
 
-window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
+window.openOperationHost = ({ mode, wallet, original, swap, payment, history = [] }) => {
   const root = createRoot(document.getElementById('root'));
   const signal = new AbortController().signal;
   const state = window.selection = { inspections: 0, requests: 0, journalReads: 0, restores: 0 };
@@ -23,7 +23,9 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     id: original.accountId, address: original.accountId, tokenId: original.accountId, signal,
     async refresh() {
       if (state.refreshFailed) throw new Error('Status unavailable');
-      return { balance: 0n, history: [], notes: [], syncHeight: state.height ?? 90, pending: Boolean(state.pending),
+      const notes = mode === 'wallet-claim' ? [{ id: 'public-note', amount: 100n, sender: original.accountId }] : [];
+      return { balance: state.balance ?? 0n, history: [], notes, syncHeight: state.height ?? 90, pending: Boolean(state.pending),
+        historyUnavailable: state.historyUnavailable, recoveryIncomplete: Boolean(state.recoveryError), recoveryError: state.recoveryError,
         receipt: state.pending ? undefined : mode === 'wallet-submitted' && state.requests ? { proposalId: payment.proposalId }
           : state.height === undefined ? { proposalId: original.proposalId, txId: original.txId, block: 89 } : undefined,
         account: { id: original.accountId, nonce: 1n, commitment: original.guardianCommitment, assets: [] },
@@ -31,19 +33,25 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     },
     async close() {},
     async prepareSend({ to, amount }) {
+      if (state.prepareFailed) throw new Error('Insufficient funds for this payment.');
       return { kind: 'send', id: payment.proposalId, operation: payment, recipient: to, amount, expiresAt: payment.approvalExpiresAt,
+        faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
+    },
+    async prepareClaim(noteId) {
+      return { kind: 'claim', id: payment.proposalId, operation: payment, noteId, amount: 100n, expiresAt: payment.approvalExpiresAt,
         faucetId: original.accountId, fee: 1n, feeFaucetId: original.accountId };
     },
     cancelReview(proposalId) { state.cancelledProposal = proposalId; },
     async authorize(proposalId) {
-      if (mode === 'wallet-unknown' || mode === 'wallet-rejected' || mode === 'wallet-submitted') {
+      if (mode === 'wallet-unknown' || mode === 'wallet-rejected' || mode === 'wallet-submitted' || mode === 'wallet-claim') {
         // The SDK saves the proposal before asking the wallet. No transaction exists yet.
         const { txId, txExpiresAt, ...approval } = payment;
         await window.recordFixtureOperation(approval);
       }
       state.requests++;
-      if (mode === 'wallet-submitted') {
+      if (mode === 'wallet-submitted' || mode === 'wallet-claim') {
         await window.recordFixtureOperation(payment);
+        state.broadcast = true;
         throw new Error('Submission interrupted');
       }
       if (mode === 'wallet-signed') throw new ApprovalPublicationError(proposalId, new Error('Lost approval response'));
@@ -56,7 +64,10 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
       state.lastStatus = handle;
       if (state.lookupFailed) throw new Error('Receipt lookup unavailable');
       if (state.replaced) return { status: 'replaced' };
-      if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
+      if (mode === 'history' && handle.proposalId !== original.proposalId) {
+        return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: 128 } };
+      }
+      if (state.settled) return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: state.block ?? 128 } };
       return { status: 'pending' };
     },
     async prepareSwapFill({ noteId }) {
@@ -84,7 +95,13 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
     },
     async requestCandidateAbandonment() { state.requests++; throw new Error('Unexpected owner request'); },
   };
-  if (mode === 'review') {
+  if (mode === 'dashboard') {
+    async function refresh() {
+      root.render(<Dashboard wallet={session} evmAddress={wallet} snapshot={await session.refresh()} busy={false}
+        pendingOperations={[]} refresh={refresh} />);
+    }
+    void refresh();
+  } else if (mode === 'review') {
     const { txId, txExpiresAt, ...approval } = original;
     const review = { kind: 'claim', id: original.proposalId, operation: approval, expiresAt: original.approvalExpiresAt, visibility: 'public',
       noteId: txId, amount: 10000n, fee: 126n, faucetId: session.tokenId, feeFaucetId: session.tokenId };
@@ -102,7 +119,8 @@ window.openOperationHost = ({ mode, wallet, original, swap, payment }) => {
       root.render(<JournalHost session={session} wallet={wallet} snapshot={snapshot} />);
     };
     window.showHeight(original.approvalExpiresAt);
-  } else if (mode === 'journal') {
+  } else if (mode === 'journal' || mode === 'history') {
+    for (const handle of history) saveOperation(handle, signal);
     saveOperation(original, signal);
     root.render(<JournalHost session={session} wallet={wallet} />);
   } else {

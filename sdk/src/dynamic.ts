@@ -9,13 +9,11 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { BaseError, createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
+import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
+import { notify } from './notifications.ts';
 
-export type StepUpChallenge = {
-  method: 'email' | 'totp' | 'passkey';
-  send?: () => Promise<void>;
-  verify: (code: string) => Promise<void>;
-};
+export type { StepUpChallenge } from './evm/dynamic-step-up.ts';
 
 export function verifiedEvmWallets(client: DynamicClient) {
   const credentialIds = new Set(client.user?.verifiedCredentials.map(credential => credential.id));
@@ -39,7 +37,8 @@ export function fromDynamicWallet(options: {
   onStepUp?: (challenge: StepUpChallenge, signal: AbortSignal) => Promise<void>;
   onSignature?: () => void;
 }) {
-  const { client, wallet, onStepUp, onSignature } = options;
+  const { client, wallet } = options;
+  const onStepUp = options.onStepUp?.bind(options), onSignature = options.onSignature?.bind(options);
   const userId = client.user?.id;
   const login = client.user?.sessionId;
   if (!userId) throw new PilotError('Sign in to Dynamic before connecting to Miden.');
@@ -59,44 +58,6 @@ export function fromDynamicWallet(options: {
     const selected = verifiedEvmWallets(client).some(current => current.verifiedCredentialId === verifiedCredentialId &&
       current.address.toLowerCase() === address.toLowerCase() && current.id === id && current.walletProviderKey === walletProviderKey);
     if (!selected) throw new DOMException('The connected wallet changed.', 'AbortError');
-  }
-
-  async function verifyEmbeddedSignature(signal: AbortSignal, check: () => void) {
-    const scope = TokenScope.Walletsign;
-    const { isRequired, credentials, defaultCredentialId } = await checkStepUpAuth({ scope }, client);
-    check();
-    if (isRequired) {
-      if (!onStepUp) throw new PilotError('This Dynamic wallet requires an onStepUp handler for signature verification.');
-      const supported = credentials.filter(credential => ['email', 'passkey', 'totp'].includes(credential.format));
-      const credential = supported.find(entry => entry.id === defaultCredentialId) ?? supported[0];
-      const requestedScopes = [scope];
-      if (credential?.format === 'passkey') {
-        await onStepUp({ method: 'passkey', verify: async () => {
-          check();
-          await authenticatePasskeyMFA({ requestedScopes }, client);
-        } }, signal);
-      } else if (credential?.format === 'totp') {
-        await onStepUp({ method: 'totp', verify: async code => {
-          check();
-          await authenticateTotpMfaDevice({ code, requestedScopes }, client);
-        } }, signal);
-      } else if (credential?.format === 'email') {
-        const email = requireDynamicUser(client, userId).email;
-        if (!email) throw new Error('Dynamic requires a verified email address to authorize the signature.');
-        let verification: Awaited<ReturnType<typeof sendEmailOTP>> | undefined;
-        await onStepUp({
-          method: 'email',
-          send: async () => { check(); verification = await sendEmailOTP({ email, purpose: scope }, client); },
-          verify: async code => {
-            check();
-            if (!verification) throw new Error('Request a code to continue.');
-            await verifyOTP({ otpVerification: verification, verificationToken: code, requestedScopes }, client);
-          },
-        }, signal);
-      } else {
-        throw new Error('Dynamic has no supported verification method for this signature.');
-      }
-    }
   }
 
   assertActive();
@@ -149,7 +110,18 @@ export function fromDynamicWallet(options: {
     check();
     let signature;
     if (embedded) {
-      await verifyEmbeddedSignature(signal, check);
+      const scope = TokenScope.Walletsign, requestedScopes = [scope];
+      await verifyEmbeddedSignature(await checkStepUpAuth({ scope }, client), {
+        signal, check, onStepUp,
+        passkey: () => authenticatePasskeyMFA({ requestedScopes }, client),
+        totp: code => authenticateTotpMfaDevice({ code, requestedScopes }, client),
+        async sendEmail() {
+          const email = requireDynamicUser(client, userId).email;
+          if (!email) throw new PilotError('Dynamic requires a verified email address to authorize the signature.');
+          const otpVerification = await sendEmailOTP({ email, purpose: scope }, client);
+          return verificationToken => verifyOTP({ otpVerification, verificationToken, requestedScopes }, client);
+        },
+      });
       check();
       embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
       if (beforePrompt) await beforePrompt();
@@ -173,7 +145,7 @@ export function fromDynamicWallet(options: {
       await checkExternalAddress(signal);
     }
     check();
-    onSignature?.();
+    if (onSignature) notify(onSignature);
     return signature;
   }
   const selectedWallet = fromTypedDataSigner({

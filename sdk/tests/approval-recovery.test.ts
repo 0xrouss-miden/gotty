@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
+import { MidenClient, NoteFile, RpcClient } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner, GuardianSession, WebCryptoSessionKey } from '@openzeppelin/miden-multisig-client';
 import {
   GuardianHttpClient, GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta,
@@ -8,6 +8,38 @@ import {
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+
+test('a different preparation cannot displace the only copy of an unpublished signature', async t => {
+  for (const action of ['claim', 'fill', 'offer']) {
+    await t.test(action, async t => {
+      const { session, controls, maker, pay, receive, guardianApi, approvals, full, noteId, drafts, chain, device, secondId,
+        accountId, guardian, post, advance } = await createGuardianFixture(t);
+      await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+      controls.allowJournal = controls.walletAllowed = true;
+      const original = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n });
+      post.mock.mockImplementationOnce(async () => { throw new Error('Connection interrupted before delivery'); });
+      await assert.rejects(session.authorize(original.id), { code: 'approval_publication_unknown', proposalId: original.id });
+      assert.equal(drafts.has(original.id), false);
+      const confirmDisclosure = () => assert.fail('Reject the conflicting review before disclosure');
+      const preparing = action === 'claim' ? session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure })
+        : action === 'fill' ? session.prepareSwapFill({ noteId, noteBytes: full, confirmDisclosure })
+        : session.prepareSwapOffer({ offer: pay, request: receive, confirmDisclosure, saveOfferFiles: async () => {} });
+      await assert.rejects(preparing, { code: 'account_busy', message: /resume.*cancel/i });
+      const ack = new EcdsaSigner(guardian);
+      t.mock.method(guardianApi, 'pushDelta', async (delta: ExecutionDelta) => ({
+        accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(original.id),
+      }));
+      useLocalProver(t, device);
+      const before = await device.accounts.getBalance(accountId, pay.faucetId);
+      await session.resumeSignedApproval(original.id);
+      await advance(device);
+      assert.equal(await device.accounts.getBalance(accountId, pay.faucetId), before - 7n);
+      assert.ok(drafts.has(original.id));
+      assert.equal(approvals.mock.callCount(), 1);
+      assert.deepEqual(post.mock.calls.at(-1)?.arguments[0], post.mock.calls.at(-2)?.arguments[0]);
+    });
+  }
+});
 
 test('approval recovery rechecks the account on the issuing device', async t => {
   const {
@@ -51,6 +83,7 @@ test('approval recovery rechecks the account on the issuing device', async t => 
         const result = await wallet.authorize(review.id).catch(error => error);
         assert.equal(post.mock.callCount(), createsBefore);
         assert.match(result.message, /review expired/i);
+        assert.equal(result.code, 'review_expired');
       } else if (boundary !== 'concurrent unsigned proposal') {
         const send = t.mock.method(guardianApi, 'pushDeltaProposal');
         send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });
@@ -164,9 +197,9 @@ test('approval recovery rechecks the account on the issuing device', async t => 
     await assert.rejects(wallet.authorize(review.id), { code: 'approval_publication_unknown', proposalId: review.id });
     await assert.rejects(wallet.prepareSwapFill({ noteId, noteBytes: full, reusePendingProposal: false,
       confirmDisclosure: () => assert.fail('A new order must leave the retained signature available') }), { code: 'account_busy' });
-    await assert.rejects(wallet.prepareSend({ ...payment, amount: 13n }), { code: 'account_busy' });
+    await assert.rejects(wallet.prepareSend({ ...payment, amount: 13n }), { code: 'account_busy', message: /resume.*cancel/i });
     listings.mock.mockImplementationOnce(async () => []);
-    await assert.rejects(wallet.prepareSend(payment), { code: 'account_busy' });
+    await assert.rejects(wallet.prepareSend(payment), { code: 'account_busy', message: /resume.*cancel/i });
     // Reopening the exact published ID creates a different in-memory review.
     assert.equal((await wallet.prepareSend(payment)).id, review.id);
     await assert.rejects(wallet.resumeSignedApproval(review.id), absent);

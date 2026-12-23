@@ -27,6 +27,8 @@ export type PrivateClaimPermission<Mode extends ProvingMode = 'remote'> = {
   confirmApprovalRetry?: Confirm<PrivateClaimApproval>;
 };
 export type CheckoutOptions<Mode extends ProvingMode = 'remote'> = {
+  /** Local to the wallet host. Never forwarded to the merchant. */
+  onPreparationError?: (error: unknown) => void;
   session: CheckoutSession<Mode>;
   journal: PaymentJournal;
   reviewRequest: Confirm<RequestedPayment>;

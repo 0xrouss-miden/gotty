@@ -1,6 +1,6 @@
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
-import { sessionSignal, whileActive } from '../../lifetime.ts';
+import { sessionSignal } from '../../lifetime.ts';
 import type { AccountState } from '../account/state.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianRead } from '../guardian/client-compat.ts';
@@ -45,12 +45,12 @@ export class CandidateRecovery {
   inspect(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
     const signal = sessionSignal(this.#io.authority.signal, caller);
     const operation = readOperationHandle(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
-    return whileActive(signal, () => this.#io.read(async () => {
+    return this.#io.read(async () => {
       const result = await this.#evidence(operation, signal);
       this.#io.check(signal);
       this.#review = result.status === 'eligible' ? result.review : undefined;
       return result;
-    }));
+    }, signal);
   }
 
   /** The wallet owner can request quarantine once for a review issued by this session. */
@@ -89,7 +89,7 @@ export class CandidateRecovery {
     const signal = sessionSignal(this.#io.authority.signal, caller);
     const checkpoint = readCandidateCheckpoint(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
     const operation = candidateOperation(checkpoint);
-    return whileActive(signal, () => this.#io.read(async () => {
+    return this.#io.read(async () => {
       const result = await this.#evidence(operation, signal, checkpoint);
       this.#io.check(signal);
       if (result.status === 'notExpired') return { status: 'inconclusive', reason: 'The chain tip has not passed the signed expiry.' };
@@ -98,7 +98,7 @@ export class CandidateRecovery {
       if (!acknowledged || !sameCandidate(acknowledged, result.review)) return { status: 'requestUnconfirmed' };
       if (acknowledged.guardianState !== 'pending') return { status: 'inconclusive', reason: 'Guardian returned a resolved request but still lists its candidate.' };
       return { status: 'waiting' };
-    }));
+    }, signal);
   }
 
   #evidence(operation: OperationHandle, signal: AbortSignal, expected?: CandidateIdentity): Promise<ExpiredCandidateInspection> {

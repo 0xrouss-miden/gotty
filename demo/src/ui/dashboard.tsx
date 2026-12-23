@@ -1,5 +1,6 @@
 import { PendingUpdate, signingClosed } from '../../../examples/shared/ApprovalWindow.tsx';
-import { useState, type FormEvent } from 'react';
+import { recoveryStatus } from '../../../examples/shared/recoveryStatus.ts';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
 import type { AccountSnapshot, HistoryPage, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
@@ -47,7 +48,9 @@ type DashboardProps = {
 
 export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
-  const [loaded, setLoaded] = useState<HistoryPage>();
+  const [activity, setActivity] = useState<{
+    wallet: typeof wallet; evmAddress: string; recent: AccountSnapshot['history']; loaded?: HistoryPage;
+  }>();
   const notes = snapshot?.fungibleNotes ?? snapshot?.notes.map(note => ({ ...note, faucetId: wallet.tokenId })) ?? [];
   const balances = new Map([[wallet.tokenId, snapshot?.balance ?? 0n]]);
   for (const asset of snapshot?.account.assets ?? []) {
@@ -59,10 +62,21 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
   if (!balances.has(selectedId)) balances.set(selectedId, 0n);
   const selectedBalance = balances.get(selectedId) ?? 0n;
   const balance = displayAmount(selectedBalance, selectedId);
-  const recent = snapshot?.history ?? [];
+  // Keep the last successful read for display only, including older pages from this session.
+  const cached = activity?.wallet === wallet && activity.evmAddress === evmAddress && !wallet.signal.aborted ? activity : undefined;
+  const recent = (snapshot?.historyUnavailable ? cached?.recent : snapshot?.history) ?? [];
   const oldest = recent.at(-1)?.nonce ?? 1;
-  // The snapshot holds the latest entries. Use the loaded pages while they still reach them.
-  const earlier = loaded && loaded.entries[0]?.nonce >= oldest - 1 ? loaded : undefined;
+  const loaded = cached?.loaded;
+  const earlier = recent.length && loaded && loaded.entries[0]?.nonce >= oldest - 1 ? loaded : undefined;
+  useEffect(() => {
+    if (!snapshot || wallet.signal.aborted) setActivity(undefined);
+    else if (!snapshot.historyUnavailable) setActivity({ wallet, evmAddress, recent: snapshot.history, loaded: earlier });
+    else if (!cached) setActivity(undefined);
+  }, [wallet, evmAddress, snapshot?.history, snapshot?.historyUnavailable]);
+  function showEarlier(page: HistoryPage) {
+    const loaded = { ...page, entries: [...(earlier?.entries ?? []), ...page.entries] };
+    setActivity(current => current?.wallet === wallet && current.evmAddress === evmAddress ? { ...current, loaded } : current);
+  }
   const history = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])].flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     const sent = entry.outputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
@@ -76,6 +90,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
   useClaimChecks(wallet, history.filter(entry => entry.isPrivate).map(({ nonce, id }) => ({ nonce, noteId: id })), paused);
   const writeDisabled = busy || !snapshot || snapshot.pending;
   const resubmission = snapshot?.retrySubmission;
+  const receipt = snapshot?.receipt;
 
   return <main className="dashboard">
     <div className="page-heading">
@@ -85,7 +100,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
     {error && <ErrorMessage>{error}</ErrorMessage>}
     {noteNotice && <p className="notice info" role="status">{noteNotice}</p>}
     {status && <div className="notice info" role="status"><RefreshCw size={17} className="rotating" />{status}</div>}
-    {snapshot?.recoveryIncomplete && <div className="notice info" role="status">Gotty is still looking for earlier payments to claim.</div>}
+    {snapshot?.recoveryIncomplete && <div className="notice info" role="status">{recoveryStatus(snapshot.recoveryError, 'Refresh')}</div>}
     {snapshot?.expired && !snapshot.pending && <div className="notice info" role="status"><Clock3 size={18} /> The transaction expired. Refresh its status before trying again.</div>}
     {resubmission ? <div className="notice info" role="status"><Clock3 size={18} />
       <span>Delivery unconfirmed for <code>{resubmission.txId}</code>. Expires at block {resubmission.txExpiresAt}.</span>
@@ -95,10 +110,10 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
     </div> : snapshot?.pending && <div className="notice info" role="status"><Clock3 size={18} />
       <PendingUpdate snapshot={snapshot} operations={pendingOperations} journal />
     </div>}
-    {snapshot?.receipt && <div className="notice success" role="status"><CircleCheck size={18} />
-      <span>Transaction confirmed on Miden{snapshot.receipt.block !== undefined ? ` · Block ${snapshot.receipt.block}` : ''}.</span>
-      {snapshot.receipt.txId && <a className="notice-link" href={`${explorerUrl}/tx/${snapshot.receipt.txId}`} target="_blank" rel="noreferrer">View transaction <ExternalLink size={14} /></a>}
-    </div>}
+    {receipt && (receipt.txId && receipt.block !== undefined ? <div className="notice success" role="status"><CircleCheck size={18} />
+      <span>Transaction confirmed on Miden · Block {receipt.block}.</span>
+      <a className="notice-link" href={`${explorerUrl}/tx/${receipt.txId}`} target="_blank" rel="noreferrer">View transaction <ExternalLink size={14} /></a>
+    </div> : <div className="notice info" role="status"><Clock3 size={18} />Guardian confirmed the proposal. Inclusion is unverified.</div>)}
 
     <div className="wallet-grid">
       <section className="balance-card" aria-label="Available balance">
@@ -132,10 +147,13 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             <small>From <code title={note.sender}>{shorten(note.sender)}</code>{note.visibility === 'private' ? ' · Private' : ''}</small>
           </div>
           <button className="button secondary small" disabled={writeDisabled} onClick={() => claim(note.id, note.faucetId)}>Claim</button>
-        </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot && !snapshot.recoveryIncomplete ? 'No pending notes.' : 'Checking for notes…'}</div>}
+        </li>)}</ul> : <div className="empty"><Inbox size={21} />{snapshot?.recoveryError ? 'Some notes may still be missing.'
+          : snapshot && !snapshot.recoveryIncomplete ? 'No pending notes.' : 'Checking for notes…'}</div>}
       </section>
       <section className="panel">
         <h2>Confirmed activity</h2>
+        {snapshot?.historyUnavailable && <p role="status">Payment history is temporarily unavailable. {history.length > 0 &&
+          'Activity from the last successful refresh may be out of date. '}Select Refresh to retry.</p>}
         {history.length ? <ul className="list-plain">{history.map(entry => <li key={`${entry.id}-${entry.incoming}-${entry.faucetId}`}>
           <details className="activity-details">
             <summary className="activity-row">
@@ -159,9 +177,9 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             </>}
             <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>
           </div>}
-        </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
-        {(earlier ? earlier.nextCursor : oldest > 1) && <button className="button secondary small" disabled={busy}
-          onClick={() => loadActivity(earlier?.nextCursor, page => setLoaded({ ...page, entries: [...(earlier?.entries ?? []), ...page.entries] }))}>Show earlier activity</button>}
+        </li>)}</ul> : !snapshot?.historyUnavailable && <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}
+        {!snapshot?.historyUnavailable && (earlier ? earlier.nextCursor : oldest > 1) && <button className="button secondary small" disabled={busy}
+          onClick={() => loadActivity(earlier?.nextCursor, showEarlier)}>Show earlier activity</button>}
       </section>
     </div>
   </main>;

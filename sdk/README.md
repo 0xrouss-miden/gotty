@@ -78,6 +78,8 @@ On logout, a wallet switch or teardown, call `lifetime.abort()` and `await sessi
 
 The example uses `sessionStorage` for one tab. For a server-backed order, copy the [durable payment example](./guides/durable-payment.ts). Bind its store to the signed-in customer and save one reservation per order before signing. Omit `confirm` on reload to check status without offering another payment. Another device needs access to your app's saved operation handle to look up a payment. Private notes also need their original files and confidential delivery. Keep these records private.
 
+If the payer is still connected, use `checkSavedOrder(session, order, store, signal)` from the durable example for a read-only check. The host keeps the session open. An interrupted approval may still hold a signature. [Recover the original payment](./guides/recovery.md) before considering a new purchase.
+
 ## Guides
 
 | Task | Guide |

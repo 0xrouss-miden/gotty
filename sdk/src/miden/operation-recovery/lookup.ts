@@ -1,6 +1,6 @@
 import type { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
-import { sessionSignal, whileActive } from '../../lifetime.ts';
+import { sessionSignal } from '../../lifetime.ts';
 import type { AccountObserver } from '../account/observer.ts';
 import { accountId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
@@ -61,8 +61,8 @@ export class OperationRecovery {
     }
     const terms = { recipientId: accountId(recipientId), faucetId: accountId(faucetId), amount: validateAmount(amount) };
     if (operation.txId !== txId.toLowerCase() || operation.txExpiresAt === undefined) return null;
-    return whileActive(signal, () => this.#io.read(() =>
-      publicPaymentOutput(this.#io.guardian, this.#io.rpc, operation, terms, this.#io.tokenId, check)));
+    return this.#io.read(() =>
+      publicPaymentOutput(this.#io.guardian, this.#io.rpc, operation, terms, this.#io.tokenId, check), signal);
   }
 
   async privateReceipt({ operation: saved, file: backup, signal: caller }: PrivateSendReceiptOptions): Promise<PrivateSendReceipt | null> {
@@ -71,8 +71,7 @@ export class OperationRecovery {
     check();
     const operation = this.#readOperation(saved);
     const file = readPrivateSendFile(backup, operation);
-    return whileActive(signal, () => this.#io.read(() =>
-      this.#io.transactions.privateReceipt(operation, file, this.#io.tokenId, check)));
+    return this.#io.read(() => this.#io.transactions.privateReceipt(operation, file, this.#io.tokenId, check), signal);
   }
 
   privateNoteFile(options: PrivateNoteOptions) { return this.#privateNote(options, file => file); }
@@ -94,12 +93,12 @@ export class OperationRecovery {
     if (!Number.isSafeInteger(nonce) || nonce < 1 || typeof noteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(noteId)) {
       throw new PilotError('Supply the nonce and note ID of the private payment.');
     }
-    return whileActive(signal, () => this.#io.read(async () => {
+    return this.#io.read(async () => {
       check();
       const file = await privateNoteFile(this.#io.guardian, this.#io.accountId, nonce, noteId.toLowerCase());
       check();
       return file && use(file, check);
-    }));
+    }, signal);
   }
 
   async verifySwapCreation(saved: OperationHandle, noteId: string): Promise<boolean> {

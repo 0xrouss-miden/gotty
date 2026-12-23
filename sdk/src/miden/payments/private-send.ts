@@ -91,7 +91,7 @@ function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extend
   if (recipientId === io.id) throw new PilotError('Enter a different Miden account address.');
   return io.prepareNote(signal, async () => {
     check();
-    if (io.approvals.pending || io.transactions.pending) throw new AccountConflictError('account_busy');
+    if (io.transactions.pending) throw new AccountConflictError('account_busy');
     const disclosure: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> = {
       action: 'send', accountId: io.id, recipientId,
       guardian: { url: io.config.guardianUrl, receives: 'full-private-note-and-signed-summary' },

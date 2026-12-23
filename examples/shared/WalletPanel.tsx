@@ -3,7 +3,7 @@ import { midenTestnet } from '@gotty/miden';
 import { CandidateRecovery } from './CandidateRecovery';
 import { DownloadOperationHandle } from './DownloadOperationHandle';
 import { FungibleClaimForm } from './FungibleClaim';
-import { FungibleClaimStatus } from './FungibleClaimStatus';
+import { OperationTracker } from './FungibleClaimStatus';
 import { FungibleSendForm, PrivateSendRecovery } from './FungibleSend';
 import { NonFungibleClaimForm } from './NonFungibleClaim';
 import { PaymentCheckout } from './PaymentCheckout';
@@ -62,11 +62,19 @@ export function WalletPanel({ address, profile, source, getWallet, disconnect, d
           (current.checkoutProposals ??= new Map()).set(operation.proposalId, operation.nonce);
           rememberOperation(current, operation);
         }
-      }} onClose={() => setView(v => ({ ...v, checkoutOpen: false }))} />}
+      }} onClose={() => {
+        setView(v => ({ ...v, checkoutOpen: false, checkStatus: true }));
+        void run('Refreshing the account after checkout…', async (active, current) => {
+          const snapshot = await active.refresh();
+          panel.update(current, { snapshot, checkStatus: false });
+        });
+      }} />}
     {session && !view.checkoutOpen && <>
       <Account session={session} view={view} busy={busy} paymentBlocked={paymentBlocked} canPrepare={canPrepare} refresh={refresh}
         openCheckout={() => setView(v => ({ ...v, checkoutOpen: true }))} resendTransaction={resendTransaction} retryProof={retryProof}
         preparePiece={(to, asset) => preparePrivateSend(to, { asset })} />
+      {view.transferReadFailed && <p role="alert">This browser could not load saved transfers and claims. Reconnect or import an operation handle.</p>}
+      <OperationTracker ordinary session={session} handles={view.transfers ?? []} disabled={busy || Boolean(review)} />
       {review ? <Review session={session} view={view} review={review} proving={proving} busy={busy} authorize={authorize}
         keepPreviousSwap={keepPreviousSwap} cancel={() => {
           session.cancelReview(review.id);
@@ -91,13 +99,14 @@ export function WalletPanel({ address, profile, source, getWallet, disconnect, d
           {Boolean(snapshot?.notes.length) && <p>Approving a new claim shares the note with Guardian.</p>}
           {snapshot?.notes.length ? <ul>{snapshot.notes.map(note => <li key={note.id}>{note.visibility === 'private' ? 'Private note · ' : ''}{units(note.amount)} from <code>{note.sender}</code>{' '}
             <button disabled={!canPrepare} onClick={() => claim(note.id)}>Review claim</button>
-          </li>)}</ul> : <p>{!snapshot ? 'Check status to load notes.' : snapshot.recoveryIncomplete ? 'Checking for notes…' : 'No claimable notes.'}</p>}
+          </li>)}</ul> : <p>{!snapshot ? 'Check status to load notes.' : snapshot.recoveryError ? 'Some notes may still be missing.'
+            : snapshot.recoveryIncomplete ? 'Checking for notes…' : 'No claimable notes.'}</p>}
         </section>
       </>}
       {binding.current?.recallJournal && <RecallablePayments key={address + session.id} wallet={address} session={session} journal={binding.current.recallJournal}
         observedBlock={snapshot?.syncHeight} disabled={Boolean(stage || review)} canPrepare={canPrepare} onActiveChange={setRecallActive} />}
       <PrivateSendRecovery key={session.id} wallet={address} session={session} latest={view.latestSend} disabled={busy || Boolean(review)} restore={restorePrivateSend} />
-      <FungibleClaimStatus session={session} handles={view.claimHandles ?? []} />
+      <OperationTracker session={session} handles={view.claimHandles ?? []} disabled={busy || Boolean(review)} />
       <CandidateRecovery key={`${address}:${session.id}`} wallet={address} session={session} savedOperations={view.originalOperations} disabled={busy || Boolean(review)}
         canonicalNonce={snapshot?.guardian.nonce} runOwnerAction={action => run('Requesting candidate abandonment…', active => active === session ? action() : Promise.resolve())} />
     </>}

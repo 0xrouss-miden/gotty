@@ -1,4 +1,4 @@
-import { toTestnetAccountId, type PaymentRequestStatus } from '@gotty/miden/dapp';
+import { isPaymentRequestId, toTestnetAccountId, type PaymentRequestStatus } from '@gotty/miden/dapp';
 import type { DeliveryScope } from '../checkout/delivery';
 
 export type Invoice = {
@@ -66,6 +66,7 @@ async function withStore<T>(write: boolean, action: (store: IDBObjectStore, resu
 }
 
 export function saveInvoice(invoice: Invoice, database = payments) {
+  if (!isPaymentRequestId(invoice.id)) throw new Error('Choose a valid payment request ID.');
   const row = database === privatePayments ? { ...invoice, scope: privateScope(invoice.host, invoice.payer, invoice.recipient) } : invoice;
   return withStore<void>(true, store => { store.add(row); }, database);
 }
@@ -137,6 +138,7 @@ export function deniedWithoutTransaction(row: Payout) {
 
 // Read every attempt and reserve in one transaction, including across tabs.
 export function reservePayout(payout: Payout, restoring: boolean, verifiedDenials: ReadonlySet<string>) {
+  if (!isPaymentRequestId(payout.id)) throw new Error('Choose a valid payout request ID.');
   return withStore<void>(true, store => {
     const read = store.index('byNote').getAll([payout.host, payout.payer, payout.noteId]);
     read.onsuccess = () => {

@@ -31,6 +31,7 @@ export function updateUser(changes) {
 export const useGetWalletAccounts = () => ({ data: selection });
 export function verifiedEvmWallets() {
   if (scenario.failure === 'missing') return [];
+  if (scenario.otherWallet) return [{ id: 'alternate', address: scenario.otherWallet }];
   if (scenario.failure === 'multiple') return [...selection, { id: 'second', address: '0x' + '22'.repeat(20) }];
   return selection;
 }
@@ -157,7 +158,9 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     watchAccount: () => () => {}, async close() {}, cancelReview() {},
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
-      return { balance: scenario.balance ?? 0n, notes: [note], history: (scenario.history ?? []).slice(0, 12), pending, syncHeight: pending ? 131 : 105,
+      return { balance: scenario.balance ?? 0n, notes: [note], pending, syncHeight: pending ? 131 : 105,
+        history: scenario.historyUnavailable ? [] : (scenario.history ?? []).slice(0, 12),
+        historyUnavailable: scenario.historyUnavailable, receipt: scenario.receipt,
         retryProof: scenario.outcome === 'unproved',
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
@@ -180,7 +183,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       scenario.claimSignal = signal;
       if (scenario.claimPending) await new Promise(() => {});
       signal.throwIfAborted();
-      if (scenario.claimFailure) throw new Error('private fixture node');
+      if (scenario.claimFailure || scenario.failingNote === noteId) throw new Error('private fixture node');
       return Boolean(scenario.claimed?.includes(noteId));
     },
     async prepareSend({ to, amount, faucetId, visibility, confirmDisclosure, ...rest }) {

@@ -1,4 +1,5 @@
 import type { PaymentHostConnection, PaymentRequestStatus, PrivateSendHostConnection, PrivateClaimHostConnection, SwapPaymentHostConnection } from '@gotty/miden/dapp';
+import { connectPaymentHost, isPaymentRequestId, toTestnetAccountId, waitForPaymentStatus } from '@gotty/miden/dapp';
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { privateOrderNonce, readPrivateOrder, type PrivateCheckout } from './swap';
 import { acknowledgeDelivery, downloadDelivery, listDeliveries, saveDelivery, type DeliveryRecord } from './delivery';
@@ -13,7 +14,7 @@ const isPurchase = (order: Order): order is Purchase => 'recipient' in order;
 
 const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hostOrigin = import.meta.env.VITE_CHECKOUT_HOST_ORIGIN?.trim() || (loopback ? 'http://localhost:5173' : '');
-const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT || '';
+const initialRecipient = import.meta.env.VITE_CHECKOUT_RECIPIENT?.trim() || '';
 const requestedMode = new URLSearchParams(location.search).get('mode');
 const privateMode: PrivateCheckout | undefined = requestedMode === 'swap' || requestedMode === 'payout' ? requestedMode : undefined;
 const payout = privateMode === 'payout';
@@ -21,7 +22,6 @@ const delivery = requestedMode === 'delivery';
 const price = delivery ? 1_000 : 10_000;
 const initialFaucet = import.meta.env.VITE_CHECKOUT_FAUCET_ID || (delivery ? '0x4cbdcaffe75f0a317482224dae6436' : 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0');
 const purchaseKey = (delivery ? 'gotty:checkout:delivery:v1:testnet:' : privateMode ? `gotty:checkout:${privateMode}:v1:testnet:` : 'gotty:checkout:v1:testnet:') + hostOrigin;
-const testnetId = /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]{6,100}|0[xX][0-9a-fA-F]{30})$/;
 
 const form = document.querySelector<HTMLFormElement>('#purchase')!;
 const noteForm = document.querySelector<HTMLFormElement>('#swap-offer')!;
@@ -38,6 +38,7 @@ const error = document.getElementById('error')!;
 
 let host: PaymentHost | undefined;
 let lifetime: AbortController | undefined;
+let waiting: AbortController | undefined;
 let purchase: Order | undefined;
 let status: PaymentStatus | undefined;
 let checkedUnknown: Order | undefined;
@@ -106,7 +107,7 @@ function readPurchase(): Order | undefined {
   const saved = sessionStorage.getItem(purchaseKey);
   if (saved === null) return;
   const value = JSON.parse(saved);
-  if (!value || typeof value.id !== 'string' || !value.id || typeof value.account !== 'string' || !value.account) {
+  if (!value || !isPaymentRequestId(value.id) || typeof value.account !== 'string' || !value.account) {
     throw new Error('Invalid saved order');
   }
   if (privateMode) return { id: value.id, account: value.account };
@@ -169,6 +170,8 @@ function showTerms() {
 }
 
 function closeHost() {
+  waiting?.abort();
+  waiting = undefined;
   localFileView?.abort();
   localFileView = undefined;
   lifetime?.abort();
@@ -202,14 +205,20 @@ async function connectHost() {
   error.textContent = '';
   render();
   try {
-    const { connectPaymentHost } = await import('@gotty/miden/dapp');
-    attempt.signal.throwIfAborted();
     const options = { hostOrigin, signal: attempt.signal };
-    const selected = delivery ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idSend'] })
+    const selected = delivery ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idSend'], expectedRecipientId: initialRecipient || undefined })
       : privateMode === 'swap' ? await connectPaymentHost({ ...options, requiredFeatures: ['privateSwapFill'] })
       : payout ? await connectPaymentHost({ ...options, requiredFeatures: ['privateP2idClaim'] }) : await connectPaymentHost(options);
     if (attempt.signal.aborted) { selected.close(); return; }
     host = selected;
+    function disconnected() {
+      if (lifetime !== attempt || attempt.signal.aborted) return;
+      closeHost();
+      error.textContent = 'The wallet disconnected. Reconnect the same account to check this request.';
+      void openSavedOrder();
+    }
+    if (selected.signal.aborted) { disconnected(); return; }
+    selected.signal.addEventListener('abort', disconnected, { once: true, signal: attempt.signal });
     try {
       purchase = readPurchase();
       storageReady = true;
@@ -233,7 +242,22 @@ async function connectHost() {
   render();
 }
 
+// Keep the manual check available. Only the original request is queried while waiting.
+async function followPayment(selected: PaymentHost, order: Order) {
+  const scope = new AbortController();
+  waiting = scope;
+  try {
+    const result = await waitForPaymentStatus(id => selected.getPaymentStatus(id), order.id, { signal: scope.signal });
+    if (!scope.signal.aborted && selected === host && order === purchase) { status = result; render(); }
+  } catch {
+    if (!scope.signal.aborted && selected === host && order === purchase) {
+      error.textContent = 'The result is still unverified. Check this request again.';
+    }
+  } finally { if (waiting === scope) waiting = undefined; }
+}
+
 async function track(action: 'new' | 'check' | 'resume', readResult: () => Promise<PaymentStatus>) {
+  waiting?.abort();
   const active = lifetime;
   const submitted = action === 'new' ? purchase : undefined;
   reselecting = undefined;
@@ -247,6 +271,7 @@ async function track(action: 'new' | 'check' | 'resume', readResult: () => Promi
     if (active === lifetime && status?.status !== 'included') {
       status = next;
       if (action === 'check' && next.status === 'unknown') checkedUnknown = purchase;
+      if (host && purchase && (next.status === 'pending' || next.status === 'confirmed')) void followPayment(host, purchase);
     }
   } catch (failure) {
     if (active !== lifetime) return;
@@ -291,6 +316,7 @@ function sendOrder(selected: PaymentHost, order: Purchase) {
 
 function submitOrder(order: Order, submit: () => Promise<PaymentStatus>) {
   error.textContent = '';
+  if (!isPaymentRequestId(order.id)) { error.textContent = 'Choose a valid payment request ID.'; return; }
   try {
     // Two checkouts in the same tab share session storage.
     purchase = readPurchase();
@@ -317,7 +343,8 @@ form.addEventListener('submit', event => {
     error.textContent = 'Set the merchant recipient and enter a 15-byte hexadecimal token issuer.';
     return;
   }
-  if (!testnetId.test(recipient.value) || !testnetId.test(faucet.value)) {
+  try { toTestnetAccountId(recipient.value); toTestnetAccountId(faucet.value); }
+  catch {
     error.textContent = 'Enter a Miden testnet address (mtst1…) or 15-byte hexadecimal account ID for the recipient and asset issuer.';
     return;
   }
@@ -342,7 +369,7 @@ async function submitNote() {
   error.textContent = '';
   render();
   try {
-    const { transaction, id } = await readPrivateOrder(privateMode, data, testnetId, selected.address, hostOrigin, nonce);
+    const { transaction, id } = await readPrivateOrder(privateMode, data, selected.address, hostOrigin, nonce);
     if (active.signal.aborted || host !== selected) return;
     if (previous) {
       const saved = readPurchase();

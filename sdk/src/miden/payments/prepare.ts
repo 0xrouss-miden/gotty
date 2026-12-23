@@ -5,6 +5,7 @@ import { validateAmount } from '../amount.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
 import type { ConfirmPrivateDisclosure, PrivateNoteDisclosure } from '../notes/types.ts';
 import { bindOption, type Preparation } from '../proposals/preparation.ts';
+import { busyReview } from '../proposals/selection.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 import { reviewPayment } from './review.ts';
 import { readSendOptions, type SendOptions } from './send-options.ts';
@@ -21,7 +22,7 @@ export async function prepareSend<Mode extends ProvingMode>(io: Preparation<Mode
   const scoped = caller !== undefined || !reusePendingProposal;
   const prepare = async () => {
     check();
-    if ((scoped && (io.transactions.pending || io.approvals.signed)) || (caller && io.approvals.pending)) throw new AccountConflictError('account_busy');
+    if (scoped && io.transactions.pending) throw new AccountConflictError('account_busy');
     const recipientId = accountId(input.to.trim());
     if (recipientId === io.id) throw new PilotError('Enter a different Miden account address.');
     const units = validateAmount(input.amount);
@@ -29,7 +30,7 @@ export async function prepareSend<Mode extends ProvingMode>(io: Preparation<Mode
     const retained = io.approvals.retained?.intent;
     if (retained && (retained.kind !== 'send' || retained.recipient !== recipientId || retained.faucetId !== faucetId ||
         retained.reclaimAtBlock !== undefined || retained.amount !== units || retained.visibility !== input.visibility)) {
-      throw new AccountConflictError('account_busy');
+      throw busyReview(true);
     }
     if (input.visibility === 'private') {
       const { saveNoteFile, confirmDisclosure } = input;
@@ -43,7 +44,7 @@ export async function prepareSend<Mode extends ProvingMode>(io: Preparation<Mode
       kind: 'send', recipient: recipientId, faucetId, amount: units, visibility: 'public',
     }, reusePendingProposal, caller);
   };
-  return io.prepareNote(signal, prepare, scoped);
+  return io.prepareNote(signal, prepare, caller ? 'exclusive' : reusePendingProposal ? 'reopen-send' : 'replace-unsigned', scoped);
 }
 
 export function prepareClaim<Mode extends ProvingMode>(io: Preparation<Mode>, noteId: string,

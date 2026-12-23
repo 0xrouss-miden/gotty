@@ -38,15 +38,19 @@ export function sqliteOrders(db: DatabaseSync, customer: string): OrderStore {
       throw new Error('The payer, recipient or amount differs from the original order.');
     }
     if (typeof row.operation !== 'string') throw new Error('Missing order checkpoint.');
-    const operation = parseOperationHandle(JSON.parse(row.operation), order.accountId);
+    const stored: unknown = JSON.parse(row.operation);
+    const declined = !!stored && typeof stored === 'object' && 'declined' in stored && stored.declined === true;
+    const operation = parseOperationHandle(declined && 'original' in stored ? stored.original : stored, order.accountId);
     if (operation.proposalId !== row.proposal) throw new Error('The proposal differs from the original order.');
-    return { operation, raw: row.operation };
+    if (declined && operation.txId) throw new Error('A submitted payment cannot be declined.');
+    return { operation, raw: row.operation, declined };
   }
 
   return {
     async load(order, signal) {
       signal.throwIfAborted();
-      return read(order)?.operation ?? null;
+      const saved = read(order);
+      return saved?.declined ? 'declined' : saved?.operation ?? null;
     },
     async reserve(order, handle, signal) {
       signal.throwIfAborted();
@@ -56,10 +60,18 @@ export function sqliteOrders(db: DatabaseSync, customer: string): OrderStore {
         review.proposalId, JSON.stringify(review));
       if (result.changes !== 1) throw new Error('Order or proposal already reserved. Check its status.');
     },
+    async denyUnsigned(order, handle, signal) {
+      signal.throwIfAborted();
+      const saved = read(order);
+      if (!saved || saved.declined || saved.operation.txId || handle.txId) return false;
+      const original = mergeOperationHandle(saved.operation, handle);
+      signal.throwIfAborted();
+      return replace.run(JSON.stringify({ declined: true, original }), customer, order.id, saved.raw).changes === 1;
+    },
     async update(order, handle, signal) {
       signal.throwIfAborted();
       const saved = read(order);
-      if (!saved) throw new Error('Missing order reservation.');
+      if (!saved || saved.declined) throw new Error('Missing order reservation.');
       const operation = mergeOperationHandle(saved.operation, handle);
       // Compare and swap. A stale writer must never overwrite a newer transaction.
       if (replace.run(JSON.stringify(operation), customer, order.id, saved.raw).changes !== 1) {

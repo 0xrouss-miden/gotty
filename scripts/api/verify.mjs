@@ -158,9 +158,16 @@ for (const [i, entry] of entries.entries()) {
       const variants = prior.typeParameters?.[0].name.text === 'Mode' ? modes : [''];
       for (const mode of variants) {
         const type = '.' + name + mode;
-        // Check the one additive input explicitly. All prior fields and overloads remain bidirectional.
-        const extra = entry === '.' && name === 'ConnectMidenOptions'
-          ? ' & { reconnect?: { profile: string; session?: string } }' : '';
+        // Check reviewed additive fields explicitly. All prior fields and overloads remain bidirectional.
+        const extra = entry === './dapp' && name === 'PaymentFrameOptions'
+          ? ' & { onPreparationError?: (error: unknown) => void }'
+          : entry === '.' && name === 'ConnectMidenOptions'
+          ? ' & { reconnect?: { profile: string; session?: string } }'
+          : entry === '.' && ['SwapOfferOptions', 'RestoreSwapOfferOptions', 'SwapReturnOptions'].includes(name)
+          ? ' & { signal?: AbortSignal }'
+          : name === 'AccountSnapshot'
+            ? " & { recoveryError?: 'missing_notes' | 'search_failed' | 'import_failed'; historyUnavailable?: true; guardianSessionExpiresAt?: number }"
+            : '';
         lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + extra + ', New' + i + type + '>>; // ' + label);
       }
     }

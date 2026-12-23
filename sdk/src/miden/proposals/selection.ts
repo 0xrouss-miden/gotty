@@ -113,6 +113,14 @@ async function loadMatchingProposal(
   return reportMissingFee(account.importProposal(JSON.stringify(stored)));
 }
 
+export function busyReview(retained: boolean) {
+  const error = new AccountConflictError('account_busy');
+  error.message = retained
+    ? 'Resume the signed approval or explicitly cancel its review before preparing another operation.'
+    : 'Finish or cancel the open review before preparing another operation.';
+  return error;
+}
+
 export async function selectProposal(
   source: ProposalSource, intent: StandardIntent, nonce: number, baseCommitment: string, reusePendingProposal: boolean,
   retainedId?: string,
@@ -157,7 +165,7 @@ export async function selectProposal(
   }
   check();
   if (!draft && incompatibleClaim) throw new PilotError(PRIVATE_CLAIM_RECIPE_ERROR);
-  if (!draft && retainedId) throw new AccountConflictError('account_busy');
+  if (!draft && retainedId) throw busyReview(true);
   draft ??= await buildLocalProposal(client, rpc, account, signer, nonce + 1, baseCommitment,
     intent.kind === 'send' ? intent : { noteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.note.id }, signal);
   const { proposal } = draft;

@@ -1,5 +1,26 @@
 export class PilotError extends Error {}
 
+export class ReviewExpiredError extends PilotError {
+  readonly code: 'review_expired' | 'recovery_block_reached';
+
+  constructor(code: ReviewExpiredError['code']) {
+    super(code === 'recovery_block_reached'
+      ? 'The payment has reached its recovery block. Choose a later block and review it again.'
+      : 'The review expired. Prepare the transaction again.');
+    this.name = 'ReviewExpiredError';
+    this.code = code;
+  }
+}
+
+export class LocalProverUnavailableError extends PilotError {
+  readonly code = 'local_prover_unavailable';
+
+  constructor() {
+    super('Local proving requires a browser with Web Worker support and access to the proof worker and its WebAssembly.');
+    this.name = 'LocalProverUnavailableError';
+  }
+}
+
 export class InsufficientBalanceError extends PilotError {
   readonly code = 'insufficient_balance';
   readonly reason: 'asset' | 'fee';
@@ -70,6 +91,17 @@ export class WalletRequestError extends PilotError {
   }
 }
 
+/** Only raised when a new, unpublished proposal's offline spending prompt was refused. */
+export class SpendingSignatureRejectedError extends WalletRequestError {
+  readonly proposalId: string;
+
+  constructor(proposalId: string, cause: WalletRequestError) {
+    super('wallet_request_rejected', cause.providerCode, cause);
+    this.name = 'SpendingSignatureRejectedError';
+    this.proposalId = proposalId;
+  }
+}
+
 export class AccountConflictError extends PilotError {
   readonly code: 'account_busy' | 'account_state_changed';
 
@@ -79,6 +111,26 @@ export class AccountConflictError extends PilotError {
       : 'The account state changed. Refresh and review the transaction again.', { cause });
     this.name = 'AccountConflictError';
     this.code = code;
+  }
+}
+
+export class GuardianCompatibilityError extends PilotError {
+  readonly code = 'guardian_incompatible';
+  readonly reason: 'environment' | 'version' | 'sessions';
+
+  constructor(reason: GuardianCompatibilityError['reason'], message: string) {
+    super(message);
+    this.name = 'GuardianCompatibilityError';
+    this.reason = reason;
+  }
+}
+
+export class GuardianUnavailableError extends PilotError {
+  readonly code = 'guardian_unavailable';
+
+  constructor(cause?: unknown) {
+    super('Guardian is unavailable. Try again.', { cause });
+    this.name = 'GuardianUnavailableError';
   }
 }
 

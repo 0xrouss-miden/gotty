@@ -6,10 +6,11 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { whileActive } from '../../lifetime.ts';
 import { canonicalWord } from '../address.ts';
 import { PilotError } from '../errors.ts';
-import { proveLocally } from '../proving/local-prover.ts';
+import { proveLocally, startLocalProver } from '../proving/local-prover.ts';
 import { notify } from '../../notifications.ts';
 import { sameReviewedOperation } from '../operation-recovery/handle.ts';
 import { inspectOperation, rpcTip } from '../operation-recovery/chain.ts';
+import { isSubmissionOutcomeUnknown } from './submission-error.ts';
 import { privateSendReceipt, type readPrivateSendFile } from '../operation-recovery/private-receipt.ts';
 import type { ProverDisclosure, ProvingMode } from '../proving/policy.ts';
 import type { Progress, Snapshot } from '../account/types.ts';
@@ -101,7 +102,11 @@ export class TransactionLifecycle {
     if (save) await whileActive(signal, () => save(operation, signal));
   }
 
-  async execute(approved: ApprovedOperation, request: () => Promise<TransactionRequest>, signal: AbortSignal, progress: Progress): Promise<void> {
+  prepareProver(signal: AbortSignal) {
+    return this.#io.prover.mode === 'local' ? startLocalProver(signal) : undefined;
+  }
+
+  async execute(approved: ApprovedOperation, request: () => Promise<TransactionRequest>, signal: AbortSignal, progress: Progress, worker?: Worker): Promise<void> {
     const attempt: Attempt = { ...approved, scanFrom: approved.operation.scanFrom, phase: { kind: 'preparing' } };
     this.#state = { kind: 'pending', attempt };
     const signed = await request();
@@ -109,7 +114,7 @@ export class TransactionLifecycle {
     this.#io.check(signal);
     const execution = await this.#io.client.transactions.executeRequest(approved.operation.accountId, signed);
     attempt.phase = { kind: 'executed', execution, eligible: false };
-    await this.#proveAndSubmit(attempt, signal, progress);
+    await this.#proveAndSubmit(attempt, signal, progress, worker);
   }
 
   async retryProof(signal: AbortSignal, progress: Progress): Promise<void> {
@@ -123,16 +128,18 @@ export class TransactionLifecycle {
     await this.#proveAndSubmit(attempt, signal, progress);
   }
 
-  async #proveAndSubmit(attempt: Attempt, signal: AbortSignal, progress: Progress): Promise<void> {
+  async #proveAndSubmit(attempt: Attempt, signal: AbortSignal, progress: Progress, worker?: Worker): Promise<void> {
     const check = () => this.#io.check(signal);
     if (attempt.phase.kind !== 'executed') throw new Error('Execute the transaction locally before proving it.');
-    const { execution } = attempt.phase;
+    const { execution, eligible: retry } = attempt.phase;
+    const checkInput = attempt.verifyRecallInput ?? (retry && attempt.inputNoteId
+      ? (active: AbortSignal) => this.#verifyRetryInput(attempt, active) : undefined);
     check();
-    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
+    if (checkInput) await checkInput(signal);
     check();
     const prover = this.#io.prover;
     const proof = prover.mode === 'local'
-      ? await proveLocally(execution, signal)
+      ? await proveLocally(execution, signal, worker)
       : await execution.prove({ prover: TransactionProver.newRemoteProver(prover.url, 35_000n) });
     check();
     const expiration = proof.proof.expirationBlockNumber();
@@ -140,7 +147,9 @@ export class TransactionLifecycle {
     const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
     await this.saveOperation(operation, signal);
     check();
-    // A slow store can outlast the proof. A slow height lookup can outlast the reservation.
+    // Both the store and the input lookup can outlast the proof or the reservation.
+    if (checkInput) await checkInput(signal);
+    check();
     const verify = attempt.verifyCheckpoint;
     if (verify) await whileActive(signal, () => verify(operation, signal));
     check();
@@ -148,16 +157,12 @@ export class TransactionLifecycle {
     check();
     notify(() => progress('submitting'));
     if (verify) await whileActive(signal, () => verify(operation, signal));
-    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(signal);
     check();
     attempt.operation = operation;
     // From this point on, a local exception cannot establish that the payment failed.
     attempt.phase = { kind: 'tracking' };
     const submission = await proof.submit().catch((error: unknown) => {
-      // Web SDK 0.19.0 conveys Rust's SubmissionOutcomeUnknown in the error chain, without a JS code.
-      // An unrecognized failure stays available for ordinary receipt tracking.
-      if (this.#attempt === attempt && !signal.aborted && error instanceof Error &&
-          error.message.startsWith(`failed to submit proven transaction: submission of transaction ${txId} came back without a definite outcome,`)) {
+      if (this.#attempt === attempt && !signal.aborted && isSubmissionOutcomeUnknown(error, txId)) {
         attempt.phase = { kind: 'uncertain', proof, txId, txExpiresAt: expiration, eligible: false };
       }
       throw error;
@@ -212,30 +217,17 @@ export class TransactionLifecycle {
         throw new PilotError('The account has not synchronized through the observed block. Check the transaction status.');
       }
     }
-    if (attempt.inputNoteId) {
-      // A different account may have consumed this note above the local note store's sync height.
-      const note = await this.#io.client.notes.get(attempt.inputNoteId);
-      const hex = note?.nullifier();
-      note?.free?.();
-      if (!hex) throw new PilotError('Cannot check the input note. Refresh the transaction status.');
-      const nullifier = Word.fromHex(hex);
-      try {
-        const height = await this.#io.rpc.getNullifierCommitHeight(nullifier, attempt.operation.scanFrom);
-        if (height !== undefined) {
-          attempt.phase = { kind: 'tracking' };
-          throw new PilotError('The input note was already consumed. Check the transaction status.');
-        }
-      } finally { nullifier.free?.(); }
-    }
+    if (attempt.inputNoteId) await this.#verifyRetryInput(attempt, active);
+    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(active);
+    check();
     // The chain can advance during either check. Reuse the identical proof only within its lifetime.
     const verify = attempt.verifyCheckpoint;
     if (verify) await whileActive(active, () => verify(attempt.operation, active));
     check();
-    if (needsCatchUp || attempt.inputNoteId || verify) await checkTip();
+    if (needsCatchUp || attempt.inputNoteId || attempt.verifyRecallInput || verify) await checkTip();
     check();
     notify(() => progress('submitting'));
     if (verify) await whileActive(active, () => verify(attempt.operation, active));
-    if (attempt.verifyRecallInput) await attempt.verifyRecallInput(active);
     check();
     // Spend the single retry before crossing the network, including if its acknowledgement is lost.
     attempt.phase = { kind: 'tracking' };
@@ -246,6 +238,37 @@ export class TransactionLifecycle {
     await accepted.apply();
     this.#io.check();
     notify(() => progress('confirming'));
+  }
+
+  async #inputAvailable(attempt: Attempt) {
+    if (!attempt.inputNoteId) return true;
+    const note = await this.#io.client.notes.get(attempt.inputNoteId);
+    try { return Boolean(note?.isAuthenticated() && !note.isConsumed()); }
+    finally { note?.free?.(); }
+  }
+
+  // A different account may have consumed this note above the local store's sync height.
+  async #verifyRetryInput(attempt: Attempt, signal: AbortSignal): Promise<void> {
+    if (!attempt.inputNoteId) return;
+    this.#io.check(signal);
+    const consumed = (): never => {
+      attempt.phase = { kind: 'tracking' };
+      throw new PilotError('The input note was already consumed. Check the transaction status.');
+    };
+    const note = await this.#io.client.notes.get(attempt.inputNoteId);
+    let hex: string | undefined;
+    try {
+      this.#io.check(signal);
+      if (note?.isConsumed()) consumed();
+      if (note?.isAuthenticated()) hex = note.nullifier();
+    } finally { note?.free?.(); }
+    if (!hex) throw new PilotError('Cannot check the input note. Refresh the transaction status.');
+    const nullifier = Word.fromHex(hex);
+    try {
+      const height = await this.#io.rpc.getNullifierCommitHeight(nullifier, attempt.operation.scanFrom);
+      this.#io.check(signal);
+      if (height !== undefined) consumed();
+    } finally { nullifier.free?.(); }
   }
 
   #recordConfirmation(attempt: Attempt | undefined, operation: OperationHandle, receipt: Receipt): void {
@@ -281,7 +304,9 @@ export class TransactionLifecycle {
     } else {
       if (attempt.phase.kind === 'executed') {
         attempt.phase.eligible = !operation.txId && delta?.proposalId === operation.proposalId &&
-          delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce;
+          delta.status === 'candidate' && canonicalNonce + 1 === operation.nonce &&
+          canonicalWord(canonical.commitment) === attempt.initialCommitment && localCommitment === attempt.initialCommitment &&
+          await this.#inputAvailable(attempt);
         return;
       }
       if (attempt.phase.kind !== 'uncertain') return;
@@ -297,10 +322,7 @@ export class TransactionLifecycle {
       const sameAccount = canonicalNonce + 1 === operation.nonce && canonicalWord(canonical.commitment) === attempt.initialCommitment &&
         localCommitment === attempt.initialCommitment;
       if (!candidate || !scannedToTip || !sameAccount) return;
-      // Another account can consume the offer without changing this account's nonce.
-      const note = attempt.inputNoteId ? await this.#io.client.notes.get(attempt.inputNoteId) : undefined;
-      try { submission.eligible = !attempt.inputNoteId || Boolean(note?.isAuthenticated() && !note.isConsumed()); }
-      finally { note?.free?.(); }
+      submission.eligible = await this.#inputAvailable(attempt);
     }
   }
 }

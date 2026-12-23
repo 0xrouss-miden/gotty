@@ -59,7 +59,7 @@ async function prepareSuppliedClaim<Mode extends ProvingMode>(io: Preparation<Mo
   const { reusePendingProposal = false } = options;
   return io.prepareNote(signal, async () => {
     check();
-    if (io.transactions.pending || io.approvals.pending) throw new AccountConflictError('account_busy');
+    if (io.transactions.pending) throw new AccountConflictError('account_busy');
     if (request.kind === 'nonFungible') {
       const authenticated = await authenticatePrivateNonFungibleClaim(io.client, io.rpc, io.config, noteBytes, request.payment, request.confirm, signal);
       check();

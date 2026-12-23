@@ -124,6 +124,7 @@ test('a failed read keeps what was found and continues from there', async t => {
     return (await read(ids)).slice(1);
   };
   await run.resume();
+  assert.equal(run.error, 'search_failed');
   assert.equal(await importFound(), false);
   assert.deepEqual(f.imported, [f.recent]);
   const { from } = saves.at(-1)!;
@@ -135,8 +136,47 @@ test('a failed read keeps what was found and continues from there', async t => {
     assert.equal(f.ranges[0][1], from - 1, attempt);
   }
   assert.equal(await importFound(), true);
+  assert.equal(run.error, undefined);
   assert.deepEqual(f.imported, [f.recent, f.old], 'a retry does not repeat a payment');
   assert.deepEqual(saves.at(-1), { from: 0, to: f.height, open: [f.recent, f.old], scripts: f.scripts });
+});
+
+test('a permanently omitted note leaves a retryable interval without hiding older payments or its neighbors', async t => {
+  const f = await busyTag(t);
+  const { run, saves, importFound } = f.search();
+  const read = f.rpc.getNotesById;
+  f.rpc.getNotesById = ids => read(ids.filter(id => id.toString() !== f.claimed));
+  await run.resume();
+  assert.equal(run.error, 'missing_notes');
+  assert.equal(await importFound(), false);
+  assert.deepEqual(f.imported, [f.recent, f.old]);
+  const saved = saves.at(-1)!;
+  assert.deepEqual(saved.pending, [[1_900_001, f.height]]);
+  assert.equal(saved.from, 0);
+  f.ranges.length = 0;
+  await run.resume();
+  assert.equal(await importFound(), false);
+  assert.deepEqual(f.ranges, saved.pending);
+  assert.deepEqual(f.imported, [f.recent, f.old]);
+
+  f.rpc.getNotesById = read;
+  f.ranges.length = f.imported.length = 0;
+  const reload = f.search({ saved });
+  await reload.run.resume();
+  assert.equal(await reload.importFound(), true);
+  assert.equal(reload.run.error, undefined);
+  assert.deepEqual(f.ranges, saved.pending, 'a new session retries only the unfinished interval');
+  assert.deepEqual(reload.saves.at(-1), { from: 0, to: f.height, open: [f.recent, f.old], scripts: f.scripts });
+});
+
+test('abort before the first block lookup stops a new search without contacting the RPC', async t => {
+  const f = await busyTag(t);
+  const stop = new AbortController();
+  const { run } = f.search({ check: () => stop.signal.throwIfAborted() });
+  const result = run.resume();
+  stop.abort();
+  await result;
+  assert.deepEqual(f.ranges, []);
 });
 
 test('the next session reads only later blocks and the payments left unclaimed', async t => {
@@ -197,6 +237,7 @@ test('a record that cannot be trusted starts a new search', async t => {
     // The last three are an invalid ID, a note this chain does not have and a note for another account.
     open: [undefined, 'all', [1], ['0x01'], [f.old.toUpperCase()], ['0x' + 'f'.repeat(64)], [f.old, '0x' + '01'.repeat(32)], [f.old, f.foreign]],
     scripts: [undefined, 'the scripts of another Miden version'],
+    pending: [null, 1, 'bad', [[0]], [[0, 1000]], [[3, 5], [4, 6]], [[10, 11]]],
   })) for (const value of values) assert.deepEqual(await ranges({ ...saved, [field]: value }), [[0, 1_000]], `${field}: ${String(value)}`);
   for (const value of [undefined, null, 1, 'damaged', []]) assert.deepEqual(await ranges(value), [[0, 1_000]]);
 });
@@ -208,11 +249,13 @@ test('many payments reach the account a few at a time, and one that fails is not
   await run.resume();
   f.refuse.push(new Error('Unavailable'));
   assert.equal(await importFound(), false);
+  assert.equal(run.error, 'import_failed');
   assert.equal(f.imported.length, 9);
   f.refuse.push(new Error('Unavailable'));
   assert.equal(await importFound(), false);
   assert.equal(f.imported.length, 12);
   assert.equal(await importFound(), true);
+  assert.equal(run.error, undefined);
   assert.equal(f.imported.length, 13);
 });
 

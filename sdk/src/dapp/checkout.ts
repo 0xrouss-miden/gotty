@@ -2,7 +2,8 @@ import type {
   OperationUpdate, PrivateClaimReview, PrivateNoteDisclosure, ProvingMode, Review, SwapAsset, SwapFillReview,
 } from '../index.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../miden/errors.ts';
-import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
+import { inOperationWindow, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
+import { notify } from '../notifications.ts';
 import { accountIdHex } from './account-id.ts';
 import { withHostDecision } from './decision.ts';
 import { checkPrivatePayment, privateDelivery, privateSendFingerprint, type PrivateSendReview } from './delivery.ts';
@@ -20,6 +21,12 @@ const sameAsset = (a: SwapAsset, b: SwapAsset) => a.amount === b.amount && a.fau
 /** Match a frame request to a prepared review before asking the host to approve it. */
 export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOptions<Mode>, origin: string, signal: AbortSignal, check: () => void) {
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
+  const reportFailure = options.onPreparationError?.bind(options);
+  function preparationFailed(error: unknown): never {
+    check();
+    if (reportFailure) notify(() => reportFailure(error));
+    throw error;
+  }
   const sessionLifetime = session.signal;
   const outputReader = options.publicPaymentOutput === true && typeof session.getPublicPaymentOutput === 'function'
     ? session.getPublicPaymentOutput.bind(session) : undefined;
@@ -52,7 +59,9 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
         recipient: intent.to, faucetId: intent.faucetId, amount: intent.amount }), signal));
       check();
       if (inspect !== true) return orders.deny(order);
-      const prepared = await session.prepareSend({ ...intent, reusePendingProposal: false });
+      let prepared: Review;
+      try { prepared = await session.prepareSend({ ...intent, signal, reusePendingProposal: false }); }
+      catch (error) { return preparationFailed(error); }
       const review = Object.freeze({ ...prepared, operation: Object.freeze({ ...prepared.operation }) });
       try {
         check();
@@ -91,7 +100,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
     checkRead();
     if (output === null) return null;
     const { txId: verifiedId, block, noteId, bytes } = output;
-    if (verifiedId !== txId || !isWordId(noteId) || !Number.isInteger(block) || block < operation.scanFrom || block > operation.txExpiresAt ||
+    if (verifiedId !== txId || !isWordId(noteId) || !inOperationWindow(operation, block) ||
         !(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 64 * 1024) throw new PaymentHostError('unavailable');
     const noteBytes = btoa(Array.from(new Uint8Array(bytes), byte => String.fromCharCode(byte)).join(''));
     // Another tab can replace or delete the original reservation while Guardian and the node are being read.
@@ -173,7 +182,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
       } catch (error) {
         check();
         if (consent.allowed === false) return orders.deny(order);
-        throw error;
+        return preparationFailed(error);
       }
       const review = Object.freeze({ ...prepared, pay: Object.freeze({ ...prepared.pay }), receive: Object.freeze({ ...prepared.receive }),
         operation: Object.freeze({ ...prepared.operation }) });
@@ -217,7 +226,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
         if (consent.allowed === true && error instanceof PrivateClaimUnavailableError && error.noteId === noteId) {
           throw new PaymentHostError('note_unavailable');
         }
-        throw error;
+        return preparationFailed(error);
       }
       const review = Object.freeze({ ...prepared, operation: Object.freeze({ ...prepared.operation }) });
       try {
@@ -282,7 +291,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
       } catch (error) {
         check();
         if (consent.allowed === false) return orders.deny(order);
-        throw error;
+        return preparationFailed(error);
       }
       try {
         check();

@@ -9,7 +9,7 @@
 
 ## Check for an exact transaction and block
 
-An order can have two checkpoints. The first identifies the reviewed proposal. The second adds the transaction ID and expiry before broadcast. Save both or merge them without losing the second one. The [single-tab example](./first-payment.ts) uses these three helpers from `@gotty/miden/operations` in development builds from 0.24.0-dev.0.
+An order can have two checkpoints. The first identifies the reviewed proposal. The second adds the transaction ID and expiry before broadcast. Save both or merge them without losing the second one. The [single-tab example](./first-payment.ts) uses these helpers from `@gotty/miden/operations`.
 
 - `parseOperationHandle(value, session.id)` validates the JSON fields and account and returns a frozen copy. A session also checks its Guardian on lookup. Only use records your own app associates with the expected order.
 - `mergeOperationHandle(previous, update)` keeps the transaction ID if a review-only update arrives later. It rejects a different proposal, signer account, Guardian, approval window or execution. Use an atomic read and update in a shared store.
@@ -35,7 +35,15 @@ The default 90-second timeout includes outstanding reads. A `TimeoutError` means
 
 If Guardian loses the reply to a signed approval, keep the matching review open and let the user [resume that approval](./payments.md#send-usdcx-and-claim-notes). If the proof or network submission fails later, [check the original attempt](#resend-a-transaction-from-the-same-session). A different device can read the saved checkpoint. Resuming a retained signature or resending a proof needs the same open session.
 
+For a one-off check, `isIncludedReceipt(handle, receipt)` applies the same transaction, proposal and block limits. A busy account delays polling within the same timeout budget. The SDK scans the full eligible block range again before declaring expiry so that a late index entry in an earlier block can still be found.
+
 ## Recover an operation after a reload
+
+Only `SpendingSignatureRejectedError` for this proposal identifies a refusal during the offline spend prompt before publication. A store can atomically close the matching unsigned reservation as declined. Keep the order ID terminal. Treat a generic provider error, even code `4001`, or an interrupted publication as unresolved. Check the original operation and never sign again automatically.
+
+An `ApprovalPublicationError` can leave a signature in memory even when the account shows no pending transaction. Offer to resume that exact approval in the current session, or let the owner cancel its review. If the local worker fails to start during resume, the signature remains available for another attempt in that session. When retrying a proof for a claim or swap, the SDK rechecks the input before proving and again before the final height and reservation checks.
+
+Closing the session discards the in-memory signature. After reload, reconcile the original order with its saved handle, Guardian and the recipient's records. An unpublished proposal may remain `unknown` indefinitely. If a signed proposal has no transaction checkpoint, elapsed time alone cannot establish that no other device submitted it. Keep the reservation for manual reconciliation. Only offer a separate purchase after resolving the original outcome and obtaining fresh consent.
 
 The [durable payment guide](./durable-payment.ts) shows how a host can look up a public USDCx invoice from a second device. The store reserves the order before approval, merges the transaction before broadcast and rejects a competing proposal. An existing reservation only permits a status check in the example.
 

@@ -12,8 +12,9 @@ export {
   type Eip1193Provider, type EvmSignerSession, type EvmWallet, type SignTypedData,
 } from './evm.ts';
 export {
-  AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianSessionEndedError,
-  InsufficientBalanceError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, WalletRequestError,
+  AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianCompatibilityError,
+  GuardianSessionEndedError, GuardianUnavailableError, InsufficientBalanceError, LocalProverUnavailableError, PilotError,
+  PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError,
 } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { ProvingMode, ProverDisclosure } from './miden/proving/policy.ts';
@@ -47,6 +48,7 @@ export type {
 } from './miden/candidate-recovery/index.ts';
 
 export { midenTestnet } from './miden/network.ts';
+export { getPrivateNoteInbox, type PrivateInboxNote } from './miden/notes/inbox.ts';
 
 /** The browser API. Keep provider clients and approval state private to the session. */
 export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotWallet<Mode>,
@@ -103,9 +105,8 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
   const active = AbortSignal.any([signal, lifetime.signal]);
   const reconnect = preference === undefined ? undefined
     : await whileActive(active, () => browserReconnection(preference, config, wallet.address, active));
-  const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey).catch(error => {
+  const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey, reconnect?.forget).catch(error => {
     lifetime.abort();
-    reconnect?.forget();
     throw error;
   });
   binding.signal.addEventListener('abort', () => lifetime.abort(), { once: true });

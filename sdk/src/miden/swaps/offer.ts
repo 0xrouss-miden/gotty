@@ -3,7 +3,7 @@ import {
   NoteId, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
   type MidenClient, type NoteDetails, type RpcClient, type TransactionSummary,
 } from '@miden-sdk/miden-sdk';
-import { noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
+import { nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
 import { GOLDILOCKS_MODULUS } from '../notes/serial.ts';
 import { whileActive } from '../../lifetime.ts';
 import { validateAmount } from '../amount.ts';
@@ -78,65 +78,70 @@ export async function authenticateSwapOffer<Mode extends ProvingMode>(
   accountId: string, { noteBytes, noteId: originalId, confirmDisclosure }: SwapFillOptions<Mode>, signal: AbortSignal,
 ): Promise<VerifiedSwapOffer> {
   signal.throwIfAborted();
-  let file: NoteFile, id: NoteId;
+  const scope = nativeHandleScope(), { own } = scope;
   try {
-    file = NoteFile.deserialize(noteBytes);
-    id = NoteId.fromHex(originalId);
-  } catch {
-    throw new PilotError('Supply the original swap note file and offer ID.');
-  }
-  const noteId = id.toString();
-  const full = file.note();
-  const details = full ?? file.noteDetails();
-  if (!details) throw new PilotError('This file has no swap offer details.');
-  const terms = readTerms(details);
-  if (full) {
-    const metadata = full.metadata();
-    if (full.id().toString() !== noteId || metadata.noteType() !== NoteType.Private ||
-        metadata.tag().asU32() !== terms.tag || full.attachments().length) {
-      throw new PilotError('The offer ID or metadata differs from this private SWAP.');
+    let file: NoteFile, noteId: string;
+    try {
+      file = own(NoteFile.deserialize(noteBytes));
+      noteId = own(NoteId.fromHex(originalId)).toString();
+    } catch {
+      throw new PilotError('Supply the original swap note file and offer ID.');
     }
-    expectedPayback(terms, metadata.sender(), accountId);
-  } else {
-    // A bare NoteDetails file can have a zero sync hint. Only the canonical header authenticates its tag.
-    const hint = file.noteTag()?.asU32();
-    if (hint && hint !== terms.tag) throw new PilotError('The file tag differs from the swap asset pair.');
-  }
-  const { pay, receive } = terms;
-  const disclosure: SwapFillDisclosure<Mode> = {
-    action: 'swap-fill', accountId, noteId, pay, receive,
-    guardian: { url: network.guardianUrl, receives: 'full-input-note' },
-    rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
-    prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
-  };
-  if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure(disclosure, signal)) !== true) {
-    throw new PilotError('Permission is required before sharing the private swap offer.');
-  }
-  signal.throwIfAborted();
-  const [fetched] = await rpc.getNotesById([id]);
-  signal.throwIfAborted();
-  if (!fetched) throw new PilotError('This swap offer has not been included on Miden Testnet yet.');
-  const metadata = fetched.metadata;
-  if (fetched.noteId.toString() !== noteId || metadata.noteType() !== NoteType.Private ||
-      metadata.tag().asU32() !== terms.tag || fetched.attachments.length) {
-    throw new PilotError('The on-chain offer differs from the selected private SWAP.');
-  }
-  const note = new Note(details.assets(), metadata, details.recipient());
-  if (note.id().toString() !== noteId) throw new PilotError('The swap file does not match the on-chain commitment.');
-  const maker = metadata.sender();
-  const paybackNoteId = expectedPayback(terms, maker, accountId);
-  const proof = fetched.inclusionProof;
-  const location = proof.location();
-  const inclusion = { block: location.blockNum(), index: location.blockNoteTreeIndex() };
-  const header = await rpc.getBlockHeaderByNumber(inclusion.block);
-  signal.throwIfAborted();
-  if (header.blockNum() !== inclusion.block ||
-      !proof.notePath().verify(BigInt(inclusion.index), Word.fromHex(noteId), header.noteRoot())) {
-    throw new PilotError('The swap offer has no matching proof in its Miden block.');
-  }
-  const imported = await storeAuthenticatedNote(client, note, proof, signal);
-  if (imported.status === 'consumed') throw new PilotError('This swap offer has already been filled.');
-  return { noteId, makerId: maker.toString(), pay, receive, paybackNoteId, inclusion };
+    const full = file.note();
+    const details = full ?? file.noteDetails();
+    if (!details) throw new PilotError('This file has no swap offer details.');
+    const terms = readTerms(own(details));
+    if (full) {
+      const metadata = own(full.metadata());
+      if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
+          own(metadata.tag()).asU32() !== terms.tag || full.attachments().map(own).length) {
+        throw new PilotError('The offer ID or metadata differs from this private SWAP.');
+      }
+      expectedPayback(terms, own(metadata.sender()), accountId);
+    } else {
+      // A bare NoteDetails file can have a zero sync hint. Only the canonical header authenticates its tag.
+      const tag = file.noteTag();
+      const hint = tag && own(tag).asU32();
+      if (hint && hint !== terms.tag) throw new PilotError('The file tag differs from the swap asset pair.');
+    }
+    const { pay, receive } = terms;
+    const disclosure: SwapFillDisclosure<Mode> = {
+      action: 'swap-fill', accountId, noteId, pay, receive,
+      guardian: { url: network.guardianUrl, receives: 'full-input-note' },
+      rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
+      prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
+    };
+    if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure(disclosure, signal)) !== true) {
+      throw new PilotError('Permission is required before sharing the private swap offer.');
+    }
+    signal.throwIfAborted();
+    // The browser RPC takes ownership of all IDs in this array.
+    const [fetched, extra] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    signal.throwIfAborted();
+    if (!fetched) throw new PilotError('This swap offer has not been included on Miden Testnet yet.');
+    const metadata = own(fetched.metadata);
+    if (extra || own(fetched.noteId).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
+        own(metadata.tag()).asU32() !== terms.tag || fetched.attachments.map(own).length) {
+      throw new PilotError('The on-chain offer differs from the selected private SWAP.');
+    }
+    const note = own(new Note(own(details.assets()), metadata, own(details.recipient())));
+    if (own(note.id()).toString() !== noteId) throw new PilotError('The swap file does not match the on-chain commitment.');
+    const maker = own(metadata.sender());
+    const paybackNoteId = expectedPayback(terms, maker, accountId);
+    const proof = own(fetched.inclusionProof);
+    const location = own(proof.location());
+    const inclusion = { block: location.blockNum(), index: location.blockNoteTreeIndex() };
+    const header = own(await rpc.getBlockHeaderByNumber(inclusion.block));
+    signal.throwIfAborted();
+    if (header.blockNum() !== inclusion.block ||
+        !own(proof.notePath()).verify(BigInt(inclusion.index), own(Word.fromHex(noteId)), own(header.noteRoot()))) {
+      throw new PilotError('The swap offer has no matching proof in its Miden block.');
+    }
+    const imported = await storeAuthenticatedNote(client, note, proof, signal);
+    signal.throwIfAborted();
+    if (imported.status === 'consumed') throw new PilotError('This swap offer has already been filled.');
+    return { noteId, makerId: maker.toString(), pay, receive, paybackNoteId, inclusion };
+  } finally { scope.close(); }
 }
 
 /** The independently reconstructed return ID commits to the target, asset, metadata and empty attachments. */

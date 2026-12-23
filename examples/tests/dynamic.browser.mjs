@@ -178,6 +178,89 @@ test('recovered activity identifies equal payments by note without a transaction
   assert.deepEqual(await calls(), [[[1, ids[2]]], 0, 0]);
 });
 
+test('a history outage keeps this session’s earlier notes and actions until an empty result or wallet change', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  const history = Array.from({ length: 14 }, (_, index) => {
+    const noteId = '0x' + (14 - index).toString(16).padStart(64, '0');
+    const assets = [{ kind: 'fungible', assetId: '0x' + '33'.repeat(15), amount: '1000' }];
+    return { nonce: 14 - index, timestamp: '2026-01-01T12:00:00Z', inputNotes: [],
+      outputNotes: [{ noteId, tag: 'p2id', noteType: index === 13 ? 'private' : 'public', assets }] };
+  });
+  const oldest = history.at(-1).outputNotes[0];
+  await page.evaluate(({ history, oldest }) => {
+    window.signing.history = history;
+    window.signing.noteFile = { nonce: 1, noteId: oldest.noteId, assets: [{ faucetId: oldest.assets[0].assetId }], bytes: [1] };
+  }, { history, oldest });
+  const rows = page.locator('li').filter({ has: page.locator('details.activity-details') });
+  const warning = page.getByRole('status').filter({ hasText: 'Payment history is temporarily unavailable.' });
+  const empty = page.getByText('No transactions yet.', { exact: true });
+  const download = button('Download note file');
+  const refresh = async changes => {
+    await page.evaluate(changes => { Object.assign(window.signing, changes); }, changes);
+    await button('Refresh').click();
+  };
+  await button('Connect to Miden').click();
+  await rows.nth(11).waitFor();
+  for (const index of [12, 13]) {
+    await button('Show earlier activity').click();
+    await rows.nth(index).waitFor();
+  }
+  await refresh({ historyUnavailable: true, balance: 7000n });
+  await warning.filter({ hasText: 'may be out of date' }).waitFor();
+  await page.getByText('7000 base units', { exact: true }).waitFor();
+  assert.deepEqual([await rows.count(), await empty.count()], [14, 0]);
+  const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  assert.equal(file.suggestedFilename(), `miden-note-${oldest.noteId}.json`);
+  await button('Deliver note').click();
+  await page.getByRole('dialog', { name: 'Deliver private note' }).getByRole('button', { name: 'Cancel' }).click();
+  await refresh({ historyUnavailable: false, history: [] });
+  await empty.waitFor();
+  assert.deepEqual([await warning.count(), await rows.count(), await download.count()], [0, 0, 0]);
+
+  await refresh({ history });
+  await rows.nth(11).waitFor();
+  assert.equal(await rows.count(), 12);
+  await refresh({ historyUnavailable: true });
+  await warning.filter({ hasText: 'may be out of date' }).waitFor();
+  const other = '0x' + '77'.repeat(20);
+  await page.evaluate(address => {
+    window.signing.otherWallet = address;
+    window.signing.updateUser({ sessionId: 'replacement' });
+  }, other);
+  await button('Connect to Miden').click();
+  await page.getByText(other, { exact: true }).waitFor();
+  await warning.waitFor();
+  assert.doesNotMatch(await warning.innerText(), /out of date/);
+  assert.deepEqual([await rows.count(), await empty.count(), await download.count()], [0, 0, 0]);
+  assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
+});
+
+test('the demo waits for both a transaction and a block before announcing inclusion', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  await button('Connect to Miden').click();
+  const proposalId = '0x' + '11'.repeat(32), txId = '0x' + '22'.repeat(32);
+  const notice = page.locator('main.dashboard .notice');
+  const link = notice.getByRole('link', { name: 'View transaction' });
+  const refresh = async receipt => {
+    await page.evaluate(receipt => { window.signing.receipt = receipt; }, receipt);
+    await button('Refresh').click();
+  };
+  for (const receipt of [{ proposalId }, { proposalId, txId }, { proposalId, block: 101 }]) {
+    await refresh(receipt);
+    await notice.filter({ hasText: 'Guardian confirmed the proposal. Inclusion is unverified.' }).waitFor();
+    assert.match(await notice.getAttribute('class'), /\binfo\b/);
+    assert.equal(await link.count(), 0);
+    await refresh({ proposalId, txId, block: 101 });
+    await notice.filter({ hasText: 'Transaction confirmed on Miden · Block 101.' }).waitFor();
+    assert.match(await notice.getAttribute('class'), /\bsuccess\b/);
+    assert.ok((await link.getAttribute('href')).endsWith('/tx/' + txId));
+  }
+});
+
 test('the demo shows which private payments were claimed without a wallet request', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(5000);
@@ -227,10 +310,10 @@ test('the demo shows which private payments were claimed without a wallet reques
   await change({}, 'focus');
   await asked([]);
 
-  // A failure stops the check without an error on the page. A hidden page asks nothing.
+  // A failed lookup leaves other notes eligible. A hidden page asks nothing.
   await page.evaluate(() => localStorage.clear());
   await open({ claimFailure: true });
-  await asked([payments[0]]);
+  await asked(payments);
   await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
   await change({ claimFailure: false, claimed: ids }, 'visibilitychange');
   await asked([]);
@@ -279,19 +362,23 @@ test('the demo shows which private payments were claimed without a wallet reques
   await asked([payments[0]]);
   assert.equal(await signal.evaluate(({ aborted }) => aborted), true);
 
-  // Each check covers the ten newest payments without a known claim.
+  // The ten-read budget rotates past a persistent failure to reach older payments.
   await open({});
   await asked(payments);
   const many = Array.from({ length: 12 }, (_, index) => [30 - index, '0x' + index.toString(16).padStart(64, '0')]);
   await page.evaluate(many => {
     const [{ outputNotes: [note], ...entry }] = window.signing.history;
     window.signing.history = many.map(([nonce, noteId]) => ({ ...entry, nonce, outputNotes: [{ ...note, noteId }] }));
-    window.signing.claimed = [many[0][1]];
+    window.signing.failingNote = many[0][1];
+    window.signing.claimed = [many[11][1]];
   }, many);
   await button('Refresh').click();
   await asked(many.slice(0, 10));
   await change({}, 'focus');
-  await asked(many.slice(1, 11));
+  await asked([...many.slice(10), ...many.slice(0, 8)]);
+  await rows.last().getByText('Claimed by the recipient').waitFor();
+  await change({}, 'focus');
+  await asked([...many.slice(8, 11), ...many.slice(0, 7)]);
   assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
 });
 

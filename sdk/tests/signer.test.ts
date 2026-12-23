@@ -8,6 +8,26 @@ import { connectEvmSigner, fromEip1193, fromTypedDataSigner, type Eip1193Provide
 
 const commitment = `0x01${'00'.repeat(31)}`;
 
+test('typed-data callbacks keep their class receiver and also accept standalone functions', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  class Wallet {
+    readonly address = account.address;
+    #account = account;
+    #active = true;
+    get active() { return this.#active; }
+    assertActive() { assert.ok(this.#active); }
+    subscribeDisconnect() { return () => { this.#active = false; }; }
+    signTypedData(data: TypedDataDefinition) { return this.#account.signTypedData(data); }
+  }
+  const wallet = new Wallet();
+  for (const source of [wallet, { address: wallet.address, signTypedData: account.signTypedData }]) {
+    const binding = await connectEvmSigner({ wallet: fromTypedDataSigner(source), signal: new AbortController().signal });
+    assert.ok(await binding.signer.signCommitment(commitment));
+    binding.close();
+  }
+  assert.equal(wallet.active, false);
+});
+
 test('Guardian sends the unchanged transaction typed data to the selected wallet', async () => {
   const account = privateKeyToAccount(generatePrivateKey());
   let signed: TypedDataDefinition | undefined;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bytesToHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { MidenClient, Note, NoteFile, NoteMetadata, NoteType, Word } from '@miden-sdk/miden-sdk';
+import { MidenClient, Note, NoteFile, NoteMetadata, NoteType, RpcClient, Word } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import {
@@ -39,13 +39,31 @@ test('a second device can finish only the original approved creation', async t =
     const secondDevice = await openDevice(chain, accountFile);
     const factory = t.mock.method(MidenClient, 'create', async () => firstDevice);
     const handles: OperationHandle[] = [];
-    unavailableWorker(t);
+    unavailableWorker(t, false);
     const open = (proving: 'local' | 'remote') => connectMiden({ wallet, proving, signal: new AbortController().signal, network: { ...network, tokenId: session.tokenId },
       onOperationUpdate: handle => { handles.push(handle); } });
     const first = await open('local');
     assert.equal(first.proving, 'local');
     t.after(() => first.close());
     const initialPosts = post.mock.callCount(), initialPuts = put.mock.callCount();
+    await t.test('the maker can dismiss an offer while a native preview is pending', async t => {
+      const screen = new AbortController();
+      const preview = firstDevice.transactions.preview.bind(firstDevice.transactions);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      t.mock.method(firstDevice.transactions, 'preview', async (...args: Parameters<typeof preview>) => {
+        screen.abort();
+        await gate;
+        return preview(...args);
+      });
+      const pending = first.prepareSwapOffer({ offer: pay, request: receive, signal: screen.signal,
+        confirmDisclosure: () => true, saveOfferFiles: async () => assert.fail('Unexpected backup') });
+      try { await assert.rejects(pending, { name: 'AbortError' }); }
+      finally { release(); }
+      t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+      await first.getHistory();
+      assert.deepEqual([spendPrompts, post.mock.callCount(), handles.length], [0, initialPosts, 0]);
+    });
     let backup: SwapOfferFiles | undefined, canSave = false;
     let prepareConsents = 0, restoreConsents = 0;
     const prepare = () => {
@@ -125,6 +143,31 @@ test('a second device can finish only the original approved creation', async t =
       return { accountId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id) };
     });
     useLocalProver(t, secondDevice);
+    await t.test('canceling an import or restoration stops after its in-flight lookup and releases native records', async t => {
+      t.mock.method(guardianApi, 'getDeltaHistory', async () => ({ entries: [] }));
+      const stop = new AbortController();
+      const freed = t.mock.fn();
+      t.mock.method(RpcClient.prototype, 'getNotesById', async () => {
+        stop.abort();
+        return [{ free: freed }, { free: freed }];
+      });
+      const header = t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber');
+      await assert.rejects(second.importSwapReturn({ ...delivery, confirmDisclosure: () => true, signal: stop.signal }),
+        { name: 'AbortError' });
+      await second.getHistory();
+      assert.equal(freed.mock.callCount(), 2);
+      assert.equal(header.mock.callCount(), 0);
+
+      const dismiss = new AbortController();
+      const preview = t.mock.method(secondDevice.transactions, 'preview');
+      t.mock.method(guardianApi, 'getDeltaProposal', async () => { dismiss.abort(); return creation; });
+      await assert.rejects(second.restoreSwapOffer({ operation: handles[0], files: backup!, confirmDisclosure: () => true,
+        signal: dismiss.signal }), { name: 'AbortError' });
+      await second.getHistory();
+      assert.equal(preview.mock.callCount(), 0);
+      assert.equal(push.mock.callCount(), 0);
+      assert.equal(spendPrompts, 1);
+    });
     await t.test('rejects inconsistent maker backups before disclosure or remote lookup', async t => {
       const files = backup!;
       const disclose = t.mock.fn(() => true);

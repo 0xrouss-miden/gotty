@@ -9,7 +9,7 @@ import {
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
-import { ApprovalPublicationError, PilotError } from '../errors.ts';
+import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError, WalletRequestError } from '../errors.ts';
 import { expectedNoteFile, storeAuthenticatedNote } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
@@ -238,7 +238,17 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
     }
     check();
     // This public upstream path re-executes the built-in metadata and signs only its verified commitment.
-    await account.signProposalOffline(proposal.id);
+    try { await account.signProposalOffline(proposal.id); }
+    catch (error) {
+      check();
+      // Only a refusal of this fresh, offline approval rules out an earlier Guardian write.
+      // Session authentication and retries may be refused after the spending signature reached Guardian.
+      if (!draft.published && !draft.publicationUnknown && !proposal.signatures.length &&
+          error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
+        throw new SpendingSignatureRejectedError(proposal.id, error);
+      }
+      throw error;
+    }
     check();
     draft.signed = account.listProposals().find(item => item.id === proposal.id);
   }

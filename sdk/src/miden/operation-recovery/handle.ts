@@ -1,5 +1,5 @@
 import { PilotError } from '../errors.ts';
-import type { OperationHandle } from './types.ts';
+import type { OperationHandle, Receipt } from './types.ts';
 
 const fields = new Set([
   'version', 'network', 'accountId', 'guardianCommitment', 'proposalId', 'nonce', 'scanFrom',
@@ -8,6 +8,20 @@ const fields = new Set([
 const word = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 export const isBlock = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff;
+
+export function inOperationWindow(operation: OperationHandle, block: unknown): block is number {
+  const { scanFrom, approvalExpiresAt, txExpiresAt } = operation;
+  return isBlock(block) && isBlock(scanFrom) && block >= scanFrom &&
+    (approvalExpiresAt === undefined || (isBlock(approvalExpiresAt) && block <= approvalExpiresAt)) &&
+    (txExpiresAt === undefined || (isBlock(txExpiresAt) && block <= txExpiresAt));
+}
+
+/** Match an SDK receipt to the exact pre-broadcast checkpoint, including both expiry bounds. */
+export function isIncludedReceipt(operation: OperationHandle, receipt: Receipt): receipt is Required<Receipt> {
+  return word(operation.proposalId) && operation.proposalId === receipt.proposalId &&
+    word(operation.txId) && operation.txId === receipt.txId && operation.txExpiresAt !== undefined &&
+    inOperationWindow(operation, receipt.block);
+}
 
 /** Capture the validated fields once. Session reads additionally bind the handle to their Guardian. */
 function snapshot(input: unknown, accountId: string, guardian?: string): OperationHandle {

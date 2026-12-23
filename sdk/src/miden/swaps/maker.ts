@@ -9,6 +9,7 @@ import {
 } from '@openzeppelin/miden-multisig-client';
 import { validateAmount } from '../amount.ts';
 import { InsufficientBalanceError, PilotError } from '../errors.ts';
+import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send.ts';
 import { verifyPaymentAccount } from '../transactions/account-effects.ts';
 import { reportMissingFee } from '../transactions/missing-fee.ts';
@@ -21,16 +22,13 @@ type OfferRecipe = { serial: BigUint64Array; boundBlock: number; salt: BigUint64
 
 /** Bind a reopened offer to the canonical transfer which funded it, including its protocol fee. */
 export function isSwapCreation(summary: TransactionSummary, accountId: string, noteId: string, feeFaucetId: string): boolean {
-  const outputs = summary.outputNotes();
-  const notes = outputs.notes();
-  try {
-    for (const output of notes) {
-      const id = output.id();
-      try { if (id.toString() !== noteId) continue; } finally { id.free?.(); }
+  return withNativeHandles(own => {
+    for (const output of own(summary.outputNotes()).notes().map(own)) {
+      if (own(output.id()).toString() !== noteId) continue;
       const note = output.intoFull();
       if (!note) return false;
-      const metadata = note.metadata();
-      const sender = metadata.sender();
+      const metadata = own(own(note).metadata());
+      const sender = own(metadata.sender());
       try {
         if (metadata.noteType() !== NoteType.Private || sender.toString() !== accountId) return false;
         const { receive: offered } = readTerms(note);
@@ -39,10 +37,10 @@ export function isSwapCreation(summary: TransactionSummary, accountId: string, n
       } catch (error) {
         if (error instanceof PilotError) return false;
         throw error;
-      } finally { sender.free?.(); metadata.free?.(); note.free?.(); }
+      }
     }
     return false;
-  } finally { for (const note of notes) note.free?.(); outputs.free?.(); }
+  });
 }
 
 /** Constructs the standard Miden SWAP and its future private P2ID, entirely on the maker's device. */
@@ -53,8 +51,7 @@ export function buildSwapOfferProposal(client: MidenClient, account: Multisig, l
 
 async function buildOffer(client: MidenClient, account: Multisig, local: Account, nonce: number,
   offered: SwapAsset, requested: SwapAsset, feeFaucetId: string, recipe?: OfferRecipe) {
-  const handles: { free(): void }[] = [];
-  function own<T extends { free(): void }>(handle: T): T { handles.push(handle); return handle; }
+  const scope = nativeHandleScope(), { own } = scope;
   try {
     const maker = own(local.id());
     const makerId = maker.toString();
@@ -95,7 +92,6 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const boundBlock = recipe?.boundBlock ?? Number(await client.getSyncHeight());
     const returnDetails = own(new NoteDetails(returnAssets, returnRecipient));
     const returnFile = Uint8Array.from(own(NoteFile.fromExpectedNote(returnDetails, returnTag, boundBlock)).serialize());
-    const future = new NoteDetailsAndTag(new NoteDetails(returnAssets, returnRecipient), NoteTag.withAccountTarget(maker));
     const builder = own(await client.feeAwareTransactionRequestBuilder(maker, {
       feeConversionSalt: new Word(recipe?.salt ?? randomNoteWord()), boundBlockNum: boundBlock, approvalExpirationDelta: 32,
     }));
@@ -103,6 +99,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const outputs = new MidenArrays.NoteArray();
     outputs.push(note);
     const withOffer = own(builder.withOwnOutputNotes(outputs));
+    const future = new NoteDetailsAndTag(new NoteDetails(returnAssets, returnRecipient), NoteTag.withAccountTarget(maker));
     const transaction = own(own(withOffer.withExpectedFutureNotes(new MidenArrays.NoteDetailsAndTagArray([future]))).build());
     const summary = own(await reportMissingFee(executeForSummaryAtTip(client, makerId, transaction)));
     const expiresAt = summaryApprovalExpirationBlockNum(summary);
@@ -122,9 +119,7 @@ async function buildOffer(client: MidenClient, account: Multisig, local: Account
     const offerFile = Uint8Array.from(own(NoteFile.fromExpectedNote(offerDetails, tag, boundBlock)).serialize());
     const files: SwapOfferFiles = { proposalId, makerId, noteId, offer, request, offerFile, returnFile };
     return { draft, requestBytes: Uint8Array.from(transaction.serialize()), files, fee, boundBlock, expiresAt };
-  } finally {
-    for (const handle of handles.reverse()) handle.free?.();
-  }
+  } finally { scope.close(); }
 }
 
 /** Rebuild a published offer from the two original files before reusing its existing approval. */
@@ -133,15 +128,14 @@ export async function restoreSwapOfferProposal(client: MidenClient, account: Mul
   const { proposalId, makerId, noteId } = files;
   const offerFile = Uint8Array.from(files.offerFile), returnFile = Uint8Array.from(files.returnFile);
   if (makerId !== account.accountId) throw new PilotError('The saved swap belongs to another maker.');
-  const summary = TransactionSummary.deserialize(Uint8Array.from(atob(txSummaryBase64), char => char.charCodeAt(0)));
-  const file = NoteFile.deserialize(offerFile);
-  const details = file.noteDetails();
-  const recipient = details?.recipient();
-  const serial = recipient?.serialNum();
-  const salt = summarySalt(summary);
-  const commitment = summary.toCommitment();
+  const scope = nativeHandleScope(), { own } = scope;
   try {
-    if (!serial || commitment.toHex() !== proposalId) throw new PilotError('The saved offer differs from the signed proposal.');
+    const summary = own(TransactionSummary.deserialize(Uint8Array.from(atob(txSummaryBase64), char => char.charCodeAt(0))));
+    const details = own(NoteFile.deserialize(offerFile)).noteDetails();
+    if (details) own(details);
+    if (!details || own(summary.toCommitment()).toHex() !== proposalId) throw new PilotError('The saved offer differs from the signed proposal.');
+    const serial = own(own(details.recipient()).serialNum());
+    const salt = own(summarySalt(summary));
     const boundBlock = summaryBoundBlockNum(summary);
     if (summaryApprovalExpirationBlockNum(summary) !== boundBlock + 32) throw new PilotError('The swap has an unexpected approval window.');
     const built = await buildOffer(client, account, local, nonce, files.offer, files.request, feeFaucetId,
@@ -155,7 +149,5 @@ export async function restoreSwapOfferProposal(client: MidenClient, account: Mul
       throw new PilotError('The saved swap files and terms differ from the signed proposal.');
     }
     return built;
-  } finally {
-    commitment.free?.(); salt.free?.(); serial?.free?.(); recipient?.free?.(); details?.free?.(); file.free?.(); summary.free?.();
-  }
+  } finally { scope.close(); }
 }

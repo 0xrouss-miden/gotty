@@ -1,5 +1,6 @@
 import type { MidenSession, ProvingMode } from '@gotty/miden';
 import { ApprovalPublicationError, WalletRequestError } from '@gotty/miden/miden/errors';
+import { isIncludedReceipt } from '@gotty/miden/operations';
 import { isSwap, resumesApproval, type Binding, type PanelReview, type TrackedOperation } from './state';
 import { readSwap, saveSwap, SwapSaveError, type StoredSwap } from './swapCheckpoint';
 import type { Panel } from './useMidenPanel';
@@ -21,7 +22,7 @@ export function operationActions({ address, view, update, run }: Panel) {
       result?.status === 'confirmed' ? result.receipt : undefined];
     for (const receipt of sources) {
       if (receipt?.proposalId !== handle.proposalId) continue;
-      if (handle.txId && receipt.txId === handle.txId && receipt.block !== undefined) payment.receipt = receipt;
+      if (isIncludedReceipt(handle, receipt)) payment.receipt = receipt;
       else payment.receipt ??= { proposalId: handle.proposalId };
     }
     // Rechecking a swap during a review must not erase an unrelated transfer.
@@ -63,8 +64,17 @@ export function operationActions({ address, view, update, run }: Panel) {
       const showSnapshot = (receipt = snapshot.receipt) => update(current, {
         snapshot: { ...snapshot, receipt }, checkStatus: false,
       });
-      if (!payment?.handle.txId || snapshot.receipt?.block !== undefined) {
+      if (!payment) {
         showSnapshot();
+        return;
+      }
+      if (snapshot.receipt && isIncludedReceipt(payment.handle, snapshot.receipt)) {
+        payment.receipt = snapshot.receipt;
+        showSnapshot(payment.receipt);
+        return;
+      }
+      if (!payment.handle.txId) {
+        showSnapshot({ proposalId: payment.handle.proposalId });
         return;
       }
       if (!payment.receipt) {
@@ -72,12 +82,11 @@ export function operationActions({ address, view, update, run }: Panel) {
         update(current, { snapshot: { ...snapshot, receipt: undefined }, checkStatus: true });
         const status = await session.getOperationStatus(payment.handle);
         if (current.payment !== payment) return;
-        if (status.status === 'confirmed' && status.receipt.block !== undefined &&
-            status.receipt.proposalId === payment.handle.proposalId && status.receipt.txId === payment.handle.txId) {
+        if (status.status === 'confirmed' && isIncludedReceipt(payment.handle, status.receipt)) {
           payment.receipt = status.receipt;
         }
       }
-      showSnapshot(payment.receipt);
+      showSnapshot(payment.receipt ?? { proposalId: payment.handle.proposalId });
     });
   }
   function resendTransaction(txId: string) {

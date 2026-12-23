@@ -9,7 +9,7 @@ export type Hint = { publicKey: string; accountId: string; notes?: Partial<Searc
 export type Reconnection = {
   hint?: Hint;
   remember(hint: Hint): void;
-  forget(): void;
+  forget(reason?: 'multiple'): void;
   store?: SessionKeyStore;
 };
 
@@ -24,6 +24,18 @@ function read(storage: Storage, key: string) {
 
 function clear(storage: Storage, key: string, value: string) {
   try { if (read(storage, key) === value) storage.removeItem(key); } catch { /* Storage is optional. */ }
+}
+
+function parseHint(raw: string | null, generation: string | null): Hint | undefined {
+  if (!raw) return;
+  try {
+    const value = JSON.parse(raw);
+    if ((value?.generation ?? null) !== generation) return;
+    if (typeof value?.publicKey === 'string' && /^0x0[23][a-f0-9]{64}$/i.test(value.publicKey) &&
+        typeof value.accountId === 'string' && /^0x[a-f0-9]{30}$/.test(value.accountId)) {
+      return { publicKey: value.publicKey, accountId: value.accountId, notes: value.notes };
+    }
+  } catch { /* Discover normally on malformed local data. */ }
 }
 
 /** Only a matching host login in this tab can resume the last grant. Never serialize a signing key. */
@@ -84,17 +96,12 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
     network.rpcUrl, network.tokenId, network.proverUrl, network.noteTransportUrl ?? '']);
   let local: Storage;
   try { local = window.localStorage; } catch { return; }
-  const raw = read(local, name);
-  let hint: Hint | undefined;
-  if (raw) {
-    try {
-      const value = JSON.parse(raw);
-      if (typeof value?.publicKey === 'string' && /^0x0[23][a-f0-9]{64}$/i.test(value.publicKey) &&
-          typeof value.accountId === 'string' && /^0x[a-f0-9]{30}$/.test(value.accountId)) {
-        hint = { publicKey: value.publicKey, accountId: value.accountId, notes: value.notes };
-      }
-    } catch { /* Discover normally on malformed local data. */ }
-  }
+  // Keep the generation separate so a stale writer cannot overwrite an invalidation
+  // between its last check and setItem. Legacy hints belong to the initial generation.
+  const generationKey = name + ':generation';
+  let raw = read(local, name);
+  const generation = read(local, generationKey);
+  const hint = parseHint(raw, generation);
   let store: SessionKeyStore | undefined;
   if (session && !signal.aborted) {
     try {
@@ -106,9 +113,22 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
   return {
     hint, store,
     remember({ publicKey, accountId, notes }) {
-      if (signal.aborted) return;
-      try { local.setItem(name, JSON.stringify({ publicKey, accountId, notes })); } catch { /* No persistent hints. */ }
+      // A search finishing in another tab must not resurrect a forgotten selection.
+      if (signal.aborted || read(local, name) !== raw || read(local, generationKey) !== generation) return;
+      try {
+        const next = JSON.stringify({ publicKey, accountId, notes, generation });
+        local.setItem(name, next);
+        raw = next;
+      } catch { /* No persistent hints. */ }
     },
-    forget() { if (raw) clear(local, name, raw); },
+    forget(reason) {
+      const current = read(local, name);
+      if (read(local, generationKey) !== generation) return;
+      const saved = parseHint(current, generation);
+      if (reason !== 'multiple' && hint && saved && (saved.accountId !== hint.accountId || saved.publicKey !== hint.publicKey)) return;
+      if (current) clear(local, name, current);
+      // Even if no hint exists yet, invalidate concurrent first-time discoveries.
+      try { local.setItem(generationKey, crypto.randomUUID()); } catch { /* Storage is optional. */ }
+    },
   };
 }

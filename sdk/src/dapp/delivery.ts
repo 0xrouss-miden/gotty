@@ -1,4 +1,4 @@
-import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
+import { inOperationWindow, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure, Review } from '../index.ts';
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
@@ -65,9 +65,7 @@ function fundingHandle(saved: OperationHandle, journal?: OperationHandle): Opera
 }
 
 function matchesFunding(handle: OperationHandle, txId: string, block: number): boolean {
-  return (handle.txId === undefined || handle.txId === txId) && block >= handle.scanFrom &&
-    (handle.txExpiresAt === undefined || block <= handle.txExpiresAt) &&
-    (handle.approvalExpiresAt === undefined || block <= handle.approvalExpiresAt);
+  return (handle.txId === undefined || handle.txId === txId) && inOperationWindow(handle, block);
 }
 
 export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipientId' | 'outbox' | 'confirmDelivery'> | undefined, session: DeliverySession, journal: PaymentJournal,

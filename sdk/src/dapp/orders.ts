@@ -1,11 +1,11 @@
 import type { OperationHandle, OperationUpdate } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
-import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../miden/errors.ts';
-import { sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
+import { ApprovalPublicationError, PrivateClaimUnavailableError, SpendingSignatureRejectedError } from '../miden/errors.ts';
+import { isIncludedReceipt, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import { withHostDecision } from './decision.ts';
 import { privateRecipientScope, type PrivateSendPermission, type privateDelivery } from './delivery.ts';
 import {
-  UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment,
+  checkJournalConnection, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment,
 } from './journal.ts';
 import type { Approval, CheckoutReview, CheckoutSession, Confirm } from './permissions.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
@@ -26,6 +26,7 @@ export async function reservation(journal: PaymentJournal, order: Order, expecte
 
 function verifyCheckout(journal: PaymentJournal, order: Order): OperationUpdate {
   return async (handle, signal) => {
+    checkJournalConnection(journal, handle.proposalId);
     const saved = await reservation(journal, order, handle, signal);
     if (handle.txId !== saved.txId || handle.txExpiresAt !== saved.txExpiresAt) throw new PaymentHostError('unavailable');
   };
@@ -55,9 +56,9 @@ export function createOrders(context: OrderContext) {
     const state = await session.getOperationStatus(saved.operation);
     check();
     if (state.status !== 'confirmed') return { status: state.status };
-    const { proposalId, txId, block } = state.receipt;
-    if (proposalId !== saved.operation.proposalId) return unknown;
-    return txId && saved.operation.txId === txId && block !== undefined ? { status: 'included', txId, block } : { status: 'confirmed' };
+    if (state.receipt.proposalId !== saved.operation.proposalId) return unknown;
+    if (!isIncludedReceipt(saved.operation, state.receipt)) return { status: 'confirmed' };
+    return { status: 'included', txId: state.receipt.txId, block: state.receipt.block };
   }
 
   async function visible(key: PaymentRequestKey, fingerprint: string, features: readonly string[]) {
@@ -90,6 +91,11 @@ export function createOrders(context: OrderContext) {
       return await delivery.existing(key) ?? unknown;
     }
     if (!await visible(key, saved.fingerprint, features)) return unknown;
+    return existingStatus(key, saved);
+  }
+
+  // Both entry paths have already matched the grant or the exact terms of this order.
+  async function existingStatus(key: PaymentRequestKey, saved: SavedPayment) {
     const status = await statusOf(saved);
     if (status.status === 'confirmed' && saved.fingerprint.startsWith('privateP2idSend:')) {
       const funded = await delivery.existing(key, saved.fingerprint);
@@ -111,7 +117,7 @@ export function createOrders(context: OrderContext) {
       check();
       if (!prior) return review();
       if (prior.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
-      return statusOf(prior);
+      return existingStatus(order.key, prior);
     };
     const result = start().finally(() => { active = undefined; });
     active = { order, result };
@@ -126,7 +132,7 @@ export function createOrders(context: OrderContext) {
     const winner = await journal.get(order.key);
     check();
     if (winner?.fingerprint !== order.fingerprint) throw new PaymentHostError('conflict');
-    return statusOf(winner);
+    return existingStatus(order.key, winner);
   }
 
   async function deny(order: Order): Promise<PaymentRequestStatus> {
@@ -142,7 +148,7 @@ export function createOrders(context: OrderContext) {
   async function savedStatus(order: Order): Promise<PaymentRequestStatus> {
     const saved = await journal.get(order.key);
     check();
-    return saved?.fingerprint === order.fingerprint ? statusOf(saved) : unknown;
+    return saved?.fingerprint === order.fingerprint ? existingStatus(order.key, saved) : unknown;
   }
 
   async function afterInterruption(order: Order, review: CheckoutReview, error: unknown): Promise<PaymentRequestStatus> {
@@ -189,6 +195,11 @@ export function createOrders(context: OrderContext) {
       try { await session.authorize(review.id, signal, undefined, verify); }
       catch (error) {
         check();
+        if (error instanceof SpendingSignatureRejectedError && error.proposalId === review.id &&
+            await journal.denyUnsigned?.(order.key, order.fingerprint, review.operation, signal)) {
+          check();
+          return { status: 'denied' };
+        }
         if (error instanceof ApprovalPublicationError && error.proposalId === review.id && retry && session.resumeSignedApproval) {
           const chosen = await whileActive(signal, () => retry(approval, signal));
           check();

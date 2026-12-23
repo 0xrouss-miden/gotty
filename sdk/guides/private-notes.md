@@ -3,6 +3,7 @@
 [SDK quickstart](../README.md)
 
 - [Deliver a private payment](#deliver-a-private-payment)
+- [Read the private note inbox](#read-the-private-note-inbox)
 - [See whether a private payment was claimed](#see-whether-a-private-payment-was-claimed)
 - [Send one private note with several fungible assets](#send-one-private-note-with-several-fungible-assets)
 - [Send one private non-fungible asset](#send-one-private-non-fungible-asset)
@@ -65,6 +66,35 @@ if (result.status === 'imported') {
 
 A pre-inclusion file contains note details and a tag. An `awaiting-inclusion` result means the node has yet to supply the matching metadata and proof. Keep the same bytes and ID and retry the import after confirmation. The SDK checks the P2ID target, asset and canonical note commitment before importing the authenticated note. Reimporting preserves one local record. A `consumed` result means the note has already been spent. [Miden note-file format](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/src/models/note_file.rs)
 
+## Read the private note inbox
+
+Call `getPrivateNoteInbox` with the original session when the recipient opens the inbox. This explicit read syncs Note Transport and the chain, then returns authenticated, unspent private P2ID payments for that account in its local store. It includes notes with one to sixteen distinct fungible issuers and notes with one standard NFT without transfer callbacks. It skips mixed or unsupported assets. The read covers every supported issuer, independently of `noteFaucets`. Account snapshots and watchers continue to list single-issuer fungible payments and never contain note bytes.
+
+Each `PrivateInboxNote` contains a fresh copy of the complete private note. Keep `noteBytes` out of logs, URLs and analytics. Compare the ID, sender and amounts or NFT with independent payment instructions. The example uses an order supplied by the recipient's app. The user must still approve the disclosure and the actual claim.
+
+```ts
+import { getPrivateNoteInbox } from '@gotty/miden'
+
+const notes = await getPrivateNoteInbox(session, { signal: screen.signal })
+const item = notes.find(entry => entry.noteId === order.noteId && entry.senderId === order.senderId)
+if (item) {
+  const input = { noteId: item.noteId, noteBytes: item.noteBytes, signal: screen.signal }
+  const review = item.kind === 'fungible'
+    ? await session.preparePrivateFungibleClaim({
+        ...input, expectedAssets: order.assets,
+        confirmDisclosure: (details, signal) => ui.confirmClaimDisclosure(details, signal),
+      })
+    : await session.preparePrivateNonFungibleClaim({
+        ...input, expectedAsset: order.asset,
+        confirmDisclosure: (details, signal) => ui.confirmClaimDisclosure(details, signal),
+      })
+  if (await ui.confirmClaim(review)) await session.authorize(review.id, screen.signal)
+  else session.cancelReview(review.id)
+}
+```
+
+The claim checks the current proof and spend status after consent. If the note is missing on another device or the relay no longer has it, use the sender's saved file and original ID over a confidential channel. For multiple issuers or an NFT, pass those bytes directly to the corresponding claim method above. `importPrivateNote` handles a single fungible issuer.
+
 ## See whether a private payment was claimed
 
 Only the recipient can claim a P2ID note, so its spent nullifier shows that the recipient has the payment. The sender can look for it from any device, whether the note went through Note Transport or as a file. The call takes the same `nonce` and `noteId` and opens no wallet prompt.
@@ -79,7 +109,7 @@ const claimed = await sender.isPrivateNoteClaimed({ nonce, noteId })
 
 With Gotty 0.18 or later, a wallet host can fund one private P2ID note for one Miden testnet recipient. Pass one to sixteen distinct fungible issuers and a positive `bigint` amount in each issuer’s base units. Hex and testnet Bech32 addresses can identify the same issuer. The host can use this API with the selected Reown, Privy or Dynamic wallet. The official Miden React adapter at 0.19.0 represents a send with one issuer and one amount. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
-Connect the session with a durable `onOperationUpdate` handler. Save newer handles by sender and proposal, retaining the transaction ID and expiry across retries and concurrent tabs. In the example below, `transfers` is the wallet host’s private store. Its promises resolve when storage has committed. `saveNoteFile` is optional. The SDK calls it during authorization, before requesting a spend signature. A storage error stops the operation at that checkpoint. With this copy, another device can reopen a payment that was signed and never submitted. [Operation updates](./recovery.md#recover-an-operation-after-a-reload) · [Example sender store](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/shared/fungibleSendBackup.ts)
+Connect the session with a durable `onOperationUpdate` handler. Save newer handles by sender and proposal, retaining the transaction ID and expiry across retries and concurrent tabs. In the example below, `transfers` is the wallet host’s private store. Its promises resolve when storage has committed. `saveNoteFile` is optional. The SDK calls it during authorization, before requesting a spend signature. A storage error stops the operation at that checkpoint. With this copy, another device can reopen a payment that was signed and never submitted. [Operation updates](./recovery.md#recover-an-operation-after-a-reload) · [Example sender store](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/fungibleSendBackup.ts)
 
 ```ts
 import { connectMiden, type PrivateFungibleSendReview } from '@gotty/miden'
@@ -163,11 +193,11 @@ if (status.status === 'confirmed') {
 }
 ```
 
-Give the recipient the canonical note ID and its expected issuers and gross amounts along with the note file. They can verify and claim the entire note in one review. [Claim the note](#claim-one-private-note-with-several-fungible-assets) · [Run both wallets](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#send-and-deliver-one-private-note-with-several-currencies)
+Give the recipient the canonical note ID and its expected issuers and gross amounts along with the note file. They can verify and claim the entire note in one review. [Claim the note](#claim-one-private-note-with-several-fungible-assets) · [Run both wallets](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#send-and-deliver-one-private-note-with-several-currencies)
 
 ## Send one private non-fungible asset
 
-In Gotty 0.20.0, a wallet host can send one owned piece to a Miden testnet account. Read the selected sender's refreshed `account.assets`, let the user choose a non-fungible entry, and retain its issuer, full vault key and full value. A name or display label can identify several pieces across collections. The sender needs testnet USDCx for the fee. This API supports standard P2ID transfers from issuers with transfer callbacks disabled. [Runnable Reown and Privy hosts](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#send-one-private-non-fungible-asset)
+In Gotty 0.20.0, a wallet host can send one owned piece to a Miden testnet account. Read the selected sender's refreshed `account.assets`, let the user choose a non-fungible entry, and retain its issuer, full vault key and full value. A name or display label can identify several pieces across collections. The sender needs testnet USDCx for the fee. This API supports standard P2ID transfers from issuers with transfer callbacks disabled. [Runnable Reown and Privy hosts](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#send-one-private-non-fungible-asset)
 
 Use the host's private store for the operation handle and, if you pass `saveNoteFile`, the original note file. In this example `selected` is the inventory row the user chose, `recipient` is the intended Miden address, and `screen.signal` expires when the user leaves the screen or changes wallet. The app opens the session with a durable `onOperationUpdate` handler to record later transaction IDs and deadlines. [Set up operation storage](./recovery.md#recover-an-operation-after-a-reload)
 
@@ -223,13 +253,13 @@ The first prompt shows the complete credits, destination and services. The SDK c
 
 Show the network fee once, with its `feeFaucetId`. For a payment of 1,000 USDCx base units and 1 unit of another token with a fee of 126 USDCx base units, the balance changes are +874 and +1. A credit equal to the fee has zero net change. A smaller native credit uses part of the account’s existing native balance. When the note carries only other currencies, show the full native fee as a separate debit. Resolve display decimals by issuer. [Displaying other fungible tokens](./payments.md#transfer-another-fungible-token)
 
-Save the latest operation handle through `onOperationUpdate`, including the transaction ID before broadcast. A second device can open the same account and pass that handle to `getOperationStatus` to verify its receipt. Preparing a fresh review also requires the original note and its order terms. A spent nullifier establishes that the note was consumed. The original operation handle ties a confirmed receipt to the specific claim. [Recover a saved operation](./recovery.md#recover-an-operation-after-a-reload) · [Concurrent sessions](./wallet.md#use-the-same-account-on-two-devices) · [Try it with Reown or Privy](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#claim-one-private-note-with-several-currencies)
+Save the latest operation handle through `onOperationUpdate`, including the transaction ID before broadcast. A second device can open the same account and pass that handle to `getOperationStatus` to verify its receipt. Preparing a fresh review also requires the original note and its order terms. A spent nullifier establishes that the note was consumed. The original operation handle ties a confirmed receipt to the specific claim. [Recover a saved operation](./recovery.md#recover-an-operation-after-a-reload) · [Concurrent sessions](./wallet.md#use-the-same-account-on-two-devices) · [Try it with Reown or Privy](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#claim-one-private-note-with-several-currencies)
 
 If publishing a signed approval returns `ApprovalPublicationError`, the same open session can call `resumeSignedApproval(review.id, signal)` to deliver the retained approval. For a previously published claim, set `reusePendingProposal: true` only when intentionally recovering that note. This method checks the Guardian v2 proposal against the authenticated serialized note before importing it, including when the supplied original is an Expected file. The single-issuer `preparePrivateClaim` API can still open older proposals. [Interrupted approvals and receipts](./recovery.md#recover-an-operation-after-a-reload)
 
 ## Claim one private non-fungible asset
 
-Use `session.preparePrivateNonFungibleClaim` to receive one piece from a standard private pay-to-ID note. The delivery supplies the original note ID and its serialized note or `.miden` file (up to 64 KiB). Take the expected issuer, vault key and value from the order the user accepted. Both words are complete 32-byte hex strings. Two pieces can share the same visible label, and a different value can occupy the same vault key. [Miden asset identity](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/asset/vault/asset_id.rs#L309-L350) · [Runnable Reown and Privy example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#claim-one-private-non-fungible-asset)
+Use `session.preparePrivateNonFungibleClaim` to receive one piece from a standard private pay-to-ID note. The delivery supplies the original note ID and its serialized note or `.miden` file (up to 64 KiB). Take the expected issuer, vault key and value from the order the user accepted. Both words are complete 32-byte hex strings. Two pieces can share the same visible label, and a different value can occupy the same vault key. [Miden asset identity](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/asset/vault/asset_id.rs#L309-L350) · [Runnable Reown and Privy example](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#claim-one-private-non-fungible-asset)
 
 ```ts
 import { toTestnetAccountId } from '@gotty/miden/dapp'

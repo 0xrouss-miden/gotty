@@ -1,4 +1,4 @@
-import { PilotError } from '../errors.ts';
+import { LocalProverUnavailableError, PilotError } from '../errors.ts';
 
 type Provers = {
   remote: { mode?: 'remote'; url: string; receives: 'transaction-witness' };
@@ -15,7 +15,7 @@ export type ProvingServices<Mode extends ProvingMode> = Readonly<{
 }>;
 
 export function assertLocalProvingAvailable(): void {
-  if (typeof Worker !== 'function') throw new PilotError('Local proving requires a browser with Web Worker support.');
+  if (typeof Worker !== 'function') throw new LocalProverUnavailableError();
 }
 
 export function readProvingMode(value: unknown): ProvingMode {

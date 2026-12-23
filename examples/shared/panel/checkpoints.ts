@@ -5,6 +5,7 @@ import { saveSendBackup } from '../fungibleSendBackup';
 import type { RecallJournal } from '../recallablePaymentRecord';
 import type { Binding, View } from './state';
 import { operationHandle, readSwap, saveSwap, SwapSaveError } from './swapCheckpoint';
+import { saveTransfer } from './transferCheckpoint';
 
 type Target = {
   address: string;
@@ -19,7 +20,7 @@ type Target = {
 export async function saveCheckpoint(handle: OperationHandle, operationSignal: AbortSignal,
   { address, current, recallJournal, checkoutJournal, update, rememberOperation }: Target) {
   operationSignal.throwIfAborted();
-  await recallJournal.update(handle, operationSignal);
+  const recall = await recallJournal.update(handle, operationSignal);
   operationSignal.throwIfAborted();
   if (current.checkoutProposals?.get(handle.proposalId) === handle.nonce) {
     rememberOperation(current, handle);
@@ -43,11 +44,25 @@ export async function saveCheckpoint(handle: OperationHandle, operationSignal: A
       : 'The claim stopped before requesting a new approval because its operation handle could not be saved.'); }
     return;
   }
-  rememberOperation(current, handle);
   if (handle.proposalId !== current.swapProposalId) {
-    current.payment = { handle };
+    let saved = handle;
+    if (!recall) {
+      try { saved = await saveTransfer(address, handle, operationSignal); }
+      catch (cause) {
+        operationSignal.throwIfAborted();
+        throw new Error(handle.txId
+          ? 'Stopped before broadcast. This browser could not save the transaction ID. Check the original proposal.'
+          : 'Stopped before requesting approval. This browser could not save the operation.', { cause });
+      }
+      operationSignal.throwIfAborted();
+      current.transfers = [saved, ...(current.transfers ?? []).filter(item => item.proposalId !== saved.proposalId)];
+      update(current, { transfers: current.transfers });
+    }
+    rememberOperation(current, saved);
+    current.payment = { handle: saved };
     return;
   }
+  rememberOperation(current, handle);
   try {
     const saved = readSwap(address, handle.accountId);
     if (saved && saved.proposalId !== handle.proposalId && saved.proposalId !== current.previousSwapId) {

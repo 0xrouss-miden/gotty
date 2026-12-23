@@ -14,7 +14,9 @@ export function preparationClient(native: MidenClient) {
   let active: (() => void) | undefined;
   const validate: (() => void)[] = [];
 
-  function view<T extends object>(target: T, methods: AsyncMethod<T>[], resources?: Partial<T>): T {
+  function view<T extends object>(target: T, owned: AsyncMethod<T>[], plain: AsyncMethod<T>[], resources?: Partial<T>): T {
+    const handles = new Set<PropertyKey>(owned);
+    const methods = [...owned, ...plain];
     const guarded = new Set<PropertyKey>(methods);
     validate.push(() => {
       for (const name of methods) {
@@ -32,16 +34,26 @@ export function preparationClient(native: MidenClient) {
           const check = active;
           check?.();
           const result: unknown = Reflect.apply(value, source, args);
-          return check ? Promise.resolve(result).finally(check) : result;
+          if (!check) return result;
+          return Promise.resolve(result).then(output => {
+            try { check(); }
+            catch (error) {
+              // The caller never received this handle, so its own finally cannot release it.
+              if (handles.has(key) && output && typeof output === 'object' &&
+                  'free' in output && typeof output.free === 'function') output.free();
+              throw error;
+            }
+            return output;
+          }, error => { check(); throw error; });
         };
       },
     });
   }
 
-  const client = view(native, ['getSyncHeight', 'syncChain', 'feeAwareTransactionRequestBuilder'], {
-    accounts: view(native.accounts, ['get', 'insert']),
-    notes: view(native.notes, ['get', 'import']),
-    transactions: view(native.transactions, ['preview']),
+  const client = view(native, ['syncChain', 'feeAwareTransactionRequestBuilder'], ['getSyncHeight'], {
+    accounts: view(native.accounts, ['get'], ['insert']),
+    notes: view(native.notes, ['get'], ['import']),
+    transactions: view(native.transactions, ['preview'], []),
   });
 
   return {

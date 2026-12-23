@@ -6,7 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
-import type { ReviewApproval } from './approval.ts';
+import type { ReviewApproval, ReviewPolicy } from './approval.ts';
 import { selectProposal, type StandardIntent } from './selection.ts';
 
 /** A preparation can read the account and stage a review. Signing and submitting stay with the session. */
@@ -20,10 +20,10 @@ export type Preparation<Mode extends ProvingMode = ProvingMode> = Readonly<{
   config: ProvingServices<Mode>;
   authority: Pick<ReturnType<typeof createAccountAuthority>, 'signal' | 'signer' | 'readOnly'>;
   accountState: Pick<AccountState, 'withReadyAccount' | 'importFoundNotes' | 'guardianCommitment'>;
-  approvals: Pick<ReviewApproval, 'pending' | 'signed' | 'retained' | 'stage' | 'requireUnexecutedCreation'>;
+  approvals: Pick<ReviewApproval, 'retained' | 'stage' | 'requireUnexecutedCreation'>;
   transactions: Pick<TransactionLifecycle, 'pending'>;
   check(signal?: AbortSignal): void;
-  prepareNote<T>(signal: AbortSignal, prepare: () => Promise<T>, scoped?: boolean): Promise<T>;
+  prepareNote<T>(signal: AbortSignal, prepare: () => Promise<T>, policy?: ReviewPolicy, scoped?: boolean): Promise<T>;
   prepareReview<T>(prepare: () => Promise<T>): Promise<T>;
 }>;
 

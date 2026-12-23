@@ -12,9 +12,13 @@ export function fromEip1193({ address, provider }: ProviderWallet): EvmWallet {
   return { address, provider };
 }
 
-export function fromTypedDataSigner({ address, signTypedData, assertActive, subscribeDisconnect }: TypedDataWallet): EvmWallet {
+export function fromTypedDataSigner(wallet: TypedDataWallet): EvmWallet {
+  const { address, signTypedData, assertActive, subscribeDisconnect } = wallet;
   if (!isAddress(address)) throw new Error('Invalid EVM address.');
-  return { address, signTypedData, assertActive, subscribeDisconnect };
+  return {
+    address, signTypedData: signTypedData.bind(wallet),
+    assertActive: assertActive?.bind(wallet), subscribeDisconnect: subscribeDisconnect?.bind(wallet),
+  };
 }
 
 /** Bind a Guardian signer to the lifetime of the host app's selected wallet. */
@@ -22,7 +26,7 @@ export async function connectEvmSigner({ wallet, signal: hostSignal }: { wallet:
   return bindEvmWallet(wallet, hostSignal);
 }
 
-export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string):
+export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string, forgetInvalidKey?: () => void):
   Promise<EvmSignerSession & { signer: { readonly publicKey: string }; checkWallet(): Promise<void> }> {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([hostSignal, lifetime.signal]);
@@ -77,7 +81,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       assertActive();
     };
     if (publicKey) await whileActive(signal, checkWallet);
-    const signer = await whileActive(signal, () => bindGuardianSigner(wallet.address, signTypedData, assertActive, publicKey));
+    const signer = await whileActive(signal, () => bindGuardianSigner(wallet.address, signTypedData, assertActive, publicKey, forgetInvalidKey));
     assertActive();
     return { signer, signal, assertActive, checkWallet, close };
   } catch (error) {

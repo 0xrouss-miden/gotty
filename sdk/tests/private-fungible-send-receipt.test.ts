@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
-  AdviceMap, AuthSecretKey, Endpoint, FaucetType, Felt, FeltArray, FungibleAsset, InputNote, MidenClient, Note, NoteArray,
+  AdviceMap, AuthSecretKey, Endpoint, FaucetType, Felt, FeltArray, FetchedNote, FungibleAsset, InputNote, MidenClient, Note, NoteArray,
   NoteAssets, NoteDetails, NoteFile, NoteInclusionProof, NoteMetadata, NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Poseidon2,
   RpcClient, VaultAsset, Word, type AccountId, type TransactionRequest,
 } from '@miden-sdk/miden-sdk';
-import { GuardianHttpClient, type DeltaObject } from '@openzeppelin/guardian-client';
-import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, executeForSummaryAtTip } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpClient, SESSION_REQUEST_VERSION, type DeltaObject, type DeltaProposalRequest,
+  type ExecutionDelta } from '@openzeppelin/guardian-client';
+import { buildConsumeNotesTransactionRequestFromNotes, createMultisigAccount, EcdsaSigner, executeForSummaryAtTip,
+  MultisigClient } from '@openzeppelin/miden-multisig-client';
+import { getPrivateNoteInbox } from '@gotty/miden';
+import { MidenPilotWallet } from '@gotty/miden/miden';
+import { OperationRecovery } from '../src/miden/operation-recovery/lookup.ts';
 import { withNativeHandles } from '../src/miden/native-handles.ts';
 import { readPrivateTarget, verifyPrivateNonFungibleOutput } from '../src/miden/transactions/private-output.ts';
 import { privateNoteFile } from '../src/miden/operation-recovery/private-note.ts';
@@ -15,6 +20,7 @@ import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../src
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import { withPartialOutput } from './helpers/partial-output.ts';
+import { supportNativeSummary, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('a saved private P2ID proves its entire two-issuer payment and fee in the payer’s included transaction', t => verifyReceipt(t, 'fungible'));
 test('a minted non-fungible asset has a funding receipt only for its own included private P2ID', t => verifyReceipt(t, 'nonFungible'));
@@ -28,7 +34,10 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
   const guardianCommitment = guardianKey.publicKey().toCommitment().toHex();
   const { account } = await createMultisigAccount(chain, { threshold: 1, signerCommitments: [owner.publicKey().toCommitment().toHex()],
     guardianCommitment, signatureScheme: 'ecdsa', storageMode: 'private' });
-  const payer = account.id(), target = (await chain.accounts.create()).id();
+  const receiverKey = AuthSecretKey.ecdsaWithRNG();
+  const { account: receiver } = await createMultisigAccount(chain, { threshold: 1, signerCommitments: [receiverKey.publicKey().toCommitment().toHex()],
+    guardianCommitment, signatureScheme: 'ecdsa', storageMode: 'private' });
+  const payer = account.id(), target = receiver.id();
   async function submit(request: TransactionRequest) {
     const summary = await executeForSummaryAtTip(chain, payer.toString(), request);
     const commitment = summary.toCommitment(), advice = new AdviceMap();
@@ -73,7 +82,8 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
       bytes: Uint8Array.from(file.serialize()) };
   }
   const fungibles = (amount: bigint) => [{ faucetId: native.toString(), amount: 501n }, { faucetId: other.toString(), amount }];
-  const descriptor = (asset: VaultAsset) => ({ issuerId: asset.faucetId().toString(), vaultKey: asset.vaultKey().toHex(), value: asset.intoWord().toHex() });
+  const descriptor = (asset: Pick<VaultAsset, 'faucetId' | 'vaultKey' | 'intoWord'>) =>
+    ({ issuerId: asset.faucetId().toString(), vaultKey: asset.vaultKey().toHex(), value: asset.intoWord().toHex() });
   const original: PrivateFungibleNoteFile | PrivateNonFungibleNoteFile = piece ?
     { ...backup(note), asset: descriptor(piece) } : { ...backup(note), assets: fungibles(43n) };
   await chain.notes.import(NoteFile.deserialize(original.bytes));
@@ -123,6 +133,99 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
   }
   const rebuild = (id = original.noteId) => privateNoteFile(guardian, accountId, operation.nonce, id);
   assert.deepEqual(await rebuild(), original);
+  await t.test(`Note Transport delivers a ${kind} payment to a fresh session for independent claim review`, async t => {
+    t.mock.method(globalThis, 'fetch', () => assert.fail('The fixture must use the local chain and service doubles only'));
+    const fetched = () => [new FetchedNote(note.id(), metadata, inclusion)];
+    t.mock.method(rpc, 'getNotesById', async () => fetched());
+    const unused = () => assert.fail('Delivery cannot execute a transaction');
+    const delivery = new OperationRecovery({
+      accountId, guardianCommitment, tokenId: native.toString(), guardian, rpc, notes: chain.notes, signal: new AbortController().signal,
+      read: action => action(), check() {}, transactions: { status: unused, privateReceipt: unused },
+    });
+    assert.ok(await delivery.deliverPrivateNote({ nonce: operation.nonce, noteId: original.noteId }));
+    const device = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await chain.serializeMockChain()),
+      serializedNoteTransport: await chain.serializeMockNoteTransportNode() });
+    await device.syncChain();
+    await device.accounts.import({ file: await chain.accounts.export(target) });
+    assert.equal(await device.notes.get(original.noteId), null);
+    const state = { accountId: recipientId, commitment: receiver.to_commitment().toHex(),
+      stateJson: { data: Buffer.from(receiver.serialize()).toString('base64') }, createdAt: '', updatedAt: '' };
+    const api = GuardianHttpClient.prototype;
+    t.mock.method(api, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.22.0',
+      sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
+    t.mock.method(api, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: recipientId }] }));
+    t.mock.method(api, 'getState', async () => state);
+    t.mock.method(api, 'getStateTail', async () => ({ state, queue: [], acceptsSubmissions: true }));
+    t.mock.method(api, 'getCanonicalNonce', async () => ({ nonce: Number(receiver.nonce().asInt()), commitment: state.commitment }));
+    t.mock.method(api, 'getDeltaHistory', async () => ({ entries: [] }));
+    t.mock.method(api, 'getDeltaProposals', async () => []);
+    t.mock.method(MultisigClient.prototype, 'startSession', async () => {});
+    t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
+    t.mock.method(MidenClient, 'create', async () => device);
+    t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
+    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => included);
+    t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async () => undefined);
+    const byId = t.mock.method(RpcClient.prototype, 'getNotesById', async () => fetched());
+    const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+      proverUrl: 'https://prover.invalid', tokenId: (await chain.feeFaucetId()).toString() };
+    const signer = new EcdsaSigner(receiverKey);
+    const session = await MidenPilotWallet.open(network, signer, () => {});
+    t.after(() => session.close());
+    const sync = t.mock.method(device, 'sync');
+    await assert.rejects(getPrivateNoteInbox(session, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.equal(sync.mock.callCount(), 0);
+    const dismiss = new AbortController();
+    const pending = getPrivateNoteInbox(session, { signal: dismiss.signal });
+    dismiss.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(sync.mock.callCount(), 0);
+    const [item] = await getPrivateNoteInbox(session);
+    assert.deepEqual(item, { kind, noteId: original.noteId, senderId: accountId, recipientId, noteBytes: Uint8Array.from(note.serialize()),
+      ...('asset' in original ? { asset: original.asset } : { assets: original.assets }) });
+    item.noteBytes.fill(0);
+    const [entry] = await getPrivateNoteInbox(session);
+    assert.deepEqual(entry.noteBytes, Uint8Array.from(note.serialize()));
+    assert.equal(sync.mock.callCount(), 2);
+    assert.equal(byId.mock.callCount(), 0);
+    const snapshot = await session.refresh();
+    assert.deepEqual(snapshot.notes, []);
+    assert.equal('noteBytes' in snapshot, false);
+    const claim = { noteId: entry.noteId, noteBytes: entry.noteBytes, confirmDisclosure: () => true };
+    const review = 'asset' in original
+      ? await session.preparePrivateNonFungibleClaim({ ...claim, expectedAsset: original.asset })
+      : await session.preparePrivateFungibleClaim({ ...claim, expectedAssets: original.assets });
+    assert.equal(byId.mock.callCount(), 1);
+    assert.deepEqual([review.noteId, review.recipientId, review.senderId], [entry.noteId, recipientId, accountId]);
+    assert.deepEqual('asset' in review ? review.asset : review.assets, 'asset' in original ? original.asset : original.assets);
+    const ack = new EcdsaSigner(guardianKey);
+    const timestamp = new Date().toISOString();
+    let published: DeltaObject;
+    t.mock.method(api, 'pushDeltaProposal', async ({ accountId, nonce, deltaPayload }: DeltaProposalRequest) => {
+      published = { accountId, nonce, deltaPayload, prevCommitment: state.commitment,
+        status: { status: 'pending', timestamp, proposerId: signer.commitment,
+          cosignerSigs: deltaPayload.signatures.map(signature => ({ ...signature, timestamp })) } };
+      return { commitment: review.id, delta: published };
+    });
+    t.mock.method(api, 'getDeltaProposal', async () => published);
+    t.mock.method(api, 'pushDelta', async (delta: ExecutionDelta) => ({
+      accountId: recipientId, nonce: delta.nonce, ackScheme: 'ecdsa', ackPubkey: ack.publicKey, ackSig: await ack.signCommitment(review.id),
+    }));
+    supportNativeSummary(t);
+    useLocalProver(t, device);
+    await session.authorize(review.id);
+    await device.proveBlock();
+    await device.syncChain();
+    assert.ok((await device.notes.get(entry.noteId))?.isConsumed());
+    assert.deepEqual(await getPrivateNoteInbox(session), []);
+    if ('asset' in original) {
+      const vault = (await device.accounts.get(target))!.vault();
+      assert.deepEqual(vault.nonFungibleAssets().map(descriptor), [original.asset]);
+    } else {
+      for (const { faucetId, amount } of original.assets) assert.equal(await device.accounts.getBalance(target, faucetId), amount);
+    }
+    await session.close();
+    await assert.rejects(getPrivateNoteInbox(session));
+  });
   await assert.rejects(rebuild(fee.id().toString()), /not a private payment/i);
   const anotherScript = new NoteRecipient(note.recipient().serialNum(), NoteScript.p2ide(), note.recipient().storage());
   assert.throws(() => withNativeHandles(own => readPrivateTarget(new Note(note.assets(), note.metadata(), anotherScript), own)), /standard P2ID/i);

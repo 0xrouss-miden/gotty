@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MidenSession, OperationHandle, OperationStatus, ProvingMode } from '@gotty/miden';
-import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
+import { isIncludedReceipt, mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 
 const key = (wallet: string, accountId: string) => `gotty.example.fungible-claims.testnet.v1.${wallet.toLowerCase()}.${accountId}`;
 
@@ -23,7 +23,9 @@ export function DownloadClaimHandle({ handle, children }: { handle: OperationHan
   return <a href={`data:application/json,${encodeURIComponent(JSON.stringify(handle))}`} download={`miden-operation-${handle.proposalId}.json`}>{children}</a>;
 }
 
-export function FungibleClaimStatus({ session, handles }: { session: MidenSession<ProvingMode>; handles: readonly OperationHandle[] }) {
+export function OperationTracker({ session, handles, ordinary = false, disabled }: {
+  session: MidenSession<ProvingMode>; handles: readonly OperationHandle[]; ordinary?: boolean; disabled: boolean;
+}) {
   const [choice, setChoice] = useState('');
   const [file, setFile] = useState<File>();
   const [result, setResult] = useState<{ handle: OperationHandle; status: OperationStatus }>();
@@ -38,7 +40,7 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
     setLoading(false);
   }
   const selected = handles.find(item => item.proposalId === choice) ?? handles[0];
-  const visible = result && (file || selected?.proposalId === result.handle.proposalId) ? result : undefined;
+  const visible = result && (file || (selected?.proposalId === result.handle.proposalId && selected.txId === result.handle.txId)) ? result : undefined;
   async function check() {
     const id = ++request.current;
     const active = () => request.current === id && !session.signal.aborted;
@@ -56,8 +58,7 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
       if (!active()) return;
       if (status.status === 'confirmed') {
         if (status.receipt.proposalId !== handle.proposalId) throw new Error('The returned receipt belongs to a different proposal.');
-        const exact = handle.txId && status.receipt.txId === handle.txId && status.receipt.block !== undefined;
-        if (!exact) {
+        if (!isIncludedReceipt(handle, status.receipt)) {
           setResult(previous => previous?.handle.proposalId === handle.proposalId && previous.status.status === 'confirmed' ? previous :
             { handle, status: { status: 'confirmed', receipt: { proposalId: handle.proposalId } } });
           return;
@@ -68,14 +69,15 @@ export function FungibleClaimStatus({ session, handles }: { session: MidenSessio
     } catch (failure) { if (active()) setError(failure instanceof Error ? failure.message : 'The operation status is unavailable.'); }
     finally { if (active()) setLoading(false); }
   }
-  return <section><details><summary>Track a private claim operation</summary>
-    {selected && <><label>Saved proposal<select value={selected.proposalId} disabled={Boolean(file)} onChange={event => { reset(); setChoice(event.target.value); }}>
+  return <section><details><summary>{ordinary ? 'Track saved transfers and claims' : 'Track a private claim operation'}</summary>
+    {selected && <><label>{ordinary ? 'Transfer or claim proposal' : 'Saved proposal'}<select value={selected.proposalId} disabled={Boolean(file)} onChange={event => { reset(); setChoice(event.target.value); }}>
       {handles.map(handle => <option value={handle.proposalId} key={handle.proposalId}>{handle.proposalId}</option>)}</select></label>
-      {!file && <><DownloadClaimHandle handle={selected}>Download operation handle</DownloadClaimHandle>
+      {!file && <><DownloadClaimHandle handle={selected}>{ordinary ? 'Download transfer or claim handle' : 'Download operation handle'}</DownloadClaimHandle>
         {selected.txId && <p>Saved transaction ID <code>{selected.txId}</code></p>}</>}</>}
-    <label>Operation handle from another device<input type="file" accept=".json,application/json" onChange={event => { reset(); setFile(event.target.files?.[0]); }} /></label>
-    <p>Keep the original private note and its proposal ID with your order. Guardian and Miden RPC can check any operation handle for the selected account.</p>
-    <button className="secondary" disabled={loading || (!selected && !file)} onClick={() => void check()}>Check claim operation status</button>
+    <label>{ordinary ? 'Transfer or claim handle from another device' : 'Operation handle from another device'}<input type="file" accept=".json,application/json" onChange={event => { reset(); setFile(event.target.files?.[0]); }} /></label>
+    <p>{ordinary ? 'After a lost reply, check the original operation before paying again. This check never requests a signature.'
+      : 'Keep the original private note and its proposal ID with your order. Guardian and Miden RPC can check any operation handle for the selected account.'}</p>
+    <button className="secondary" disabled={disabled || loading || (!selected && !file)} onClick={() => void check()}>{ordinary ? 'Check saved operation' : 'Check claim operation status'}</button>
     {error && <p role="alert">{error}</p>}
     {visible && <p role="status">Proposal <code>{visible.handle.proposalId}</code>{' '}
       {visible.status.status === 'confirmed' ? visible.status.receipt.block === undefined ? 'confirmed by Guardian.' :

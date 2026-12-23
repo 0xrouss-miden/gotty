@@ -8,7 +8,7 @@ const word = n => '0x' + n.toString(16).padStart(64, '0');
 const wallet = '0x' + '1'.repeat(40);
 const accountId = '0x' + '2'.repeat(30);
 const operation = n => ({ version: 1, network: 'testnet', accountId, guardianCommitment: word(1), nonce: n, proposalId: word(n),
-  scanFrom: 90, approvalExpiresAt: 130, txId: word(n + 100), txExpiresAt: 129 });
+  scanFrom: 89, approvalExpiresAt: 130, txId: word(n + 100), txExpiresAt: 129 });
 const first = operation(2), imported = operation(3);
 function makerBackup(creation) {
   const asset = { faucetId: accountId, amount: '2' };
@@ -27,17 +27,90 @@ async function download(link) {
 
 test('operation selection and portable originals in Chromium', async t => {
   const sdkFixture = fileURLToPath(new URL('./operationSelection.sdk.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'operationSelection.fixture.jsx', [{ find: /^@gotty\/miden$/, replacement: sdkFixture }]);
-  async function open(test, mode, swap) {
-    const page = await browser.newPage();
+  const { browser, origin } = await browserFixture(t, 'operationSelection.fixture.jsx', [{ find: /^@gotty\/miden$/, replacement: sdkFixture }],
+    { 'import.meta.env.VITE_CHECKOUT_ORIGIN': JSON.stringify('http://localhost:5174') });
+  async function open(test, mode, swap, history) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
     test.after(() => page.context().close());
     page.setDefaultTimeout(5000);
     await page.route('**/*', route => new URL(route.request().url()).origin === new URL(origin).origin ? route.continue() : route.abort());
     await page.goto(origin);
     await page.waitForFunction(() => typeof window.openOperationHost === 'function');
-    await page.evaluate(properties => window.openOperationHost(properties), { mode, wallet, original: first, swap, payment: imported });
+    await page.evaluate(properties => window.openOperationHost(properties), { mode, wallet, original: first, swap, payment: imported, history });
     return page;
   }
+
+  await t.test('refocusing the demo checks just the open operation among thirty exact receipts', async test => {
+    const page = await open(test, 'history', undefined, Array.from({ length: 30 }, (_, i) => operation(i + 10)));
+    await page.getByRole('link', { name: 'View transaction' }).nth(29).waitFor();
+    assert.equal(await page.evaluate(() => window.selection.journalReads), 31);
+    await page.evaluate(() => { window.selection.settled = true; window.dispatchEvent(new Event('focus')); });
+    await page.getByRole('link', { name: 'View transaction' }).nth(30).waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.selection.journalReads, window.selection.lastStatus]), [32, first]);
+  });
+
+  for (const mode of ['dashboard', 'wallet']) {
+    await t.test(mode + ' keeps the balance through a history outage and explains incomplete searches', async test => {
+      const page = await open(test, mode);
+      const demo = mode === 'dashboard';
+      if (!demo) await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      const refresh = page.getByRole('button', { name: demo ? 'Refresh' : 'Check status', exact: true });
+      const empty = page.getByText(demo ? 'No transactions yet.' : 'No recent payments.', { exact: true });
+      const outage = page.getByRole('status').filter({ hasText: 'Payment history is temporarily unavailable.' });
+      for (const [error, cause] of [
+        ['missing_notes', 'did not return every listed note'],
+        ['search_failed', 'search for earlier payments was interrupted'],
+        ['import_failed', 'could not import some earlier payments'],
+      ]) {
+        await page.evaluate(recoveryError => Object.assign(window.selection, { balance: 5000n, historyUnavailable: true, recoveryError }), error);
+        await refresh.click();
+        await page.getByRole('status').filter({ hasText: cause }).waitFor();
+        await outage.waitFor();
+        assert.equal(await empty.count(), 0);
+        await page.getByText(demo ? '5000 base units' : '0.005 USDCx', { exact: true }).waitFor();
+      }
+      await page.evaluate(() => { window.selection.historyUnavailable = window.selection.recoveryError = undefined; });
+      await refresh.click();
+      await outage.waitFor({ state: 'detached' });
+      if (!demo) await page.getByText('Recent confirmed USDCx payments').click();
+      await empty.waitFor();
+      assert.equal(await page.getByText('Some notes may still be missing.').count(), 0);
+      assert.equal(await page.evaluate(() => window.selection.requests), 0);
+    });
+  }
+
+  await t.test('the wallet host explains preparation failure locally and refreshes the balance on checkout close', async test => {
+    const page = await open(test, 'wallet');
+    const merchant = 'http://localhost:5174/checkout/';
+    await page.route(merchant, route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+    await page.getByRole('button', { name: 'Connect to Miden' }).click();
+    await page.getByText('0.00 USDCx', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Open merchant checkout' }).click();
+    await page.getByRole('button', { name: 'Share Miden address' }).click();
+    await page.evaluate(() => { window.selection.prepareFailed = true; window.selection.balance = 5000n; });
+    const frame = page.frame({ url: merchant });
+    await frame.evaluate(({ accountId, host }) => {
+      const base = { type: 'request', protocol: 'gotty:payment', version: 1, nonce: crypto.randomUUID() };
+      const send = request => parent.postMessage({ ...base, messageId: crypto.randomUUID(), ...request }, host);
+      window.addEventListener('message', ({ data }) => {
+        if (data.method === 'connect') {
+          const asset = '0x4cbdcaffe75f0a317482224dae6436';
+          send({ method: 'requestPayment', requestId: 'original', transaction: { type: 'send', payload: {
+            senderAddress: accountId, recipientAddress: asset, faucetId: asset, amount: 1000, noteType: 'public',
+          } } });
+        } else window.outcome = data;
+      });
+      send({ method: 'connect' });
+    }, { accountId, host: new URL(origin).origin });
+    await page.getByRole('button', { name: 'Review checkout request' }).click();
+    await page.getByRole('alert').filter({ hasText: 'Insufficient funds for this payment.' }).waitFor();
+    await frame.waitForFunction(() => window.outcome?.code === 'unavailable');
+    assert.doesNotMatch(JSON.stringify(await frame.evaluate(() => window.outcome)), /Insufficient funds/);
+    await page.getByRole('button', { name: 'Close checkout' }).click();
+    await page.getByText('0.005 USDCx', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.selection.requests), 0);
+  });
 
   await t.test('an unresolved claim past its approval window points to recovery without another signature', async test => {
     const page = await open(test, 'pending');
@@ -177,6 +250,70 @@ test('operation selection and portable originals in Chromium', async t => {
   }
 
   const unconfirmed = 'We couldn’t confirm the result. The wallet request may have been declined or interrupted.';
+
+  for (const mode of ['wallet-submitted', 'wallet-claim']) {
+    await t.test(mode + ' restores the enriched operation across tabs and reload without a second approval', async test => {
+      const page = await open(test, mode);
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      if (mode === 'wallet-claim') await page.getByRole('button', { name: 'Review claim', exact: true }).click();
+      else await reviewTransfer(page);
+      await page.getByRole('button', { name: 'Authorize with wallet' }).click();
+      await page.getByText('Submission interrupted').waitFor();
+      assert.deepEqual(await page.evaluate(() => [window.selection.requests, window.selection.broadcast]), [1, true]);
+      async function reconnect(tab, address = wallet) {
+        await tab.goto(origin);
+        await tab.evaluate(properties => window.openOperationHost(properties), { mode, wallet: address, original: first, payment: imported });
+        await tab.getByRole('button', { name: 'Connect to Miden' }).click();
+        await tab.getByText('Track saved transfers and claims').click();
+      }
+      const second = await page.context().newPage();
+      await second.route('**/*', route => new URL(route.request().url()).origin === new URL(origin).origin ? route.continue() : route.abort());
+      await reconnect(second, '0x' + '3'.repeat(40));
+      const link = tab => tab.getByRole('link', { name: 'Download transfer or claim handle' });
+      assert.equal(await link(second).count(), 0);
+      await reconnect(second);
+      assert.deepEqual(await download(link(second)), imported);
+      const { txId, txExpiresAt, ...approval } = imported;
+      await second.evaluate(original => window.recordFixtureOperation(original), approval);
+      assert.deepEqual(await download(link(second)), imported);
+      await reconnect(page);
+      assert.deepEqual(await download(link(page)), imported);
+      const check = page.getByRole('button', { name: 'Check saved operation' });
+      await page.evaluate(() => Object.assign(window.selection, { settled: true, block: 130 }));
+      await check.click();
+      await page.getByRole('status').filter({ hasText: 'confirmed by Guardian.' }).waitFor();
+      await page.evaluate(() => { window.selection.block = 128; });
+      await check.click();
+      const included = page.getByRole('status').filter({ hasText: 'included in block 128.' });
+      await included.waitFor();
+      assert.equal(await included.getByRole('link').getAttribute('href'), 'https://testnet.midenscan.com/tx/' + imported.txId);
+      assert.deepEqual(await page.evaluate(() => [window.selection.requests, window.selection.lastStatus]), [0, imported]);
+    });
+  }
+
+  for (const failedWrite of [1, 2]) {
+    await t.test('a failed transfer checkpoint stops the operation at write ' + failedWrite, async test => {
+      const page = await open(test, 'wallet-submitted');
+      await page.getByRole('button', { name: 'Connect to Miden' }).click();
+      const { review } = await reviewTransfer(page);
+      await page.evaluate(stop => {
+        const put = IDBObjectStore.prototype.put;
+        let writes = 0;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (this.name === 'transfers' && ++writes === stop) throw new DOMException('Full', 'QuotaExceededError');
+          return put.apply(this, args);
+        };
+      }, failedWrite);
+      await review.getByRole('button', { name: 'Authorize with wallet' }).click();
+      await page.getByRole('alert').filter({ hasText: failedWrite === 1 ? 'Stopped before requesting approval' : 'Stopped before broadcast' }).waitFor();
+      assert.deepEqual(await page.evaluate(() => [window.selection.requests, Boolean(window.selection.broadcast)]), [failedWrite - 1, false]);
+      if (failedWrite === 2) {
+        const { txId, txExpiresAt, ...approval } = imported;
+        await page.getByText('Track saved transfers and claims').click();
+        assert.deepEqual(await download(page.getByRole('link', { name: 'Download transfer or claim handle' })), approval);
+      }
+    });
+  }
   for (const [response, expected] of [
     ['unknown', unconfirmed],
     ['rejected', 'Wallet request canceled.'],

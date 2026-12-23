@@ -14,6 +14,21 @@ function authority(signal: AbortSignal) {
   return { signal, assertActive: () => signal.throwIfAborted(), readOnly: <T>(read: () => Promise<T>) => read() };
 }
 
+test('one shared read gives each listener and manual caller independent nested data', async () => {
+  const original = { notes: [{ amount: 1n }, { amount: 2n }] };
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => original);
+  const seen: typeof original[] = [];
+  const first = observer.watch({ onSnapshot: value => { value.notes.shift(); value.notes[0].amount = 0n; } });
+  const second = observer.watch({ onSnapshot: value => seen.push(value) });
+  try {
+    const [a, b] = await Promise.all([observer.refresh(), observer.refresh()]);
+    assert.deepEqual(a.notes, [{ amount: 1n }, { amount: 2n }]);
+    a.notes[0].amount = 99n;
+    assert.deepEqual(seen, [original]);
+    assert.deepEqual(b, original);
+  } finally { first(); second(); }
+});
+
 test('subscribers and manual refresh share samples, including incoming notes at an unchanged nonce', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { signal } = new AbortController();
@@ -117,6 +132,23 @@ test('a read started from an asynchronous foreground callback cannot wait on its
   assert.equal(await Promise.race([outcome, setImmediate('blocked')]), 'saved');
   assert.equal(reads, 0);
   assert.equal(await observer.refresh(), 1);
+});
+
+test('canceled requests release all 32 queue slots while an active native read drains', async () => {
+  const active = deferred<void>();
+  const observer = new AccountObserver(authority(new AbortController().signal), async () => 42);
+  const reading = observer.read(() => active.promise);
+  const callers = Array.from({ length: 32 }, () => new AbortController());
+  const canceled = callers.map(caller => assert.rejects(observer.read(async () => assert.fail('Canceled read ran'), caller.signal),
+    error => error === caller.signal.reason));
+  await assert.rejects(observer.refresh(), { code: 'account_busy' });
+  for (const caller of callers) caller.abort();
+  await Promise.all(canceled);
+  const valid = observer.refresh();
+  assert.equal(await Promise.race([valid, setImmediate('waiting')]), 'waiting');
+  active.resolve();
+  await reading;
+  assert.equal(await valid, 42);
 });
 
 test('a reservation cannot await a read it overtook, even a shared refresh', async () => {

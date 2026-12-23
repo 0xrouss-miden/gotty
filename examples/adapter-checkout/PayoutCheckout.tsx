@@ -3,6 +3,7 @@ import { ConsumeTransaction } from '@miden-sdk/miden-wallet-adapter-base';
 import { useWallet } from '@miden-sdk/miden-wallet-adapter-react';
 import { GottyPaymentStatusError, GottyPrivateClaimUnavailableError, type GottyPrivateClaim, type GottyWalletAdapter } from '@gotty/miden/wallet-adapter';
 import { deniedWithoutTransaction, invoiceSelection, payouts, readInvoices, recordStatus, reservePayout, type Payout } from './invoices';
+import { InvoiceStatus } from './InvoiceStatus';
 
 export type PayoutReservation = (claim: GottyPrivateClaim, signal: AbortSignal) => Promise<string>;
 type Props = { host: string; address: string; adapter: GottyWalletAdapter; reservation: RefObject<PayoutReservation | undefined> };
@@ -156,7 +157,8 @@ export function PayoutCheckout({ host, address, adapter, reservation }: Props) {
         <dt>Payout note ID</dt><dd><code>{selected.noteId}</code></dd>
         <dt>Payout amount</dt><dd>{selected.amount} base units</dd>
         <dt>Asset issuer</dt><dd><code>{selected.faucetId}</code></dd>
-        <dt>Claim status</dt><dd role="status">{selected.transactionId && selected.status.status !== 'included' ? 'included (block unavailable)' : selected.status.status}</dd>
+        <dt>Claim status</dt><InvoiceStatus key={selected.id} invoice={selected} adapter={adapter} database={payouts}
+          busy={busy} refresh={() => refresh(selected.id)} />
         {selected.transactionId && <><dt>Claim transaction ID</dt><dd><code>{selected.transactionId}</code></dd></>}
         {selected.status.status === 'included' && <><dt>Included in block</dt><dd>{selected.status.block}</dd></>}
       </dl>

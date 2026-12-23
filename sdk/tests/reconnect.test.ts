@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import { AccountId, Address, MidenClient } from '@miden-sdk/miden-sdk';
-import { MultisigClient, type Multisig, type SessionKeyStore, type StoredSessionKey } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpError } from '@openzeppelin/guardian-client';
+import { AccountInspector, MultisigClient, type Multisig, type SessionKeyStore, type StoredSessionKey } from '@openzeppelin/miden-multisig-client';
+import { connectMiden } from '../src/index.ts';
 import { bindEvmWallet, fromEip1193, fromTypedDataSigner } from '../src/evm.ts';
 import { browserReconnection, grantStore, type Reconnection } from '../src/evm/reconnect.ts';
 import { openAccount } from '../src/miden/account/open.ts';
@@ -73,10 +75,120 @@ async function fixture() {
     const reconnect: Reconnection = { hint, store: grantStore(db, currentTab, 'profile', login, binding.signal),
       remember() { assert.fail(); }, forget() { forgotten++; } };
     const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet.tokenId, { accountId }, () => {}, reconnect);
-    return { open, host, authority, guardian, policy, multisigs };
+    return { open, host, authority, guardian, policy, multisigs, client };
   }
   return { connect, calls, records, account, tab, hint, forgotten: () => forgotten };
 }
+
+test('choosing B after remembering A invalidates the shortcut and restores the chooser on reload', async t => {
+  const f = await fixture();
+  const { client, guardian, authority, multisigs, policy } = await f.connect();
+  let hint: typeof f.hint | undefined = f.hint;
+  const ids = [id, otherId];
+  const lookup = t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: ids.map(accountId => ({ accountId })) }));
+  t.mock.method(guardian, 'getState', async () => ({ stateJson: { data: 'fixture' } }));
+  t.mock.method(AccountInspector, 'fromBase64', () => ({ ...policy, guardianScheme: 'ecdsa', numSigners: 1 }));
+  t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId }));
+  const choose = t.mock.fn((choices: readonly string[]) => { assert.deepEqual(choices, ids); return otherId; });
+  const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet.tokenId,
+    { accountId, selectAccount: choose }, () => {}, {
+      hint, forget() { hint = undefined; }, remember() { assert.fail('A multi-account selection cannot be remembered'); },
+    });
+  assert.equal((await open(otherId)).account.accountId, otherId);
+  assert.equal(hint, undefined);
+  assert.equal(choose.mock.callCount(), 0);
+  assert.equal((await open()).account.accountId, otherId);
+  assert.equal(lookup.mock.callCount(), 2);
+  assert.equal(choose.mock.callCount(), 1);
+});
+
+test('a concurrent registration uses the latest Guardian lookup to choose and remember accounts', async t => {
+  const f = await fixture();
+  for (const ids of [[id, otherId], [id, id]]) {
+    const { client, guardian, authority, multisigs, policy } = await f.connect();
+    let first = true;
+    t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => {
+      const accounts = first ? [] : ids.map(accountId => ({ accountId }));
+      first = false;
+      return { accounts };
+    });
+    t.mock.method(multisigs, 'create', async () => ({ ...policy, async registerOnGuardian() { throw Error('already registered'); } }));
+    t.mock.method(guardian, 'getState', async () => ({ stateJson: { data: 'fixture' } }));
+    t.mock.method(AccountInspector, 'fromBase64', () => ({ ...policy, guardianScheme: 'ecdsa', numSigners: 1 }));
+    t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId }));
+    const selectAccount = t.mock.fn((choices: readonly string[]) => { assert.deepEqual(choices, ids); return otherId; });
+    const forget = t.mock.fn(), remember = t.mock.fn();
+    const result = await openAccount(client, multisigs, authority, midenTestnet.tokenId, { selectAccount }, () => {}, { forget, remember });
+    const multiple = ids.includes(otherId);
+    assert.equal(result.recovered, true);
+    assert.equal(result.account.accountId, multiple ? otherId : id);
+    assert.equal(selectAccount.mock.callCount(), multiple ? 1 : 0);
+    assert.equal(forget.mock.callCount(), multiple ? 1 : 0);
+    assert.equal(remember.mock.callCount(), multiple ? 0 : 1);
+    assert.deepEqual(result.remembered, multiple ? undefined : f.hint);
+  }
+});
+
+test('multi-account discovery invalidates concurrent first-use hints in either order', async t => {
+  const f = await fixture();
+  const localStorage = storage();
+  Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  for (const order of ['remember first', 'forget first', 'forget during write']) {
+    const open = async () => (await browserReconnection({ profile: order }, midenTestnet, f.account.address, new AbortController().signal))!;
+    const [single, multiple] = await Promise.all([open(), open()]);
+    assert.equal(single.hint, undefined);
+    assert.equal(multiple.hint, undefined);
+    if (order === 'forget first') multiple.forget();
+    if (order === 'forget during write') {
+      const save = localStorage.setItem;
+      localStorage.setItem = (key, value) => {
+        localStorage.setItem = save;
+        multiple.forget();
+        save(key, value);
+      };
+    }
+    single.remember(f.hint);
+    if (order === 'remember first') multiple.forget();
+    const fresh = await open();
+    assert.equal(fresh.hint, undefined, order);
+    fresh.remember(f.hint);
+    single.remember({ ...f.hint, accountId: otherId });
+    assert.equal((await open()).hint?.accountId, id, order);
+  }
+});
+
+test('a known account survives a transient load failure but is forgotten after a definite identity failure', async () => {
+  const f = await fixture();
+  const { open, multisigs } = await f.connect();
+  const load = multisigs.load;
+  for (const [status, code, forgotten] of [[503, 'data_unavailable', 0], [404, 'account_not_found', 1]] as const) {
+    const failure = new GuardianHttpError(status, 'Unavailable', JSON.stringify({ code, message: 'unavailable', meta: { retryable: status === 503 } }));
+    multisigs.load = async () => { throw failure; };
+    await assert.rejects(open(), error => error === failure);
+    assert.equal(f.forgotten(), forgotten);
+    if (!forgotten) {
+      multisigs.load = load;
+      assert.equal((await open()).account.accountId, id);
+    }
+  }
+});
+
+test('canceling from opening progress starts no new service calls', async t => {
+  const f = await fixture();
+  for (const stage of ['guardian', 'recovery'] as const) {
+    const { host, guardian, client, authority, multisigs } = await f.connect();
+    const status = t.mock.method(guardian, 'getStatus');
+    const sync = t.mock.method(client, 'syncChain');
+    const start = t.mock.method(multisigs, 'startSession');
+    await assert.rejects(openAccount(client, multisigs, authority, midenTestnet.tokenId, {}, next => {
+      if (next === stage) host.abort();
+    }, { hint: f.hint, forget() {}, remember() {} }), { name: 'AbortError' });
+    assert.equal(start.mock.callCount(), 0);
+    assert.equal(sync.mock.callCount(), stage === 'guardian' ? 0 : 1);
+    assert.equal(status.mock.callCount(), sync.mock.callCount());
+  }
+});
 
 test('reconnect needs one grant, reload needs none, and a closed or expired grant is not reused', async () => {
   const f = await fixture();
@@ -161,6 +273,23 @@ test('public hints are isolated by user, address and endpoints and tolerate unav
   assert.equal((await open('other'))!.hint, undefined);
   assert.equal((await open('current', privateKeyToAccount(generatePrivateKey()).address))!.hint, undefined);
   assert.equal((await open('current', undefined, { ...midenTestnet, guardianUrl: 'https://other.invalid' }))!.hint, undefined);
+  const previous = await open();
+  const selecting = await open();
+  previous!.remember({ ...f.hint, notes: { ...notes, to: 110 } });
+  selecting!.forget();
+  previous!.remember({ ...f.hint, notes });
+  assert.equal((await open())!.hint, undefined, 'an earlier search cannot restore a stale account selection');
+  (await open())!.remember(f.hint);
+  const connect = (request: () => Promise<unknown>) => connectMiden({
+    wallet: fromEip1193({ address: f.account.address, provider: { request } }),
+    signal: new AbortController().signal, reconnect: { profile: 'current' },
+  });
+  await assert.rejects(connect(async () => { throw new Error('Try later'); }), /Try later/);
+  assert.equal((await open())!.hint?.accountId, id);
+  (await open())!.remember((await fixture()).hint);
+  await assert.rejects(connect(async () => [f.account.address]), /does not match/);
+  assert.equal((await open())!.hint, undefined);
+  (await open())!.remember(f.hint);
   localStorage.setItem(localStorage.key(0)!, '{');
   assert.equal((await open())!.hint, undefined);
   Object.defineProperty(win, 'localStorage', { get() { throw Error('disabled'); } });

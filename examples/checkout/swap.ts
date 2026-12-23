@@ -1,4 +1,5 @@
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
+import { toTestnetAccountId } from '@gotty/miden/dapp';
 
 export type PrivateCheckout = 'swap' | 'payout';
 const privateOrder = /^([sp])\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[0-9a-f]{64}$/;
@@ -9,7 +10,7 @@ export function privateOrderNonce(mode: PrivateCheckout, id: string) {
   return parsed?.[1] === orderPrefix[mode] ? parsed[2] : undefined;
 }
 
-export async function readPrivateOrder(mode: PrivateCheckout, data: FormData, testnetId: RegExp, account: string, hostOrigin: string, nonce: string) {
+export async function readPrivateOrder(mode: PrivateCheckout, data: FormData, account: string, hostOrigin: string, nonce: string) {
   const file = data.get('offerFile');
   if (!(file instanceof File) || !/\.miden$/i.test(file.name) || !file.size || file.size > 64 * 1024) {
     throw new Error('Choose a nonempty .miden file up to 64 KiB.');
@@ -17,7 +18,9 @@ export async function readPrivateOrder(mode: PrivateCheckout, data: FormData, te
   const noteId = String(data.get('noteId') ?? '').trim().toLowerCase();
   const faucet = String(data.get('receiveFaucetId') ?? '').trim().toLowerCase();
   const units = String(data.get('receiveAmount') ?? '').trim();
-  if (!/^0x[0-9a-f]{64}$/i.test(noteId) || !testnetId.test(faucet)) {
+  try { toTestnetAccountId(faucet); }
+  catch { throw new Error('Enter the testnet issuer of the asset you receive.'); }
+  if (!/^0x[0-9a-f]{64}$/i.test(noteId)) {
     throw new Error('Enter the original 32-byte note ID and the testnet issuer of the asset you receive.');
   }
   const amount = Number(units);

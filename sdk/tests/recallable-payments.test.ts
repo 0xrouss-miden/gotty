@@ -257,7 +257,8 @@ test('a public EVM session reviews recallable funding and refuses recovery when 
       const reachDeadline = async () => { if (tip.blockNum() < deadline) await mine(); };
       if (boundary === 'eth_accounts') duringAccountRead = reachDeadline;
       try {
-        await assert.rejects(first.authorize(review.id, undefined, undefined, boundary === 'host checkpoint' ? reachDeadline : undefined), /recovery block|reclaim height/i);
+        await assert.rejects(first.authorize(review.id, undefined, undefined, boundary === 'host checkpoint' ? reachDeadline : undefined),
+          { code: 'recovery_block_reached', message: /recovery block/i });
         assert.equal(tip.blockNum(), deadline);
         assert.deepEqual(writes(), previous, 'No spend prompt or signed publication may be dispatched from H onward');
       } finally {
@@ -433,6 +434,24 @@ test('a public EVM session reviews recallable funding and refuses recovery when 
   const second = await open();
   t.after(() => second.close());
   const broadcast = t.mock.method(device.transactions, 'executeRequest');
+  await t.test('unverified recovery retains a failed service read without conflating inconsistent evidence', async sub => {
+    const recover = () => second.prepareRecall({ operation, noteId: funding.noteId });
+    const service = new Error('Temporary service failure');
+    const failed = async () => { throw service; };
+    const expected = { code: 'recall_unavailable', reason: 'unverified', cause: service };
+    const delta = sub.mock.method(guardianApi, 'getDelta', failed);
+    await assert.rejects(recover(), expected);
+    delta.mock.restore();
+    const read = sub.mock.method(rpc, 'getNotesById', failed);
+    await assert.rejects(recover(), expected);
+    read.mock.mockImplementation(async () => []);
+    await assert.rejects(recover(), error => {
+      assert.ok(error instanceof Error && !('cause' in error));
+      assert.equal(Reflect.get(error, 'reason'), 'unverified');
+      return true;
+    });
+    assert.equal(broadcast.mock.callCount(), 0);
+  });
   await t.test('a recovery review reserves the session until canceled', () =>
     checkReservation(second, () => second.prepareRecall({ operation, noteId: funding.noteId })));
   const recall = await second.prepareRecall({ operation: structuredClone(operation), noteId: funding.noteId });

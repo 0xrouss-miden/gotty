@@ -11,8 +11,9 @@ import { GuardianHttpError, type ExecutionDelta } from '@openzeppelin/guardian-c
 import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openOrderDatabase, sqliteOrders } from '../examples/durable-orders/sqlite.ts';
-import { payOrCheckOrder } from '../guides/durable-payment.ts';
+import { checkSavedOrder, payOrCheckOrder } from '../guides/durable-payment.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { deferred } from './helpers/payment-frame.ts';
 
 async function database(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'gotty-orders-'));
@@ -41,6 +42,25 @@ test('one order and one proposal survive conflicting writers and a server restar
   const other = open();
   const two = sqliteOrders(other, 'customer');
   try {
+    const reader = { id: order.accountId, tokenId: order.recipient, signal,
+      getOperationStatus: async () => ({ status: 'pending' } as const),
+      getPublicPaymentOutput: async () => assert.fail('No transaction has been saved.'),
+    };
+    assert.deepEqual(await checkSavedOrder(reader, order, one), { status: 'not_started' });
+    await assert.rejects(checkSavedOrder({ ...reader, id: order.recipient }, order, one), /original payer/);
+    await assert.rejects(checkSavedOrder(reader, order, one, AbortSignal.abort()), { name: 'AbortError' });
+    assert.deepEqual(await checkSavedOrder(reader, order, { load: async () => handle }),
+      { status: 'proposal_only', proposalStatus: 'pending' });
+    const caller = new AbortController();
+    const lookup = deferred<{ status: 'pending' }>();
+    const started = deferred<void>();
+    const pending = checkSavedOrder({ ...reader, getOperationStatus() { started.resolve(); return lookup.promise; } },
+      order, { load: async () => handle }, caller.signal);
+    await started.promise;
+    caller.abort();
+    try { await assert.rejects(pending, { name: 'AbortError' }); }
+    finally { lookup.resolve({ status: 'pending' }); }
+    assert.equal(reader.signal.aborted, false);
     const abort = AbortSignal.abort();
     await assert.rejects(one.reserve(order, handle, abort), { name: 'AbortError' });
     await assert.rejects(one.reserve(order, transaction, signal), /original review/);
@@ -77,6 +97,7 @@ test('one order and one proposal survive conflicting writers and a server restar
     await assert.rejects(one.update(order, stale, signal), /Another device updated/);
     assert.ok(competed);
     assert.deepEqual(await two.load(order, signal), transaction);
+    assert.equal(await two.denyUnsigned!(order, handle, signal), false);
     await two.update(order, transaction, signal);
     await one.update(order, handle, signal);
     await assert.rejects(one.update(order, { ...transaction, txId: '0x' + '77'.repeat(32) }, signal), /conflicts/);
@@ -138,7 +159,24 @@ test('a lost payment response and fresh device reuse the recorded order without 
     assert.equal(await store.load(order, signal), null);
     assert.equal(signatures, 0);
   }
-  await t.test('a refused spending signature leaves the reservation read-only on another device', async t => {
+  await t.test('switching wallet ends a stalled confirmation without recording a refusal or reserving funds', async () => {
+    await onFreshDevice();
+    const switched = new AbortController();
+    const opened = deferred<AbortSignal>();
+    const dialog = deferred<boolean>();
+    const waiting = payOrCheckOrder({ ...opts, signal: switched.signal, confirm: (_review, active) => {
+      opened.resolve(active);
+      return dialog.promise;
+    } });
+    const lifetime = await opened.promise;
+    switched.abort();
+    await assert.rejects(waiting, { name: 'AbortError' });
+    assert.ok(lifetime.aborted);
+    dialog.resolve(false);
+    assert.equal(await store.load(order, signal), null);
+    assert.equal(signatures, 0);
+  });
+  await t.test('an offline spending refusal closes the reservation without reopening a wallet after reload', async t => {
     await onFreshDevice();
     const invoice = { ...order, id: 'wallet-refused' };
     const refusal = Object.assign(new Error('Refused'), { code: 4001 });
@@ -147,20 +185,27 @@ test('a lost payment response and fresh device reuse the recorded order without 
       return signer.signTypedData(data);
     } });
     const confirm = t.mock.fn(async () => true);
-    await assert.rejects(payOrCheckOrder({ ...opts, order: invoice, wallet: declining, confirm }),
-      { code: 'wallet_request_rejected' });
-    const reservation = await store.load(invoice, signal) as OperationHandle;
-    assert.ok(reservation.proposalId);
-    assert.equal(reservation.txId, undefined);
+    assert.deepEqual(await payOrCheckOrder({ ...opts, order: invoice, wallet: declining, confirm }), { status: 'declined' });
+    assert.equal(await store.load(invoice, signal), 'declined');
+    const count = create.mock.callCount();
+    assert.deepEqual(await payOrCheckOrder({ ...opts, order: invoice, confirm }), { status: 'declined' });
+    assert.equal(create.mock.callCount(), count);
+    assert.equal(confirm.mock.callCount(), 1);
+    assert.equal(signatures, 0);
+    // Older stores cannot persist a terminal refusal. A read-only reservation is still safe.
+    const legacy = { ...order, id: 'legacy' };
+    await onFreshDevice();
+    await assert.rejects(payOrCheckOrder({ ...opts, order: legacy, wallet: declining, confirm,
+      store: { ...store, denyUnsigned: undefined } }), { code: 'wallet_request_rejected' });
     await onFreshDevice();
     t.mock.method(guardianApi, 'getDelta', async () => {
       throw new GuardianHttpError(404, 'Not found', JSON.stringify({
         code: 'delta_not_found', message: 'No delta', meta: { retryable: false },
       }));
     });
-    const outcome = await payOrCheckOrder({ ...opts, order: invoice, confirm });
+    const outcome = await payOrCheckOrder({ ...opts, order: legacy, confirm });
     assert.equal(outcome.status, 'proposal_only');
-    assert.equal(confirm.mock.callCount(), 1);
+    assert.equal(confirm.mock.callCount(), 2);
     assert.equal(signatures, 0);
   });
 

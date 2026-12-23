@@ -15,12 +15,19 @@ import type { OperationHandle } from './types.ts';
 
 type Funding = RecallableNoteTerms & Readonly<{ noteId: string; txId: string; block: number }>;
 export type RecallableFundingResult =
-  | Readonly<{ status: 'unavailable' }>
+  | Readonly<{ status: 'unavailable'; cause?: unknown }>
   | (Funding & Readonly<{ status: 'spent'; spentAtBlock: number }>)
   | (Funding & Readonly<{ status: 'tooEarly'; observedTip: number }>)
   | (Funding & Readonly<{ status: 'ready'; input: VerifiedClaimInput; authenticatedNoteFile: Uint8Array }>);
 
 const unavailable = Object.freeze({ status: 'unavailable' } as const);
+
+// Keep service failures separate from completed reads whose evidence does not match.
+class LookupFailure extends Error {}
+async function lookup<T>(request: Promise<T>): Promise<T> {
+  try { return await request; }
+  catch (cause) { throw new LookupFailure('The payment lookup failed.', { cause }); }
+}
 const isBlock = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff;
 function requireMatch(condition: unknown): asserts condition {
   if (!condition) throw new Error('Inconsistent recallable payment evidence.');
@@ -59,7 +66,7 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
   const noteId = originalNoteId.toLowerCase();
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    const signed = await readOperationDelta(guardian, operation, (delta, summary, proposalId) => {
+    const signed = await lookup(readOperationDelta(guardian, operation, (delta, summary, proposalId) => {
       check();
       requireMatch(proposalId === operation.proposalId && delta.status.status === 'canonical' && delta.newCommitment);
       const bytes = Uint8Array.from(summary.serialize()), anchor = signedSummaryAnchor(summary, bytes);
@@ -85,13 +92,13 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
           (operation.approvalExpiresAt === undefined || operation.approvalExpiresAt === approvalExpiresAt));
         return { txId, boundBlock: anchor.commitment, approvalExpiresAt, bytes };
       });
-    });
+    }, 'ignore'));
     check();
     if (!signed) return unavailable;
 
     // Even a reduced Guardian output identifies this exact public note. The RPC body supplies the
     // six signed fields, which must reconstruct the output under the proposal's original salt.
-    const fetched = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
+    const fetched = (await lookup(rpc.getNotesById([NoteId.fromHex(noteId)]))).map(own);
     check();
     requireMatch(fetched.length === 1);
     const [record] = fetched, rpcMetadata = own(record.metadata);
@@ -110,19 +117,19 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
     const inclusion = Object.freeze({ block: location.blockNum(), index: location.blockNoteTreeIndex() });
     requireMatch(isBlock(inclusion.block) && Number.isSafeInteger(inclusion.index) && inclusion.index >= 0);
     const root = own(own(proof.notePath()).computeRoot(BigInt(inclusion.index), own(note.commitment()))).toHex();
-    const block = await findPaymentBlock(rpc, { ...operation, txId: signed.txId }, signed, check, { block: inclusion.block, root });
+    const block = await lookup(findPaymentBlock(rpc, { ...operation, txId: signed.txId }, signed, check, { block: inclusion.block, root }));
     check();
     if (block === null) return unavailable;
     const funding = { ...terms, noteId, txId: signed.txId, block };
 
-    const header = own(await rpc.getBlockHeaderByNumber());
+    const header = own(await lookup(rpc.getBlockHeaderByNumber()));
     check();
     const observedTip = header.blockNum(), hash = own(header.commitment()).toHex();
     requireMatch(isBlock(observedTip) && observedTip >= block);
     const nullifier = own(note.nullifier());
-    const spentAtBlock = await rpc.getNullifierCommitHeight(nullifier, block);
+    const spentAtBlock = await lookup(rpc.getNullifierCommitHeight(nullifier, block));
     check();
-    const anchor = own(await rpc.getBlockHeaderByNumber(observedTip));
+    const anchor = own(await lookup(rpc.getBlockHeaderByNumber(observedTip)));
     check();
     requireMatch(anchor.blockNum() === observedTip && own(anchor.commitment()).toHex() === hash);
     if (spentAtBlock !== undefined) {
@@ -133,8 +140,9 @@ export async function readRecallableFunding(guardian: GuardianHttpClient, rpc: R
     const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
     const input = Object.freeze({ noteId, senderId: terms.senderId, nullifier: nullifier.toHex(), inclusion, serializedNote: noteToBase64(note) });
     return Object.freeze({ ...funding, status: 'ready', input, authenticatedNoteFile: Uint8Array.from(file.serialize()) });
-  } catch {
+  } catch (error) {
     check();
+    if (error instanceof LookupFailure) return { status: 'unavailable', cause: error.cause };
     return unavailable;
   } finally { scope.close(); }
 }

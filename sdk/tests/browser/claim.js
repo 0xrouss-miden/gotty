@@ -11,7 +11,7 @@ import { previewWithBaseFee } from './base-fee.ts';
 // EVM signature, co-signature, execution, proof worker and resulting balance real on MockChain.
 // Each page builds its own chain. Leave the session open to end the page the way a reload does.
 // With a base fee, return the error of the review instead. The account has no native asset to pay it.
-window.claimOnDevice = async (address, { leaveOpen = false, baseFee } = {}) => {
+window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose = false } = {}) => {
   const signal = new AbortController().signal;
   const checkpoints = [];
   const wallet = fromTypedDataSigner({ address, signTypedData(data) {
@@ -131,6 +131,15 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee } = {}) => {
       ? [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => block }] : [];
     const result = await waitForInclusion(session, saved, { intervalMs: 50, timeoutMs: 2_000 });
     const balance = await device.accounts.getBalance(accountId, tokenId);
+    if (delayClose) {
+      // Chromium can signal a blocked delete while the last worker connection drains.
+      const extra = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(store);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      extra.onversionchange = () => setTimeout(() => extra.close(), 100);
+    }
     await session.close();
     return {
       recovered: session.recovered, notes: notes.length, amount: review.amount, balance, checkpoints: checkpoints.length,

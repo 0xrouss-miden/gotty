@@ -4,12 +4,14 @@ import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
 import { whileActive } from '../../lifetime.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
-import { AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError } from '../errors.ts';
+import {
+  AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError,
+} from '../errors.ts';
 import { approvalReadError, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { checkClaimUnspent } from '../notes/private.ts';
-import { matchesIntent, type Intent } from './selection.ts';
+import { busyReview, matchesIntent, type Intent } from './selection.ts';
 import type { Progress } from '../account/types.ts';
 import type { PrivateNoteFile } from '../notes/types.ts';
 import type { OperationHandle, OperationUpdate } from '../operation-recovery/types.ts';
@@ -31,13 +33,15 @@ type PendingReview = Prepared & {
   signal: AbortSignal;
 };
 
+export type ReviewPolicy = 'exclusive' | 'replace-unsigned' | 'reopen-send';
+
 type ApprovalServices = {
   notes: MidenClient['notes'];
   account: Multisig;
   authority: ReturnType<typeof createAccountAuthority>;
   guardian: GuardianHttpClient;
   rpc: RpcClient;
-  transactions: Pick<TransactionLifecycle, 'saveOperation' | 'execute'>;
+  transactions: Pick<TransactionLifecycle, 'saveOperation' | 'prepareProver' | 'execute'>;
   sync: (signal: AbortSignal) => Promise<{ pending: boolean; nonce: number; localCommitment?: string; syncHeight: number }>;
   check: (signal?: AbortSignal) => void;
 };
@@ -53,7 +57,6 @@ export class ReviewApproval {
     this.#io = services;
   }
 
-  get pending(): boolean { return !!this.#current; }
   get signed(): boolean { return !!this.#current?.draft.signed; }
 
   get retained() {
@@ -61,16 +64,31 @@ export class ReviewApproval {
     return current?.draft.publicationUnknown ? { id: current.review.id, intent: current.intent } : undefined;
   }
 
-  assertCanPrepare(): void {
+  assertCanPrepare(policy: ReviewPolicy): void {
     const current = this.#current;
-    if (current?.signal.aborted && !current.draft.signed) this.cancel(current.review.id);
-    else if (current && (current.intent.kind === 'private-send' || current.review.kind === 'recall' ||
-        (current.intent.kind === 'send' && current.intent.reclaimAtBlock !== undefined))) {
-      throw new AccountConflictError('account_busy');
+    if (!current) return;
+    if (current.signal.aborted && !current.draft.signed) return this.cancel(current.review.id);
+    if (current.draft.publicationUnknown) {
+      // Only a native send can reopen the exact approval already published to Guardian.
+      if (policy === 'reopen-send' && current.intent.kind === 'send' && current.intent.reclaimAtBlock === undefined) return;
+      throw busyReview(true);
+    }
+    if (policy === 'exclusive' || current.draft.signed || current.intent.kind === 'private-send' ||
+        current.review.kind === 'recall' || (current.intent.kind === 'send' && current.intent.reclaimAtBlock !== undefined)) {
+      throw busyReview(false);
     }
   }
 
   stage(prepared: Prepared, caller?: AbortSignal): void {
+    const retained = this.#current;
+    if (retained?.draft.publicationUnknown) {
+      const { proposal, published } = prepared.draft;
+      const signerId = this.#io.authority.signer.commitment.toLowerCase();
+      const signature = retained.draft.signed?.signatures.find(entry => entry.signerId.toLowerCase() === signerId)?.signature;
+      if (!published || prepared.review.id !== retained.review.id || !signature ||
+          !proposal.signatures.some(entry => entry.signerId.toLowerCase() === signerId &&
+            entry.signature.signature.toLowerCase() === signature.signature.toLowerCase())) throw busyReview(true);
+    }
     const lifetime = new AbortController();
     this.#current = { ...prepared, lifetime, signal: caller ? AbortSignal.any([caller, lifetime.signal]) : lifetime.signal };
   }
@@ -111,16 +129,7 @@ export class ReviewApproval {
       throw new PilotError('No retained signed approval is available for this review. Check its status.');
     }
     current.verifyCheckpoint ??= verifyCheckpoint;
-    try {
-      // Guardian can fall back to wallet HTTP authentication even after it has recorded the spend approval.
-      const signal = AbortSignal.any([this.#io.authority.signal, operation, current.signal]);
-      const check = () => this.#io.check(signal);
-      await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check,
-        () => this.#completeApproval(current, signal, progress, true)));
-    } catch (error) {
-      if (!(error instanceof ApprovalPublicationError && error.proposalId === reviewId)) this.cancel(reviewId);
-      throw error;
-    }
+    return this.#completeApproval(current, operation, progress, true);
   }
 
   async #saveReview(current: PendingReview, signal: AbortSignal): Promise<void> {
@@ -163,9 +172,7 @@ export class ReviewApproval {
       const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
       if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
       if (this.#current === current) this.#current = undefined;
-      throw new PilotError(pastRecovery
-        ? 'The payment has reached its recovery block. Choose a later block and review it again.'
-        : 'The review expired. Prepare the transaction again.');
+      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired');
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
@@ -223,9 +230,27 @@ export class ReviewApproval {
   }
 
   async #completeApproval(current: PendingReview, operation: AbortSignal, progress: Progress, resuming: boolean): Promise<void> {
+    const signal = AbortSignal.any([this.#io.authority.signal, operation, current.signal]);
+    this.#io.check(signal);
+    // Startup never contacts Guardian. A failure or cancellation here leaves recovery possible.
+    const startup = this.#io.transactions.prepareProver(signal);
+    const worker = startup && await startup;
+    const execute = () => this.#authorizeAndExecute(current, signal, progress, resuming, worker);
+    try {
+      if (!resuming) return await execute();
+      // Guardian can fall back to wallet HTTP authentication after recording the spend approval.
+      const check = () => this.#io.check(signal);
+      await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check, execute));
+    } catch (error) {
+      const id = current.review.id;
+      if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
+      throw error;
+    } finally { worker?.terminate(); }
+  }
+
+  async #authorizeAndExecute(current: PendingReview, signal: AbortSignal, progress: Progress, resuming: boolean, worker?: Worker) {
     const { draft, review, intent, verifyCheckpoint } = current;
     const { proposal } = draft;
-    const signal = AbortSignal.any([this.#io.authority.signal, operation, current.signal]);
     const check = () => this.#io.check(signal);
     check();
     if (!resuming) await this.#saveReview(current, signal);
@@ -274,7 +299,7 @@ export class ReviewApproval {
       operation: review.operation, verifyCheckpoint, verifyRecallInput: isRecall ? verifyInput : undefined,
       initialCommitment: draft.baseCommitment,
       inputNoteId: intent.kind === 'swap-fill' ? intent.offer.noteId : intent.kind === 'claim' ? intent.note.id : undefined,
-    }, request, signal, progress);
+    }, request, signal, progress, worker);
   }
 
   async #signedCreationRequest(id: string, bytes: Uint8Array, check: () => void) {

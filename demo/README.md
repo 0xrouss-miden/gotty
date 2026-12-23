@@ -85,7 +85,7 @@ For a private transfer, choose whether to use Note Transport, which stores the n
 
 A delivered payment shows the date of its last delivery. Only this browser remembers it, so another device still offers **Deliver note**. **Deliver again** does not send another payment. It matters only once the service has deleted the note, by default 30 days after the first delivery. The service then stores a new copy, also without encryption.
 
-Once the demo finds the recipient's claim, **Claimed by the recipient** replaces the delivery date and button. It looks for claims when the account opens, after each action and when you return to the page. Each time it checks the ten newest private payments on screen without a known claim, because Guardian limits requests. Miden's node receives a prefix of each note's nullifier. This browser remembers the claims it finds. You can still download the note file for your records.
+Once the demo finds the recipient's claim, **Claimed by the recipient** replaces the delivery date and button. It looks for claims when the account opens, after each action and when you return to the page. Each pass checks up to ten private payments on screen without a known claim. The next pass continues where the previous one ended. A failed lookup leaves that note for a future pass and lets the others proceed. Miden's node receives a prefix of each note's nullifier. This browser remembers the claims it finds. You can still download the note file for your records.
 
 A recipient with a file opens **Receive**, selects it, confirms the expected token issuer and selects **Verify and import**. They can then review and authorize the claim. Older USDCx note files can use the native issuer shown in the form.
 
@@ -103,6 +103,8 @@ On 14 December 2026 a live embedded-wallet claim failed during submission. Guard
 4. Keep the saved checkpoint. Use **Download candidate checkpoint** to back it up. Choose **Check candidate status** until Guardian gives a definite result. If the transaction landed, stop. If Guardian confirms abandonment, refresh and verify the account is unblocked and the original note is still available before reviewing a new claim.
 
 If the account advances while you are reviewing a candidate, the panel retires the old inspection and consent. Use **Inspect candidate** or **Check candidate status** to read the current result. A newer account nonce alone cannot tell you which transaction landed.
+
+The demo reuses verified receipts while the same Miden session stays open. It checks the proposal, transaction ID and block against the saved operation before reusing a receipt. Returning to the page checks operations that still lack an exact receipt.
 
 ## Testnet evidence
 

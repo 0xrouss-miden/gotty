@@ -34,12 +34,14 @@ const recovered = await payOrCheckOrder({
 })
 ```
 
+To check a saved order with the payer's open session, call `await checkSavedOrder(session, order, store, signal)` from the same guide. It reads the stored handle and checks the public output. Your host keeps the session open. When you need a new session, `payOrCheckOrder` also accepts the host's `reconnect` setting.
+
 ## When to credit the order
 
 - Only `included` gives an exact receipt and a matching public output in this example. The merchant should independently verify payment before fulfillment.
 - `not_started` means no reservation was visible. Refresh the same order before offering an explicit new attempt.
-- `declined` means the app review was refused before reservation.
-- A reservation happens before signing. Declining a later wallet prompt or failing to save a transaction can leave a proposal-only record. `proposal_only`, `unverified`, a timeout or a lost reply all require reconciliation.
+- `declined` covers refusal of the app review and a verified refusal of the first offline spending prompt. In the latter case the SQLite store closes the exact unsigned reservation atomically. Reopening that order returns the same decision. Any new purchase needs fresh consent and a new ID.
+- A generic wallet error, a lost reply or failure to save a transaction can leave a proposal-only record. Reconcile `proposal_only`, `unverified` and timeouts against the original order. A store without `denyUnsigned` also keeps the original reservation after an offline refusal.
 - Preserve expired and replaced orders for investigation. Never delete an ambiguous reservation to retry a purchase. [Recovery decisions](../../guides/recovery.md)
 
 This example covers public USDCx. A private note needs its original file and separate confidential delivery. Keep account and order data out of shared logs.

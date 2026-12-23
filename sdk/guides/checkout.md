@@ -12,21 +12,18 @@
 
 The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and testnet network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
 
-Create one host-side journal per connected wallet session. Pass the same instance to the frame and the wallet checkpoint callback. Its IndexedDB rows are shared across tabs. Track the checkout proposals the user approves and save their updates even if the user later closes the frame. Pass the session returned by this version of `connectMiden`. If your app wraps `authorize` or `resumeSignedApproval`, forward every argument, including the host's checkpoint verifier. The host can keep using its existing checkpoint storage for its own operations.
+Create one host-side journal per connected wallet session. Pass the same instance to the frame and the wallet checkpoint callback. Its IndexedDB rows are shared across tabs. The built-in journal ignores unrelated wallet operations. Keep it connected for the entire wallet session, even when the frame closes. Pass the session returned by this version of `connectMiden`. If your app wraps `authorize` or `resumeSignedApproval`, forward every argument, including the host's checkpoint verifier. The host can keep using its existing checkpoint storage for its own operations.
 
 ```ts
 import { connectMiden, fromEip1193 } from '@gotty/miden'
 import { attachPaymentFrame, createPaymentJournal } from '@gotty/miden/dapp'
 
 const journal = createPaymentJournal()
-const checkoutProposals = new Map<string, number>() // one map per connected wallet session
 const session = await connectMiden({
   wallet: fromEip1193({ provider, address }),
   signal: walletLifetime.signal,
   async onOperationUpdate(handle, signal) {
-    if (checkoutProposals.get(handle.proposalId) === handle.nonce) {
-      await journal.onOperationUpdate(handle, signal)
-    }
+    await journal.onOperationUpdate(handle, signal)
     // Also await any checkpoint storage your app uses for this operation.
   },
 })
@@ -36,18 +33,21 @@ const stopSharing = attachPaymentFrame({
   frame: checkoutIframe,
   expectedOrigin: 'https://checkout.example',
   session, journal, signal: walletLifetime.signal,
+  onPreparationError: error => ui.explainPaymentFailure(error),
   reviewRequest: (request, signal) => ui.allowPaymentReview(request, signal),
   async confirmPayment({ origin, requestId, review }, signal) {
-    const approved = await ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal)
-    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
-    return approved
+    return ui.confirmPayment({ origin, requestId, sender: session.address, ...review }, signal)
   },
   confirmApprovalRetry: (payment, signal) => ui.resumeSignedCheckout(payment, signal),
 })
 // Call stopSharing() when the user disconnects the checkout.
 ```
 
+Use `onPreparationError` to explain a failure such as insufficient funds in the wallet UI. The host keeps these details local. If a wallet review is already open, finish or cancel it first. The built-in journal checks that the wallet called its checkpoint handler before the spending prompt. Custom journals must persist and check both checkpoints themselves.
+
 For each new order, `reviewRequest` displays the requesting origin, selected account, recipient, amount and asset issuer. Wait for the user's permission to check whether the account can fund that order. The SDK then prepares a fresh proposal and `confirmPayment` shows the exact payment, fee and fee issuer for approval. A user who closes the checkout before deciding can reconnect and review the same order again. The browser supplies the origin and source window. A navigation, wallet switch, or disconnection ends the active grant. A merchant gets its own request status and, when independently verified, the transaction ID and block. The account snapshot, journal, EVM address, and EVM provider stay in the host.
+
+Validate each request ID with `isPaymentRequestId` from `@gotty/miden/dapp` before reserving an order. Use 1–128 characters from `[A-Za-z0-9._:-]`. Keep the same ID and terms when checking an interrupted order.
 
 In the embedded dapp, use the official Miden 0.19.0 send transaction. The amount is a positive, safe JavaScript integer in the asset's base units. This entry supports public fungible P2ID payments on testnet. Private transfers, recalls and custom transactions have different review and delivery requirements. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
@@ -72,30 +72,32 @@ const latest = await host.getPaymentStatus(order.requestId)
 | `included` | The host verified the saved transaction ID and its Miden block. The recipient can claim the P2ID note separately. |
 | `expired` or `replaced` | The original transaction expired or another operation took its nonce. |
 
-A status check that times out rejects with `PaymentHostError` and code `unavailable`. Check the same order again when the host is reachable. If the host replies `unknown` and the user wants to reopen an interrupted checkout, reuse the saved request ID and its original payment terms.
+A single status check that times out rejects with `PaymentHostError` and code `unavailable`. A polling deadline in `waitForPaymentStatus` raises `TimeoutError`. Keep the order and check it again with the original payer when the host is reachable. Only reopen a checkout with the same request ID and original terms. A different payer has a separate journal, so reconcile the original invoice before accepting a new payment.
 
 The optional `confirmApprovalRetry` callback runs in the wallet host when Guardian cannot confirm publication of the signed approval. Show the original order, recipient, amount and fee. An explicit **Resume signed approval** in that same frame grant lets the SDK reconcile and continue once with the signature held in memory. Choosing **Check status only**, closing the frame or reloading leaves the saved order available for lookup. A merchant status query or repeat request cannot trigger this recovery.
 
-The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.19.0/examples)
+The host's IndexedDB journal records an explicit refusal or reserves the approved purchase immediately before the spend signature. It binds the request ID to the merchant origin, selected Miden account, network and a fingerprint of the canonical payment terms. Replaying a known request queries its original operation. Reusing the ID with different terms fails. A wallet or transport error after authorization starts can leave the result unknown. Tabs of the same host share these reservations. An independent device or cleared browser storage has its own journal. For orders that must survive a device change, reconcile the original order in the merchant's backend before offering another payment. [Two-origin example](https://github.com/0xrouss-miden/gotty/tree/main/examples)
+
+A verified refusal of the initial offline spending prompt closes the exact unsigned reservation as `denied` in the built-in journal. A generic wallet rejection or a lost publication reply keeps the original order available for reconciliation. A new purchase requires fresh consent and a new ID.
 
 The host rereads the reservation before a spend signature, relay of the signed approval and submission of the proven transaction. Submission requires the saved transaction ID and expiry. If a running session loses the row or finds a different operation, checkout stops and the merchant can check its order history. A signature or delivery from an earlier step may still exist. After the browser clears all site data and the wallet reconnects, reconciliation requires a record retained elsewhere.
 
 For a checkout submission or resend, the wallet checks the reservation on both sides of a fresh RPC height lookup. The browser and the network update independently. Miden enforces the proof expiry when it receives the transaction.
 
+Revoking the grant ends open dialogs and stops further requests. It cannot revoke an approval already sent. If the second checkpoint fails or a disconnect interrupts signing, keep the original reservation for [reconciliation](./recovery.md#recover-an-operation-after-a-reload). A confirmation whose block falls outside either saved limit remains proposal-only. Require `included` and verify the payment terms before fulfillment.
+
 ## Let a dapp request a private swap fill
 
 A marketplace can ask the holder of a connected EVM wallet to accept a funded Miden SWAP offer. The maker has already set the price and the private P2ID return. The marketplace shares the offer file and its original note ID with the wallet host. The maker keeps the separate return file. [Create and share an offer](./swaps.md#create-a-private-swap-offer)
 
-In the wallet's share dialog, let the user choose whether this origin may request private swaps. If they agree, supply the additional permission to `attachPaymentFrame` alongside the public checkout callbacks. Use the same host journal and the same session-scoped proposal map as in the public example.
+In the wallet's share dialog, let the user choose whether this origin may request private swaps. If they agree, supply the additional permission to `attachPaymentFrame` alongside the public checkout callbacks. Use the same host journal as in the public example.
 
 ```ts
 const privateSwapFill = {
   confirmDisclosure: ({ origin, requestId, disclosure }, signal) =>
     ui.confirmPrivateDisclosure({ origin, requestId, disclosure }, signal),
   async confirmSwapFill({ origin, requestId, review }, signal) {
-    const approved = await ui.confirmSwap({ origin, requestId, review }, signal)
-    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
-    return approved
+    return ui.confirmSwap({ origin, requestId, review }, signal)
   },
   confirmApprovalRetry: (payment, signal) => ui.resumeSignedCheckout(payment, signal),
 } satisfies import('@gotty/miden/dapp').PrivateSwapFillPermission
@@ -130,15 +132,13 @@ Use the same order ID and original offer file across retries. The host stores a 
 
 A marketplace, game or exchange can deliver a private Miden P2ID note to its customer, then let the customer claim it with their connected EVM wallet. The app supplies the original Miden `NoteFile` or serialized private `Note`, its canonical note ID, the fungible token’s faucet ID and its amount in base units. A wallet host from 0.14 accepts both encodings. Hosts from 0.10 through 0.13 accept `NoteFile`. This also works for a payout sent to an existing account while the user was on another device. The recipient needs access to the file. [How Darwin settles with Bread](https://docs.darwin.market/miden/wallets) · [Miden P2ID contract](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-standards/asm/standards/notes/p2id.masm)
 
-In the wallet host, let the user grant the merchant origin permission to request private payouts. Use the same journal and approved-proposal map as for public checkouts. Show the receiving account, gross credit, token issuer and native fee. For a USDCx payout, also show the amount remaining after the fee.
+In the wallet host, let the user grant the merchant origin permission to request private payouts. Use the same journal as for public checkouts. Show the receiving account, gross credit, token issuer and native fee. For a USDCx payout, also show the amount remaining after the fee.
 
 ```ts
 const privateP2idClaim = {
   confirmDisclosure: (request, signal) => ui.showPayoutDisclosure(request, signal),
   async confirmClaim({ origin, requestId, review }, signal) {
-    const approved = await ui.confirmPayout({ origin, requestId, review }, signal)
-    if (approved && !signal.aborted) checkoutProposals.set(review.id, review.operation.nonce)
-    return approved
+    return ui.confirmPayout({ origin, requestId, review }, signal)
   },
   confirmApprovalRetry: (request, signal) => ui.resumeSignedCheckout(request, signal),
 } satisfies import('@gotty/miden/dapp').PrivateClaimPermission
@@ -207,9 +207,7 @@ attachPaymentFrame({
     outbox,
     confirmDisclosure: (request, signal) => ui.reviewPrivateServices(request, signal),
     async confirmPayment({ origin, requestId, review }, signal) {
-      const approved = await ui.confirmPrivateSend({ origin, requestId, review }, signal)
-      if (approved) checkoutProposals.set(review.id, review.operation.nonce)
-      return approved
+      return ui.confirmPrivateSend({ origin, requestId, review }, signal)
     },
     confirmDelivery: (request, signal) => ui.shareFundedFile(request, signal),
   },
@@ -245,7 +243,7 @@ showFileDelivery(delivery.state)
 | Can the host release the file yet? | `awaiting-funding` means the saved note lacks an exact funding receipt. An unavailable file, grant or connection can return `unavailable`. The app can reconnect, recover its saved copy and check again. |
 | Did the recipient collect the funds? | The merchant opens its receiving account and claims the original file. Its claim has its own approval, fee and receipt. A refund requires a separately approved payment from the merchant. |
 
-The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md) · [Private payment service disclosures](./private-notes.md#deliver-a-private-payment)
+The payer’s outbox and the merchant’s inbox each hold private note material. The built-in outbox stores the original in the host origin's IndexedDB, accessible to code on that origin. The merchant selected for delivery can read the amount, issuer, recipient and note details. The wallet also discloses the configured Guardian, prover, RPC and validator roles before preparing the spend. The file crosses to the granted merchant frame only after the wallet verifies funding and the user approves that delivery. The host keeps its original after acknowledgement. [Run both sides of the checkout](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md) · [Private payment service disclosures](./private-notes.md#deliver-a-private-payment)
 
 ### Recover a private payment on another device
 

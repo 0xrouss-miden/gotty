@@ -11,11 +11,23 @@ export interface PaymentJournal {
   /** Atomically record the first wallet decision. A denial can be a user refusal or a locally rejected payout.
    * Return false when this order or proposal has already been reserved. */
   decide(key: PaymentRequestKey, fingerprint: string, decision: PaymentDecision): Promise<boolean>;
+  /** Atomically close this exact unsigned reservation after a confirmed offline spending refusal. */
+  denyUnsigned?(key: PaymentRequestKey, fingerprint: string, operation: OperationHandle, signal: AbortSignal): Promise<boolean>;
   onOperationUpdate: OperationUpdate;
 }
 
 type Row = PaymentRequestKey & SavedPayment;
-type Reservation = { key: PaymentRequestKey; fingerprint: string; operation: OperationHandle };
+type Reservation = { key: PaymentRequestKey; fingerprint: string; operation: OperationHandle; checkpointed?: boolean };
+// The initial reservation already contains the proposal. Reading it back by itself
+// cannot tell us whether connectMiden actually called this journal before signing.
+const sessionReservations = new WeakMap<OperationUpdate, Map<string, Reservation>>();
+
+export function checkJournalConnection(journal: PaymentJournal, proposalId: string) {
+  const reservations = sessionReservations.get(journal.onOperationUpdate);
+  if (reservations && !reservations.get(proposalId)?.checkpointed) {
+    throw new Error('Pass the same payment journal to connectMiden.onOperationUpdate and attachPaymentFrame.');
+  }
+}
 const storeName = 'payments';
 const keyParts = (key: PaymentRequestKey) => [key.origin, key.network, key.accountId, key.requestId];
 
@@ -66,7 +78,7 @@ async function transaction<T>(mode: IDBTransactionMode, initial: T,
 export function createPaymentJournal(): PaymentJournal {
   const byOrder = new Map<string, Reservation>();
   const byProposal = new Map<string, Reservation>();
-  return {
+  const journal: PaymentJournal = {
     get(key) {
       const parts = keyParts(key);
       return transaction<SavedPayment | undefined>('readonly', undefined, (store, result, fail) => {
@@ -99,6 +111,29 @@ export function createPaymentJournal(): PaymentJournal {
       }
       return true;
     },
+    async denyUnsigned(key, fingerprint, operation, signal) {
+      signal.throwIfAborted();
+      const id = JSON.stringify(keyParts(key));
+      const reservation = byOrder.get(id);
+      if (!reservation || reservation.fingerprint !== fingerprint || !sameReviewedOperation(reservation.operation, operation) ||
+          operation.txId !== undefined || reservation.operation.txId !== undefined) return false;
+      const changed = await transaction('readwrite', false, (store, result, fail) => {
+        const read = store.get(keyParts(reservation.key));
+        read.onsuccess = () => {
+          if (signal.aborted) return fail(signal.reason);
+          const row = read.result as Row | undefined;
+          if (!matchesReservation(row, reservation) || row.operation.txId !== undefined) return;
+          // Keep the order ID terminal, even in a different tab. A new purchase requires a new ID.
+          store.put({ ...reservation.key, fingerprint, denied: true } satisfies Row);
+          result(true);
+        };
+      });
+      if (changed) {
+        byOrder.delete(id);
+        byProposal.delete(reservation.operation.proposalId);
+      }
+      return changed;
+    },
     async onOperationUpdate(handle, signal) {
       signal.throwIfAborted();
       const reservation = byProposal.get(handle.proposalId);
@@ -120,7 +155,10 @@ export function createPaymentJournal(): PaymentJournal {
         };
       });
       if (next.txId) reservation.operation = next;
+      reservation.checkpointed = true;
       signal.throwIfAborted();
     },
   };
+  sessionReservations.set(journal.onOperationUpdate, byProposal);
+  return journal;
 }

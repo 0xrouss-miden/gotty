@@ -7,6 +7,7 @@ import { toTestnetAccountId } from '@gotty/miden/dapp';
 import { invoiceSelection, privateDeliveryKey, privatePayments, readInvoice, readInvoices, recordOutput, recordStatus, sameTerms, saveInvoice, type Invoice } from './invoices';
 import { readDelivery } from '../checkout/delivery';
 import { InvoiceDelivery } from './InvoiceDelivery';
+import { InvoiceStatus } from './InvoiceStatus';
 import { FungibleBalances } from './FungibleBalances';
 import { PayoutCheckout, type PayoutReservation } from './PayoutCheckout';
 import '../shared/styles.css';
@@ -26,7 +27,7 @@ const amount = 1_000;
 const permissions = [PrivateDataPermission.UponRequest, WalletAdapterNetwork.Testnet, readAssets ? AllowedPrivateData.Assets : AllowedPrivateData.None] as const;
 type Props = { adapter: GottyWalletAdapter; current: RefObject<Invoice | undefined> };
 const message = (error: unknown) => error instanceof Error ? error.message : 'The wallet request could not be completed.';
-const sameAddress = (a: string, b: string) => privateSend ? toTestnetAccountId(a) === toTestnetAccountId(b) : a === b;
+const sameAddress = (a: string, b: string) => toTestnetAccountId(a) === toTestnetAccountId(b);
 
 function Store({ adapter, current, payer }: Props & { payer: string }) {
   const { requestTransaction, requestSend, waitForTransaction } = useWallet();
@@ -160,7 +161,8 @@ function Store({ adapter, current, payer }: Props & { payer: string }) {
     {!showNew && selected && <>
       <dl>
         <dt>Invoice ID</dt><dd><code>{selected.id}</code></dd>
-        <dt>Payment status</dt><dd role="status">{selected.transactionId && selected.status.status !== 'included' ? 'included (block unavailable)' : selected.status.status}</dd>
+        <dt>Payment status</dt><InvoiceStatus key={selected.id} invoice={selected} adapter={adapter} database={invoiceDatabase}
+          busy={busy} refresh={() => refreshList(selected)} />
         {selected.transactionId && <><dt>Transaction ID</dt><dd><code>{selected.transactionId}</code></dd></>}
         {selected.status.status === 'included' && <><dt>Included in block</dt><dd>{selected.status.block}</dd></>}
         {readOutputs && selected.noteId && <><dt>Public payment note ID</dt><dd><code>{selected.noteId}</code></dd></>}

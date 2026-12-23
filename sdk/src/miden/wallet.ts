@@ -20,7 +20,8 @@ import { AccountConflictError, PilotError } from './errors.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
 import { guardGuardianRead } from './guardian/client-compat.ts';
 import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
-import { importPrivateP2id } from './notes/private.ts';
+import { registerPrivateInbox } from './notes/inbox.ts';
+import { importPrivateP2id, listPrivatePayments } from './notes/private.ts';
 import type {
   ConfirmPrivateDisclosure, PrivateClaimOptions, PrivateClaimReview, PrivateFungibleClaimOptions, PrivateFungibleClaimReview,
   PrivateFungibleNoteFile, PrivateNonFungibleClaimOptions, PrivateNonFungibleClaimReview, PrivateNonFungibleNoteFile,
@@ -37,7 +38,7 @@ import type {
   RecallOptions, RecallReview, RecallableSendOptions, RecallableSendReview, RestoreSignedPrivateFungibleSendOptions,
   RestoreSignedPrivateNonFungibleSendOptions, Review,
 } from './payments/types.ts';
-import { ReviewApproval } from './proposals/approval.ts';
+import { ReviewApproval, type ReviewPolicy } from './proposals/approval.ts';
 import { bindOption, type Preparation } from './proposals/preparation.ts';
 import {
   assertLocalProvingAvailable, proverDisclosure, readProvingMode, type ProvingMode, type ProvingServices,
@@ -56,8 +57,11 @@ export type MidenPilotConfig = MidenNetwork;
 type SessionStore = Awaited<ReturnType<typeof createSessionStore>>;
 
 async function releaseStore(client: MidenClient | undefined, store: SessionStore | undefined): Promise<void> {
-  try { await client?.[Symbol.asyncDispose](); }
-  finally { await store?.remove(); }
+  const failures: unknown[] = [];
+  try { await client?.[Symbol.asyncDispose](); } catch (error) { failures.push(error); }
+  try { await store?.remove(); } catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Closing the Miden client and removing its store both failed.');
 }
 
 type OpenPreferences = AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
@@ -113,10 +117,11 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     this.#preparation = {
       id: this.id, tokenId: this.tokenId, client, account, guardian, rpc, config, authority, check,
       accountState: this.#accountState, approvals: this.#approvals, transactions: this.#transactions,
-      prepareNote: (signal, prepare, scoped) => this.#prepareNote(signal, prepare, scoped),
+      prepareNote: (signal, prepare, policy, scoped) => this.#prepareNote(signal, prepare, policy, scoped),
       prepareReview: prepare => this.#prepareReview(prepare),
     };
-    const read = <T>(action: () => Promise<T>) => this.#observer.read(action);
+    const read = <T>(action: () => Promise<T>, signal?: AbortSignal) => this.#observer.read(action, signal);
+    registerPrivateInbox(this, signal => read(() => listPrivatePayments(client, account.accountId, signal), signal));
     this.#operations = new OperationRecovery({
       accountId: this.id, guardianCommitment: this.#accountState.guardianCommitment, tokenId: this.tokenId,
       signal: this.signal, guardian, rpc, notes: client.notes, transactions: this.#transactions, read, check,
@@ -189,7 +194,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       const failure = signal.aborted ? signal.reason : error;
       authority.close();
       void multisigs?.endSession().catch(() => false);
-      await releaseStore(client, store);
+      await releaseStore(client, store).catch(cleanup => {
+        throw new AggregateError([failure, cleanup], 'The Miden session could not open or finish cleanup.', { cause: failure });
+      });
       throw failure;
     }
   }
@@ -219,12 +226,12 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   async getFungibleBalances({ signal: caller }: { signal?: AbortSignal } = {}): Promise<{ faucetId: string; amount: string }[]> {
     const signal = sessionSignal(this.signal, caller);
     const check = () => this.#active(signal);
-    return whileActive(signal, () => this.#observer.read(async () => {
+    return this.#observer.read(async () => {
       check();
       if (this.#transactions.pending || this.#approvals.signed) throw new AccountConflictError('account_busy');
       const guardian = this.multisigs.guardianClient;
       return guardGuardianRead(guardian, check, () => this.#accountState.fungibleBalances(check));
-    }));
+    }, caller);
   }
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */
@@ -342,13 +349,15 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   /** Locate and import a funded offer's private return using only the maker's saved files. */
   async importSwapReturn(input: SwapReturnOptions): Promise<SwapReturnImport> {
-    const { noteId, offerFile, returnFile, confirmDisclosure } = input;
+    const { noteId, offerFile, returnFile, confirmDisclosure, signal: caller } = input;
+    const signal = sessionSignal(this.signal, caller);
+    this.#active(signal);
     const options = {
       noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile),
       confirmDisclosure: bindOption(input, confirmDisclosure),
     };
-    return this.#exclusive(() => this.authority.readOnly(() =>
-      importSwapReturn(this.miden.client, this.#rpc, this.#config, this.id, options, this.signal)));
+    return whileActive(signal, () => this.#exclusive(() => this.authority.readOnly(() =>
+      importSwapReturn(this.miden.client, this.#rpc, this.#config, this.id, options, signal)), { drainOnAbort: signal }));
   }
 
   prepareClaim(noteId: string, options: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
@@ -434,16 +443,16 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   // A canceled caller can leave immediately. The store stays exclusive until native work drains.
   // Only the unscoped legacy path can recover an existing proposal with wallet authorization.
-  #prepareNote<T>(signal: AbortSignal, prepare: () => Promise<T>, scoped = true): Promise<T> {
+  #prepareNote<T>(signal: AbortSignal, prepare: () => Promise<T>, policy: ReviewPolicy = 'exclusive', scoped = true): Promise<T> {
     const check = () => this.#active(signal);
     return whileActive(signal, () => this.#prepareReview(() => scoped
       ? this.authority.readOnly(() => this.miden.guard(check, () => guardGuardianRead(this.multisigs.guardianClient, check, prepare)))
-      : prepare(), signal));
+      : prepare(), signal, policy));
   }
 
-  #prepareReview<T>(prepare: () => Promise<T>, drainOnAbort?: AbortSignal): Promise<T> {
+  #prepareReview<T>(prepare: () => Promise<T>, drainOnAbort?: AbortSignal, policy: ReviewPolicy = 'replace-unsigned'): Promise<T> {
     return this.#exclusive(() => {
-      this.#approvals.assertCanPrepare();
+      this.#approvals.assertCanPrepare(policy);
       return prepare();
     }, { drainOnAbort });
   }

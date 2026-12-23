@@ -115,23 +115,33 @@ export function isClaimed(noteId: string) {
 /** Look for claims of the private payments on screen when nothing else is open, and when the user returns to the page. */
 export function useClaimChecks(wallet: MidenSession<ProvingMode>, payments: { nonce: number; noteId: string }[], paused: boolean) {
   const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const cursor = useRef<{ wallet: MidenSession<ProvingMode>; noteId: string }>(undefined);
   const shown = JSON.stringify(payments);
   useEffect(() => {
     if (paused) return;
-    const life = new AbortController(), { signal } = life;
+    const life = new AbortController();
+    const signal = AbortSignal.any([life.signal, wallet.signal]);
     let checking = false;
     async function check() {
-      if (checking || document.visibilityState === 'hidden') return;
+      if (signal.aborted || checking || document.visibilityState === 'hidden') return;
       checking = true;
       try {
-        // Guardian limits requests. Check the ten newest unclaimed payments and stop at the first failure.
-        for (const { nonce, noteId } of payments.filter(({ noteId }) => !isClaimed(noteId)).slice(0, 10)) {
-          if (!await wallet.isPrivateNoteClaimed({ nonce, noteId, signal })) continue;
-          saveClaim(noteId);
-          redraw();
+        // Keep Guardian reads bounded and rotate the starting point on each visit.
+        const last = cursor.current;
+        const start = last?.wallet === wallet ? payments.findIndex(item => item.noteId === last.noteId) + 1 : 0;
+        let attempts = 0;
+        for (let i = 0; i < payments.length && attempts < 10 && !signal.aborted; i++) {
+          const { nonce, noteId } = payments[(start + i) % payments.length];
+          if (isClaimed(noteId)) continue;
+          attempts++;
+          try {
+            if (!await wallet.isPrivateNoteClaimed({ nonce, noteId, signal }) || signal.aborted) continue;
+            saveClaim(noteId);
+            redraw();
+          } catch { /* Leave this note available for the next round. */ }
+          finally { if (!signal.aborted) cursor.current = { wallet, noteId }; }
         }
-      } catch { /* The next check tries again. */ }
-      checking = false;
+      } finally { checking = false; }
     }
     const requestCheck = () => void check();
     requestCheck();

@@ -26,7 +26,8 @@ window.merchant = {
     return connection.requestPrivateClaim(id, transaction);
   },
   pay(id, amount = 1000, encoding = 'address') {
-    const transaction = Transaction.createSendTransaction(connection.address, recipient[encoding], issuer[encoding], 'public', amount);
+    const to = encoding === 'routed' ? recipient.address + '_qr7qqq9wr6w' : recipient[encoding];
+    const transaction = Transaction.createSendTransaction(connection.address, to, issuer[encoding] ?? issuer.id, 'public', amount);
     return connection.requestPayment(id, transaction);
   },
   privatePay(id, to = recipient.address) {

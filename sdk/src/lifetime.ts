@@ -39,3 +39,28 @@ export function createReadDeadline(milliseconds: number, reason: unknown) {
     clear() { clearTimeout(timer); },
   };
 }
+
+/** Poll only completed reads. A busy read uses the same interval and total deadline as a pending result. */
+export async function pollUntil<T>(read: () => Promise<T | undefined>, lifetime: AbortSignal,
+  intervalMs: number, timeoutMs: number): Promise<T> {
+  lifetime.throwIfAborted();
+  for (const ms of [intervalMs, timeoutMs]) {
+    if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) throw new RangeError('Use a positive timer interval up to 2147483647 ms.');
+  }
+  const deadline = createReadDeadline(timeoutMs, new DOMException('Inclusion is still unverified. Check the same operation again.', 'TimeoutError'));
+  const signal = AbortSignal.any([lifetime, deadline.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    for (;;) {
+      deadline.check();
+      const result = await whileActive(signal, read);
+      deadline.check();
+      signal.throwIfAborted();
+      if (result !== undefined) return result;
+      await whileActive(signal, () => new Promise<void>(resolve => { timer = setTimeout(resolve, intervalMs); }));
+    }
+  } finally {
+    clearTimeout(timer);
+    deadline.clear();
+  }
+}

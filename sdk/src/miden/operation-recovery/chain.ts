@@ -2,7 +2,7 @@ import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { PilotError } from '../errors.ts';
 import { withNativeHandles } from '../native-handles.ts';
-import { isBlock } from './handle.ts';
+import { inOperationWindow, isBlock } from './handle.ts';
 import { transactionIdFromDelta } from '../transactions/id.ts';
 
 import type { OperationHandle, OperationStatus } from './types.ts';
@@ -116,7 +116,7 @@ export function resolveOperation(
   }
   const canonicalTxId = same && delta?.status === 'canonical' ? delta.txId : undefined;
   const boundToProposal = canonicalTxId !== undefined ? canonicalTxId === handle.txId : localExecution;
-  if (chain?.block !== undefined && boundToProposal) {
+  if (boundToProposal && chain && inOperationWindow(handle, chain.block)) {
     return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: chain.block } };
   }
   if (same && delta?.status === 'canonical') {
@@ -157,11 +157,19 @@ export async function inspectOperation(
         (error instanceof GuardianHttpError && error.status < 500 && error.status !== 429)) throw error;
   }
   const delta = deltaRead.status === 'fulfilled' ? deltaRead.value : undefined;
-  const chain = chainRead.status === 'fulfilled' ? chainRead.value : undefined;
+  let chain = chainRead.status === 'fulfilled' ? chainRead.value : undefined;
   let canonicalNonce = activeAttempt?.canonicalNonce;
   if (canonicalNonce === undefined && (delta === null || delta?.status === 'discarded') && proofMissedWindow(handle, chain)) {
     // A missing delta can also mean Guardian could not read the transaction that won this nonce.
     canonicalNonce = await guardian.getCanonicalNonce(handle.accountId).then(head => head.nonce, () => undefined);
   }
-  return { delta, chain, result: resolveOperation(handle, delta, chain, canonicalNonce, !!activeAttempt) };
+  // An incremental cursor can pass a transaction before the RPC indexes it. Recheck the
+  // original window before reporting expiry, even if this poll had no new blocks to scan.
+  const checkExpiry = (delta === null || delta?.status === 'discarded') && canonicalNonce !== undefined &&
+    canonicalNonce < handle.nonce && handle.txExpiresAt !== undefined && chain !== undefined && chain.tip > handle.txExpiresAt;
+  if (checkExpiry && from > handle.scanFrom && chain && chain.block === undefined) {
+    chain = await scanOperation(rpc, handle, handle.scanFrom, chain.tip).catch(() => undefined);
+  }
+  // An inclusion that disagrees with Guardian's expired, unchanged account needs reconciliation.
+  return { delta, chain, result: resolveOperation(handle, delta, chain, canonicalNonce, !!activeAttempt && !checkExpiry) };
 }

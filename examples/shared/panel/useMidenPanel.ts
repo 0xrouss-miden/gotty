@@ -8,6 +8,7 @@ import { createRecallJournal } from '../recallablePaymentRecord';
 import { saveCheckpoint } from './checkpoints';
 import { message, type Binding, type ConfirmDisclosure, type PanelReview, type View } from './state';
 import { operationHandle, readSwap, type StoredSwap } from './swapCheckpoint';
+import { readTransfers } from './transferCheckpoint';
 
 export type HostWallet = {
   address: string;
@@ -116,6 +117,12 @@ export function useMidenPanel({ address, profile, source, getWallet, disconnect 
       if (session.signal.aborted) { ended(); return; }
       session.signal.addEventListener('abort', ended, { once: true });
       let saved: StoredSwap | undefined;
+      try {
+        current.transfers = await readTransfers(address, session.id);
+        current.originalOperations = current.transfers;
+        update(current, { transfers: current.transfers, originalOperations: current.originalOperations });
+      } catch { update(current, { transferReadFailed: true }); }
+      if (binding.current !== current) return;
       try { saved = readSwap(address, session.id); } catch { /* The account can open with an unavailable tab store. */ }
       try { current.claimHandles = readClaimHandles(address, session.id); } catch { /* Portable handles still work without tab storage. */ }
       if (saved) {

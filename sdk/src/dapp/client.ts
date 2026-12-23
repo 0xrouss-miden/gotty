@@ -1,4 +1,4 @@
-import { createReadDeadline, whileActive } from '../lifetime.ts';
+import { createReadDeadline, pollUntil, whileActive } from '../lifetime.ts';
 import { readAssetsFromHost } from './assets.ts';
 import { accountIdHex } from './account-id.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
@@ -13,6 +13,20 @@ import { copyPrivateConsume } from './swap.ts';
 
 export { PaymentHostError } from './protocol.ts';
 export type { PaymentErrorCode, PaymentRequestStatus, PublicPaymentOutput } from './protocol.ts';
+
+/** Wait on a saved invoice. The only callback is a read of the original request ID. */
+export function waitForPaymentStatus(getStatus: (id: string) => Promise<PaymentRequestStatus>, requestId: string,
+  { signal, intervalMs = 3_000, timeoutMs = 90_000 }: { signal: AbortSignal; intervalMs?: number; timeoutMs?: number }): Promise<PaymentRequestStatus> {
+  if (!isPaymentRequestId(requestId)) return Promise.reject(new PaymentHostError('invalid_request'));
+  return pollUntil(async () => {
+    try {
+      const result = await getStatus(requestId);
+      if (result.status === 'included' || result.status === 'denied' || result.status === 'expired' || result.status === 'replaced') return result;
+    } catch (error) {
+      if (!(error instanceof PaymentHostError && error.code === 'busy')) throw error;
+    }
+  }, signal, intervalMs, timeoutMs);
+}
 
 export type PaymentHostConnection = PaymentAccount & {
   requestPayment(requestId: string, transaction: unknown): Promise<PaymentRequestStatus>;

@@ -10,7 +10,7 @@ export function testnetAccountHex(address: string): string | undefined {
   if (bytes && bytes.length === 16 && bytes[0] === 0xe8) return '0x' + hex.encode(bytes.subarray(1));
 }
 
-export function isBasicWalletIssuer(address: unknown): address is string {
+export function isBasicWalletAddress(address: unknown): address is string {
   if (typeof address !== 'string' || address.length !== 37 + basicWallet.length ||
       !address.endsWith(basicWallet) || address !== address.toLowerCase()) return false;
   const id = testnetAccountHex(address);

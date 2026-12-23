@@ -31,6 +31,7 @@ export type Binding = {
   privateClaim?: OperationHandle;
   privateSend?: PrivateSendReview;
   claimHandles?: OperationHandle[];
+  transfers?: OperationHandle[];
   originalOperations?: OperationHandle[];
   checkoutProposals?: Map<string, number>;
   swapProposalId?: string;
@@ -40,6 +41,8 @@ export type Binding = {
 };
 export type View = {
   latestSend?: SendBackup;
+  transfers?: OperationHandle[];
+  transferReadFailed?: boolean;
   claimHandles?: OperationHandle[];
   originalOperations?: OperationHandle[];
   makerOperation?: OperationHandle;

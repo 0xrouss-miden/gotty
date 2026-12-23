@@ -2,11 +2,18 @@ const prefix = 'gotty-session-';
 const sessionName = /^gotty-session-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 function deleteDatabase(name: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+  let blocked: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<void>((resolve, reject) => {
     const deletion = indexedDB.deleteDatabase(name);
     deletion.onsuccess = () => resolve();
     deletion.onerror = () => reject(deletion.error);
-  });
+    // A worker can still be releasing its connection. Keep the lock and await this
+    // same request, but bound the wait if another tab keeps its connection open.
+    deletion.onblocked = () => {
+      blocked ??= setTimeout(() => reject(new DOMException(
+        'Another connection is holding the Miden session database open. Deletion is still pending.', 'InvalidStateError')), 5_000);
+    };
+  }).finally(() => clearTimeout(blocked));
 }
 
 /** Resolve to a release function once this page holds the lock. The browser can still take it back, which runs onLost. */

@@ -26,6 +26,7 @@ export type SwapOfferFiles = Readonly<{
 }>;
 
 export type SwapOfferOptions<Mode extends ProvingMode = 'remote'> = {
+  signal?: AbortSignal;
   offer: SwapAsset;
   request: SwapAsset;
   confirmDisclosure: (details: SwapOfferDisclosure<Mode>, signal: AbortSignal) => boolean | Promise<boolean>;
@@ -47,6 +48,7 @@ export type SwapOfferReview = Readonly<{
 }>;
 
 export type RestoreSwapOfferOptions<Mode extends ProvingMode = 'remote'> = {
+  signal?: AbortSignal;
   operation: OperationHandle;
   files: SwapOfferFiles;
   confirmDisclosure: SwapOfferOptions<Mode>['confirmDisclosure'];
@@ -97,6 +99,7 @@ export type SwapReturnDisclosure = Readonly<{
 }>;
 
 export type SwapReturnOptions = {
+  signal?: AbortSignal;
   /** The original SWAP offer ID and the two files saved before its creation was authorized. */
   noteId: string;
   offerFile: Uint8Array;

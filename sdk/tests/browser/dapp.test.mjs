@@ -336,6 +336,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         assert.deepEqual(await status(), { status: change === 'forget' ? 'unknown' : 'confirmed' });
         await page.evaluate(() => window.lab.interruptPrivateFileAt(undefined));
         assert.deepEqual(await status(), funded);
+        assert.deepEqual(await restored.evaluate(id => window.merchant.privatePay(id), orders.approved), funded);
         assert.deepEqual(await page.evaluate(() => window.lab.effects.prompts), []);
         assert.equal(await restored.evaluate(id => localStorage.getItem('test-delivery:' + id), orders.approved), null);
         assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
@@ -457,7 +458,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(effects.resumed, [approved.review.id]);
       assert.deepEqual(await page.evaluate(() => window.lab.swapCharges()), [{ pay: '37', receive: '211', fee: '126' }]);
     }));
-    for (const boundary of ['before signature', 'after signature', 'during recovery lookup', 'unsaved transaction']) {
+    for (const boundary of ['disconnected journal', 'before signature', 'after signature', 'during recovery lookup', 'unsaved transaction']) {
       await subtest(t, 'a private order requires its durable checkpoint: ' + boundary, async () => fresh(async page => {
         const { partner } = await shareSwapHost(page, origins);
         await page.evaluate(step => {
@@ -475,7 +476,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
         await partner.evaluate(() => window.fillResult);
         const effects = await page.evaluate(() => window.lab.effects);
         assert.equal(effects.prepares.length, 1);
-        assert.equal(effects.authorizations.length, boundary === 'before signature' ? 0 : 1);
+        assert.equal(effects.authorizations.length, ['before signature', 'disconnected journal'].includes(boundary) ? 0 : 1);
         assert.deepEqual(effects.resumed, []);
       }));
     }
@@ -706,6 +707,35 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(() => window.check), { code: 'unavailable' });
       assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
     }));
+    await subtest(t, 'only a refusal before signing closes an order, including across reloads', async () => fresh(async page => {
+      async function connect() {
+        const { partner } = await start(page, origins);
+        await page.getByRole('button', { name: 'Share Miden address' }).click();
+        await beginConnect(partner);
+        await partner.evaluate(() => window.answer);
+        return partner;
+      }
+      const first = await connect();
+      const failures = [['offline', orders.declined, 'denied'], ['later', orders.lost, 'unknown']];
+      for (const [phase, id, status] of failures) {
+        await page.evaluate(when => window.lab.rejectAt(when), phase);
+        await beginPay(first, id);
+        await decide(page, 'payment', true);
+        assert.deepEqual(await first.evaluate(() => window.payment), { value: { status } });
+      }
+      const restored = await connect();
+      for (const [, id, status] of failures) {
+        assert.deepEqual(await restored.evaluate(key => window.merchant.pay(key), id), { status });
+        assert.deepEqual(await restored.evaluate(key => window.merchant.status(key), id), { status });
+      }
+      assert.deepEqual(await page.evaluate(() => window.lab.effects.prepares), []);
+      assert.equal(await restored.evaluate(key => window.merchant.pay(key, 1001).catch(e => e.code), orders.approved), 'unavailable');
+      assert.equal(await page.evaluate(() => window.lab.effects.preparationError), 'Insufficient synthetic account balance.');
+      await beginPay(restored, orders.approved);
+      await decide(page, 'payment', true);
+      assert.equal((await restored.evaluate(() => window.payment)).value.status, 'included');
+      assert.equal(await page.evaluate(() => window.lab.observedOnChain()), 1);
+    }));
     await subtest(t, 'public payment decisions preserve origin, amount, fee, recipient and order identity', async () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.getByRole('button', { name: 'Share Miden address' }).click();
@@ -735,6 +765,7 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       assert.deepEqual(await partner.evaluate(id => window.merchant.pay(id), orders.approved), result.value);
       const sameOrderInHex = await partner.evaluate(id => window.merchant.pay(id, 1000, 'id').then(v => v, e => ({ code: e.code })), orders.approved);
       assert.deepEqual(sameOrderInHex, result.value);
+      assert.deepEqual(await partner.evaluate(id => window.merchant.pay(id, 1000, 'routed'), orders.approved), result.value);
       assert.equal(await partner.evaluate(id => window.merchant.pay(id, 1001).then(x => x.status, e => e.code), orders.approved), 'conflict');
       const e = await page.evaluate(() => window.lab.effects);
       assert.equal(e.authorizations.length, 1);

@@ -28,7 +28,7 @@ export async function prepareRecallableSend(io: Preparation, options: Recallable
   if (recipient === io.id) throw new PilotError('Enter a different Miden account address.');
   const height = validateReclaimAtBlock(reclaimAtBlock);
   return io.prepareNote(signal, async () => {
-    if (io.transactions.pending || io.approvals.pending) throw new AccountConflictError('account_busy');
+    if (io.transactions.pending) throw new AccountConflictError('account_busy');
     validateReclaimAtBlock(height, await rpcTip(io.rpc));
     check();
     return reviewPayment(io, { kind: 'send', visibility: 'public', recipient, amount: units,
@@ -45,10 +45,14 @@ export async function prepareRecall(io: Preparation,
   if (typeof expectedNoteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(expectedNoteId)) throw new PilotError('Supply the original payment note ID.');
   const noteId = expectedNoteId.toLowerCase();
   return io.prepareNote(signal, async () => {
-    if (io.transactions.pending || io.approvals.pending) throw new AccountConflictError('account_busy');
+    if (io.transactions.pending) throw new AccountConflictError('account_busy');
     const funded = await readRecallableFunding(io.guardian, io.rpc, operation, noteId, io.tokenId, check);
     check();
-    if (funded.status === 'unavailable') throw new RecallUnavailableError(noteId, { reason: 'unverified' });
+    if (funded.status === 'unavailable') {
+      const error = new RecallUnavailableError(noteId, { reason: 'unverified' });
+      if ('cause' in funded) Object.defineProperty(error, 'cause', { value: funded.cause, writable: true, configurable: true });
+      throw error;
+    }
     if (funded.status === 'spent') throw new RecallUnavailableError(noteId, { reason: 'spent' });
     if (funded.status === 'tooEarly') throw new RecallUnavailableError(noteId, {
       reason: 'too-early', reclaimAtBlock: funded.reclaimAtBlock, observedTip: funded.observedTip,

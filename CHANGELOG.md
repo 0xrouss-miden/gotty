@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep a signed approval available for recovery if publication is interrupted. A new checkout respects an open wallet review. Local proving checks the worker and its WebAssembly runtime before a spending signature.
+- Recheck the full inclusion window before expiry. Proof retries check the original input again. Checkout and wallet reads agree on the transaction ID, block and approval window. The [recovery guide](./sdk/guides/recovery.md) explains how to handle a verified refusal and an uncertain publication.
+- Reconnect to the selected account. Report incomplete note recovery and temporarily unavailable history alongside balances. Read delivered private payments with several currencies or a non-fungible asset from the private inbox.
+- The [checkout guide](./sdk/guides/checkout.md) covers journal wiring, request IDs and local preparation errors. The [React example](./sdk/guides/react.md) checks the saved invoice through to inclusion. Reown and Privy retain the original transfer or claim after reload.
+
 ## 0.24.0-dev.11
 
 - See whether a private payment was claimed with [`isPrivateNoteClaimed`](./sdk/guides/private-notes.md#see-whether-a-private-payment-was-claimed). The sender can ask from any device, with the nonce and the note ID from the account history. Miden's node receives a prefix of the note's nullifier.

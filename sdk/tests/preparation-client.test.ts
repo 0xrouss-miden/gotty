@@ -56,3 +56,33 @@ test('an unsupported client fails before the preparation starts', async t => {
   Object.defineProperty(native.notes, 'import', { configurable: true, value: undefined });
   await assert.rejects(guard(() => {}, async () => assert.fail('Action ran')), /required import method/);
 });
+
+test('a late native result is released exactly once only when the caller never acquired it', async t => {
+  const native = await MidenClient.createMock();
+  t.after(() => native[Symbol.asyncDispose]());
+  const { client, guard } = preparationClient(native);
+  const free = t.mock.fn();
+  let finish!: () => void;
+  const delayed = () => new Promise(resolve => { finish = () => resolve({ free }); });
+  t.mock.method(native, 'syncChain', delayed);
+  t.mock.method(native.accounts, 'get', delayed);
+  t.mock.method(native.notes, 'get', delayed);
+  t.mock.method(native, 'getSyncHeight', delayed);
+  for (const [run, expected] of [
+    [() => client.syncChain(), 1], [() => client.accounts.get('fixture'), 2],
+    [() => client.notes.get('fixture'), 3], [() => client.getSyncHeight(), 3],
+  ] as const) {
+    const stop = new AbortController();
+    const reading = guard<unknown>(() => stop.signal.throwIfAborted(), run);
+    stop.abort();
+    finish();
+    await assert.rejects(reading, { name: 'AbortError' });
+    assert.equal(free.mock.callCount(), expected);
+  }
+  const delivered = guard(() => {}, () => client.syncChain());
+  finish();
+  const summary = await delivered;
+  assert.equal(free.mock.callCount(), 3);
+  summary.free();
+  assert.equal(free.mock.callCount(), 4);
+});

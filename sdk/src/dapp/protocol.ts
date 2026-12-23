@@ -1,4 +1,4 @@
-import { isBasicWalletIssuer } from './account-encoding.ts';
+import { isBasicWalletAddress } from './account-encoding.ts';
 import { validateAmount } from '../miden/amount.ts';
 import { isNoteFile } from './swap.ts';
 
@@ -233,7 +233,7 @@ export function assetResult(frame: AssetReadFrame, data: unknown): Extract<Asset
     const asset: unknown = data[i];
     if (!isRecord(asset) || !exact(asset, ['faucetId', 'amount'])) throw new PaymentHostError('unavailable');
     const { faucetId, amount } = asset;
-    if (!isBasicWalletIssuer(faucetId) || issuers.has(faucetId) || typeof amount !== 'string' ||
+    if (!isBasicWalletAddress(faucetId) || issuers.has(faucetId) || typeof amount !== 'string' ||
         amount.length > 19 || !/^[1-9][0-9]*$/.test(amount)) throw new PaymentHostError('unavailable');
     try { validateAmount(BigInt(amount)); } catch { throw new PaymentHostError('unavailable'); }
     issuers.add(faucetId);

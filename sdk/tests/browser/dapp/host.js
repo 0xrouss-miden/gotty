@@ -1,5 +1,5 @@
 import { attachPaymentFrame, createPaymentJournal, createPrivatePaymentOutbox } from '@gotty/miden/dapp';
-import { ApprovalPublicationError, PrivateClaimUnavailableError } from '@gotty/miden/miden/errors';
+import { ApprovalPublicationError, PrivateClaimUnavailableError, SpendingSignatureRejectedError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { sender, recipient, issuer, native } from './accounts.js';
 import { offerId } from './swap-offer.js';
 import { payoutId } from './payout.js';
@@ -17,6 +17,7 @@ const effects = { requestReviews: [], prepares: [], authorizations: [], resumed:
 let outstanding;
 let respond;
 let loseFinalResponse = false;
+let spendingFailure;
 let interruptPublication = false, signedId;
 let lostReservationAt;
 let reviewChanges;
@@ -119,6 +120,7 @@ const session = {
     return row && publicOutput ? { txId, block: row.block, noteId: publicOutput.id, bytes: Uint8Array.from(publicOutput.bytes) } : null;
   },
   async prepareSend(options) {
+    if (!(options.signal instanceof AbortSignal)) throw Error('Checkout preparations must follow the grant lifetime.');
     if (options.visibility === 'private') return preparePrivatePayment(options);
     if (outstanding) throw Error('A previous payment is still in review.');
     if (options.visibility !== undefined && options.visibility !== 'public') throw Error('Unexpected note visibility.');
@@ -194,11 +196,17 @@ const session = {
       });
     }
     await clearJournalAt('before signature');
-    await journal.onOperationUpdate(outstanding.operation, signal);
+    if (lostReservationAt !== 'disconnected journal') await journal.onOperationUpdate(outstanding.operation, signal);
     if (verify) await verify(outstanding.operation, signal);
     signal.throwIfAborted();
     if (outstanding.kind === 'claim' && payoutUnavailable) throw new PrivateClaimUnavailableError(payoutUnavailable, outstanding.noteId);
     effects.authorizations.push(id);
+    if (spendingFailure) {
+      const phase = spendingFailure;
+      spendingFailure = undefined;
+      const rejected = new WalletRequestError('wallet_request_rejected', 4001, Error('Refused'));
+      throw phase === 'offline' ? new SpendingSignatureRejectedError(id, rejected) : rejected;
+    }
     if (interruptPublication) {
       signedId = id;
       throw new ApprovalPublicationError(id, Error('The publication response was lost.'));
@@ -245,6 +253,7 @@ function shareFrame(selected = session) {
     return saved;
   } };
   return attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session: selected, journal: hostJournal, publicPaymentOutput: !!publicOutput,
+    onPreparationError(error) { effects.preparationError = error.message; },
     reviewRequest(data, signal) {
       effects.requestReviews.push(data.requestId);
       return askBeforePreparing ? prompt('request', data, signal) : true;
@@ -305,6 +314,7 @@ window.lab = {
   observedOnChain() { return chain().length; },
   swapCharges() { return chain().flatMap(row => row.swap ? [row.swap] : []); },
   loseNextResponse() { loseFinalResponse = true; },
+  rejectAt(phase) { spendingFailure = phase; },
   interruptSignedPublication() { interruptPublication = true; },
   loseReservationAt(step) { lostReservationAt = step; },
   pauseNextLookup() { holdLookup = true; },

@@ -1,6 +1,6 @@
 import { Account, AccountInterface, NetworkId, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
-import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
-import { AccountInspector, type Multisig } from '@openzeppelin/miden-multisig-client';
+import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
+import { AccountInspector, isLikelyNetworkError, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { supportsSigner } from './open.ts';
 import { canonicalWord } from '../address.ts';
 import { whileActive } from '../../lifetime.ts';
@@ -117,6 +117,7 @@ export class AccountState {
   /** Prepare a new session store. Most searches end during the wait, so the first snapshot has their payments. */
   async recoverPublicNotes(saved?: Partial<SearchedNotes> | null, save?: (searched: SearchedNotes) => void): Promise<void> {
     const { client, rpc, authority: { signal, assertActive } } = this.#io;
+    assertActive();
     const height = await client.getSyncHeight();
     assertActive();
     const search = this.#search = new NoteSearch({ rpc, accountId: this.#id, height, check: assertActive, saved, save });
@@ -143,17 +144,30 @@ export class AccountState {
         return { pending, localCommitment, canonical, syncHeight, ...readVault(local, this.#io.tokenId) };
       },
     );
+    this.#io.authority.assertActive();
     const available = await listFungibleNotes(this.#io.client, this.#id);
     const notes = available.filter(note => note.faucetId === this.#io.tokenId).map(({ id, sender, amount, visibility }) => ({ id, sender, amount, visibility }));
     const selected = this.#io.noteFaucets;
-    const history = await this.#io.account.deltaHistory({ limit: 12 });
+    this.#io.authority.assertActive();
+    const history = await this.#io.account.deltaHistory({ limit: 12 }).catch(error => {
+      this.#io.authority.assertActive();
+      if (error instanceof GuardianHttpError ? error.status >= 500 || error.isRetryable()
+        : isLikelyNetworkError(error) || (error instanceof TypeError && error.message === 'fetch failed')) return;
+      throw error;
+    });
+    this.#io.authority.assertActive();
+    const expiresAt = this.#io.guardian.getSession()?.expiresAt;
+    this.#io.authority.assertActive();
+    const recoveryError = recoveryIncomplete && this.#search?.error;
     return {
       account: { id: this.#id, address: this.#io.address, nonce, commitment: localCommitment, assets },
       guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
       ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
-      notes, history: history.entries, balance,
+      notes, history: history?.entries ?? [], balance,
+      ...(!history && { historyUnavailable: true }),
+      ...(expiresAt !== undefined && { guardianSessionExpiresAt: expiresAt }),
       pending, ...this.#io.transactions.snapshot(),
-      recoveryIncomplete,
+      recoveryIncomplete, ...(recoveryError && { recoveryError }),
     };
   }
 
@@ -176,6 +190,7 @@ export class AccountState {
     { fetchPrivateNotes = false, forResubmission = false, signal = this.#io.authority.signal }: SyncOptions,
     read: (state: SyncedState, local?: Account) => T | Promise<T>,
   ): Promise<T> {
+    signal.throwIfAborted();
     const summary = await (fetchPrivateNotes ? this.#io.client.sync() : this.#io.client.syncChain());
     const syncHeight = withNativeHandles(own => own(summary).blockNum());
     signal.throwIfAborted();
@@ -186,6 +201,10 @@ export class AccountState {
     signal.throwIfAborted();
     const tail = await guardian.getStateTail(this.#id);
     signal.throwIfAborted();
+    // Another device can advance the canonical account between these two Guardian reads.
+    if (preflight && !tail.queue.length && canonicalWord(preflight.commitment) !== canonicalWord(tail.state.commitment)) {
+      throw new AccountConflictError('account_state_changed');
+    }
     const local = await this.#io.client.accounts.get(this.#id);
     try {
       signal.throwIfAborted();

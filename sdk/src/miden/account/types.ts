@@ -40,6 +40,12 @@ export type Snapshot = {
 };
 
 export type AccountSnapshot = Snapshot & {
+  /** Reason earlier payments could not all be restored. A later refresh retries the unfinished work. */
+  recoveryError?: 'missing_notes' | 'search_failed' | 'import_failed';
+  /** History could not be fetched for this snapshot. An empty history here says nothing about past payments. */
+  historyUnavailable?: true;
+  /** Unix seconds of the current Guardian grant's expiry, when known. Guardian can stop accepting it earlier. */
+  guardianSessionExpiresAt?: number;
   /** Single-fungible notes matching this session’s explicit noteFaucets selection. */
   fungibleNotes?: FungibleNoteToClaim[];
   /** Block height returned by this Miden chain and note sync. */

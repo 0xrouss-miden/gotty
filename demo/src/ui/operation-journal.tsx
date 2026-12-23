@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
-import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode } from '@gotty/miden';
+import { useEffect, useMemo, useState } from 'react';
+import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode, type Receipt } from '@gotty/miden';
 import { pastApprovalWindow } from '../../../examples/shared/ApprovalWindow.tsx';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
-import { parseOperationHandle } from '@gotty/miden/operations';
+import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
 import { explorerUrl } from '../config.ts';
 
 const prefix = (id: string) => `gotty:operations/v1/${id}/`;
@@ -19,7 +19,7 @@ export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
 
 type Row = { operation: OperationHandle; result: OperationStatus };
 
-async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal) {
+async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal, included: Map<string, Required<Receipt>>) {
   const proposals = new Map<string, OperationHandle[]>();
   let incomplete = false;
   for (const key of Object.keys(localStorage)) {
@@ -40,7 +40,22 @@ async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal
     const results: Row[] = [];
     for (const operation of enriched.length ? enriched : handles) {
       signal.throwIfAborted();
-      try { results.push({ operation, result: await wallet.getOperationStatus(operation) }); }
+      try {
+        // The parsed handle includes both expiry windows. Cache only exact receipts in this session.
+        const key = JSON.stringify(operation);
+        const receipt = included.get(key);
+        const result = receipt ? { status: 'confirmed' as const, receipt } : await wallet.getOperationStatus(operation);
+        signal.throwIfAborted();
+        if (result.status === 'confirmed') {
+          if (result.receipt.proposalId !== operation.proposalId) throw new Error('Unexpected receipt.');
+          if (isIncludedReceipt(operation, result.receipt)) included.set(key, result.receipt);
+          else {
+            results.push({ operation, result: { status: 'confirmed', receipt: { proposalId: operation.proposalId } } });
+            continue;
+          }
+        }
+        results.push({ operation, result });
+      }
       catch { signal.throwIfAborted(); incomplete = true; results.push({ operation, result: { status: 'unknown' } }); }
     }
     rows.push(results.find(({ result }) => result.status === 'confirmed' && result.receipt.txId) ??
@@ -55,6 +70,7 @@ type Journal = Awaited<ReturnType<typeof checkSaved>>;
 // Recheck when the account settles, without querying every operation on each block.
 export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined, busy: boolean, pending?: boolean) {
   const [read, setRead] = useState<{ signal: AbortSignal; journal: Journal }>();
+  const included = useMemo(() => new Map<string, Required<Receipt>>(), [wallet]);
   useEffect(() => {
     if (!wallet) { setRead(undefined); return; }
     if (busy) return;
@@ -69,7 +85,7 @@ export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined
       do {
         again = false;
         try {
-          const journal = await checkSaved(session, signal);
+          const journal = await checkSaved(session, signal, included);
           if (!signal.aborted) setRead({ signal: session.signal, journal });
         } catch {
           if (!signal.aborted) setRead({ signal: session.signal, journal: { rows: [], incomplete: true } });
@@ -83,7 +99,7 @@ export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined
     document.addEventListener('visibilitychange', requestCheck, { signal });
     window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(prefix(wallet.id))) void check(); }, { signal });
     return () => life.abort();
-  }, [wallet, busy, pending]);
+  }, [wallet, busy, pending, included]);
   const journal = read && read.signal === wallet?.signal && !read.signal.aborted ? read.journal : { rows: [], incomplete: false };
   const pendingOperations = journal.rows.filter(row => row.result.status === 'pending').map(row => row.operation);
   return { ...journal, pendingOperations };
@@ -101,6 +117,7 @@ export function SavedOperations({ wallet, evmAddress, busy, runOwnerAction, jour
     {incomplete && <p role="alert">Could not check every saved operation. Select Refresh to try again.</p>}
     <ul className="list-plain">{rows.map(({ operation, result }) => <li key={operation.proposalId} className="activity-row saved-operation">
       <div className="activity-text"><strong>{result.status === 'unknown' ? 'Outcome unknown' : result.status[0].toUpperCase() + result.status.slice(1)}</strong>
+        {result.status === 'confirmed' && <small>{result.receipt.block === undefined ? 'Guardian confirmed the proposal. Inclusion is unverified.' : `Included in block ${result.receipt.block}`}</small>}
         {result.status === 'pending' && pastApprovalWindow(operation.approvalExpiresAt, observedBlock) && <small>Approval window closed. Select this operation and inspect its status.</small>}
         <code title={operation.proposalId}>{operation.proposalId.slice(0, 12)}…{operation.proposalId.slice(-8)}</code></div>
       {['pending', 'unknown', 'expired'].includes(result.status) && <button type="button" className="secondary" disabled={busy}

@@ -1,4 +1,4 @@
-import { whileActive } from '../../lifetime.ts';
+import { sessionSignal, whileActive } from '../../lifetime.ts';
 import { notify } from '../../notifications.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { AccountConflictError, GuardianSessionEndedError } from '../errors.ts';
@@ -64,7 +64,8 @@ export class AccountObserver<T> {
         started = true;
         return this.#load();
       }).then(snapshot => {
-        this.#notify(listener => listener.onSnapshot(snapshot));
+        // Share the native read. Every UI consumer owns its own plain snapshot, including nested assets and notes.
+        this.#notify(listener => listener.onSnapshot(structuredClone(snapshot)));
         return snapshot;
       }, error => {
         if (started && !this.#authority.signal.aborted) {
@@ -78,17 +79,19 @@ export class AccountObserver<T> {
       });
     }
     const read = this.#reading;
-    return whileActive(this.#authority.signal, () => read);
+    return whileActive(this.#authority.signal, async () => structuredClone(await read));
   }
 
   /** Explicit account queries share the signer and store with snapshots, without doing a full sync. */
-  async read<R>(action: () => Promise<R>): Promise<R> {
+  async read<R>(action: () => Promise<R>, caller?: AbortSignal): Promise<R> {
     this.#authority.assertActive();
-    const request = this.#queueRead(action);
-    return whileActive(this.#authority.signal, () => request);
+    const active = sessionSignal(this.#authority.signal, caller);
+    active.throwIfAborted();
+    const request = this.#queueRead(() => { active.throwIfAborted(); return action(); }, caller);
+    return whileActive(active, () => request);
   }
 
-  #queueRead<R>(action: () => Promise<R>): Promise<R> {
+  #queueRead<R>(action: () => Promise<R>, caller?: AbortSignal): Promise<R> {
     // A checkpoint or disclosure callback may be awaiting this read from inside the reservation.
     // When a scoped abort has released all awaited host callbacks a new read can wait for native cleanup.
     if (!this.#foreground?.drainOnAbort?.aborted) this.#assertAvailable();
@@ -96,7 +99,19 @@ export class AccountObserver<T> {
     if (!this.#activeRead && !this.#foreground) return this.#startRead(action);
     if (this.#queuedReads.length >= maxQueuedReads) throw new AccountConflictError('account_busy');
     return new Promise<R>((resolve, reject) => {
-      this.#queuedReads.push({ start: () => { void this.#startRead(action).then(resolve, reject); }, reject });
+      // A dismissed panel should immediately give up its slot, even while the active native read drains.
+      const cancel = () => {
+        const index = this.#queuedReads.indexOf(request);
+        if (index >= 0) this.#queuedReads.splice(index, 1);
+        reject(caller?.reason);
+      };
+      const detach = () => caller?.removeEventListener('abort', cancel);
+      const request = {
+        start: () => { detach(); void this.#startRead(action).then(resolve, reject); },
+        reject: (reason: unknown) => { detach(); reject(reason); },
+      };
+      this.#queuedReads.push(request);
+      caller?.addEventListener('abort', cancel, { once: true });
     });
   }
 

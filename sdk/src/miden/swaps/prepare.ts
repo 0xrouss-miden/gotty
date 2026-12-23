@@ -16,55 +16,62 @@ import type {
 
 export async function prepareSwapOffer<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: SwapOfferOptions<Mode>): Promise<SwapOfferReview> {
+  const caller = options.signal, signal = sessionSignal(io.authority.signal, caller);
+  io.check(signal);
   const offer = swapAsset(options.offer), request = swapAsset(options.request);
   const saveOfferFiles = bindOption(options, options.saveOfferFiles);
   const confirmDisclosure = bindOption(options, options.confirmDisclosure);
-  return io.prepareReview(() => io.authority.readOnly(async () => {
+  return io.prepareNote(signal, async () => {
+    if (caller && io.transactions.pending) throw new AccountConflictError('account_busy');
     if (typeof saveOfferFiles !== 'function') throw new PilotError('Choose where to save the offer and its return before signing.');
-    await confirmOffer(io, offer, request, confirmDisclosure);
-    const built = await io.accountState.withReadyAccount(io.authority.signal, ({ nonce, local }) =>
+    await confirmOffer(io, offer, request, confirmDisclosure, signal);
+    const built = await io.accountState.withReadyAccount(signal, ({ nonce, local }) =>
       buildSwapOfferProposal(io.client, io.account, local, nonce + 1, offer, request, io.tokenId));
-    return stageOffer(io, built, { restored: false, saveOfferFiles });
-  }));
+    return stageOffer(io, built, { restored: false, saveOfferFiles }, caller);
+  }, caller ? 'exclusive' : 'replace-unsigned');
 }
 
 export async function restoreSwapOffer<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: RestoreSwapOfferOptions<Mode>): Promise<SwapOfferReview> {
+  const caller = options.signal, signal = sessionSignal(io.authority.signal, caller);
+  io.check(signal);
   const operation = readCreationApproval(io, options.operation);
   const files = copyOfferFiles(options.files);
   const confirmDisclosure = bindOption(options, options.confirmDisclosure);
-  return io.prepareReview(() => io.authority.readOnly(async () => {
+  return io.prepareNote(signal, async () => {
+    if (caller && io.transactions.pending) throw new AccountConflictError('account_busy');
     if (files.makerId !== io.id || files.proposalId !== operation.proposalId) {
       throw new PilotError('The offer backup does not match the maker account or proposal. Choose the original maker backup for this offer.');
     }
     const { offer, request } = readSwapBackupTerms(io.id, files, operation.scanFrom);
-    await confirmOffer(io, offer, request, confirmDisclosure);
-    return io.accountState.withReadyAccount(io.authority.signal, async ({ nonce, local }) => {
-      const built = await restoreCreation(io, operation, nonce + 1, io.authority.signal, summary =>
+    await confirmOffer(io, offer, request, confirmDisclosure, signal);
+    return io.accountState.withReadyAccount(signal, async ({ nonce, local }) => {
+      const built = await restoreCreation(io, operation, nonce + 1, signal, summary =>
         restoreSwapOfferProposal(io.client, io.account, local, operation.nonce, files, summary, io.tokenId));
-      return stageOffer(io, built, { restored: true });
+      return stageOffer(io, built, { restored: true }, caller);
     });
-  }));
+  }, caller ? 'exclusive' : 'replace-unsigned');
 }
 
-async function confirmOffer<Mode extends ProvingMode>(io: Preparation<Mode>, offer: SwapAsset, request: SwapAsset, confirm: SwapOfferOptions<Mode>['confirmDisclosure']) {
+async function confirmOffer<Mode extends ProvingMode>(io: Preparation<Mode>, offer: SwapAsset, request: SwapAsset,
+  confirm: SwapOfferOptions<Mode>['confirmDisclosure'], signal: AbortSignal) {
   if (offer.faucetId === request.faucetId) throw new PilotError('Choose two different fungible assets for the swap.');
-  if (typeof confirm !== 'function' || await whileActive(io.authority.signal, () => confirm({
+  if (typeof confirm !== 'function' || await whileActive(signal, () => confirm({
     action: 'swap-offer', accountId: io.id, offer, request,
     guardian: { url: io.config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
     rpc: { url: io.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
     prover: { ...io.config.prover }, validators: { receives: 'transaction-inputs' },
-  }, io.authority.signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
-  io.check();
+  }, signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
+  io.check(signal);
 }
 
-function stageOffer(io: Preparation, built: Awaited<ReturnType<typeof buildSwapOfferProposal>>, source: MakerSource): SwapOfferReview {
-  io.check();
+function stageOffer(io: Preparation, built: Awaited<ReturnType<typeof buildSwapOfferProposal>>, source: MakerSource, caller?: AbortSignal): SwapOfferReview {
+  io.check(caller);
   const { draft, files, requestBytes, boundBlock, expiresAt, fee } = built;
   const operation = operationFor(io, draft.proposal, boundBlock, expiresAt);
   const review: SwapOfferReview = Object.freeze({ kind: 'swap-offer', id: draft.proposal.id, operation, makerId: io.id,
     noteId: files.noteId, offer: files.offer, request: files.request, fee, feeFaucetId: io.tokenId, expiresAt });
-  io.approvals.stage({ draft, review, intent: { kind: 'swap-offer', files, requestBytes, ...source } });
+  io.approvals.stage({ draft, review, intent: { kind: 'swap-offer', files, requestBytes, ...source } }, caller);
   return review;
 }
 
@@ -79,7 +86,7 @@ export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<
   const prepare = async () => {
     check();
     // Reconcile an earlier attempt with its own handle, outside a new order's disclosure.
-    if (scoped && (io.transactions.pending || io.approvals.retained)) throw new AccountConflictError('account_busy');
+    if (scoped && io.transactions.pending) throw new AccountConflictError('account_busy');
     const offer = await authenticateSwapOffer(io.client, io.rpc, io.config, io.id, options, signal);
     check();
     const intent = { kind: 'swap-fill', offer } as const;
@@ -109,5 +116,5 @@ export async function prepareSwapFill<Mode extends ProvingMode>(io: Preparation<
       } finally { summary.free?.(); }
     });
   };
-  return io.prepareNote(signal, prepare, scoped);
+  return io.prepareNote(signal, prepare, scoped ? 'exclusive' : 'replace-unsigned', scoped);
 }

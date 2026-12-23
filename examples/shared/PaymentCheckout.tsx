@@ -192,6 +192,7 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
     function ask(prompt: Prompt, signal: AbortSignal) {
       return new Promise<boolean>(resolve => {
         if (signal.aborted || grant.current !== active) { resolve(false); return; }
+        setError(undefined);
         let settled = false;
         const cancel = () => decide(false);
         function decide(accept: boolean) {
@@ -231,6 +232,10 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         ...binding, fungibleAssets: { confirmDisclosure: (terms, signal) => ask({ step: 'assets', terms }, signal) },
       }) : attachPaymentFrame({
         ...binding, journal,
+        onPreparationError(failure) {
+          if (grant.current !== active || session.signal.aborted) return;
+          setError(failure instanceof Error ? failure.message : 'The wallet could not prepare this request.');
+        },
         publicPaymentOutput: permission === 'outputs' ? true : undefined,
         reviewRequest: (terms, signal) => ask({ step: 'request', terms }, signal),
         confirmPayment: (payment, signal) => askPayment('payment', payment, signal),

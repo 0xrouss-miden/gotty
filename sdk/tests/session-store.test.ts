@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { AuthSecretKey, MidenClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
-import { midenTestnet } from '@gotty/miden';
+import { GuardianUnavailableError, midenTestnet } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { createSessionStore } from '#session-store';
 import { createSessionStore as createBrowserStore } from '../src/miden/account/store-browser.ts';
@@ -50,7 +50,7 @@ test('a failed session waits for sync before tearing down its own SQLite directo
     return client;
   });
   await assert.rejects(MidenPilotWallet.open(midenTestnet, signer, () => {}),
-    error => error === failure);
+    error => error instanceof GuardianUnavailableError && error.cause === failure);
   assert.ok(drained);
   await assert.rejects(access(dirname(path)), { code: 'ENOENT' });
 });
@@ -69,9 +69,28 @@ test('a partial native store is removed even when creation fails before returnin
   await assert.rejects(access(dirname(path)), { code: 'ENOENT' });
 });
 
+test('opening preserves both the original failure and a cleanup error and still removes the directory', async t => {
+  const offline = new Error('Unavailable'), cleanup = new Error('Dispose failed');
+  let path = '';
+  t.mock.method(GuardianHttpClient.prototype, 'getStatus', async () => { throw offline; });
+  t.mock.method(MidenClient, 'create', async (options: Parameters<typeof MidenClient.create>[0]) => {
+    path = options!.storeName!;
+    const client = await MidenClient.createMock();
+    const dispose = client[Symbol.asyncDispose].bind(client);
+    t.mock.method(client, Symbol.asyncDispose, async () => { await dispose(); throw cleanup; });
+    return client;
+  });
+  const signer = new EcdsaSigner(AuthSecretKey.ecdsaWithRNG());
+  await assert.rejects(MidenPilotWallet.open(midenTestnet, signer, () => {}), error =>
+    error instanceof AggregateError && error.cause instanceof GuardianUnavailableError && error.cause.cause === offline &&
+    error.errors[0] === error.cause && error.errors[1] === cleanup);
+  await assert.rejects(access(dirname(path)), { code: 'ENOENT' });
+});
+
 // The packaged browser test covers real locks and databases in two tabs. These model what a browser can refuse.
-function browser(t: TestContext, { request, databases, onDeletion }: {
+function browser(t: TestContext, { request, databases, onDeletion, holdOpen }: {
   request?: LockManager['request']; databases?: () => Promise<IDBDatabaseInfo[]>; onDeletion?: (name: string) => DOMException | undefined;
+  holdOpen?: boolean;
 }) {
   const deleted: string[] = [];
   const stub = (key: 'navigator' | 'indexedDB', value: unknown) => {
@@ -82,9 +101,10 @@ function browser(t: TestContext, { request, databases, onDeletion }: {
   stub('navigator', { locks: request && { request } });
   stub('indexedDB', { databases, deleteDatabase(name: string) {
     deleted.push(name);
-    const deletion: { onsuccess?: () => void; onerror?: () => void; error?: DOMException } = {};
+    const deletion: { onsuccess?: () => void; onerror?: () => void; onblocked?: () => void; error?: DOMException } = {};
     // Another connection can hold the blocked one open for as long as it likes.
     if (name !== blocked) setImmediate(() => {
+      if (holdOpen) { deletion.onblocked?.(); return; }
       deletion.error = onDeletion?.(name);
       if (deletion.error) deletion.onerror?.(); else deletion.onsuccess?.();
     });
@@ -121,6 +141,22 @@ test('a browser store that cannot hold a lock keeps the name that no other tab d
       assert.deepEqual(deleted, [store.name], 'Without a lock, cleanup cannot tell whether another tab uses a store.');
     });
   }
+});
+
+test('a blocked delete reports the pending cleanup and releases the lock for another attempt', async t => {
+  const { held, request } = lockManager();
+  browser(t, { request, holdOpen: true });
+  const store = await createBrowserStore(() => assert.fail('Unexpected lock loss'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = assert.rejects(store.remove(), { name: 'InvalidStateError', message: /pending/ });
+  await settled();
+  t.mock.timers.tick(4_999);
+  await settled();
+  assert.ok(held.has(store.name));
+  t.mock.timers.tick(1);
+  await pending;
+  await settled();
+  assert.equal(held.has(store.name), false);
 });
 
 test('a browser session opens while cleanup is refused or blocked, and holds its lock until its store is deleted', async t => {

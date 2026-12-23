@@ -35,13 +35,13 @@ A successful sync alone does not establish live co-signing, proving or inclusion
 
 ## Connect an existing wallet
 
-Use the address and wallet that the user already selected in your app. In the **Connect to Miden** action, pass that selection to the SDK. Keep one abort signal for its lifetime and abort it on logout, a wallet switch or component teardown. [Wallets and environments tested](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/README.md#tested-wallets-and-environments)
+Use the address and wallet that the user already selected in your app. In the **Connect to Miden** action, pass that selection to the SDK. Keep one abort signal for its lifetime and abort it on logout, a wallet switch or component teardown. [Wallets and environments tested](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#tested-wallets-and-environments)
 
 | What the app already has | SDK input | Working integration |
 | --- | --- | --- |
-| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
-| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
-| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/src/ui/session.tsx) |
+| Reown AppKit's `useAppKitProvider('eip155')` | `fromEip1193({ address, provider })` | [Reown example](https://github.com/0xrouss-miden/gotty/blob/main/examples/reown/host.tsx) · [Reown provider hook](https://docs.reown.com/appkit/react/core/hooks#useappkitprovider) |
+| A selected Privy `ConnectedWallet` | Pass the result of `getEthereumProvider()` to `fromEip1193`, or adapt its viem client with `fromTypedDataSigner` | [Privy example](https://github.com/0xrouss-miden/gotty/blob/main/examples/privy/host.tsx) · [Privy Ethereum provider](https://docs.privy.io/wallets/using-wallets/ethereum/ethereum-provider) |
+| A Dynamic client and selected wallet account | `fromDynamicWallet({ client, wallet, onStepUp })` from `@gotty/miden/dynamic` | [Dynamic demo](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx) |
 
 ```ts
 import type { MidenSession } from '@gotty/miden'
@@ -82,9 +82,11 @@ const wallet = fromTypedDataSigner({
 const session = await connectMiden({ wallet, signal: lifetime.signal })
 ```
 
+You can also pass a class instance to `fromTypedDataSigner`. The SDK binds its `signTypedData`, `assertActive` and `subscribeDisconnect` methods to the instance. Standalone callbacks work too.
+
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
-The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
+The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
 
 If your signing callback performs asynchronous work, such as device verification, it can accept a third argument, `beforePrompt`. After that work, call `await beforePrompt?.()` and `signal.throwIfAborted()` immediately before invoking the wallet signer. The callback belongs to that signing request and expires when the connector returns or the review is canceled. The Dynamic adapter and the Privy example recheck the payment after their own wallet checks.
 
@@ -115,11 +117,15 @@ These counts exclude host sign-in and wallet verification. A claim or payment st
 
 The SDK remembers the public EVM key and Miden account ID in local storage for this profile, wallet and network. It also saves the block range already [searched for payments](#recover-or-choose-an-account) and the IDs of the public notes left to claim, so the next connection continues from there. With a login ID it also saves Guardian's non-exportable session key in IndexedDB and a matching marker in session storage. The requested lifetime is one hour. Closing the session or aborting its signal clears the matching marker and requests local key removal. Clearing site data removes the saved account hint as well. If storage is unavailable, expect additional prompts.
 
-Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. An explicit `accountId` takes precedence. When discovery returns multiple IDs, Gotty keeps the selection flow and does not remember the account or its search. To discover newly linked accounts, connect without `reconnect`.
+Guardian still loads the account, and the SDK verifies its identity and signing policy. A failed check stops that attempt. A temporary provider or service failure keeps the hint for the next attempt. An incompatible identity or signing policy clears it.
+
+An explicit `accountId` takes precedence. When discovery finds multiple IDs, Gotty clears the previous hint. Pass the selected ID again on reload or supply `selectAccount` so the user can choose among compatible accounts. To discover newly linked accounts, connect without `reconnect`.
 
 ### Private data in the browser
 
-Each session keeps its account state and private notes in its own IndexedDB database. Closing the session or aborting its signal deletes that database. A reload, a crash or a closed tab skips this step, so the private notes stay on the device until your app next connects to Miden on the same origin. That connection deletes every database whose page is gone, in the background. If a deletion fails, a later connection tries again. A session still open in another tab keeps its own.
+Each session keeps its account state and private notes in its own IndexedDB database. Closing the session or aborting its signal requests deletion of that database. A reload, a crash or a closed tab skips this step, so the private notes stay on the device until your app next connects to Miden on the same origin. That connection deletes abandoned databases in the background. A session still open in another tab keeps its own.
+
+Await `session.close()` to observe cleanup failures. If another connection briefly blocks deletion, the SDK holds the session lock while that connection closes. After five seconds of blocking, `close()` rejects with `InvalidStateError` and releases the lock. The browser keeps the deletion pending until the connection closes. A later connection retries abandoned stores. If opening a session and cleaning it up both fail, the SDK throws an `AggregateError` with the opening failure in `cause` and both failures in `errors`.
 
 Leaving the page can end the session too, even when the user comes back with the Back button. Firefox loads the page again. Chrome does the same if another tab connected in the meantime. Safari brings the page back and aborts `session.signal`. Offer to reconnect and [check the saved operation](./recovery.md#recover-an-operation-after-a-reload) before sending again.
 
@@ -144,6 +150,8 @@ const session = await connectMiden({
 ```
 
 In local mode a dedicated browser worker generates the proof. The transaction witness, including the private inputs used in the proof, stays on the device during this step. With the default `'remote'` mode, the configured prover receives the witness. Your host can use the disclosure for each private operation to tell the user which services receive its data.
+
+Before a spending signature, the SDK starts the worker and waits up to 30 seconds for its WebAssembly runtime to load. A startup failure raises `LocalProverUnavailableError`. Keep the local choice and let the user retry after fixing the browser setup. A later proving failure can still require `retryProof` for the same execution.
 
 Serve the bundled worker and Miden’s single-threaded WebAssembly with the app. The page passes the execution to the worker, so the user still trusts the scripts your app serves. A host with a Content Security Policy must allow that worker to load. If the browser lacks Web Worker support, `connectMiden` rejects local mode before requesting a wallet signature. [Miden Web SDK build options](https://github.com/0xMiden/web-sdk/blob/v0.17.8/crates/web-client/README.md#threading-model--when-to-pick-mt)
 
@@ -176,11 +184,13 @@ export async function openMiden(
 }
 ```
 
-A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/README.md#guardian-0200-on-1-december-2026)
+A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. In Chrome, clicking it loaded the Miden WASM and recovered the milestone 1 account with 8.999748 USDCx via its selected EIP-1193 provider. [Recorded account and original payment](https://github.com/0xrouss-miden/gotty/blob/main/demo/README.md#guardian-0200-on-1-december-2026)
 
 ## Recover or choose an account
 
 The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, [supported version](#upgrade-from-dev3), v2 session support and the native testnet asset.
+
+If Guardian’s status check fails, `GuardianUnavailableError` (`guardian_unavailable`) means the request failed or the service reported that it was unhealthy. Offer another attempt. A `GuardianCompatibilityError` (`guardian_incompatible`) identifies the setting that needs attention in `reason`, one of `environment`, `version` or `sessions`. Both errors are available from `@gotty/miden`.
 
 Guardian looks up accounts by proof of key ownership. A single compatible account opens immediately. When several match, supply a chooser or a previously saved Miden account ID.
 
@@ -196,6 +206,8 @@ const session = await connectMiden({
 The chooser returns one of the offered IDs. With no chooser, ambiguous recovery throws `AccountSelectionRequiredError` with its `accountIds`. An unknown saved ID fails the connection. When the initial lookup is empty and the app supplied no ID, the SDK creates the pilot's deterministic account from the signer and Guardian commitments. Recovery loads the public notes this account can still claim and leaves spent ones out. Refresh also fetches notes from Miden Note Transport.
 
 Miden lists public notes by a short tag that several accounts can share, so an account may have to read many notes sent to others. The connection waits up to two seconds for this search and finishes a longer one in the background. Later refreshes add what it finds, up to ten payments at a time, and continue a search that failed. Snapshots report `recoveryIncomplete: true` until every earlier payment is added. With [`reconnect`](#reconnect-in-the-same-browser), the next login continues an interrupted search from the last blocks it saved.
+
+If the node lists a note but omits its contents, Gotty continues searching older blocks and retries the affected range on later reads. Use [`recoveryError`](./account.md#watch-an-account) to distinguish this from a search that is simply taking longer.
 
 ## Use the same account on two devices
 
@@ -232,7 +244,9 @@ const wallet = fromDynamicWallet({
 const session = await connectMiden({ wallet, signal: lifetime.signal })
 ```
 
-Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/src/ui/session.tsx)
+Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx)
+
+Gotty uses Dynamic’s preferred supported method, falling back to the first supported credential. The signature waits for a successful `verify` and the end of the dialog. Canceling the request or closing the dialog expires the challenge callbacks. The optional `onSignature` callback observes completed signatures. The SDK reports errors from that callback separately and keeps the signature.
 
 For external accounts, the adapter subscribes to Dynamic's account and disconnection events and checks the selected address before and after each signature. An observed loss closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
 

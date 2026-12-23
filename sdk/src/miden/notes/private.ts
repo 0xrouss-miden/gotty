@@ -9,6 +9,7 @@ import { validateAmount } from '../amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
 import { matchesSerializedBytes, noteAssetCount, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
+import type { PrivateInboxNote } from './inbox.ts';
 import type {
   PrivateClaimDisclosure, PrivateFungibleClaimOptions, PrivateNonFungibleClaimOptions, PrivateNoteFile, PrivateNoteImport,
 } from './types.ts';
@@ -46,42 +47,52 @@ function readPrivateP2id<T extends object>(
       throw new InvalidPrivatePaymentInput('Supply the original Miden private payment bytes and note ID.');
     }
     const noteId = id.toString();
-    const { file, full, details } = source;
     if (exact && (expectedNoteId.toLowerCase() !== noteId || !matchesSerializedBytes(source.encoding, bytes))) {
       throw new InvalidPrivatePaymentInput('The note ID or supplied bytes differ from their canonical encoding.');
     }
-    const account = own(AccountId.fromHex(recipientId));
-    const recipient = own(details.recipient());
-    const storage = own(recipient.storage()).items().map(own);
-    if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() || storage.length !== 4 ||
-        storage[0].asInt() !== own(account.suffix()).asInt() || storage[1].asInt() !== own(account.prefix()).asInt()) {
-      throw new InvalidPrivatePaymentInput('This private P2ID note does not target the selected account.');
-    }
-    const terms = readAssets(own(details.assets()), own);
-    const tag = own(NoteTag.withAccountTarget(account)).asU32();
-    let senderId: string | undefined;
-    if (full) {
-      const metadata = own(full.metadata());
-      if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
-          own(metadata.tag()).asU32() !== tag || full.attachments().map(own).length) {
-        throw new InvalidPrivatePaymentInput('The private note ID, tag or metadata does not match the payment.');
-      }
-      senderId = own(metadata.sender()).toString();
-    } else {
-      const fileTag = file?.noteTag();
-      const hint = fileTag ? own(fileTag).asU32() : undefined;
-      // The generic Expected export uses a zero hint. The committed note still requires the target tag.
-      const unspecifiedHint = hint === undefined || hint === 0;
-      if (hint !== tag && (!exact || !unspecifiedHint)) throw new InvalidPrivatePaymentInput('The private note tag does not match the payment.');
-    }
-    return Object.freeze({ noteId, recipientId, senderId, ...terms });
+    return privatePayment(source, noteId, recipientId, exact, readAssets, own);
   });
+}
+
+function privatePayment<T extends object>(
+  { file, full, details }: { file?: NoteFile; full?: Note; details: Note | NoteDetails },
+  noteId: string, recipientId: string, exact: boolean, readAssets: (assets: NoteAssets, own: OwnNativeHandle) => T, own: OwnNativeHandle,
+) {
+  const account = own(AccountId.fromHex(recipientId));
+  const recipient = own(details.recipient());
+  const storage = own(recipient.storage()).items().map(own);
+  if (own(own(recipient.script()).root()).toHex() !== own(own(NoteScript.p2id()).root()).toHex() || storage.length !== 4 ||
+      storage[0].asInt() !== own(account.suffix()).asInt() || storage[1].asInt() !== own(account.prefix()).asInt()) {
+    throw new InvalidPrivatePaymentInput('This private P2ID note does not target the selected account.');
+  }
+  const terms = readAssets(own(details.assets()), own);
+  const tag = own(NoteTag.withAccountTarget(account)).asU32();
+  let senderId: string | undefined;
+  if (full) {
+    const metadata = own(full.metadata());
+    if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
+        own(metadata.tag()).asU32() !== tag || full.attachments().map(own).length) {
+      throw new InvalidPrivatePaymentInput('The private note ID, tag or metadata does not match the payment.');
+    }
+    senderId = own(metadata.sender()).toString();
+  } else {
+    const fileTag = file?.noteTag();
+    const hint = fileTag ? own(fileTag).asU32() : undefined;
+    // The generic Expected export uses a zero hint. The committed note still requires the target tag.
+    const unspecifiedHint = hint === undefined || hint === 0;
+    if (hint !== tag && (!exact || !unspecifiedHint)) throw new InvalidPrivatePaymentInput('The private note tag does not match the payment.');
+  }
+  return Object.freeze({ noteId, recipientId, senderId, ...terms });
+}
+
+function fungibles(noteAssets: NoteAssets, own: OwnNativeHandle) {
+  return Object.freeze(noteAssets.fungibleAssets().map(own).map(asset =>
+    Object.freeze({ faucetId: own(asset.faucetId()).toString(), amount: asset.amount() })));
 }
 
 function readPayment(bytes: Uint8Array, noteId: string, recipientId: string, expected: string | ReadonlyMap<string, bigint>) {
   return readPrivateP2id(bytes, noteId, recipientId, typeof expected !== 'string', (noteAssets, own) => {
-    const assets = Object.freeze(noteAssets.fungibleAssets().map(own).map(asset =>
-      Object.freeze({ faucetId: own(asset.faucetId()).toString(), amount: asset.amount() })));
+    const assets = fungibles(noteAssets, own);
     const matches = typeof expected === 'string'
       ? assets.length === 1 && assets[0].faucetId === expected
       : assets.length === expected.size && new Set(assets.map(asset => asset.faucetId)).size === assets.length &&
@@ -141,6 +152,19 @@ export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, r
   return note;
 }
 
+function nonFungible(assets: NoteAssets, own: OwnNativeHandle) {
+  const [item] = assets.nonFungibleAssets().map(own);
+  if (!item || noteAssetCount(assets) !== 1) {
+    throw new InvalidPrivatePaymentInput('The private note must contain exactly one standard non-fungible asset.');
+  }
+  const issuer = own(item.faucetId());
+  // AccountId v1 embeds the immutable asset callback flag in bit 5 of the issuer prefix.
+  if ((own(issuer.prefix()).asInt() & (1n << 5n)) !== 0n) {
+    throw new InvalidPrivatePaymentInput('This asset requires an issuer transfer callback. Choose a standard asset without callbacks.');
+  }
+  return Object.freeze({ issuerId: issuer.toString(), vaultKey: own(item.vaultKey()).toHex(), value: own(item.intoWord()).toHex() });
+}
+
 /** Inspect one standard asset before the user decides whether the wallet may look up this private note. */
 export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expected: NonFungibleAsset) {
   checkSuppliedNote(bytes, noteId);
@@ -151,20 +175,51 @@ export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string
   }
   const issuerId = accountId(suppliedIssuer);
   return readPrivateP2id(bytes, noteId, accountId(recipientId), true, (assets, own) => {
-    const [item] = assets.nonFungibleAssets().map(own);
-    if (!item || noteAssetCount(assets) !== 1) {
-      throw new InvalidPrivatePaymentInput('The private note must contain exactly one standard non-fungible asset.');
-    }
-    const issuer = own(item.faucetId());
-    const asset = Object.freeze({ issuerId: issuer.toString(), vaultKey: own(item.vaultKey()).toHex(), value: own(item.intoWord()).toHex() });
+    const asset = nonFungible(assets, own);
     if (asset.issuerId !== issuerId || asset.vaultKey !== vaultKey.toLowerCase() || asset.value !== value.toLowerCase()) {
       throw new InvalidPrivatePaymentInput('The non-fungible asset differs from the expected issuer, vault key or value.');
     }
-    // AccountId v1 embeds the immutable asset callback flag in bit 5 of the issuer prefix.
-    if ((own(issuer.prefix()).asInt() & (1n << 5n)) !== 0n) {
-      throw new InvalidPrivatePaymentInput('This asset requires an issuer transfer callback. Choose a standard asset without callbacks.');
-    }
     return { asset };
+  });
+}
+
+function inboxAssets(noteAssets: NoteAssets, own: OwnNativeHandle) {
+  const assets = fungibles(noteAssets, own);
+  if (!assets.length) return { kind: 'nonFungible' as const, asset: nonFungible(noteAssets, own) };
+  if (assets.length !== noteAssetCount(noteAssets) || assets.length > 16 || assets.some(asset => asset.amount <= 0n) ||
+      new Set(assets.map(asset => asset.faucetId)).size !== assets.length) {
+    throw new InvalidPrivatePaymentInput('Unsupported private payment assets.');
+  }
+  return { kind: 'fungible' as const, assets };
+}
+
+/** Only explicit reads return note bytes. A claim will still check the RPC proof and current spend status. */
+export async function listPrivatePayments(client: MidenClient, recipientId: string, signal: AbortSignal): Promise<readonly PrivateInboxNote[]> {
+  signal.throwIfAborted();
+  (await client.sync()).free?.();
+  signal.throwIfAborted();
+  const records = await client.notes.listAvailable({ account: recipientId });
+  return withNativeHandles(own => {
+    records.forEach(own);
+    signal.throwIfAborted();
+    return Object.freeze(records.flatMap(record => withNativeHandles<PrivateInboxNote[]>(keep => {
+      if (!record.isAuthenticated() || record.isConsumed() || record.isInclusionPending() || record.state() === InputNoteState.Invalid) return [];
+      const metadata = record.metadata();
+      if (!metadata || keep(metadata).noteType() !== NoteType.Private) return [];
+      const id = record.id();
+      if (!id) return [];
+      const noteId = keep(id).toString(), full = keep(record.toNote());
+      try {
+        const payment = privatePayment({ full, details: full }, noteId, recipientId, true, inboxAssets, keep);
+        if (!payment.senderId || payment.senderId !== keep(metadata.sender()).toString()) return [];
+        const noteBytes = Uint8Array.from(full.serialize());
+        checkPrivateClaimFileSize(noteBytes);
+        return [Object.freeze({ ...payment, senderId: payment.senderId, noteBytes })];
+      } catch (error) {
+        if (error instanceof InvalidPrivatePaymentInput) return [];
+        throw error;
+      }
+    })));
   });
 }
 

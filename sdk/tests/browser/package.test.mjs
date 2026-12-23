@@ -138,7 +138,7 @@ test('the installed browser SDK imports and locally proves a private claim on Mo
   });
   await page.goto(origin);
   await page.waitForFunction(() => typeof window.claimOnDevice === 'function');
-  const { receipt, expected, ...claim } = await page.evaluate(address => window.claimOnDevice(address), signer.address);
+  const { receipt, expected, ...claim } = await page.evaluate(address => window.claimOnDevice(address, { delayClose: true }), signer.address);
   assert.deepEqual(external, []);
   assert.equal(approvals, 1);
   assert.deepEqual(claim, {

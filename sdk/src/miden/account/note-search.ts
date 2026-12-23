@@ -1,12 +1,13 @@
 import {
   AccountId, InputNote, NoteFile, NoteId, NoteTag, NoteType, Word, type MidenClient, type RpcClient,
 } from '@miden-sdk/miden-sdk';
-import { PilotError } from '../errors.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { payeeMatcher, payeeScripts } from './assets.ts';
+import type { AccountSnapshot } from './types.ts';
 
-/** The blocks this browser has searched for one account, both ends included, and the notes left to claim in them. */
-export type SearchedNotes = { from: number; to: number; open: string[]; scripts: string };
+type Interval = [from: number, to: number];
+/** The covered blocks, inclusive, minus any intervals whose listed notes the RPC omitted. */
+export type SearchedNotes = { from: number; to: number; open: string[]; scripts: string; pending?: Interval[] };
 
 type NodeReads = Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeights'>;
 type SearchServices = {
@@ -27,54 +28,76 @@ type SearchServices = {
  */
 export class NoteSearch {
   readonly #io: SearchServices;
+  readonly #scripts = payeeScripts().join();
   #searched: SearchedNotes;
   readonly #open = new Set<string>();
   readonly #found: Uint8Array[] = [];
+  readonly #failedImports = new Set<Uint8Array>();
+  #failed = false;
   #running?: Promise<void>;
   #complete = false;
 
   constructor(io: SearchServices) {
     this.#io = io;
-    const scripts = payeeScripts().join(), { saved, height } = io;
-    this.#searched = continues(saved, height, scripts) ? saved : unsearched(height, scripts);
+    const { saved, height } = io;
+    this.#searched = continues(saved, height, this.#scripts) ? saved : unsearched(height, this.#scripts);
+  }
+
+  get error(): AccountSnapshot['recoveryError'] {
+    if (this.#failed) return 'search_failed';
+    if (this.#searched.pending?.length) return 'missing_notes';
+    if (this.#failedImports.size) return 'import_failed';
   }
 
   /** Start the search, or continue one that failed. A failure leaves the rest for the next call. */
   resume(): Promise<void> {
     if (this.#complete) return Promise.resolve();
-    return this.#running ??= this.#search().then(() => { this.#complete = true; }, () => undefined)
+    return this.#running ??= this.#search().then(() => {
+      this.#failed = false;
+      this.#complete = !this.#searched.pending?.length;
+    }, () => { this.#failed = true; })
       .finally(() => { this.#running = undefined; });
   }
 
   /** The caller reserves the store. Returns true once it holds every earlier payment. */
   async importFound({ notes }: Pick<MidenClient, 'notes'>): Promise<boolean> {
+    this.#io.check();
     // Each import makes several requests. Leave the rest for the next call, so many payments cannot hold up the account.
     for (const bytes of this.#found.splice(0, 10)) {
-      const file = NoteFile.deserialize(bytes);
-      try { await notes.import(file); }
-      catch { this.#found.push(bytes); }
-      finally { file.free?.(); }
+      let file: NoteFile | undefined;
+      try {
+        file = NoteFile.deserialize(bytes);
+        await notes.import(file);
+        this.#failedImports.delete(bytes);
+      } catch {
+        this.#failedImports.add(bytes);
+        this.#found.push(bytes);
+      } finally { file?.free?.(); }
       this.#io.check();
     }
     return this.#complete && !this.#found.length;
   }
 
   async #search(): Promise<void> {
-    const { height } = this.#io, { open, scripts } = this.#searched;
+    const { height } = this.#io, { open } = this.#searched;
     // A session starts with an empty store, so read again what earlier sessions left unclaimed.
     const unclaimed = open.filter(id => !this.#open.has(id));
     // If any is not a payment to this account, the record is damaged or belongs to another chain.
-    if (await this.#collect(unclaimed) !== unclaimed.length) this.#searched = unsearched(height, scripts);
-    await this.#scan(this.#searched.to + 1, height);
-    this.#remember(this.#searched.from);
-    await this.#scan(0, this.#searched.from - 1, from => this.#remember(from));
+    if (await this.#collect(unclaimed) !== unclaimed.length) this.#searched = unsearched(height, this.#scripts);
+    // Keep omissions as explicit holes in the checkpoint. Each gets one retry per pass while older blocks advance.
+    const pending: Interval[] = [];
+    await this.#scan(this.#searched.to + 1, height, pending);
+    for (const [from, to] of this.#searched.pending ?? []) await this.#scan(from, to, pending);
+    this.#remember(this.#searched.from, pending);
+    await this.#scan(0, this.#searched.from - 1, pending, from => this.#remember(from, pending));
   }
 
   /** Start with the latest blocks, so a recent payment does not wait for the whole search. */
-  async #scan(first: number, last: number, searched?: (from: number) => void): Promise<void> {
+  async #scan(first: number, last: number, pending: Interval[], searched?: (from: number) => void): Promise<void> {
     const { rpc, accountId, check } = this.#io;
     for (let blocks = 100_000, to = last; to >= first;) {
       const from = Math.max(first, to - blocks + 1);
+      check();
       const ids = await listPublicNotes(rpc, accountId, from, to).catch(error => {
         // The client refuses to list too many notes at once.
         if (from < to && String(error).includes('rpc pagination error')) return undefined;
@@ -83,7 +106,7 @@ export class NoteSearch {
       check();
       // An interrupted search repeats its last step, so keep each step short.
       if (!ids || (ids.length > 2_000 && from < to)) { blocks = Math.ceil((to - from) / 10); continue; }
-      if (await this.#collect(ids) === undefined) throw new PilotError('Miden did not return every public note.');
+      if (await this.#collect(ids) === undefined) pending.push([from, to]);
       searched?.(from);
       to = from - 1;
       // Aim for about 1,000 notes at a time, whether the tag is quiet or busy.
@@ -95,24 +118,30 @@ export class NoteSearch {
   async #collect(ids: string[]): Promise<number | undefined> {
     const { rpc, accountId, check } = this.#io;
     const received: ReceivedNote[] = [];
+    let missing = false;
     // The node returns up to 100 notes per request. A closed session stops at the next one.
     for (let at = 0; at < ids.length; at += 100) {
-      const notes = await readReceived(rpc, accountId, ids.slice(at, at + 100), check);
-      if (!notes) return;
-      received.push(...notes);
+      check();
+      const batch = await readReceived(rpc, accountId, ids.slice(at, at + 100), check);
+      missing ||= batch.missing;
+      received.push(...batch.received);
     }
-    if (!received.length) return 0;
+    if (!received.length) return missing ? undefined : 0;
+    check();
     const spent = await readSpent(rpc, received.map(note => note.nullifier), check);
     for (const { id, nullifier, file } of received) {
       if (spent.has(nullifier) || this.#open.has(id)) continue;
       this.#open.add(id);
       this.#found.push(file);
     }
-    return received.length;
+    return missing ? undefined : received.length;
   }
 
-  #remember(from: number): void {
-    this.#searched = { ...this.#searched, from, to: this.#io.height, open: [...this.#open] };
+  #remember(from: number, pending: Interval[]): void {
+    this.#io.check();
+    // Older versions only understand contiguous ranges. Make them start over on an incomplete record.
+    const scripts = pending.length ? this.#scripts + ':pending' : this.#scripts;
+    this.#searched = { from, to: this.#io.height, scripts, open: [...this.#open], ...(pending.length && { pending: [...pending] }) };
     this.#io.save?.(this.#searched);
   }
 }
@@ -123,9 +152,16 @@ function unsearched(height: number, scripts: string): SearchedNotes {
 
 /** Search again after damaged data, a new chain, or an SDK update that recognizes other payments. */
 function continues(saved: SearchServices['saved'], height: number, scripts: string): saved is SearchedNotes {
-  const { from = -1, to = -1, open, scripts: known } = saved ?? {};
+  const { from = -1, to = -1, open, scripts: known, pending = [] } = saved ?? {};
+  let end = to;
+  if (!Array.isArray(pending)) return false;
+  for (const range of pending) {
+    if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isSafeInteger) ||
+        range[0] < from || range[0] > range[1] || range[1] > end) return false;
+    end = range[0] - 1;
+  }
   return Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to >= 0 && from <= to + 1 && to <= height &&
-    known === scripts && Array.isArray(open) && open.every(isNoteId);
+    known === (pending.length ? scripts + ':pending' : scripts) && Array.isArray(open) && open.every(isNoteId);
 }
 
 function isNoteId(value: unknown): boolean {
@@ -146,8 +182,8 @@ async function listPublicNotes(rpc: NodeReads, accountId: string, from: number, 
 
 type ReceivedNote = { id: string; nullifier: string; file: Uint8Array };
 
-/** Read the content of these notes and keep the ones addressed to this account. Returns nothing if the node omits any. */
-async function readReceived(rpc: NodeReads, accountId: string, ids: string[], check: () => void): Promise<ReceivedNote[] | undefined> {
+/** Process every returned payment even if a different note in this batch was omitted. */
+async function readReceived(rpc: NodeReads, accountId: string, ids: string[], check: () => void) {
   const scope = nativeHandleScope(), { own } = scope;
   try {
     const fetched = (await rpc.getNotesById(ids.map(id => NoteId.fromHex(id)))).map(own);
@@ -161,7 +197,7 @@ async function readReceived(rpc: NodeReads, accountId: string, ids: string[], ch
       const file = own(NoteFile.fromInputNote(own(InputNote.authenticated(note, proof))));
       return [{ id, nullifier: own(note.nullifier()).toHex(), file: Uint8Array.from(file.serialize()) }];
     });
-    return missing.size ? undefined : received;
+    return { missing: missing.size > 0, received };
   } finally { scope.close(); }
 }
 

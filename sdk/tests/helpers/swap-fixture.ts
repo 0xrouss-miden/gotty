@@ -28,15 +28,22 @@ export function useLocalProver(t: TestContext, device: MidenClient, expectedEndp
   });
 }
 
-export function unavailableWorker(t: TestContext) {
+/** Switch from a blocked module to a worker that loads but cannot prove. */
+export function unavailableWorker(t: TestContext, blocked = true) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
-    constructor() { throw new Error('Proof worker unavailable on this device'); }
+    onmessage?: (event: { data: unknown }) => void;
+    constructor() { if (blocked) throw new Error('Proof worker unavailable on this device'); }
+    postMessage(data: unknown) {
+      queueMicrotask(() => this.onmessage?.({ data: data === 'initialize' ? 'ready' : null }));
+    }
+    terminate() { this.onmessage = undefined; }
   } });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'Worker', previous);
     else Reflect.deleteProperty(globalThis, 'Worker');
   });
+  return (available = true) => { blocked = !available; };
 }
 
 /** Each suite starts with its own funded mock chain and disposable devices. */
@@ -133,6 +140,14 @@ export async function createSwapChain(t: TestContext) {
   };
 }
 
+/** The multisig client calls Word.free() when reading a summary's bound block. Node's native words are GC-owned. */
+export function supportNativeSummary(t: TestContext) {
+  if (typeof Word.prototype.free !== 'function') {
+    Object.defineProperty(Word.prototype, 'free', { value() {}, configurable: true });
+    t.after(() => { Reflect.deleteProperty(Word.prototype, 'free'); });
+  }
+}
+
 /** The local Guardian stores wire responses. The pinned clients sign and execute real proposals. */
 export async function createGuardianFixture(t: TestContext) {
   const base = await createSwapChain(t);
@@ -208,11 +223,7 @@ export async function createGuardianFixture(t: TestContext) {
     if (controls.pauseWhileSigning) controls.acceptsSubmissions = false;
     return signedBy(id);
   });
-  // The multisig client calls Word.free() when reading a summary's bound block. Node's native words are GC-owned.
-  if (typeof Word.prototype.free !== 'function') {
-    Object.defineProperty(Word.prototype, 'free', { value() {}, configurable: true });
-    t.after(() => { Reflect.deleteProperty(Word.prototype, 'free'); });
-  }
+  supportNativeSummary(t);
   const previous = await new MultisigClient(chain, {
     guardianEndpoint: network.guardianUrl, midenRpcEndpoint: network.rpcUrl,
   }).load(accountId, new EcdsaSigner(owner));

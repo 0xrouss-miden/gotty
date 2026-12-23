@@ -18,6 +18,13 @@ function checkLinks(folder, doc) {
   const links = new Set();
   for (const [, href] of prose(source).matchAll(/\]\(([^)]+)\)/g)) {
     const url = new URL(href, pathToFileURL(source));
+    if (doc.startsWith('sdk/guides/') && url.origin === 'https://github.com' && url.pathname.startsWith('/0xrouss-miden/gotty/')) {
+      // Archived testnet evidence belongs to the release on which it was recorded.
+      if (url.pathname === '/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/README.md' && url.hash === '#testnet-evidence') continue;
+      const current = url.pathname.match(/^\/0xrouss-miden\/gotty\/(?:blob|tree)\/main\/(.+)$/);
+      assert.ok(current, href + ' in ' + doc + ' should refer to a current example');
+      url.href = pathToFileURL(join(folder, current[1])).href + url.hash;
+    }
     if (url.protocol !== 'file:') continue;
     const target = realpathSync(url);
     assert.ok(target.startsWith(folder + sep), href + ' in ' + doc + ' leaves its directory tree');
@@ -37,6 +44,7 @@ test('the repository and agent instructions link to existing files and sections'
   const docs = [
     'README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'demo/README.md', 'examples/README.md',
     'examples/VERIFICATION.md', 'scripts/api/README.md', 'sdk/HISTORY.md', 'sdk/PLAN.md', 'trials/first-payment/README.md',
+    ...readdirSync(join(root, 'sdk/guides')).filter(name => name.endsWith('.md')).map(name => 'sdk/guides/' + name),
   ];
   for (const doc of docs) checkLinks(realpathSync(root), doc);
 });

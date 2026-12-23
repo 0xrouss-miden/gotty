@@ -1,10 +1,10 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
-import { SESSION_REQUEST_VERSION, type Signer, type StatusResponse } from '@openzeppelin/guardian-client';
+import { GuardianHttpError, SESSION_REQUEST_VERSION, type Signer, type StatusResponse } from '@openzeppelin/guardian-client';
 import { AccountInspector, type Multisig, type MultisigClient } from '@openzeppelin/miden-multisig-client';
 import { accountId } from '../address.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { withNativeHandles } from '../native-handles.ts';
-import { AccountSelectionRequiredError, PilotError } from '../errors.ts';
+import { AccountSelectionRequiredError, GuardianCompatibilityError, GuardianUnavailableError, PilotError } from '../errors.ts';
 import { whileActive } from '../../lifetime.ts';
 import type { Hint, Reconnection } from '../../evm/reconnect.ts';
 import { notify } from '../../notifications.ts';
@@ -58,18 +58,19 @@ async function recoverAccount(
 
 export function checkGuardianStatus(status: Pick<StatusResponse, 'status' | 'environment' | 'version' | 'sessions'>) {
   if (status.status !== 'ok') {
-    throw new PilotError('Guardian is unavailable. Try again.');
+    throw new GuardianUnavailableError();
   }
   if (status.environment !== 'testnet') {
-    throw new PilotError('The configured Guardian must use Miden Testnet.');
+    throw new GuardianCompatibilityError('environment', 'The configured Guardian must use Miden Testnet.');
   }
   const version = typeof status.version === 'string' ? status.version : 'unknown';
   // Gotty executes locally, so it does not depend on the execution attempt reported since Guardian 0.22.
   if (!/^0\.(?:20|21|22)\.(?:0|[1-9]\d*)$/.test(version)) {
-    throw new PilotError(`This wallet requires a stable Guardian 0.20.x, 0.21.x or 0.22.x release. The endpoint reports ${version}.`);
+    throw new GuardianCompatibilityError('version',
+      `This wallet requires a stable Guardian 0.20.x, 0.21.x or 0.22.x release. The endpoint reports ${version}.`);
   }
   if (status.sessions?.requestAuthVersion !== SESSION_REQUEST_VERSION) {
-    throw new PilotError(`The Guardian endpoint must support v${SESSION_REQUEST_VERSION} sessions.`);
+    throw new GuardianCompatibilityError('sessions', `The Guardian endpoint must support v${SESSION_REQUEST_VERSION} sessions.`);
   }
 }
 
@@ -82,11 +83,12 @@ export async function openAccount(
   const grantOptions = { ttlSeconds: 3600, onEnded: authority.onGrantEnded, store: reconnect?.store };
   const guardian = multisigs.guardianClient;
   notify(() => progress('guardian'));
+  assertSession();
   // A failed Guardian request must not dispose the client while a native sync still uses its store.
   const [service, sync] = await Promise.allSettled([guardian.getStatus(), client.syncChain()]);
   if (sync.status === 'fulfilled') sync.value.free?.();
   assertSession();
-  if (service.status === 'rejected') throw service.reason;
+  if (service.status === 'rejected') throw new GuardianUnavailableError(service.reason);
   checkGuardianStatus(service.value);
   if (sync.status === 'rejected') throw sync.reason;
   const feeId = await client.feeFaucetId();
@@ -100,39 +102,48 @@ export async function openAccount(
   const known = reconnect?.hint;
   if (known && (requested === undefined || requested === known.accountId)) {
     notify(() => progress('recovery'));
+    assertSession();
     const resumed = reconnect.store && await multisigs.resumeSession(signer, reconnect.store, { onEnded: authority.onGrantEnded });
     assertSession();
     const grant = resumed || await multisigs.startSession(signer, grantOptions);
     assertSession();
     // A cached ID is only a hint. Load through Guardian, retaining its on-chain state checks.
     // A revoked grant must never silently turn this read into a fresh wallet prompt.
-    try {
-      const account = await authority.readOnly(() => multisigs.load(known.accountId, signer));
-      assertSession();
-      const id = withNativeHandles(own => own(account.account.id()).toString());
-      if (id !== known.accountId || account.accountId !== id || !supportsSigner(account, signer) ||
-          grant.storeId !== account.guardianCommitment.toLowerCase() + ':' + signer.commitment.toLowerCase()) {
-        throw new PilotError('This account does not match the selected wallet and Guardian. Reconnect to check available accounts.');
-      }
-      return { account, recovered: true, remembered: known };
-    } catch (error) {
-      // Do not create a replacement account or prompt again during this attempt.
-      if (!signal.aborted) reconnect.forget();
+    const account = await authority.readOnly(() => multisigs.load(known.accountId, signer)).catch(error => {
+      // A timeout or service failure says nothing about the identity saved by the host.
+      if (!signal.aborted && error instanceof GuardianHttpError &&
+          (error.code === 'account_not_found' || error.code === 'account_released' ||
+           error.code === 'signer_not_authorized' || error.code === 'invalid_account_id')) reconnect.forget();
       throw error;
+    });
+    assertSession();
+    const id = withNativeHandles(own => own(account.account.id()).toString());
+    if (id !== known.accountId || account.accountId !== id || !supportsSigner(account, signer) ||
+        grant.storeId !== account.guardianCommitment.toLowerCase() + ':' + signer.commitment.toLowerCase()) {
+      reconnect.forget();
+      throw new PilotError('This account does not match the selected wallet and Guardian. Reconnect to check available accounts.');
     }
+    return { account, recovered: true, remembered: known };
   }
-  const lookup = () => guardian.lookupAccountByKeyCommitment(signer.commitment);
-  const { accounts: found } = await lookup();
+  const lookup = async () => {
+    const { accounts } = await guardian.lookupAccountByKeyCommitment(signer.commitment);
+    assertSession();
+    const ids = [...new Set(accounts.map(match => match.accountId))];
+    // A later reload without an explicit ID must offer the chooser again.
+    if (ids.length > 1) reconnect?.forget('multiple');
+    return ids;
+  };
+  let ids = await lookup();
   assertSession();
 
   let account: Multisig;
-  let recovered = found.length > 0;
-  const ids = [...new Set(found.map(match => match.accountId))];
+  let recovered = ids.length > 0;
   if (requested !== undefined && !ids.some(id => id.toLowerCase() === requested)) {
     throw new PilotError('The selected Miden account is unavailable for this wallet.');
   }
-  if (found.length) {
+  if (recovered) {
     notify(() => progress('recovery'));
+    assertSession();
     await multisigs.startSession(signer, grantOptions);
     assertSession();
     account = await recoverAccount(multisigs, signer, ids, selection, signal);
@@ -155,14 +166,14 @@ export async function openAccount(
       await account.registerOnGuardian();
     } catch (error) {
       assertSession();
-      const { accounts } = await lookup();
-      if (!accounts.some(match => match.accountId === account.accountId)) throw error;
+      ids = await lookup();
+      if (!ids.includes(account.accountId)) throw error;
       recovered = true;
     }
     assertSession();
     await multisigs.startSession(signer, grantOptions);
     assertSession();
-    if (recovered) account = await multisigs.load(account.accountId, signer);
+    if (recovered) account = await recoverAccount(multisigs, signer, ids, selection, signal);
   }
 
   if (!supportsSigner(account, signer)) {

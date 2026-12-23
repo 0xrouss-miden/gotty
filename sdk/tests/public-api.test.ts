@@ -10,14 +10,15 @@ function exposes<T extends object>(entry: T, ...names: (keyof T)[]) {
 
 test('all nine package entry points retain the named exports used by existing apps', async () => {
   const errors = [
-    'AccountConflictError', 'AccountSelectionRequiredError', 'ApprovalPublicationError', 'GuardianSessionEndedError',
-    'InsufficientBalanceError', 'PilotError', 'PrivateClaimUnavailableError', 'RecallUnavailableError', 'WalletRequestError',
+    'AccountConflictError', 'AccountSelectionRequiredError', 'ApprovalPublicationError', 'GuardianCompatibilityError',
+    'GuardianSessionEndedError', 'GuardianUnavailableError', 'InsufficientBalanceError', 'LocalProverUnavailableError', 'PilotError',
+    'PrivateClaimUnavailableError', 'RecallUnavailableError', 'ReviewExpiredError', 'SpendingSignatureRejectedError', 'WalletRequestError',
   ] as const;
   const amounts = ['formatAmount', 'parseAmount'] as const;
   exposes(await import('@gotty/miden'), ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',
-    'fromEip1193', 'fromTypedDataSigner', 'midenTestnet');
-  exposes(await import('@gotty/miden/operations'), 'mergeOperationHandle', 'parseOperationHandle', 'waitForInclusion');
-  exposes(await import('@gotty/miden/dapp'), 'PaymentHostError', 'attachPaymentFrame', 'connectPaymentHost',
+    'fromEip1193', 'fromTypedDataSigner', 'getPrivateNoteInbox', 'midenTestnet');
+  exposes(await import('@gotty/miden/operations'), 'isIncludedReceipt', 'mergeOperationHandle', 'parseOperationHandle', 'waitForInclusion');
+  exposes(await import('@gotty/miden/dapp'), 'PaymentHostError', 'attachPaymentFrame', 'connectPaymentHost', 'isPaymentRequestId', 'waitForPaymentStatus',
     'createPaymentJournal', 'createPrivatePaymentOutbox', 'toTestnetAccountId');
   exposes(await import('@gotty/miden/wallet-adapter'), 'GottyPaymentOutputError', 'GottyPaymentStatusError',
     'GottyPrivateClaimUnavailableError', 'GottyWalletAdapter');

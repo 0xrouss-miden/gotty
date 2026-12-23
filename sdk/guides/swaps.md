@@ -13,6 +13,7 @@ A funded Gotty account can offer one fungible asset for an exact amount of anoth
 
 ```ts
 const review = await session.prepareSwapOffer({
+  signal: screen.signal,
   offer: { faucetId: session.tokenId, amount: 1_000n }, // 0.001 testnet USDCx
   request: { faucetId: otherFaucetId, amount: 1n },
   confirmDisclosure: (details, signal) => ui.confirmOfferDisclosure(details, signal),
@@ -28,9 +29,11 @@ if (await ui.confirmOffer(review)) {
 
 `ui` and `storage` belong to the host app. Show both issuers, integer amounts, maker address, fee and approval expiry. `review.id` identifies the Guardian proposal. `review.noteId` identifies the Miden offer that the taker will fill. The SDK builds the standard SWAP, checks the maker's P2ID return, vault and fee, and verifies that the transaction preserves the account code and signer policy. The selected EVM wallet and Guardian authorize the creation. A Guardian operator can apply its own policy to the `swap_offer` proposal type. [Guardian custom proposal API](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/README.md#custom-proposal-types)
 
+The host can pass an optional `signal` to `prepareSwapOffer`, `restoreSwapOffer`, `prepareSwapFill` and `importSwapReturn`. In these examples `screen` is an `AbortController` for the current action. Abort it when closing the screen to stop further work and invalidate the review. An in-flight lookup or import can finish before the local store is available again. Cancellation cannot recover assets already locked in a funded SWAP.
+
 The disclosure covers the configured services. Guardian receives a signed summary containing the **full private offer**, including its serial, price and return conditions. Miden's validators can decrypt the transaction inputs. In remote mode the prover receives the witness. Until the maker authorizes a new offer, its review stays on the device.
 
-`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.19.0/examples#try-a-private-swap)
+`saveOfferFiles` receives the original `offerFile`, `returnFile`, maker and proposal IDs, offer note ID and terms. Resolve only after **both files** are saved. A failed save stops before a spend signature or proposal write. Key the save by proposal ID so resuming the same review can reuse the backup. Persist the operation handle via `onOperationUpdate` alongside the backup. After confirming inclusion, deliver **only the offer file and its original note ID** through the chosen private channel. The maker keeps the backup. The Reown and Privy example lets the maker download and verify a portable copy. [Runnable example](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#try-a-private-swap)
 
 When sharing from a reopened backup, first use `importSwapReturn` to validate the files and establish that the funded offer is still awaiting a fill. Then call `await session.verifySwapOfferCreation(savedHandle, backup.noteId)` with the user's permission. This makes one authenticated Guardian lookup by account and nonce. It checks locally that the canonical creation with that proposal ID funded that exact offer. Enable the taker download only when the check returns `true`. Two offers from the same maker can request the same payment.
 
@@ -41,6 +44,7 @@ Open the same EVM-backed Miden account on the new device and load the maker's ba
 ```ts
 let returnFaucetId: string | undefined
 const result = await session.importSwapReturn({
+  signal: screen.signal,
   noteId: backup.noteId,
   offerFile: backup.offerFile,
   returnFile: backup.returnFile,
@@ -76,6 +80,7 @@ If Guardian stored the maker's signature but the original browser closed before 
 
 ```ts
 const restored = await session.restoreSwapOffer({
+  signal: screen.signal,
   operation: savedHandle,
   files: backup,
   confirmDisclosure: (details, signal) => ui.confirmOfferDisclosure(details, signal),
@@ -90,6 +95,7 @@ else session.cancelReview(restored.id)
 
 ```ts
 const review = await session.prepareSwapFill({
+  signal: screen.signal,
   noteId: order.noteId,
   noteBytes: new Uint8Array(await offerFile.arrayBuffer()),
   confirmDisclosure(details, signal) {
@@ -114,4 +120,4 @@ The disclosure callback runs before the SDK looks up or imports this offer. Show
 
 For a new order, pass `reusePendingProposal: false` to create a fresh proposal at the current account nonce. Pass the order's `signal` to bind preparation and its resulting review to that permission. Aborting rejects preparation promptly and prevents authorization of that review. A Miden or Guardian call already in progress can finish, including an import into the wallet's local store. The SDK keeps the store reserved until that call returns and checks the signal before starting its next lookup, import or preview. If the account is busy with an earlier attempt, reconcile that attempt using its own operation handle.
 
-The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/sdk-v0.19.0/examples)
+The wallet rebuilds the fill locally at the synced chain tip using the block and salt bound by the proposal. It checks the input, the private return, the fee and all account changes before asking the EVM wallet to sign. `review.paybackNoteId` identifies the P2ID created **if the fill confirms**. Another taker can fill the offer first. After an interrupted submission, use the saved operation handle to find the original fill. The maker claims its return in a separate transaction using its saved note details and the actual return ID. The Reown and Privy examples walk through the taker's side. [Runnable examples](https://github.com/0xrouss-miden/gotty/tree/main/examples)

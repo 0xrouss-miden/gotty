@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import type { MidenSession, NonFungibleAsset, ProvingMode, Receipt, Snapshot } from '@gotty/miden';
 import { PendingUpdate } from '../ApprovalWindow';
+import { recoveryStatus } from '../recoveryStatus';
 import { resumesApproval, units, type View } from './state';
 
 // The display codec uses Miden words. Load it after the user opens a Miden session.
@@ -83,9 +84,10 @@ export function Account({ session, view, busy, paymentBlocked, canPrepare, refre
       : snapshot?.pending ? <p role="status"><PendingUpdate snapshot={snapshot} operations={view.originalOperations} /></p>
       : snapshot?.expired ? <p role="status">Transaction expired.</p>
       : snapshot?.receipt && <Confirmation receipt={snapshot.receipt} label={view.returnClaim?.proposalId === snapshot.receipt.proposalId ? 'Return claim confirmed' : undefined} />}
-    {snapshot?.recoveryIncomplete && <p>Gotty is still looking for earlier payments to claim. Check status again in a moment.</p>}
+    {snapshot?.recoveryIncomplete && <p role="status">{recoveryStatus(snapshot.recoveryError, 'Check status')}</p>}
     <Suspense fallback={null}><NonFungibleInventory key={session.id} accountId={session.id} snapshot={snapshot} disabled={!canPrepare}
       prepare={preparePiece} /></Suspense>
-    {snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}
+    {snapshot?.historyUnavailable ? <p role="status">Payment history is temporarily unavailable. Select Check status to retry.</p>
+      : snapshot && <RecentActivity snapshot={snapshot} tokenId={session.tokenId} />}
   </section>;
 }

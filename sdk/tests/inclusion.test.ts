@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AccountConflictError } from '@gotty/miden';
+import { isPaymentRequestId, PaymentHostError, waitForPaymentStatus } from '@gotty/miden/dapp';
 import {
-  mergeOperationHandle, parseOperationHandle, waitForInclusion, type OperationHandle, type OperationStatus,
+  isIncludedReceipt, mergeOperationHandle, parseOperationHandle, waitForInclusion, type OperationHandle, type OperationStatus,
 } from '@gotty/miden/operations';
 
 const accountId = '0x' + '42'.repeat(15);
@@ -13,6 +15,55 @@ const review: OperationHandle = {
 };
 const broadcast = { ...review, txId, txExpiresAt: 130 };
 const receipt = { proposalId, txId, block: 109 };
+
+test('checkout and operation reads honor the same inclusive bounds and require an exact checkpoint', () => {
+  for (const handle of [broadcast, { ...broadcast, approvalExpiresAt: 130, txExpiresAt: 132 }]) {
+    for (const block of [99, 100, 130, 131, 109.9, Number.NaN]) {
+      assert.equal(isIncludedReceipt(handle, { ...receipt, block }), block === 100 || block === 130);
+    }
+    assert.equal(isIncludedReceipt(handle, { ...receipt, proposalId: txId }), false);
+    assert.equal(isIncludedReceipt(handle, { ...receipt, txId: proposalId }), false);
+  }
+  assert.equal(isIncludedReceipt(review, receipt), false);
+});
+
+test('a busy status read resumes within the original timeout while a changed account stops the wait', async () => {
+  let reads = 0;
+  const session = { id: accountId, signal: new AbortController().signal,
+    async getOperationStatus(): Promise<OperationStatus> {
+      if (++reads === 1) throw new AccountConflictError('account_busy');
+      if (reads > 2) throw new AccountConflictError('account_state_changed');
+      return { status: 'confirmed', receipt };
+    } };
+  assert.deepEqual(await waitForInclusion(session, broadcast, { intervalMs: 1 }), { status: 'included', receipt });
+  await assert.rejects(waitForInclusion(session, broadcast), { code: 'account_state_changed' });
+  assert.equal(reads, 3);
+});
+
+test('an adapter can wait on one order through a busy host and partial confirmations without requesting a payment', async () => {
+  const signal = new AbortController().signal;
+  const id = 'invoice:1';
+  const included = { status: 'included', txId, block: 109 } as const;
+  const steps = ['pending', 'confirmed', 'unknown'] as const;
+  const seen: string[] = [];
+  const result = await waitForPaymentStatus(async request => {
+    seen.push(request);
+    if (seen.length === 1) throw new PaymentHostError('busy');
+    return seen.length <= 4 ? { status: steps[seen.length - 2] } : included;
+  }, id, { signal, intervalMs: 1 });
+  assert.deepEqual(result, included);
+  assert.deepEqual(seen, Array(5).fill(id));
+  assert.ok(isPaymentRequestId('a'.repeat(128)));
+  for (const invalid of ['', 'a/b', 'a'.repeat(129)]) {
+    assert.equal(isPaymentRequestId(invalid), false);
+    await assert.rejects(waitForPaymentStatus(() => assert.fail('invalid ID must not be sent'), invalid, { signal }), { code: 'invalid_request' });
+  }
+  await assert.rejects(waitForPaymentStatus(async () => ({ status: 'pending' }), id, { signal, timeoutMs: 10 }), { name: 'TimeoutError' });
+  await assert.rejects(waitForPaymentStatus(async () => included, id, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  for (const status of ['denied', 'replaced', 'expired'] as const) {
+    assert.deepEqual(await waitForPaymentStatus(async () => ({ status }), id, { signal }), { status });
+  }
+});
 
 test('stored version 1 handles without an approval height survive a reload and an older delayed save', () => {
   // Fixed wire data, independent of the current serializer and type definitions.

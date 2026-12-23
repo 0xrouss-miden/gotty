@@ -8,6 +8,7 @@ export async function bindGuardianSigner(
   signTypedData: (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => ReturnType<SignTypedData>,
   assertActive: () => void,
   publicKey?: string,
+  forgetInvalidKey?: () => void,
 ): Promise<Eip712Signer> {
   const provider = (operation?: AbortSignal, beforePrompt?: () => Promise<void>): Eip1193SignerProvider => ({
     async request({ method, params }) {
@@ -32,7 +33,14 @@ export async function bindGuardianSigner(
   const { Eip712Signer } = await import('@openzeppelin/miden-multisig-client');
   assertActive();
   // The official constructor validates the key and derives the selected EVM address.
-  const signer = publicKey ? new Eip712Signer(provider(), publicKey, address) : await Eip712Signer.connect(provider());
+  let signer: Eip712Signer;
+  if (publicKey) {
+    try { signer = new Eip712Signer(provider(), publicKey, address); }
+    catch (error) {
+      forgetInvalidKey?.();
+      throw error;
+    }
+  } else signer = await Eip712Signer.connect(provider());
   return Object.assign(signer, {
     // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
     signCommitmentWithSignal(id: string, operation: AbortSignal, beforePrompt?: () => Promise<void>) {

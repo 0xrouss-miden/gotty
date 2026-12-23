@@ -1,17 +1,53 @@
 import { TransactionProver, type TransactionExecution, type TransactionProof } from '@miden-sdk/miden-sdk';
-import { PilotError } from '../errors.ts';
+import { LocalProverUnavailableError, PilotError } from '../errors.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { assertLocalProvingAvailable } from './policy.ts';
 
-async function proveInWorker(execution: TransactionExecution, txId: string, signal: AbortSignal): Promise<Uint8Array> {
+/** Load the actual module and WASM before wallet consent. No witness is sent during startup. */
+export async function startLocalProver(signal: AbortSignal): Promise<Worker> {
   signal.throwIfAborted();
-  // Keep the worker URL static so the browser bundler packages the module and its ST WASM.
-  const worker = new Worker(new URL('./local-prover.worker.js', import.meta.url), { type: 'module' });
+  assertLocalProvingAvailable();
+  let worker: Worker;
+  try {
+    // Keep the worker URL static so the browser bundler packages the module and its ST WASM.
+    worker = new Worker(new URL('./local-prover.worker.js', import.meta.url), { type: 'module' });
+  } catch { throw new LocalProverUnavailableError(); }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      signal.throwIfAborted();
+      const fail = () => reject(new LocalProverUnavailableError());
+      timer = setTimeout(fail, 30_000);
+      worker.onmessage = event => event.data === 'ready' ? resolve() : fail();
+      worker.onerror = event => { event.preventDefault(); fail(); };
+      worker.onmessageerror = fail;
+      worker.postMessage('initialize');
+    });
+    signal.throwIfAborted();
+    return worker;
+  } catch {
+    worker.terminate();
+    signal.throwIfAborted();
+    throw new LocalProverUnavailableError();
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal.removeEventListener('abort', abort);
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  }
+}
+
+async function proveInWorker(execution: TransactionExecution, txId: string, signal: AbortSignal, prepared?: Worker): Promise<Uint8Array> {
+  signal.throwIfAborted();
+  const worker = prepared ?? await startLocalProver(signal);
   let abort: (() => void) | undefined;
   try {
     return await new Promise<Uint8Array>((resolve, reject) => {
       abort = () => reject(signal.reason);
       signal.addEventListener('abort', abort, { once: true });
+      signal.throwIfAborted();
       worker.onmessage = ({ data }: MessageEvent<unknown>) => {
         if (data instanceof Uint8Array && data.byteLength) resolve(data);
         else reject(new PilotError('The local worker could not produce a proof.'));
@@ -27,12 +63,12 @@ async function proveInWorker(execution: TransactionExecution, txId: string, sign
     });
   } finally {
     if (abort) signal.removeEventListener('abort', abort);
-    worker.terminate();
+    if (!prepared) worker.terminate();
   }
 }
 
 /** Prove the existing execution off the UI thread, leaving its result owned by the session. */
-export async function proveLocally(execution: TransactionExecution, signal: AbortSignal): Promise<TransactionProof> {
+export async function proveLocally(execution: TransactionExecution, signal: AbortSignal, prepared?: Worker): Promise<TransactionProof> {
   signal.throwIfAborted();
   assertLocalProvingAvailable();
   const txId = withNativeHandles(own => own(execution.id).toHex());
@@ -43,7 +79,7 @@ export async function proveLocally(execution: TransactionExecution, signal: Abor
     const prover = TransactionProver.newCallbackProver(() => {
       if (dispatched) throw new PilotError('The local prover was already called for this execution.');
       dispatched = true;
-      return proveInWorker(execution, txId, signal);
+      return proveInWorker(execution, txId, signal, prepared);
     });
     const proof = await execution.prove({ prover });
     try {

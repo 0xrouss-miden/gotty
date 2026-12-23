@@ -15,6 +15,16 @@ const handle: OperationHandle = {
 const broadcast = { ...handle, txId: '0x' + '33'.repeat(32), txExpiresAt: 90 };
 const exhausted = { tip: 100, scannedThrough: 90 };
 
+test('canonical proposals retain only their proposal ID outside either signed block limit', () => {
+  const delta = { proposalId, status: 'canonical', txId: broadcast.txId } as const;
+  for (const [operation, last] of [[broadcast, 82], [{ ...broadcast, txExpiresAt: 78 }, 78]] as const) {
+    assert.deepEqual(resolveOperation(operation, delta, { ...exhausted, block: last }),
+      { status: 'confirmed', receipt: { proposalId, txId: broadcast.txId, block: last } });
+    assert.deepEqual(resolveOperation(operation, delta, { ...exhausted, block: last + 1 }),
+      { status: 'confirmed', receipt: { proposalId } });
+  }
+});
+
 test('restore binds the serialized operation to its account and Guardian before any reads', () => {
   const serialized = JSON.parse(JSON.stringify(broadcast));
   const recovered = readOperationHandle(serialized, handle.accountId, handle.guardianCommitment);

@@ -1,7 +1,14 @@
 import { MidenClient, TransactionProver, TransactionResult, WebClient } from '@miden-sdk/miden-sdk/lazy';
 import { nativeHandleScope } from '../native-handles.ts';
 
-self.onmessage = async ({ data }: MessageEvent<{ txId: string; result: Uint8Array }>) => {
+self.onmessage = async ({ data }: MessageEvent<'initialize' | { txId: string; result: Uint8Array }>) => {
+  if (data === 'initialize') {
+    try {
+      await MidenClient.ready();
+      self.postMessage('ready');
+    } catch { self.postMessage(null); }
+    return;
+  }
   self.onmessage = null;
   const { own, close } = nativeHandleScope();
   try {
