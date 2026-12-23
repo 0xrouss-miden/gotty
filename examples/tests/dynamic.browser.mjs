@@ -65,18 +65,21 @@ test('the demo keeps recovery controls aligned with the wallet at narrow and wid
 test('recovered activity identifies equal payments by note without a transaction link or wallet request', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(5000);
-  await page.goto(origin);
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   const ids = ['a', 'b', 'c'].map(value => '0x' + value.repeat(64));
-  await page.evaluate(ids => {
-    window.signing.history = ids.map((noteId, index) => {
-      const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];
-      const note = { noteId, tag: index === 1 ? 'p2ide' : 'p2id', noteType: index === 1 ? 'public' : 'private', assets, recipient: '0x' + '55'.repeat(15) };
-      return { nonce: 3 - index, status: 'canonical', timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [],
-        inputNotes: index < 2 ? [note] : [], outputNotes: index < 2 ? [] : [note] };
-    });
-  }, ids);
-  await button('Connect to Miden').click();
+  async function open(ids) {
+    await page.goto(origin);
+    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+    await page.evaluate(ids => {
+      window.signing.history = ids.map((noteId, index) => {
+        const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];
+        const note = { noteId, tag: index === 1 ? 'p2ide' : 'p2id', noteType: index === 1 ? 'public' : 'private', assets, recipient: '0x' + '55'.repeat(15) };
+        return { nonce: 3 - index, status: 'canonical', timestamp: '2026-01-01T12:00:00Z', decodeWarnings: [],
+          inputNotes: index < 2 ? [note] : [], outputNotes: index < 2 ? [] : [note] };
+      });
+    }, ids);
+    await button('Connect to Miden').click();
+  }
+  await open(ids);
   const activity = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Confirmed activity' }) });
   await activity.getByText('Sent', { exact: true }).waitFor();
   const rows = activity.getByRole('listitem');
@@ -117,24 +120,45 @@ test('recovered activity identifies equal payments by note without a transaction
   // An earlier payment reaches Note Transport only after the user reads what that service exposes.
   const deliver = activity.getByRole('button', { name: 'Deliver note' });
   const dialog = page.getByRole('dialog', { name: 'Deliver private note' });
-  const deliveries = () => page.evaluate(() => window.signing.deliveries);
+  const again = activity.getByRole('button', { name: 'Deliver again' });
+  const delivered = activity.getByText('Delivered to Note Transport');
+  const calls = () => page.evaluate(() => [window.signing.deliveries, window.signing.signatures, window.signing.submissions]);
+  const close = () => dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
   await deliver.click();
   await dialog.getByText('Anyone can read its amount, token, sender and recipient there.', { exact: false }).waitFor();
   await dialog.getByText('0x' + '55'.repeat(15), { exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  assert.deepEqual(await deliveries(), []);
+  assert.deepEqual(await calls(), [[], 0, 0]);
   for (const [changes, role, message] of [
     [{ relayFailure: true }, 'alert', 'Unable to deliver this note. Try again, or download its note file.'],
     [{ relayFailure: false, awaitingNode: true }, 'alert', 'Miden has not confirmed this payment yet.'],
     [{ awaitingNode: false }, 'status', 'Note delivered to Note Transport.'],
   ]) {
     await page.evaluate(changes => { Object.assign(window.signing, changes); }, changes);
-    if (!await dialog.count()) await deliver.click();
+    await deliver.click();
     await dialog.getByRole('button', { name: 'Deliver note' }).click();
     await dialog.getByRole(role).filter({ hasText: message }).waitFor();
+    await close();
+    await (role === 'alert' ? deliver : again).waitFor();
+    assert.equal(await delivered.count(), role === 'alert' ? 0 : 1);
   }
-  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
-  assert.deepEqual(await deliveries(), Array(3).fill([1, ids[2]]));
+  assert.deepEqual(await calls(), [Array(3).fill([1, ids[2]]), 0, 0]);
+
+  // A claim of that note and another payment stay unmarked. A reload keeps the delivery.
+  await open([ids[2], ids[1], ids[0]]);
+  await deliver.waitFor();
+  assert.equal(await delivered.count(), 0);
+  await open(ids);
+  assert.ok(Math.abs(Date.now() - Date.parse(await delivered.locator('time').getAttribute('datetime'))) < 60_000);
+  // A browser that blocks storage can still deliver.
+  await again.click();
+  await page.evaluate(() => {
+    Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new DOMException('private fixture', 'SecurityError'); };
+  });
+  await dialog.getByRole('button', { name: 'Deliver note' }).click();
+  await dialog.getByRole('status').filter({ hasText: 'Note delivered to Note Transport.' }).waitFor();
+  await close();
+  await deliver.waitFor();
 
   // The account reports its last 12 transactions. An older payment stays within reach.
   await page.evaluate(() => {
@@ -151,7 +175,7 @@ test('recovered activity identifies equal payments by note without a transaction
   }
   await download.waitFor();
   assert.deepEqual([await rows.count(), await earlier.count()], [30, 0]);
-  assert.deepEqual(await page.evaluate(() => [window.signing.signatures, window.signing.submissions]), [0, 0]);
+  assert.deepEqual(await calls(), [[[1, ids[2]]], 0, 0]);
 });
 
 test('the demo delivers a private note once it confirms and follows the last choice', async t => {
@@ -169,7 +193,7 @@ test('the demo delivers a private note once it confirms and follows the last cho
     [false, { deliver: true }, { deliver: false }],
   ]) {
     await page.goto(origin);
-    await page.evaluate(() => { window.signing.balance = 2_000n; });
+    await page.evaluate(() => { localStorage.clear(); window.signing.balance = 2_000n; });
     await button('Connect to Miden').click();
     for (const { deliver, outcome, retry } of reviews) {
       await page.evaluate(outcome => { window.signing.outcome = outcome; }, outcome);
@@ -199,7 +223,7 @@ test('the demo delivers a private note once it confirms and follows the last cho
     }, noteId);
     for (let refreshes = 0; refreshes < 2; refreshes++) {
       await button('Refresh').click();
-      await button('Deliver note').and(page.locator(':enabled')).waitFor();
+      await button(delivered ? 'Deliver again' : 'Deliver note').and(page.locator(':enabled')).waitFor();
     }
     assert.deepEqual([reviews, await deliveries()], [reviews, delivered ? [[3, noteId]] : []]);
   }

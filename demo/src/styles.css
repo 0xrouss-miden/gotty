@@ -123,13 +123,14 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .activity-row:last-child { padding-bottom: 0; }
 .activity-icon { width: 36px; height: 36px; flex: 0 0 auto; border-radius: 10px; display: grid; place-items: center; color: #35634a; background: #eef5ed; }
 .activity-text { min-width: 0; flex: 1; display: grid; gap: 4px; overflow-wrap: anywhere; }
-.activity-text time, .activity-text code, .activity-text small { font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
+.activity-text time, .activity-text code, .activity-text small, .note-actions small { font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
 .activity-amount { max-width: 50%; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
 .activity-amount small { display: flex; justify-content: flex-end; align-items: center; gap: 4px; margin-top: 4px; color: var(--muted); }
 .activity-details summary { cursor: pointer; }
 .activity-details summary::-webkit-details-marker { display: none; }
 .activity-details[open] .activity-amount svg { transform: rotate(180deg); }
 .note-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 11px; }
+.note-actions small { flex-basis: 100%; }
 .activity-details > code { display: block; overflow-wrap: anywhere; padding: 10px 12px; margin-bottom: 11px; background: #f6f9f4; border-radius: 8px; font-size: .82rem; line-height: 1.5; }
 .empty { display: flex; align-items: center; gap: 10px; padding: 10px 0; color: var(--muted); font-size: .93rem; }
 

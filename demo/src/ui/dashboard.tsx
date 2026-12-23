@@ -4,10 +4,14 @@ import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, C
 import { explorerUrl, faucetUrl } from '../config.ts';
 import type { AccountSnapshot, HistoryPage, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
-import { ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
+import { deliveredAt, ImportNoteForm, type ReceivedNoteFile } from './private-note.tsx';
 import { ErrorMessage, Modal } from './shared.tsx';
 
 const shorten = (value: string) => `${value.slice(0, 10)}…${value.slice(-7)}`;
+
+function Time({ value }: { value: string }) {
+  return <time dateTime={value}>{new Date(value).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>;
+}
 
 function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [result, setResult] = useState<'copied' | 'failed'>();
@@ -65,7 +69,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
       .flatMap(({ note, incoming }) => note.assets.flatMap(asset =>
         asset.kind === 'fungible' && asset.amount !== undefined
           ? [{ id: note.noteId, faucetId: asset.assetId, incoming, amount: BigInt(asset.amount), timestamp: entry.timestamp, nonce: entry.nonce,
-            to: incoming ? undefined : note.recipient,
+            to: incoming ? undefined : note.recipient, delivered: deliveredAt(note.noteId),
             isPrivate: !incoming && note.tag === 'p2id' && note.noteType === 'private' && note.assets.length === 1 }] : []));
   });
   const writeDisabled = busy || !snapshot || snapshot.pending;
@@ -137,7 +141,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
               <span className="activity-text"><strong>{entry.incoming ? 'Note claimed' : 'Sent'}</strong>
                 {entry.to && <small>To <code title={entry.to}>{shorten(entry.to)}</code></small>}
                 {!isUsdcx(entry.faucetId) && <small>Issuer <code>{entry.faucetId}</code></small>}
-                <time dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time>
+                <Time value={entry.timestamp} />
               </span>
               <span className="activity-amount">
                 <strong>{entry.incoming ? '+' : '−'}{amountText(entry.amount, entry.faucetId)}</strong>
@@ -147,7 +151,8 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
             <code>{entry.id}</code>
           </details>
           {entry.isPrivate && <div className="note-actions">
-            <button className="button secondary small" disabled={busy} onClick={() => deliverNote(entry.nonce, entry.id, entry.to)}>Deliver note</button>
+            {entry.delivered && <small>Delivered to Note Transport · <Time value={entry.delivered} /></small>}
+            <button className="button secondary small" disabled={busy} onClick={() => deliverNote(entry.nonce, entry.id, entry.to)}>{entry.delivered ? 'Deliver again' : 'Deliver note'}</button>
             <button className="button secondary small" disabled={busy} onClick={() => downloadNote(entry.nonce, entry.id)}>Download note file</button>
           </div>}
         </li>)}</ul> : <div className="empty"><Clock3 size={21} />{snapshot ? 'No transactions yet.' : 'Loading activity…'}</div>}

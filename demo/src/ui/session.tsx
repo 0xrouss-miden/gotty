@@ -8,7 +8,7 @@ import { pendingProfileStep, requireSignIn, requireWalletAccess, signInChallenge
 import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWalletProfile } from '../wallets.ts';
 import { ApprovalPublicationError, connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type Progress, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
-import { DeliveryDialog, DisclosureDialog, downloadNoteFile, type ReceivedNoteFile } from './private-note.tsx';
+import { DeliveryDialog, DisclosureDialog, downloadNoteFile, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
 import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -317,10 +317,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
 
   const deliverNote = (nonce: number, noteId: string) => readAccount('delivery', 'Unable to deliver this note. Try again, or download its note file.',
-    connected => connected.deliverPrivateNote({ nonce, noteId }), delivered => {
-      if (!delivered) throw new PilotError('Miden has not confirmed this payment yet. Try again in a moment.');
-      setNoteNotice('Note delivered to Note Transport. A wallet that uses this service can find it the next time it syncs.');
-    });
+    async connected => {
+      if (!await connected.deliverPrivateNote({ nonce, noteId })) throw new PilotError('Miden has not confirmed this payment yet. Try again in a moment.');
+      saveDelivery(noteId);
+    }, () => setNoteNotice('Note delivered to Note Transport. A wallet that uses this service can find it the next time it syncs.'));
 
   // Deliver a payment submitted from this page once it confirms. If this fails, its row still offers Deliver note.
   useEffect(() => {

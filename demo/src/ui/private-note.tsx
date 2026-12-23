@@ -88,6 +88,17 @@ function NoteTransportDetails() {
     Anyone can read its amount, token, sender and recipient there. Only the recipient can claim it.</dd></div>;
 }
 
+const deliveryKey = (noteId: string) => `gotty:delivered-notes/v1/${noteId}`;
+
+/** Remember in this browser when Note Transport took a note. The delivery counts even if this cannot be saved. */
+export function saveDelivery(noteId: string) {
+  try { localStorage.setItem(deliveryKey(noteId), new Date().toISOString()); } catch { /* The row offers Deliver note again. */ }
+}
+
+export function deliveredAt(noteId: string) {
+  try { return localStorage.getItem(deliveryKey(noteId)); } catch { return null; }
+}
+
 /** Ask before the details of an earlier payment reach Note Transport. */
 export function DeliveryDialog({ recipientId, busy, error, delivered, accept, close }: {
   recipientId?: string; busy: boolean; error?: string; delivered?: string; accept: () => void; close: () => void;
