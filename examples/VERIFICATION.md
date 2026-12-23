@@ -2,6 +2,39 @@
 
 Each result applies to the version and digest in its entry. [Add Miden to an existing wallet app](README.md) · [Prepare a private candidate](../CONTRIBUTING.md#prepare-a-private-candidate)
 
+## Development build 0.24.0-dev.11
+
+On 23 December 2026 commit `d76ad6f` produced the archive used below. It holds 220 files in 201,514 bytes, with SHA-256 `f759d3041ed1c2d52554c0a5ea47c95f7eb971ee5b5c562f215eeb8849e8e590`. Every check ran unattended on one Mac.
+
+| Check | Result |
+| --- | --- |
+| Simulated | The [verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) ran in a fresh clone and packed the same archive twice. All 495 checks passed, including the installed SDK in Vite, Next.js with both bundlers and the payment example. |
+| Read-only testnet | The installed SDK synced Miden Testnet in Chrome and verified the fee asset. The [test](../sdk/tests/browser/testnet.test.mjs) stopped before account lookup. |
+| Funded testnet wallets | [`check:payments`](../CONTRIBUTING.md#check-wallets-without-a-person) completed the payments below with two disposable EVM wallets and an independent Miden wallet. |
+| MetaMask signing code | `check:metamask` passed Gotty's messages and a refusal through the signing code that MetaMask publishes. Every signature matched viem's. |
+| iPhone simulator | `check:iphone` opened a session in Safari on a temporary iOS 26.5 simulator and froze the page for 35 seconds behind another app. The session, its lock and its store were intact afterwards. |
+| Public demo | It serves this commit. Its 24 files match a local build, and the sign-in screen opened in Chrome at phone and desktop widths. Nobody signed in. |
+| Skipped | A claim shown on the demo's own screens with a funded wallet, a third-party wallet app as the recipient, a physical phone, the MetaMask Mobile screens, live Dynamic MFA and an independent developer trial. |
+
+### Funded payments and logins
+
+Two viem 2.47.5 test wallets signed automatically in separate Chrome profiles, using the typed-data and EIP-1193 entries, Guardian 0.22 and remote proving. All amounts are test USDCx.
+
+| Action | Observed result | Block |
+| --- | --- | --- |
+| Fund the sender | It claimed 1 from the public faucet. | 2239478 |
+| Decline a payment | The simulated refusal produced no broadcast. | |
+| Send a private payment | The sender paid 0.001 to an independent Miden JS 0.19.2 wallet and left the note undelivered. | 2239483 |
+| Recover a payment | The harness discarded the node's successful reply. After a reload, Gotty found the original 0.001 payment. | 2239486 |
+| Claim on a new device | A fresh profile opened the recipient's account, found the unclaimed note and claimed it. | 2239490 |
+| Send another private payment | The sender paid 0.001 to the other Gotty wallet and saved no file. | 2239494 |
+| Share its note file | A fresh profile of the sender found the payment in its history and got the file from Guardian without opening the wallet. The recipient imported the file and claimed the note. | 2239500 |
+| Deliver the first private payment | 21 blocks after it confirmed, the same new profile of the sender gave the note to Note Transport and found no claim yet. The independent wallet found the note in its normal sync and claimed it without a file. The sender then saw the claim without opening the wallet. | 2239507 |
+
+The node returned no details for either private note. Each approved operation used one spending signature and one broadcast. A separate RPC check through block 2239508 found these seven transactions and no others. The balances of 0.996496, 0.001748 and 0.000881 plus 0.000875 in fees add up to the original 1.
+
+New accounts opened in 1.3 to 1.5 seconds with four signatures and fresh profiles in 1.9 to 2.3 seconds with three. Later logins in the same profile took 0.9 to 1.0 seconds with one signature. Reloads in the same tab took 1.0 to 1.5 seconds with none.
+
 ## Development build 0.24.0-dev.10
 
 On 22 December 2026 commit `c68da50` produced the archive used below. It holds 220 files in 200,759 bytes, with SHA-256 `3e99cccc6c42ea2f5402ea1dbcdd62890a5195f85166fd1ffcc53a0a3b1fa92f`. Every check ran unattended on one Mac.
