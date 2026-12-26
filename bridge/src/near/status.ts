@@ -52,24 +52,25 @@ export function readStatus(value: unknown, transfer: NearTransfer) {
   const origins = transactionHashes(swapDetails.originChainTxHashes, hash => sourceHash(route, hash));
   const destinations = transactionHashes(swapDetails.destinationChainTxHashes, midenHash);
   const { amountIn, amountOut, refundedAmount, depositedAmount } = swapDetails;
-  if (origins.length && transfer.sourceHash && !origins.some(tx => tx.hash === transfer.sourceHash)) {
-    throw new Error('NEAR reported a different source transaction.');
-  }
+  // A valid but conflicting transaction needs review. Recompute this from
+  // the original receipt on both sides, even if the relay reports success.
+  const sourceConflict = transfer.sourceHash !== undefined && origins.some(tx => tx.hash !== transfer.sourceHash);
   if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount)) ||
       (status === 'SUCCESS' && (
-        origins.length > 1 || destinations.length > 1 ||
+        (!sourceConflict && origins.length > 1) || destinations.length > 1 ||
         [amountIn, depositedAmount].some(amount => amount != null && amount !== transfer.amount) ||
         (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)))) ||
       (status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount))) {
     throw new Error('NEAR settlement does not match this deposit.');
   }
   // Drop upstream URLs, diagnostic strings and other unrelated metadata.
-  return { status, updatedAt, quoteResponse: original,
+  return { status, updatedAt, quoteResponse: original, sourceConflict,
     swapDetails: { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountIn, depositedAmount, amountOut, refundedAmount } };
 }
 
 export function settlement(transfer: NearTransfer, value: unknown): NearStatus {
-  const { status, swapDetails } = readStatus(value, transfer);
+  const { status, swapDetails, sourceConflict } = readStatus(value, transfer);
+  if (sourceConflict) return { transfer, step: 'attention', status };
   const { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountOut, refundedAmount } = swapDetails;
   // A notification or a refund can name a different transaction. Only adopt
   // a unique deposit credited by 1Click to the original signed quote.

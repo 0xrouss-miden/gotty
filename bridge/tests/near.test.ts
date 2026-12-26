@@ -55,8 +55,11 @@ async function fixture(t: TestContext, network: keyof typeof signed = 'bitcoin')
     }
     assert.equal(target, '/api/near');
     assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.referrerPolicy, 'same-origin');
     assert.equal(new Headers(init?.headers).get('authorization'), null);
-    const response = await handler(new Request(url, init));
+    const incoming = new Request(url, init);
+    incoming.headers.set('Origin', new URL(url).origin);
+    const response = await handler(incoming);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.ok(!(await response.clone().text()).includes(fakeKey));
     return response;
@@ -155,6 +158,7 @@ for (const network of ['bitcoin', 'solana', 'near'] as const) {
     assert.equal(original.url, api + 'quote');
     assert.equal(original.headers.get('authorization'), 'Bearer ' + fakeKey);
     assert.equal(original.redirect, 'error');
+    assert.equal(original.referrerPolicy, 'no-referrer');
     const body = await original.json();
     assert.equal(body.originAsset, quote.quoteRequest.originAsset);
     assert.equal(body.destinationAsset, quote.quoteRequest.destinationAsset);
@@ -324,6 +328,24 @@ test('the client independently rejects a changed quote echo even with a matching
   await assert.rejects(client.check(load(), signal), /does not match/);
 });
 
+test('conflicting 1Click origin hashes require attention and preserve the original receipt', async t => {
+  const { connect, draft, options, load, settle, status, hash, prompts } = await fixture(t);
+  const receipt = await connect().submit(draft, options);
+  settle();
+  const other = { hash: 'be'.repeat(32) };
+  for (const origins of [[other], [{ hash }, other]]) {
+    status.swapDetails.originChainTxHashes = origins;
+    for (const state of ['PROCESSING', 'SUCCESS', 'REFUNDED']) {
+      status.status = state;
+      const checked = await connect().check(load(), signal);
+      assert.deepEqual(checked, { transfer: receipt, step: 'attention', status: state });
+      assert.equal(checked.transfer.sourceHash, hash);
+    }
+  }
+  assert.deepEqual(load(), receipt);
+  assert.equal(prompts(), 1);
+});
+
 test('notification failure is harmless, and missing evidence never proves settlement', async t => {
   const { connect, draft, options, load, hash, settle, status, failNotification } = await fixture(t);
   failNotification();
@@ -335,7 +357,7 @@ test('notification failure is harmless, and missing evidence never proves settle
     Object.assign(status.swapDetails, change);
     assert.equal((await check()).step, 'pending');
   }
-  for (const change of [{ originChainTxHashes: [{ hash: 'be'.repeat(32) }] }, { destinationChainTxHashes: [{ hash: 'bad' }] },
+  for (const change of [{ originChainTxHashes: [{ hash: 'bad' }] }, { destinationChainTxHashes: [{ hash: 'bad' }] },
     { originChainTxHashes: [{ hash }, { hash }] }, { amountOut: '1' }, { depositedAmount: '2' }]) {
     settle();
     Object.assign(status.swapDetails, change);
@@ -364,11 +386,13 @@ test('server accepts only bounded same-origin requests and suppresses upstream e
     { route: 'mainnet:near-miden-wbtc-to-bitcoin-btc' }, { url: 'https://example.org' }]) {
     assert.equal((await handler(request({ ...body, ...invalid }))).status, 400);
   }
-  const headers = { origin: 'https://other.example', 'Content-Type': 'application/json' };
-  assert.equal((await handler(request(body, { headers }))).status, 400);
+  for (const origin of ['https://other.example', 'null']) {
+    const headers = { origin, 'Content-Type': 'application/json' };
+    assert.equal((await handler(request(body, { headers }))).status, 400);
+  }
   assert.equal((await handler(request(body, { signal: AbortSignal.abort() }))).status, 400);
   assert.equal(calls, 0);
-  const response = await handler(request(body));
+  const response = await handler(request(body, { headers: { origin: new URL(url).origin, 'Content-Type': 'application/json' } }));
   assert.equal(response.status, 502);
   assert.ok(!(await response.text()).includes(fakeKey));
   assert.equal(calls, 1);

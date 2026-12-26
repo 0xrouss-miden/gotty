@@ -26,7 +26,7 @@ export function createNearBridge(owner: NearOwner, { fetch: request = fetch }: {
   async function post(data: object, signal: AbortSignal) {
     try {
       const response = await request('/api/near', {
-        ...requestOptions(signal, data, 40_000), mode: 'same-origin', credentials: 'same-origin',
+        ...requestOptions(signal, data, 40_000), mode: 'same-origin', credentials: 'same-origin', referrerPolicy: 'same-origin',
       });
       if (!response.ok) throw new Error();
       const result = await boundedJson(response, 131_072);
