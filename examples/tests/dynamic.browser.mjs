@@ -79,7 +79,15 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await dialog.getByText(/Checking the original claim/).waitFor();
   assert.equal(await button('Review claim').count(), 0);
   assert.equal(await button('Done').count(), 0);
-  await page.evaluate(() => { window.signing.included = true; });
+  await page.evaluate(() => { window.signing.included = true; window.signing.otherClaim = true; });
+  await button('Check status').click();
+  await dialog.getByText(/Checking that the confirmed transaction/).waitFor();
+  assert.equal(await button('Done').count(), 0);
+  await page.evaluate(() => { window.signing.otherClaim = false; });
+  await button('Check status').click();
+  await dialog.getByText(/Waiting to verify the original deposit/).waitFor();
+  assert.equal(await button('Done').count(), 0);
+  await page.evaluate(() => { delete sessionStorage.circleOffline; });
   await button('Check status').click();
   await dialog.getByText('Block 109').waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit', 'claim']);
@@ -1116,4 +1124,48 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   await connect(true);
   await dialog.getByText(/Checking the original claim/).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
+});
+
+test('Fund account lets only one of two tabs dispatch a reviewed approval', async t => {
+  const { browser, origin } = await dynamicSessionFixture(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(15000);
+  const unexpected = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(origin).origin) return route.continue();
+    unexpected.push('Unexpected external request');
+    return route.abort();
+  });
+  async function connect(reconnect = false) {
+    const page = await context.newPage();
+    page.on('pageerror', error => unexpected.push(error.message));
+    await page.goto(origin + '?external&bridge');
+    const click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('Connect to Miden');
+    await click(reconnect ? 'View deposit' : 'Fund account');
+    if (!reconnect) {
+      await page.getByLabel('Amount (USDC)').fill('1');
+      await click('Review deposit');
+    }
+    await page.getByRole('button', { name: 'Approve USDC' }).waitFor();
+    return { page, click };
+  }
+  const first = await connect();
+  const second = await connect(true);
+  // Hold the real journal lock until both tabs have finished their preflight.
+  await first.page.evaluate(() => new Promise(resolve => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+    navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
+  }));
+  await Promise.all([first.click('Approve USDC'), second.click('Approve USDC')]);
+  await first.page.waitForFunction(async () => (await navigator.locks.query()).pending
+    .filter(lock => lock.name.startsWith('gotty:arc-testnet/')).length === 2);
+  await first.page.evaluate(() => window.release());
+  const prompts = await Promise.all([first, second].map(async ({ page }) => {
+    await page.getByText(/Waiting for the original USDC approval/).waitFor();
+    return page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
+  }));
+  assert.deepEqual(prompts.flat(), ['approve']);
+  assert.deepEqual(unexpected, []);
+  await context.close();
 });

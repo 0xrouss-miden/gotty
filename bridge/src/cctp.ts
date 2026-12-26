@@ -1,8 +1,9 @@
 import {
-  decodeFunctionResult, erc20Abi, formatUnits, isAddressEqual, type Hex, type PublicClient, type TransactionReceipt,
+  decodeFunctionResult, erc20Abi, formatUnits, type Hex, type PublicClient,
 } from 'viem';
 import { arcRoute, ArcRequestDeclined, arcTestnet, BridgeError, embeddedId, isHash, xReserveAbi } from './arc.ts';
 import { validateRecipient } from './delivery.ts';
+import { verifySourceCall } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
 import { connect, deadline, quote, verifyFee } from './cctp/circle.ts';
@@ -33,17 +34,6 @@ async function approved(client: PublicClient, t: Transfer) {
   const allowance = await client.readContract({ address: sourceFor(t.route).token, abi: erc20Abi,
     functionName: 'allowance', args: [t.sender, spender] });
   return allowance >= total(t);
-}
-
-async function verifyTransaction(client: PublicClient, t: Transfer, action: Action, receipt: TransactionReceipt, afterBlock: string) {
-  const call = callFor(t, action);
-  const tx = await client.getTransaction({ hash: receipt.transactionHash });
-  if (receipt.blockNumber <= BigInt(afterBlock) || tx.blockNumber !== receipt.blockNumber || tx.blockHash !== receipt.blockHash ||
-      tx.hash.toLowerCase() !== receipt.transactionHash.toLowerCase() || tx.value !== call.value || tx.input.toLowerCase() !== call.data.toLowerCase() ||
-      !tx.to || !receipt.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(receipt.to, call.to) ||
-      !isAddressEqual(tx.from, call.from) || !isAddressEqual(receipt.from, call.from)) {
-    throw new BridgeError('This transaction does not match the reviewed Circle call.');
-  }
 }
 
 async function preflight(services: FundingServices, client: PublicClient, t: Transfer, signal: AbortSignal) {
@@ -79,7 +69,7 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
         if (recoveredHash) throw new BridgeError('No confirmed transaction was found for this hash yet.');
         return { ...pending, message: deposit ? 'Waiting for the Circle burn.' : 'Waiting for the USDC approval.' };
       }
-      await verifyTransaction(client, t, action, receipt, attempt.afterBlock);
+      verifySourceCall('Circle', callFor(t, action), hash, BigInt(attempt.afterBlock), receipt, await client.getTransaction({ hash }));
       const source = deposit && receipt.status === 'success' ? readBurn(receipt, t) : undefined;
       // Let the host durably save the original hash before any Circle/Miden reads.
       if (recoveredHash) return { ...pending, transfer: checkpoint(t, action, attempt.afterBlock, hash),

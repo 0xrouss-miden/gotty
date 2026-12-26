@@ -3,6 +3,7 @@ import {
   pad, parseAbi, parseAbiParameters, size, stringToHex, toFunctionSignature, type Address, type Hex,
 } from 'viem';
 import { arcRoute, BridgeError, embeddedId, parseArcTransfer, xReserveAbi, type ArcAttempt } from '../arc.ts';
+import { cctpRoutes } from '../catalog.ts';
 import type { FundingCall, FundingOwner, FundingRecord } from '../funding.ts';
 
 export const arcDomain = 26;
@@ -17,7 +18,6 @@ export const cctpAbi = parseAbi([
   'function paused() view returns (bool)',
 ]);
 
-import { cctpRoutes } from '../catalog.ts';
 export { cctpRoutes };
 
 export function sourceFor(id: string) {

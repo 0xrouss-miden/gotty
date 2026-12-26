@@ -182,6 +182,10 @@ test('reverts, a mismatched deposit, invalid Circle data or missing inclusion ca
   const transfer: ArcTransfer = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
   const check = () => connect().check(transfer, signal);
   state.reverted = true;
+  const original = state.input;
+  state.input = '0x1234';
+  await assert.rejects(check(), /reviewed Arc call/);
+  state.input = original;
   assert.deepEqual(await check(), { step: 'reverted', action: 'deposit', transfer });
   state.reverted = false;
   const [event] = state.logs;

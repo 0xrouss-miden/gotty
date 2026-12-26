@@ -216,6 +216,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       return { status: handle.txId ? 'pending' : 'unknown' };
     },
     async getHistory({ cursor }) {
+      if (funding && scenario.included) {
+        const input = { noteId: scenario.otherClaim ? word(33) : note.id, tag: 'p2id', noteType: 'public',
+          assets: [{ kind: 'fungible', assetId: note.faucetId, amount: String(note.amount) }] };
+        return { entries: [{ nonce: 2, status: 'canonical', inputNotes: [input], outputNotes: [] }] };
+      }
       const from = Number(cursor ?? 0), to = from + 13;
       return { entries: scenario.history.slice(from, to), nextCursor: to < scenario.history.length ? String(to) : undefined };
     },

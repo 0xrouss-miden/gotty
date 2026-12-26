@@ -1,6 +1,6 @@
 // Public wire format and archived mint vector from Miden's bridge-portal.
 // No external requests or signing keys. The chain only advances when a test asks it to.
-import { custom, encodeAbiParameters, encodeEventTopics, pad, parseAbi, toHex, type Hex } from 'viem';
+import { custom, encodeAbiParameters, encodeFunctionData, erc20Abi, encodeEventTopics, pad, parseAbi, toHex, type Hex } from 'viem';
 
 export const sender = '0x898362f24c366fdf7bb164c40a9127cc9f5119b6';
 export const recipient = '0x4e6fb40fd2f6a55140df2c42dfb5b7';
@@ -27,7 +27,10 @@ const log = {
 export function arcFixture() {
   const state = {
     chain: 5042002, balance: 2_000_000n, registered: true, remote: faucet, approved: false, deposited: false,
-    reverted: false, logs: [log], input: '0x' as Hex, attestations: [proof], block: 75 as number | undefined,
+    reverted: false, logs: [log], input: encodeFunctionData({
+      abi: parseAbi(['function depositToRemote(uint256,uint32,bytes32,address,uint256,bytes)']),
+      functionName: 'depositToRemote', args: [1_000_000n, 10007, target, token, 0n, '0x'],
+    }), attestations: [proof], block: 75 as number | undefined,
   };
   const transport = custom({ async request({ method, params = [] }: { method: string; params?: unknown[] }) {
     const [arg] = params;
@@ -49,12 +52,14 @@ export function arcFixture() {
       case 'eth_getTransactionReceipt': {
         const deposit = arg === depositHash;
         if (deposit ? !state.deposited : !state.approved || arg !== approvalHash) return null;
-        return { transactionHash: arg, blockNumber: deposit ? '0xc' : '0xb', status: state.reverted ? '0x0' : '0x1',
+        return { transactionHash: arg, blockNumber: deposit ? '0xc' : '0xb', blockHash: pad('0x07'), status: state.reverted ? '0x0' : '0x1',
           from: sender, to: deposit ? reserve : token, logs: deposit ? state.logs : [] };
       }
       case 'eth_getLogs': return state.logs;
       case 'eth_getTransactionByHash': return { hash: arg, to: arg === depositHash ? reserve : token,
-        from: sender, value: '0x0', input: state.input, blockNumber: '0xc' };
+        from: sender, value: '0x0', input: arg === depositHash ? state.input :
+          encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [reserve, 1_000_000n] }),
+        blockHash: pad('0x07'), blockNumber: arg === depositHash ? '0xc' : '0xb' };
     }
     throw new Error('Unexpected request ' + method);
   } }, { retryCount: 0 });

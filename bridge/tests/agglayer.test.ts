@@ -54,7 +54,7 @@ function fixture(asset = 0) {
           const topics = encodeEventTopics({ abi, eventName: 'BridgeEvent' });
           const data = encodeAbiParameters(abi[0].inputs, [0, 0, token, state.wrongEvent ? 30 : 73, destination, amount, '0x', 99]);
           return { transactionHash: hash, status: '0x1', from: sender, to: current.to, blockNumber: toHex(state.block), blockHash: pad(toHex(state.block)),
-            logs: [{ address: agglayerBridge, topics, data, removed: false }] };
+            logs: [{ transactionHash: hash, blockNumber: toHex(state.block), address: agglayerBridge, topics, data, removed: false }] };
         }
       }
       throw new Error('Unexpected request ' + method);

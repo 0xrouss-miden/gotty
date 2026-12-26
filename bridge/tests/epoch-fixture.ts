@@ -84,11 +84,11 @@ export function fixture(route = epochRoutes[0]) {
       }
       case 'eth_getTransactionReceipt':
         return tx && tx.block <= state.block ? {
-          transactionHash: arg, to: tx.call.to, from: sender, blockNumber: toHex(tx.block),
-          status: tx.success ? '0x1' : '0x0', logs: tx.logs,
+          transactionHash: arg, to: tx.call.to, from: sender, blockNumber: toHex(tx.block), blockHash: word(tx.block),
+          status: tx.success ? '0x1' : '0x0', logs: tx.logs.map(log => ({ ...log, transactionHash: arg, blockNumber: toHex(tx.block) })),
         } : null;
       case 'eth_getTransactionByHash': return tx && {
-        hash: arg, to: tx.call.to, from: sender, input: tx.call.data, value: toHex(tx.call.value), blockNumber: toHex(tx.block),
+        hash: arg, to: tx.call.to, from: sender, input: tx.call.data, value: toHex(tx.call.value), blockNumber: toHex(tx.block), blockHash: word(tx.block),
       };
       case 'eth_getLogs': return state.scan ? txs.flatMap(t => t.logs.map(log => ({ ...log,
         blockNumber: toHex(t.block), transactionHash: t.hash }))) : [];

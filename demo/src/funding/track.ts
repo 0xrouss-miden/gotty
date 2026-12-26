@@ -1,4 +1,4 @@
-import { BridgeError, fundingProvider, type FundingRecord, type ProviderStatus } from '@gotty/bridge';
+import { BridgeError, fundingProvider, fundingRoute, type FundingRecord, type ProviderStatus } from '@gotty/bridge';
 import type { MidenSession, ProvingMode, Receipt } from '@gotty/miden';
 import { isIncludedReceipt } from '@gotty/miden/operations';
 import type { Hex } from 'viem';
@@ -36,6 +36,28 @@ function delivered(status: ProviderStatus): status is Delivery {
     status.block !== undefined && Number.isSafeInteger(status.block) && status.block >= 0 && status.block <= 0xffffffff;
 }
 
+// A saved handle proves an account operation. Match its canonical input as
+// well, so an unrelated receipt for the same account cannot close a deposit.
+async function claimedNote(wallet: MidenSession<ProvingMode>, nonce: number, delivery: Delivery, signal: AbortSignal) {
+  const { transfer, noteId } = delivery;
+  const { faucetId } = fundingRoute(transfer.route);
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  do {
+    signal.throwIfAborted();
+    const page = await wallet.getHistory({ limit: 50, cursor });
+    signal.throwIfAborted();
+    const entry = page.entries.find(row => row.nonce === nonce);
+    if (entry) return entry.status === 'canonical' && entry.inputNotes.some(note =>
+      note.noteId === noteId && note.tag === 'p2id' && note.noteType === 'public' && note.assets.length === 1 &&
+      note.assets[0].kind === 'fungible' && note.assets[0].assetId === faucetId && note.assets[0].amount === transfer.output);
+    if (!page.nextCursor || seen.has(page.nextCursor) || page.entries.some(row => row.nonce < nonce)) return false;
+    seen.add(page.nextCursor);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return false;
+}
+
 export async function trackFunding(wallet: MidenSession<ProvingMode>, transfer: FundingRecord,
   signal: AbortSignal, recoveredHash?: Hex): Promise<FundingStatus> {
   const key = fundingKey(transfer.sender, wallet.id);
@@ -56,6 +78,18 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, transfer: 
   const result = await wallet.getOperationStatus(operation);
   signal.throwIfAborted();
   if (result.status === 'confirmed' && isIncludedReceipt(operation, result.receipt)) {
+    const verifying = { ...status, step: 'claiming' as const,
+      message: 'Checking that the confirmed transaction claimed this exact deposit.' };
+    if (result.receipt.block < status.block || !await claimedNote(wallet, operation.nonce, status, signal)) return verifying;
+    // The local delivery index can locate an in-flight claim during an outage.
+    // Re-establish the deposit-to-note link before allowing tracking to end.
+    if (existing) {
+      const current = await (await providerFor(transfer.route)).check(transfer, signal).catch(() => undefined);
+      signal.throwIfAborted();
+      if (!current || !delivered(current) || current.noteId !== status.noteId || current.block !== status.block) {
+        return { ...verifying, message: 'Claim included. Waiting to verify the original deposit with the bridge again.' };
+      }
+    }
     return { ...status, step: 'claimed', message: 'Your Miden claim is confirmed.', receipt: result.receipt };
   }
   if (result.status === 'expired' || result.status === 'replaced') {

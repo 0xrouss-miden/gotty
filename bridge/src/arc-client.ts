@@ -6,6 +6,7 @@ import {
   arcCall, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
   type ArcCall, type ArcStep, type ArcTransfer,
 } from './arc.ts';
+import { logsAt, verifySourceCall } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import { arcNoteId, fetchAttestation, readNonce, readNoteBlock, validateRecipient } from './delivery.ts';
 
@@ -43,7 +44,7 @@ const { xReserve, usdc, faucetId, midenDomain } = arcRoute;
 
 function matchesDeposit(receipt: TransactionReceipt, transfer: ArcTransfer) {
   const events = parseEventLogs({ abi: xReserveAbi, eventName: 'DepositedToRemote', strict: true,
-    logs: receipt.logs.filter(log => isAddressEqual(log.address, xReserve) && !log.removed) });
+    logs: logsAt(receipt, xReserve) });
   if (events.length !== 1) return false;
   const { args } = events[0];
   return args.remoteDomain === midenDomain && args.value === BigInt(transfer.amount) && args.maxFee === 0n &&
@@ -97,19 +98,11 @@ export function createArcBridge(services: ArcServices = {}) {
       return { step: action === 'deposit' ? 'depositing' : 'approving', transfer };
     }
     const call = arcCall(transfer, action);
-    if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase() || receipt.blockNumber <= after ||
-        !receipt.to || !isAddressEqual(receipt.to, call.to) || !isAddressEqual(receipt.from, transfer.sender)) {
-      throw new BridgeError('The Arc receipt does not match the reviewed transfer.');
-    }
+    verifySourceCall('Arc', { ...call, value: 0n }, hash, after, receipt, await client.getTransaction({ hash }));
     if (!attempt.hash) {
-      const tx = await client.getTransaction({ hash });
-      if (tx.input !== call.data || tx.value !== 0n || !tx.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(tx.from, call.from)) {
-        throw new BridgeError('This transaction does not match the reviewed Arc call.');
-      }
       transfer = parseArcTransfer({ ...transfer, [action === 'approve' ? 'approval' : 'deposit']: { ...attempt, hash } }, transfer);
     }
     if (receipt.status === 'reverted') return { step: 'reverted', action, transfer };
-    if (receipt.status !== 'success') throw new BridgeError('Arc transaction status unavailable.');
     if (action === 'approve') {
       if (await allowance(transfer.sender) < amount) throw new BridgeError('Arc has not confirmed enough USDC allowance.');
       return { step: 'deposit', transfer };

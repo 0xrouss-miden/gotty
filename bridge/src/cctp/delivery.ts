@@ -1,8 +1,9 @@
 import {
   encodePacked, isAddressEqual, pad, parseAbi, parseEventLogs, size, sliceHex, TransactionReceiptNotFoundError,
-  zeroHash, type Address, type Hex, type PublicClient, type TransactionReceipt,
+  zeroHash, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
 import { arcRoute, arcTestnet, BridgeError, embeddedId, isHash, xReserveAbi } from '../arc.ts';
+import { logsAt } from '../receipt.ts';
 import { arcNoteId, readNonce, readNoteBlock } from '../delivery.ts';
 import type { FundingServices, ProviderStatus } from '../funding.ts';
 import { circle, connect, iris } from './circle.ts';
@@ -18,11 +19,6 @@ export async function receiptFor(client: PublicClient, hash: Hex) {
         (receipt.status !== 'success' && receipt.status !== 'reverted')) throw new BridgeError('Invalid Circle receipt.');
     return receipt;
   } catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }
-}
-
-function logsAt(receipt: TransactionReceipt, address: Address) {
-  return receipt.logs.filter(log => !log.removed && isAddressEqual(address, log.address) &&
-    log.transactionHash.toLowerCase() === receipt.transactionHash.toLowerCase() && log.blockNumber === receipt.blockNumber);
 }
 
 // MessageV2 (148 bytes), BurnMessageV2 (228 bytes), then the complete handler hook.

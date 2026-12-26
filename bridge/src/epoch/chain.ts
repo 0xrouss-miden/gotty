@@ -5,6 +5,7 @@ import {
 import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from '../arc.ts';
 import type { FundingCall, FundingServices } from '../funding.ts';
+import { logsAt, verifySourceCall } from '../receipt.ts';
 import { compact, lockId, lockTag, routeFor, typehash, type EpochRecord, type WalletAction } from './intent.ts';
 
 const abi = parseAbi([
@@ -39,7 +40,7 @@ export function walletCall(t: EpochRecord, action: WalletAction): FundingCall {
 function evidence(t: EpochRecord, action: WalletAction, receipt: TransactionReceipt) {
   const { token } = routeFor(t.route);
   if (action === 'deposit') {
-    const logs = receipt.logs.filter(l => !l.removed && isAddressEqual(l.address, compact));
+    const logs = logsAt(receipt, compact);
     const events = parseEventLogs({ abi, eventName: 'CompactRegistered', logs, strict: true });
     const registration = events[0]?.args;
     if (events.length !== 1 || !isAddressEqual(registration.sponsor, t.sender) ||
@@ -48,7 +49,7 @@ function evidence(t: EpochRecord, action: WalletAction, receipt: TransactionRece
     }
   }
   if (action === 'withdraw') {
-    const logs = receipt.logs.filter(l => !l.removed && isAddressEqual(l.address, token));
+    const logs = logsAt(receipt, token);
     const events = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs, strict: true });
     if (!events.some(({ args }) => isAddressEqual(args.from, compact) && isAddressEqual(args.to, t.sender) &&
         args.value === BigInt(t.amount))) throw new BridgeError('The Epoch refund could not be verified.');
@@ -108,16 +109,7 @@ export function epochChain(services: FundingServices) {
       if (recoveredHash) throw new BridgeError('No confirmed Sepolia transaction was found for this hash yet.');
       return;
     }
-    const tx = await client.getTransaction({ hash });
-    const call = walletCall(t, action);
-    if (result.blockNumber <= after || result.transactionHash.toLowerCase() !== hash.toLowerCase() ||
-        !result.to || !isAddressEqual(result.to, call.to) || !isAddressEqual(result.from, t.sender) ||
-        tx.hash.toLowerCase() !== hash.toLowerCase() || tx.blockNumber !== result.blockNumber ||
-        !tx.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(tx.from, t.sender) ||
-        tx.input.toLowerCase() !== call.data.toLowerCase() || tx.value !== 0n ||
-        (result.status !== 'success' && result.status !== 'reverted')) {
-      throw new BridgeError('The Sepolia transaction does not match this Epoch action.');
-    }
+    verifySourceCall('Epoch', walletCall(t, action), hash, after, result, await client.getTransaction({ hash }));
     if (result.status === 'success') evidence(t, action, result);
     return result;
   }

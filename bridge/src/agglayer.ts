@@ -3,14 +3,15 @@ import {
   parseAbi, parseEventLogs, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hex,
 } from 'viem';
 import { agglayerRoutes } from './catalog.ts';
-export { agglayerRoutes } from './catalog.ts';
 import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from './arc.ts';
+import { logsAt, verifySourceCall } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import { validateRecipient } from './delivery.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './agglayer-note.ts';
 import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
 
+export { agglayerRoutes };
 export const agglayerBridge = '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582';
 const abi = parseAbi([
   'function isEmergencyState() view returns (bool)',
@@ -92,7 +93,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
   }
 
   async function check(record: Record, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
-    const { state, recipient, amount, sender, output } = record;
+    const { state, recipient, amount, output } = record;
     const { token, faucetId } = routeFor(record.route);
     await network(false);
     signal.throwIfAborted();
@@ -109,21 +110,12 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
         if (recoveredHash) throw new BridgeError('This transaction has no Sepolia receipt yet.');
         return waiting;
       }
-      const tx = await client.getTransaction({ hash });
-      const call = build(record, state.action);
-      if (receipt.blockNumber <= BigInt(state.after) || receipt.transactionHash.toLowerCase() !== hash.toLowerCase() ||
-          !receipt.to || !isAddressEqual(receipt.to, call.to) || !isAddressEqual(receipt.from, sender) ||
-          tx.blockNumber !== receipt.blockNumber || tx.blockHash !== receipt.blockHash ||
-          tx.hash.toLowerCase() !== hash.toLowerCase() || !tx.to || !isAddressEqual(tx.to, call.to) ||
-          !isAddressEqual(tx.from, sender) || tx.value !== call.value || tx.input !== call.data) {
-        throw new BridgeError('The Sepolia transaction does not match the reviewed transfer.');
-      }
+      verifySourceCall('Agglayer', build(record, state.action), hash, BigInt(state.after), receipt, await client.getTransaction({ hash }));
       record = parse({ ...record, state: { ...state, hash } }, record);
       if (receipt.status === 'reverted') return { ...waiting, transfer: record, step: 'reverted', message: 'Sepolia reverted this transaction.' };
-      if (receipt.status !== 'success') throw new BridgeError('Sepolia receipt status unavailable.');
       if (deposit) {
         const events = parseEventLogs({ abi, eventName: 'BridgeEvent', strict: true,
-          logs: receipt.logs.filter(log => !log.removed && isAddressEqual(log.address, agglayerBridge)) });
+          logs: logsAt(receipt, agglayerBridge) });
         const event = events[0]?.args;
         if (events.length !== 1 || event.leafType !== 0 || event.originNetwork !== 0 ||
             !isAddressEqual(event.originAddress, token ?? zeroAddress) || event.destinationNetwork !== agglayerNetwork ||
