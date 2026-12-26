@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { encodeFunctionData, parseAbi, zeroAddress } from 'viem';
+import { directArc, fundingProvider, testnetRoutes } from '@gotty/bridge';
+import { arcCall } from '../dist/arc.js';
+import { callFor } from '../dist/cctp/terms.js';
+import { walletCall } from '../dist/epoch/chain.js';
+import { checkDeposit } from '../scripts/live/session.mjs';
+import { testAmount } from '../scripts/live/transfer.mjs';
+import { fixture as circle } from './cctp-fixture.ts';
+import { fixture as epoch, sender, recipient } from './epoch-fixture.ts';
+
+const signal = new AbortController().signal;
+
+async function example(route) {
+  const request = { route: route.id, sender, recipient, amount: testAmount(route) };
+  if (route.provider === 'epoch') {
+    const record = await epoch(route).begin();
+    return [record, walletCall(record, 'deposit')];
+  }
+  if (route.provider === 'xreserve' && route.id !== directArc.id) {
+    const record = await circle([0, 6, 3].indexOf(route.domain)).quote();
+    return [record, callFor(record, 'deposit')];
+  }
+  if (route.id === directArc.id) {
+    const record = await (await fundingProvider(route.id)).quote(request, signal);
+    return [record, arcCall(record, 'deposit')];
+  }
+  const amount = request.amount;
+  const record = { ...request, amount: String(amount), output: String(amount / 10n ** 10n), state: null };
+  const abi = parseAbi(['function bridgeAsset(uint32,address,uint256,address,bool,bytes) payable']);
+  const destination = '0x00000000' + recipient.slice(2) + '00';
+  return [record, { data: encodeFunctionData({ abi, functionName: 'bridgeAsset',
+    args: [73, destination, amount, route.token ?? zeroAddress, true, '0x'] }) }];
+}
+
+test('disposable wallet checks the exact deposit and recipient before signing on every Testnet route', async () => {
+  for (const route of testnetRoutes) {
+    const [record, call] = await example(route);
+    const action = { route, amount: testAmount(route), fee: BigInt(record.state?.fee ?? 0), output: BigInt(record.output) };
+    const owner = { sender: record.sender, recipient: record.recipient };
+    await checkDeposit(action, call, record, owner);
+    await assert.rejects(checkDeposit(action, { data: '0x' }, record, owner));
+    await assert.rejects(checkDeposit({ ...action, amount: action.amount + 1n }, call, record, owner));
+    await assert.rejects(checkDeposit(action, call, record, { ...owner, recipient: directArc.faucetId }));
+  }
+});

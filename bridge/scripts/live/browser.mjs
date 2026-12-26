@@ -1,0 +1,161 @@
+// The same journal, receipt matching and claim recovery as the demo. Only the
+// disposable signer lives outside Chrome. No source or Miden RPC is mocked.
+import { connectMiden, fromTypedDataSigner } from '@gotty/miden';
+import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
+import { directArc, fundingRoute } from '@gotty/bridge';
+import {
+  archiveFunding, archives, fundingKey, reserveClaim, restoreFunding, saveFunding, withFundingPrompt,
+} from '../../../demo/src/funding/record.ts';
+import { loadFunding, providerFor, trackFunding } from '../../../demo/src/funding/track.ts';
+import { savedExecution, saveOperation } from '../../../demo/src/ui/operation-journal.tsx';
+
+let wallet, sender, key, panel;
+const checkpoint = 'testnet-run/';
+const load = () => loadFunding(sender, wallet.id);
+
+function check(value) {
+  if (!value) throw new Error('Testnet checkpoint mismatch.');
+}
+
+async function balance(faucet) {
+  const snapshot = await wallet.refresh();
+  const amount = snapshot.account.assets.find(a => a.kind === 'fungible' && a.issuerId === faucet)?.amount ?? 0n;
+  return { amount, feeBalance: snapshot.balance, settled: !snapshot.pending &&
+    snapshot.account.commitment === snapshot.guardian.commitment };
+}
+
+window.testnet = {
+  async connect(address) {
+    sender = address;
+    const owner = checkpoint + address;
+    const previous = localStorage.getItem(owner);
+    const signer = fromTypedDataSigner({ address, async signTypedData(data, signal, beforePrompt) {
+      signal.throwIfAborted();
+      await beforePrompt?.();
+      signal.throwIfAborted();
+      return window.testSignature(data);
+    } });
+    wallet = await connectMiden({
+      wallet: signer, signal: new AbortController().signal, accountId: previous ?? undefined, noteFaucets: 'all',
+      reconnect: { profile: 'bridge-test-' + address, session: 'testnet' },
+      async onOperationUpdate(handle, signal) {
+        saveOperation(handle, signal);
+        await window.testCheckpoint(handle.proposalId, handle.txId);
+      },
+    });
+    check(wallet.tokenId === directArc.faucetId && (!previous || previous === wallet.id));
+    key = fundingKey(address, wallet.id);
+    localStorage.setItem(owner, wallet.id);
+    return { id: wallet.id, restored: !!previous, ...await balance(wallet.tokenId) };
+  },
+  async review({ route, amount, save }) {
+    const provider = await providerFor(route);
+    const draft = await provider.quote({ route, amount, sender, recipient: wallet.id }, wallet.signal);
+    const status = await provider.check(draft, wallet.signal);
+    const current = await balance(fundingRoute(route).faucetId);
+    if (save) {
+      check(current.settled && ['approve', 'deposit'].includes(status.step));
+      check(fundingRoute(route).faucetId === wallet.tokenId || current.feeBalance > 0n);
+      await saveFunding(key, status.transfer, null);
+    }
+    return { step: status.step, output: BigInt(draft.output), fee: BigInt(draft.state?.fee ?? 0), ...current };
+  },
+  async status() {
+    const current = await load();
+    if (!current) return { step: 'empty' };
+    const status = await trackFunding(wallet, current, wallet.signal);
+    return { route: current.route, amount: BigInt(current.amount), output: BigInt(current.output), step: status.step,
+      message: status.message,
+      approval: status.approvalHash, source: status.sourceHash, note: status.noteId, block: status.block,
+      txId: status.receipt?.txId ?? status.midenTxId, included: status.receipt?.block };
+  },
+  async submit({ route, amount, step }) {
+    const current = await load();
+    check(current?.route === route && BigInt(current.amount) === amount && ['approve', 'deposit', 'allocate'].includes(step));
+    const provider = await providerFor(route);
+    await withFundingPrompt(key, () => provider.submit(current, step, {
+      signal: wallet.signal, save: (next, previous) => saveFunding(key, next, previous),
+      async prepareWallet(from, signal, call) {
+        signal.throwIfAborted();
+        check(from.toLowerCase() === sender.toLowerCase() && call.chainId === fundingRoute(route).chain.id);
+      },
+      async send(call, signal, beforeBroadcast) {
+        signal.throwIfAborted();
+        const hash = await window.testSignSource(call, current);
+        await beforeBroadcast(hash);
+        signal.throwIfAborted();
+        check(localStorage.getItem(key).includes(hash));
+        return window.testBroadcast(hash);
+      },
+    }));
+  },
+  async claim({ note, faucet, amount, settlement }) {
+    const current = await load();
+    const status = await trackFunding(wallet, current, wallet.signal);
+    check(fundingRoute(current.route).faucetId === faucet);
+    if (settlement) {
+      check(status.step === 'settled' && status.midenTxId === settlement && amount >= BigInt(current.output));
+    } else {
+      check(status.step === 'delivered' && status.noteId === note && BigInt(current.output) === amount);
+    }
+    const snapshot = await wallet.refresh();
+    check(!snapshot.pending && snapshot.fungibleNotes.some(n =>
+      n.id === note && n.amount === amount && n.faucetId === faucet && n.visibility === 'public'));
+    const review = await wallet.prepareClaim(note, { faucetId: faucet });
+    check(review.kind === 'claim' && review.visibility === 'public' && review.faucetId === faucet &&
+      review.noteId === note && review.amount === amount && review.feeFaucetId === wallet.tokenId);
+    if (settlement) {
+      // Epoch settlement is separate from the account's incoming note review.
+      const id = checkpoint + note;
+      check(!localStorage.getItem(id));
+      localStorage.setItem(id, JSON.stringify(review.operation));
+    } else check(await reserveClaim(sender, review, wallet.signal));
+    await window.testReview(review.id, review.fee);
+    // The test drops the successful submission reply. Only check the saved
+    // operation after this point, even when authorize reports an error.
+    await wallet.authorize(review.id).catch(() => undefined);
+  },
+  async payment(note) {
+    const saved = parseOperationHandle(JSON.parse(localStorage.getItem(checkpoint + note)), wallet.id);
+    const operation = savedExecution(saved);
+    const result = await wallet.getOperationStatus(operation);
+    if (result.status !== 'confirmed') return { step: result.status };
+    check(isIncludedReceipt(operation, result.receipt));
+    const { entries } = await wallet.getHistory({ limit: 50 });
+    check(entries.some(row => row.status === 'canonical' && row.nonce === operation.nonce &&
+      row.inputNotes.some(input => input.noteId === note)));
+    return { step: 'claimed', txId: result.receipt.txId, block: result.receipt.block };
+  },
+  balance,
+  async notes(faucet) {
+    const snapshot = await wallet.refresh();
+    return snapshot.fungibleNotes.filter(n => n.visibility === 'public' && n.faucetId === faucet);
+  },
+  async showPanel() {
+    const [{ createRoot }, { createElement }, { default: FundAccount }] = await Promise.all([
+      import('react-dom/client'), import('react'), import('../../../demo/src/funding/FundAccount.tsx'),
+    ]);
+    panel = createRoot(document.body.appendChild(document.createElement('main')));
+    const unexpected = () => { throw new Error('The recovery panel must be read-only.'); };
+    panel.render(createElement(FundAccount, {
+      wallet, binding: { selected: { address: sender } }, balance: (await wallet.refresh()).balance,
+      open: true, paused: false, canClaim: true, show: unexpected, close: unexpected, claim: unexpected,
+    }));
+  },
+  hidePanel() { panel.unmount(); },
+  async archive(route) {
+    const current = await load();
+    check(current?.route === route);
+    await archiveFunding(key, current, wallet.signal);
+  },
+  async restore(route) {
+    const [item, extra] = archives(key).filter(entry => entry.route === route);
+    check(item && !extra && !await load());
+    await restoreFunding(sender, wallet.id, item, wallet.signal);
+  },
+  async finish() {
+    const current = await load();
+    check((await trackFunding(wallet, current, wallet.signal)).step === 'claimed');
+    await saveFunding(key, null, current);
+  },
+};

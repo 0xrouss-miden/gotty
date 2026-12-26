@@ -19,6 +19,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | --- | --- |
 | `npm test` | SDK and bridge builds, wallet signatures, sessions, payments, swaps and recovery |
 | `npm run test:bridge` | Local provider quotes, transfers, receipt matching, recovery, refunds and network separation |
+| `npm run check:bridge` | Live Testnet quotes for all ten routes in Chrome and a reconnect with zero spending signatures. Reports unavailable Epoch quotes separately. See [funded checks](#check-live-bridge-transfers). |
 | `node --experimental-strip-types bridge/scripts/check-portal.mjs ../bridge-portal` | Compare Testnet and NEAR receive routes to a local checkout of the [pinned portal](https://github.com/0xMiden/bridge-portal/tree/31921433e04611f9f3fe8ff528bbc0e2b91097d1) before changing deployments |
 | `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
@@ -70,6 +71,20 @@ These checks need no phone, funded wallet or manual step. Set `GOTTY_SDK_TARBALL
 | `npm run check:iphone` | A session in Safari whose page stays frozen for 35 seconds behind another app. Needs Xcode with an iPhone 17 simulator and an idle Mac. |
 
 They leave out wallet app screens, a physical phone, live MFA and accounts created by an earlier version.
+
+### Check live bridge transfers
+
+Use only disposable Testnet assets. Run the preflight above to list route IDs. For a funded check, specify the routes in order, starting with a Circle route to cover Miden fees. For example, to check Arc and then Agglayer ETH, run
+
+```sh
+npm run check:bridge -- --funded circle:arc-testnet:miden-testnet:v1 agglayer:sepolia:eth:miden-testnet:v1
+```
+
+Send faucet assets to the printed address within 20 minutes of each prompt. The command authorizes one transfer per selected route, including any exact approval and one claim. It uses 0.5 USDC on Arc, 1 USDC plus up to 0.4 USDC for Circle forwarding, 0.00001 Sepolia ETH for native Agglayer, or one mock token for the other routes. Include gas on each source chain. Arc uses USDC for gas. The [route catalog](./bridge/src/catalog.ts) distinguishes Circle USDC from mock USDC.
+
+The test uses the demo’s funding journal and tracking code in an isolated Chrome profile. It reloads after each wallet transaction, forwards the Miden submission once, drops the response and checks the original claim twice across reloads. Independent RPC checks match the recipient, asset, amount and consumption block. Epoch also requires a single matching solver transaction in the payment block. A missing quote, timeout or unresolved payment cannot pass as a funded result.
+
+The disposable key lives in memory. Ending the process discards access, including to pending funds. Reload recovery is tested within the run. The command never accepts a wallet key. It does not exercise login screens or NEAR Intents, which has no Testnet route.
 
 ## Prepare a private candidate
 
