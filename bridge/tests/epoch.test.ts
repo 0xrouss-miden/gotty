@@ -360,3 +360,51 @@ test('Epoch never cancels against an expired quote or an earlier approval checkp
   assert.equal((await f.check()).step, 'expired');
   assert.equal(f.state.calls.length, 1);
 });
+
+test('Epoch follows a sped-up wallet deposit to allocation without dispatching a second call', async () => {
+  for (const scan of [false, true]) {
+    const f = fixture();
+    f.state.allowance = amount;
+    await f.begin();
+    await f.submit('deposit');
+    const replacement = word(9);
+    f.state.txs[0].hash = replacement;
+    f.state.block++;
+    f.state.lock = amount;
+    f.state.scan = scan;
+    if (!scan) assert.equal((await f.check()).recoverHash, true);
+    const found = await f.check(scan ? undefined : replacement);
+    assert.equal(found.step, 'pending');
+    assert.equal(found.sourceHash, replacement);
+    await f.options.save(found.transfer, f.load());
+    await assert.rejects(f.check(word(1)), /already confirmed/);
+    assert.equal((await f.check()).step, 'allocate');
+    assert.equal(f.state.calls.length, 1);
+  }
+});
+
+test('canceling a missing Epoch refund prompt preserves the deposit and requires a separate wallet review', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  await f.begin();
+  await f.submit('deposit');
+  f.state.block++;
+  f.state.lock = amount;
+  f.state.timestamp += 1300;
+  for (const action of ['recover', 'withdraw'] as const) {
+    if (action === 'withdraw') f.state.withdrawal = 2;
+    await assert.rejects(f.submit(action, { async send() { throw new Error('lost'); } }), /lost/);
+    await assert.rejects(f.submit('resumeRecovery'), BridgeError);
+    f.state.block++;
+    const resume = await f.check();
+    assert.equal(resume.step, 'resumeRecovery');
+    f.state.lock += 1n;
+    await assert.rejects(f.submit('resumeRecovery'), BridgeError);
+    f.state.lock = amount;
+    await f.submit('resumeRecovery');
+    assert.equal((await f.check()).step, action);
+    assert.equal((await f.check()).sourceHash, word(1));
+    await assert.rejects(f.submit('deposit'), BridgeError);
+    assert.equal(f.state.calls.length, 1);
+  }
+});

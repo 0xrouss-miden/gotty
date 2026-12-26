@@ -33,7 +33,7 @@ export interface FundingCall {
   value: bigint;
 }
 
-export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'allocate' | 'disable';
+export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'allocate' | 'disable' | 'resumeRecovery';
 export type FundingSubmission = {
   signal: AbortSignal;
   /** Compare and replace one record under a host storage lock. */

@@ -85,7 +85,7 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
   if (!raw) return;
   const input = JSON.parse(raw);
   const route = fundingRoute(input.route);
-  if (route.faucetId !== review.faucetId) return;
+  if (route.provider === 'epoch' || route.faucetId !== review.faucetId) return;
   const provider = await fundingProvider(route.id);
   const active = provider.parse(input, { sender: evmAddress, recipient: review.operation.accountId });
   const state = active.state as { deposit?: unknown; action?: string } | null;
@@ -100,5 +100,53 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
     if (localStorage.getItem(id) !== null) throw new PilotError('This claim already has a saved attempt. Check its status in Fund account.');
     localStorage.setItem(id, JSON.stringify(operation));
     return () => releaseClaim(key, review.noteId, operation);
+  });
+}
+
+// Archiving never cancels a transfer. Keep the original account pair and
+// checkpoint so a user can return to it without replaying a wallet call.
+const archivePrefix = (key: string) => key + '/archive/';
+export function archives(key: string) {
+  try {
+    return Object.keys(localStorage).filter(id => id.startsWith(archivePrefix(key))).sort().reverse().map(id => {
+      const raw = localStorage.getItem(id)!;
+      const { saved, time } = JSON.parse(raw);
+      const { route } = JSON.parse(saved);
+      return { id, raw, time, route };
+    });
+  } catch { return []; }
+}
+
+export function archiveFunding(key: string, transfer: FundingRecord, signal: AbortSignal) {
+  return locked(key, () => {
+    signal.throwIfAborted();
+    const saved = localStorage.getItem(key);
+    if (saved !== JSON.stringify(stored(transfer))) throw new PilotError('This deposit changed. Check its status again.');
+    const time = Date.now();
+    const snapshot = { saved, time, delivery: localStorage.getItem(deliveryKey(key)) };
+    localStorage.setItem(archivePrefix(key) + time + '/' + crypto.randomUUID(), JSON.stringify(snapshot));
+    localStorage.removeItem(key);
+    localStorage.removeItem(deliveryKey(key));
+  });
+}
+
+export async function restoreFunding(sender: string, recipient: string, archive: ReturnType<typeof archives>[number], signal: AbortSignal) {
+  const key = fundingKey(sender, recipient);
+  if (!archive.id.startsWith(archivePrefix(key))) throw new PilotError('Choose this account’s archived deposit.');
+  const { saved, delivery } = JSON.parse(archive.raw);
+  const input = JSON.parse(saved);
+  const { fundingProvider } = await import('@gotty/bridge');
+  const transfer = (await fundingProvider(input.route)).parse(input, { sender, recipient });
+  if (saved !== JSON.stringify(stored(transfer))) throw new PilotError('Unable to verify the archived deposit.');
+  return locked(key, () => {
+    signal.throwIfAborted();
+    if (localStorage.getItem(key) !== null || localStorage.getItem(archive.id) !== archive.raw) {
+      throw new PilotError('This deposit changed in another tab. Check its status again.');
+    }
+    // A write failure must leave the archive intact.
+    if (typeof delivery === 'string') localStorage.setItem(deliveryKey(key), delivery);
+    else localStorage.removeItem(deliveryKey(key));
+    localStorage.setItem(key, saved);
+    localStorage.removeItem(archive.id);
   });
 }

@@ -61,6 +61,17 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await connect(true);
   await button('Deposit USDC').click();
   await dialog.getByLabel('Original Arc transaction hash').waitFor();
+  await button('Archive transfer').click();
+  await button('Keep tracking').click();
+  await button('Archive transfer').click();
+  await button('Confirm archive').click();
+  await button('Review deposit').waitFor();
+  await page.reload();
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await page.getByRole('button', { name: /Resume Arc Testnet USDC/ }).click();
+  await dialog.getByLabel('Original Arc transaction hash').waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit']);
   await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
   await connect(true);
   await dialog.getByText(/Waiting for Circle’s attestation/).waitFor();

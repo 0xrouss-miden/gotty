@@ -5,6 +5,8 @@ import { explorerUrl } from '../config.ts';
 import type { FundingStatus } from './track.ts';
 
 export const actions: Record<FundingAction, [string, string]> = {
+  resumeRecovery: ['I confirmed cancellation', ''],
+  disable: ['Cancel empty withdrawal', 'Sign cancellation'],
   approve: ['Approve', 'Sign approval'],
   reset: ['Reset allowance', 'Sign reset'],
   deposit: ['Deposit', 'Sign deposit'],

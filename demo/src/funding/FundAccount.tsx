@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
-import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRecord } from '@gotty/bridge';
+import { BridgeError, directArc, fundingRoute, testnetRoutes, type FundingAction, type FundingRecord } from '@gotty/bridge';
 import type { MidenSession, ProvingMode } from '@gotty/miden';
 import { formatUnits, type Hex } from 'viem';
 import { describeError, ErrorMessage, Modal } from '../ui/shared.tsx';
-import { fundingKey, hasFunding, saveFunding } from './record.ts';
+import { archiveFunding, archives, fundingKey, hasFunding, restoreFunding, saveFunding } from './record.ts';
 import { actions, Routes, sourceAmount, Terms } from './terms.tsx';
 import { evidence, loadFunding, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
 import { fundingWallet, type FundingWallet } from './wallet.ts';
@@ -27,6 +27,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
   const [amount, setAmount] = useState('');
+  const [archiving, setArchiving] = useState<string>();
   const [hash, setHash] = useState('');
   const [status, setStatus] = useState<FundingStatus>();
   const [failure, setFailure] = useState('');
@@ -61,7 +62,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
         if (signal.aborted || running.current) return;
         setStatus(next);
         setCheckError('');
-        repeat = ['pending', 'claiming', 'allocate'].includes(next.step);
+        repeat = ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(next.step);
       } catch {
         if (signal.aborted || running.current) return;
         setStatus(saved && { step: 'unverified', transfer: saved, ...evidence(saved), message: 'Showing your saved transfer.' });
@@ -101,14 +102,14 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
       const draft = await provider.quote(input, signal);
       const next = await provider.check(draft, signal);
       signal.throwIfAborted();
-      if (!['approve', 'reset', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
+      if (!['approve', 'reset', 'disable', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
       await saveFunding(key, next.transfer, null);
       setStatus(next);
     });
   }
 
   function submit(original: FundingRecord, action: FundingAction) {
-    void run(action === 'allocate' ? 'Submitting to Epoch…' : 'Waiting for your wallet…', async signal => {
+    void run(action === 'allocate' ? 'Submitting to Epoch…' : action === 'resumeRecovery' ? 'Checking the lock…' : 'Waiting for your wallet…', async signal => {
       const current = await loadFunding(sender, wallet.id);
       if (JSON.stringify(current) !== JSON.stringify(original)) {
         throw new BridgeError('This deposit changed in another tab. Check its status again.');
@@ -140,7 +141,9 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const done = step === 'claimed';
   const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
   const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
-  const editable = step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
+  const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
+  const archive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced'].includes(step);
+  const confirming = archiving !== undefined && archiving === JSON.stringify(transfer);
   function finish() {
     if (!transfer) return;
     void run('Updating…', async () => {
@@ -173,12 +176,20 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
           {!arc && ' Leave some ETH for gas.'} You’ll review the Miden fee when you claim.</p>
         <button className="button primary" disabled={disabled || feeMissing}><ArrowDownToLine size={17} /> Review deposit</button>
       </form>}
+      {!pending && !status && archives(key).map(item => {
+        const previous = testnetRoutes.find(r => r.id === item.route);
+        return previous && <button className="button secondary" key={item.id} disabled={disabled}
+          onClick={() => void run('Resuming deposit…', signal => restoreFunding(sender, wallet.id, item, signal))}>
+          Resume {previous.chain.name} {previous.symbol} · {new Date(item.time).toLocaleString()}
+        </button>;
+      })}
       {feeMissing && (!pending || editable) && <p className="notice info">Fund USDCx through Circle first to cover Miden claim fees.</p>}
       {!status && pending && !checkError && <p role="status">Checking your saved deposit…</p>}
       {transfer && status && <>
         <Terms route={route} status={status} address={wallet.address} gas={gas?.fee} />
         <p role="status" className={done ? 'notice success' : 'notice info'}>{status.message}</p>
         {status.recoverHash && <>
+          <p className="muted">If your wallet sped up the transaction, enter the confirmed replacement hash.</p>
           <label>Original {arc ? 'Arc' : route.chain.name} transaction hash<input value={hash} placeholder="0x…" disabled={disabled}
             onChange={event => setHash(event.target.value.trim())} /></label>
           <button className="button secondary" disabled={disabled || !hash}
@@ -198,13 +209,23 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
           {action && <button className="button primary" disabled={disabled || (editable && feeMissing)} onClick={() => submit(transfer, action)}>
             {actions[action][0]}{(action === 'approve' || action === 'deposit') && ' ' + route.symbol}</button>}
         </div>}
-        {step === 'delivered' && status.noteId && <button className="button primary" disabled={disabled || !canClaim}
+        {!confirming && step === 'delivered' && status.noteId && <button className="button primary" disabled={disabled || !canClaim}
           onClick={() => claim(status.noteId!, BigInt(transfer.output), route.faucetId)}>Review claim</button>}
-        {(step === 'claimExpired' || step === 'replaced') && status.noteId && <button className="button primary" disabled={disabled || !canClaim}
+        {!confirming && (step === 'claimExpired' || step === 'replaced') && status.noteId && <button className="button primary" disabled={disabled || !canClaim}
           onClick={() => void run('Checking the previous claim…', async signal => {
             await reopenClaim(wallet, transfer, status.noteId!, signal);
             claim(status.noteId!, BigInt(transfer.output), route.faucetId);
           })}>Review new claim</button>}
+        {archive && (confirming ? <>
+          <p className="notice info">Archiving does not cancel the original transfer. It may still complete. Check your wallet before funding again. Resume this record from Fund account.</p>
+          <div className="modal-actions">
+            <button className="button secondary" disabled={disabled} onClick={() => setArchiving(undefined)}>Keep tracking</button>
+            <button className="button primary" disabled={disabled} onClick={() => void run('Archiving…', async signal => {
+              await archiveFunding(key, transfer, signal);
+              setStatus(undefined); setArchiving(undefined); setHash(''); setAmount(''); setCheckError('');
+            })}>Confirm archive</button>
+          </div>
+        </> : <button className="text-button" disabled={disabled} onClick={() => setArchiving(JSON.stringify(transfer))}>Archive transfer</button>)}
         {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
         {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
           <button className="button primary" disabled={disabled} onClick={finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}

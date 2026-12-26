@@ -1,5 +1,5 @@
 import {
-  createPublicClient, encodeFunctionData, erc20Abi, http, isAddressEqual, parseAbi, parseEventLogs, toHex,
+  createPublicClient, encodeFunctionData, erc20Abi, http, isAddressEqual, parseAbi, parseEventLogs, toHex, TransactionNotFoundError,
   type Hex, type TransactionReceipt,
 } from 'viem';
 import { sepolia } from 'viem/chains';
@@ -123,5 +123,14 @@ export function epochChain(services: FundingServices) {
     return afterBlock;
   }
 
-  return { network, lock, allowance, registered, receipt, simulate };
+  async function missing(hash?: Hex) {
+    if (!hash) return true;
+    try { await client.getTransaction({ hash }); return false; }
+    catch (error) {
+      if (error instanceof TransactionNotFoundError) return true;
+      throw error;
+    }
+  }
+
+  return { network, lock, allowance, registered, receipt, simulate, missing };
 }

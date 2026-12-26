@@ -218,3 +218,35 @@ test('a Circle outage preserves the original hash and never makes a second depos
   code = 200;
   assert.equal((await bridge.check(transfer, signal)).step, 'delivered');
 });
+
+test('a wallet-adjusted spending cap changes the next review, never the spender', async () => {
+  const { connect, load, state, options, prompts } = fixture();
+  await connect().submit(draft, 'approve', options);
+  state.approved = true;
+  state.cap = 500_000n;
+  assert.equal((await connect().check(load(), signal)).step, 'expired');
+  state.cap = 2_000_000n;
+  assert.equal((await connect().check(load(), signal)).step, 'deposit');
+  state.spender = token;
+  await assert.rejects(connect().check(load(), signal), /reviewed Arc call/);
+  assert.equal(prompts(), 1);
+});
+
+test('a replacement Arc deposit must match the pending nonce or a dropped original', async () => {
+  const { state, connect, load, prompts, options } = fixture();
+  const original = pad('0xfa');
+  state.approved = true;
+  await connect().submit(draft, 'deposit', { ...options, async send(...args) {
+    await options.send(...args);
+    return original;
+  } });
+  state.deposited = true;
+  state.replacementNonce = 8;
+  await assert.rejects(connect().check(load(), signal, depositHash), /replacement/);
+  state.replacementNonce = 7;
+  const found = await connect().check(load(), signal);
+  assert.equal(found.step, 'attesting');
+  assert.equal(found.transfer.deposit?.hash, depositHash);
+  assert.equal((await connect().check(found.transfer, signal)).step, 'delivered');
+  assert.equal(prompts(), 1);
+});

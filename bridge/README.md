@@ -44,7 +44,7 @@ export async function resume(json: string, sender: string, recipient: string, si
 
 1. Call `review(address, session.id, session.signal)`. Show both accounts, token contract, network, spender, destination issuer, amount and all quote details. Derive display units from the selected route. Insert the returned `transfer` as JSON under the selected account pair, rejecting any existing record.
 2. On each explicit confirmation, pass the displayed action to `confirm`. An existing allowance can skip approval. For Epoch, the solver submission is a separate action after registration.
-3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout. Implement `send` to dispatch the given call once, including its exact native value. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. Throw `ArcRequestDeclined` only for a definite refusal before dispatch.
+3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout. Implement `send` to dispatch the given call once, including its exact native value. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. If it adjusts an approval cap, the provider checks the token, spender and resulting allowance before offering the next step. Throw `ArcRequestDeclined` only for a definite refusal before dispatch.
 4. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store wallet signatures, signed transactions or secrets. See the [record](../demo/src/funding/record.ts) and [wallet adapter](../demo/src/funding/wallet.ts).
 
 ## Resume and claim
@@ -54,9 +54,9 @@ Reconnect the same wallet and Miden account, then use `resume`. Poll read-only c
 | Step | Host action |
 | --- | --- |
 | `reset`, `approve`, `deposit` | Present the next transaction and wait for consent. |
-| `pending` | Check the original attempt. If `recoverHash` is set, pass the original confirmed source hash as the third argument to `check`. |
+| `pending` | Check the original attempt. If `recoverHash` is set, pass the confirmed source hash or a confirmed speed-up as the third argument to `check`. An included hash cannot be replaced. |
 | `expired`, `reverted` | Explain why funding stopped. A new attempt requires a fresh review. Check any remaining allowance. |
-| `allocate`, `recover`, `withdraw`, `refunded` | Follow the [Epoch recovery procedure](./EPOCH.md#resume-and-recover). |
+| `disable`, `allocate`, `recover`, `resumeRecovery`, `withdraw`, `refunded` | Follow the [Epoch recovery procedure](./EPOCH.md#resume-and-recover). |
 | `settled` | The provider reports a payment. Verify the Miden transaction and review received notes separately. |
 | `delivered` | Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and follow [Gotty recovery](../sdk/guides/recovery.md) through the exact transaction and block. |
 

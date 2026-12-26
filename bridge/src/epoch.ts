@@ -49,8 +49,20 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       }
       const attempt = t.state[latest]!;
       const receipt = await chain.receipt(t, latest, recoveredHash);
-      if (!receipt) return status(t, 'pending', 'Check the original Sepolia transaction. Do not send it again.',
-        { recoverHash: true });
+      if (!receipt) {
+        // The user may have reloaded with a prompt still open and then canceled
+        // it in the wallet. Do not allow this path to forget a deposit.
+        if ((latest === 'recover' || latest === 'withdraw') && await chain.missing(attempt.hash)) {
+          const lock = await chain.lock(t);
+          if (lock.blockNumber > BigInt(attempt.afterBlock) && lock.timestamp >= BigInt(t.state.expires) &&
+              lock.balance === BigInt(t.amount) && await chain.registered(t, lock.blockNumber)) {
+            return status(t, 'resumeRecovery',
+              'Check the missing withdrawal request in your wallet. Only clear it if you confirmed cancellation. The deposit stays saved.',
+              { recoverHash: true });
+          }
+        }
+        return status(t, 'pending', 'Check the original Sepolia transaction. Do not send it again.', { recoverHash: true });
+      }
       if (receipt.transactionHash.toLowerCase() !== attempt.hash?.toLowerCase()) {
         const saved = update(t, { [latest]: { ...attempt, hash: receipt.transactionHash } });
         return status(saved, 'pending', 'Found the original Sepolia transaction. Check it again after saving.');
@@ -144,8 +156,17 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     async submit(saved, action, options) {
       const t = parse(saved, saved);
       const { signal, save } = options;
-      if ((action !== 'allocate' && !actions.includes(action)) || (await check(t, signal)).step !== action) {
+      if ((action !== 'allocate' && action !== 'resumeRecovery' && !actions.includes(action)) || (await check(t, signal)).step !== action) {
         throw new BridgeError('Check this Epoch transfer before continuing.');
+      }
+
+      if (action === 'resumeRecovery') {
+        // A separate confirmation only clears the canceled refund action.
+        // Any subsequent wallet call needs its own live review.
+        const resumed = update(t, t.state.withdraw ? { withdraw: undefined } : { recover: undefined });
+        await save(resumed, t);
+        signal.throwIfAborted();
+        return resumed;
       }
 
       if (action === 'allocate') {
