@@ -19,6 +19,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | --- | --- |
 | `npm test` | SDK and bridge builds, wallet signatures, sessions, payments, swaps and recovery |
 | `npm run test:bridge` | Local provider quotes, transfers, receipt matching, recovery, refunds and network separation |
+| `node --experimental-strip-types bridge/scripts/check-portal.mjs ../bridge-portal` | Compare Testnet and NEAR receive routes to a local checkout of the [pinned portal](https://github.com/0xMiden/bridge-portal/tree/31921433e04611f9f3fe8ff528bbc0e2b91097d1) before changing deployments |
 | `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |
