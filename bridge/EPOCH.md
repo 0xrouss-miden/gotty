@@ -1,6 +1,6 @@
 # Epoch Fast on Sepolia
 
-Choose a route from `epochRoutes` and call `await fundingProvider(route.id)` for wallet-paid deposits to Miden Testnet. The four receive routes follow [the portal’s testnet token connections](https://github.com/0xMiden/bridge-portal/blob/e9a74085dab6f24a953cae1e60a264b673790bf2/src/config/wallet-config/token-connections.json). Each mock ERC-20 has 18 decimals on Sepolia. Its Miden faucet has six. Epoch test USDC and Circle USDCx have different issuers.
+Choose a route from `epochRoutes` and call `await fundingProvider(route.id)` for wallet-paid deposits to Miden Testnet. The four receive routes follow [the portal’s testnet token connections](https://github.com/0xMiden/bridge-portal/blob/31921433e04611f9f3fe8ff528bbc0e2b91097d1/src/config/wallet-config/token-connections.json). Each mock ERC-20 has 18 decimals on Sepolia. Its Miden faucet has six. Epoch test USDC and Circle USDCx have different issuers.
 
 | Sepolia token | Miden Testnet faucet |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 Use `@gotty/bridge/near` only with a **Miden mainnet** recipient. The Gotty Testnet demo and Testnet accounts cannot receive these funds. Load the subpath when a user opens the mainnet funding flow or reconnects with an existing receipt.
 
-`nearRoutes` exposes the 22 inbound pairs pinned from the [portal configuration](https://github.com/0xMiden/bridge-portal/blob/e9a74085dab6f24a953cae1e60a264b673790bf2/src/config/near/mainnet.json). The source networks are Ethereum, Arbitrum, Base, Polygon, Robinhood Chain, Bitcoin, Solana and NEAR. Each entry identifies the source asset, source precision, Miden faucet and destination precision. Availability and the rate depend on a live 1Click quote.
+`nearRoutes` exposes the 22 inbound pairs pinned from the [portal configuration](https://github.com/0xMiden/bridge-portal/blob/31921433e04611f9f3fe8ff528bbc0e2b91097d1/src/config/near/mainnet.json). The source networks are Ethereum, Arbitrum, Base, Polygon, Robinhood Chain, Bitcoin, Solana and NEAR. Each entry identifies the source asset, source precision, Miden faucet and destination precision. Availability and the rate depend on a live 1Click quote.
 
 ## Server
 

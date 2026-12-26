@@ -23,12 +23,12 @@ Restore with `parse(saved, { sender, recipient })` using the active account pair
 
 Poll `check` without submitting. If `recoverHash` is set, obtain the original or sped-up transaction hash from the wallet and pass it as the third argument. The provider checks the sender, chain, target, calldata, value and confirmed receipt after the saved block. Persist the returned `transfer` before polling again. It never replaces a mined hash. An unresolved hash can be replaced by a confirmed matching call. The adapter checks the nonce when the original transaction is still visible. A missing receipt, provider outage or lost reply leaves the attempt unresolved.
 
-Tracking matches the source `MessageSent` and Iris forwarding message, the Arc [CCTP V2 executor](https://explorer.testnet.arc.io/address/0x52e6EB81A9d8bCAD7abb0625E19d1DA7188903Db?tab=contract) event and nonce, and one xReserve deposit. The xReserve attestation must match the handler, amount, recipient, issuer, token and zero fee. Only inclusion of the exact derived public P2ID note produces `delivered`, `noteId` and `block`. Claim the note separately through the Miden session.
+Tracking matches the source `MessageSent` and Iris forwarding message, the Arc [CCTP V2 executor](https://explorer.testnet.arc.io/address/0xEdC81040756AcCfF070c21D37b265b9D0b5Ba45e?tab=contract) event and nonce, and one xReserve deposit. The xReserve attestation must match the handler, amount, recipient, issuer, token and zero fee. Only inclusion of the exact derived public P2ID note produces `delivered`, `noteId` and `block`. Claim the note separately through the Miden session.
 
 The browser calls Circle’s sandbox Iris and testnet xReserve APIs, public EVM RPCs and the Miden Testnet RPC. These services receive the relevant public addresses, quoted terms, hashes or note ID. The provider trusts these services for their responses and relies on the contracts and Miden for attestation verification. Hosts can supply `fetch`, per-chain `transport`, `midenRpcUrl` or `getNoteBlock` through `FundingServices`.
 
 ## Verification
 
-Run `npm run test:bridge` for offline fixtures. The [portal reference](https://github.com/0xMiden/bridge-portal/tree/e9a74085dab6f24a953cae1e60a264b673790bf2/src/bridge/providers/xreserve) supplies the hook vector and protocol reference under the [MIT license](./NOTICE).
+Run `npm run test:bridge` for offline fixtures. The [portal reference](https://github.com/0xMiden/bridge-portal/tree/31921433e04611f9f3fe8ff528bbc0e2b91097d1/src/bridge/providers/xreserve) supplies the hook vector and protocol reference under the [MIT license](./NOTICE).
 
 Read-only checks on 2026-12-26 verified browser CORS, sandbox quotes, exact burn validation and `getFee` on all three origins. Arc returned the expected issuer, registered domain and unpaused executor and handler. The signing, forwarding and note inclusion tests used local fixtures. A funded end-to-end transfer and claim remain unverified.
