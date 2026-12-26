@@ -21,7 +21,7 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 
 ## Funding a Miden account
 
-The optional [bridge workspace](./bridge/README.md) owns the Arc Testnet calls and matches a Circle xReserve deposit to one public Miden USDCx note. The [demo](./demo/src/funding/FundAccount.tsx) owns consent, wallet selection, network changes and browser storage. Its [transfer record](./demo/src/funding/record.ts) binds the Arc attempts to the selected EVM address and Miden account. Reloading checks the stored attempt without dispatching a transaction.
+The optional [bridge workspace](./bridge/README.md) pins provider deployments, prepares calls and tracks inbound transfers. The [demo](./demo/src/funding/FundAccount.tsx) selects a Testnet route and owns consent, network changes, wallet checks and storage. Its [transfer record](./demo/src/funding/record.ts) binds attempts to both accounts and compares the previous checkpoint under a Web Lock. Reloading only reads the original attempt. Circle and Agglayer derive an exact Miden note before offering a claim. Epoch reports solver settlement separately. NEAR Intents uses separate mainnet and server exports.
 
 After delivery, the demo uses the ordinary Miden claim review. It links the exact note to the saved proposal and looks up the pre-broadcast transaction in the [operation journal](./demo/src/ui/operation-journal.tsx). Only a matching receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.
 

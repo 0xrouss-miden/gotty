@@ -18,7 +18,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | Command | What it checks |
 | --- | --- |
 | `npm test` | SDK and bridge builds, wallet signatures, sessions, payments, swaps and recovery |
-| `npm run test:bridge` | Arc approval and deposit checkpoints, Circle payloads and the exact USDCx note using local fixtures |
+| `npm run test:bridge` | Local provider quotes, transfers, receipt matching, recovery, refunds and network separation |
 | `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |

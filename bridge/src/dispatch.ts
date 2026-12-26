@@ -1,14 +1,5 @@
 import type { Address, Hex } from 'viem';
 import { ArcRequestDeclined, BridgeError, isHash } from './arc.ts';
-import type { FundingCall, FundingRecord, FundingSubmission } from './funding.ts';
-
-export async function dispatch(transfer: FundingRecord, call: FundingCall, options: FundingSubmission,
-  checkpoint: (hash?: Hex) => FundingRecord): Promise<FundingRecord> {
-  options.signal.throwIfAborted();
-  const reviewed = Object.freeze({ ...call });
-  await options.prepareWallet(reviewed.from, options.signal, reviewed);
-  return dispatchPrepared(transfer, reviewed, options, checkpoint);
-}
 
 type Host<T, C> = {
   signal: AbortSignal;

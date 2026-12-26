@@ -7,20 +7,8 @@ import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from '../arc.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../funding.ts';
 
-function pair(symbol: string, token: Address, faucetId: Hex) {
-  return Object.freeze({
-    id: `epoch:sepolia:${symbol.toLowerCase()}:miden-testnet:v1`, provider: 'epoch' as const, chain: sepolia,
-    symbol, decimals: 18, token, faucetId, destinationSymbol: symbol, destinationDecimals: 6,
-  });
-}
-
-// The four active receive pairs in bridge-portal's testnet token-connections v6.
-export const epochRoutes = Object.freeze([
-  pair('USDC', '0x2BB4FfD7E2c6D432b697554Efd77fA13bdbefd69', '0x5b043dcb48d5721106f7a1ceb2b804'),
-  pair('DAI', '0xc30f1Ce05d1434d484E9A47283aA925fc8A8699a', '0xd41499b8f142ad9119fd9da357a3b2'),
-  pair('USDT', '0xc04d2869665Be874881133943523723Be5782720', '0x0ead4362a745e7d1790d75ea779611'),
-  pair('WBTC', '0x9b2a2754a9182fD65360E23afCDf3BeFF51796E9', '0x1b22d80328f58c5171f67a85f170a3'),
-]);
+import { epochRoutes } from '../catalog.ts';
+export { epochRoutes };
 
 export function routeFor(id: string) {
   const route = epochRoutes.find(r => r.id === id);
@@ -233,7 +221,7 @@ export function epochApi(fetcher: typeof fetch) {
       `/intentStatus/${t.sender}/${t.state.nonce}`, signal);
     if (!Array.isArray(rows) || rows.some(row => /^(failed|reverted)$/i.test(row?.status))) return;
     const dest = rows.filter(row => Number(row?.chainId) === MIDEN_CHAIN_ID);
-    if (dest.length && dest.every(row => /^(success|completed)$/i.test(row.status) && isHash(row.transactionHash))) {
+    if (dest.length === 1 && /^(success|completed)$/i.test(dest[0].status) && isHash(dest[0].transactionHash) && dest[0].transactionHash !== zeroHash) {
       return dest[0].transactionHash as Hex;
     }
   }

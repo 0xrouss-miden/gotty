@@ -23,16 +23,25 @@ After recovery, open a **Confirmed activity** row to see its full **Note ID**. C
 
 ## Fund account
 
-Connect the EVM wallet holding Arc Testnet USDC. You can get test funds from the [Circle faucet](https://faucet.circle.com/). Select **Arc Testnet** and send to the EVM address shown under **Your account**. Use the same browser profile and origin throughout. Funding requires HTTPS or localhost, Web Locks and available local storage.
+Use HTTPS or localhost with Web Locks and local storage. Sign in with the EVM wallet holding the source funds. Choose **Fund account**. Deposits publicly link your source wallet to your Miden account.
 
-1. Choose **Fund account**, enter USDC with up to six decimal places, then choose **Review deposit**. Leave USDC for Arc gas and allow for the Miden claim fee. The deposit links the two accounts publicly.
-2. Check both accounts and the amount. **Approve USDC** grants Circle xReserve the exact amount when needed. **Deposit USDC** is a separate transaction. An external wallet may ask to switch to Arc Testnet. For an embedded wallet, review the maximum gas charge and complete any Dynamic verification.
-3. Keep the Arc transaction hash. The demo checks the xReserve event, Circle attestation and exact USDCx note on Miden. You can close the dialog and follow progress on the dashboard.
-4. Choose **Review claim**, check the note and Miden fee, then **Authorize with wallet**. The account is funded once the saved claim transaction has an inclusion block. Select **Done** to clear this transfer from the dashboard.
+| Choose | Source funds | Received on Miden Testnet |
+| --- | --- | --- |
+| Circle xReserve | Arc Testnet USDC | USDCx |
+| Circle CCTP | USDC on Ethereum Sepolia, Base Sepolia or Arbitrum Sepolia | USDCx through Arc |
+| Agglayer | Sepolia ETH or test USDC | ETH or USDC with eight decimals |
+| Epoch | Sepolia test USDC, DAI, USDT or WBTC | A quoted amount of the corresponding asset |
 
-After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per wallet and account. **Check status** only reads the original attempt. If the wallet broadcast before returning a hash, the demo looks for the deposit on Arc. You can also paste the original transaction hash. A timeout or missing reply leaves the attempt pending. Check the original wallet activity before taking any further action. Clearing site data or changing devices loses the local recovery record.
+For an empty account start with Circle. Get test USDC from the [Circle faucet](https://faucet.circle.com/) using the address under **Your account**. Keep USDC for Arc gas or ETH for gas on the other networks. Miden claim fees use USDCx. The Sepolia test tokens and their Miden issuers differ across providers.
 
-The [bridge package](../bridge/README.md) supports direct Arc Testnet deposits to the default USDCx issuer. It uses public RPC and Circle testnet endpoints. The demo stores the route, addresses, amount, transaction checkpoints, delivered note ID and claim handle locally. Keep those records private.
+1. Choose a funding route and enter the amount. Select **Review deposit**. Check both accounts, the token, any fee, quote expiry and the expected amount. A provider may have no quote for your amount.
+2. Confirm each requested step separately. A token may require resetting an allowance and approving the exact spend. External wallets may ask to switch networks. Embedded wallets show gas before signing and may require Dynamic verification. Save the original transaction hashes.
+3. For Epoch, choose **Submit to Epoch** after registration. If an intent expires with funds still locked, the demo can start the withdrawal delay and then withdraw back to the original wallet. Each step needs your confirmation.
+4. For Circle and Agglayer, **Review claim** appears once the exact public note arrives. Check the issuer, amount and Miden fee, then choose **Authorize with wallet**. After confirmation, **Done** clears the tracked transfer. For Epoch, verify the reported Miden transaction and use **Notes to claim** separately. Ordinary non-USDCx claims show whole base units.
+
+After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a matching Arc or Epoch deposit by event. When prompted, paste the original confirmed source hash. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
+
+The [bridge package](../bridge/README.md) calls public RPCs and the selected provider’s Testnet services. The demo stores route, addresses, amounts, quote, transaction checkpoints, delivered note ID and claim handle locally. Keep these records private. Changing browser profiles, devices or origins or clearing site data loses access to this recovery record. NEAR Intents requires mainnet and stays outside this Testnet demo.
 
 ## Dynamic setup
 

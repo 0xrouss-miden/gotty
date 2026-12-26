@@ -543,7 +543,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       } else {
         const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
         const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
-        releaseClaim = await reserveClaim(fundingKey(evmAddress, wallet.id), action, controller.signal, sender);
+        releaseClaim = await reserveClaim(evmAddress, action, controller.signal, sender);
         controller.signal.throwIfAborted();
         setAuthorization({ id: action.id });
         metrics.authorizations += 1;
@@ -642,16 +642,16 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         fund={showFunding}
         funding={funding && (panel?.kind === 'fund' || hasFunding(fundingKey(evmAddress, wallet.id))) &&
-          <Suspense fallback={<p role="status">Loading Arc Testnet…</p>}>
-            <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} open={panel?.kind === 'fund'}
+          <Suspense fallback={<p role="status">Loading funding routes…</p>}>
+            <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} balance={currentSnapshot?.balance ?? 0n} open={panel?.kind === 'fund'}
               paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
               show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error}
-              claim={(noteId, amount) => void prepare(async connected => {
-                const next = await connected.prepareClaim(noteId);
+              claim={(noteId, amount, faucetId) => void prepare(async connected => {
+                const next = await connected.prepareClaim(noteId, { faucetId });
                 if (next.kind === 'claim' && next.visibility === 'public' && next.amount === amount &&
-                    next.noteId === noteId && next.faucetId === connected.tokenId) return next;
+                    next.noteId === noteId && next.faucetId === faucetId) return next;
                 connected.cancelReview(next.id);
-                throw new PilotError('This claim does not match the delivered USDCx note.');
+                throw new PilotError('This claim does not match the delivered note.');
               })} />
           </Suspense>}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
@@ -691,7 +691,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         </button>
       )}</div>
     </Modal>}
-    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={panel?.kind === 'fund' ? 'Verify this Arc Testnet transaction.' : verificationPurpose(stage, review)} signIn={stage === 'signIn'}
+    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={panel?.kind === 'fund' ? 'Verify this funding transaction.' : verificationPurpose(stage, review)} signIn={stage === 'signIn'}
       challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>

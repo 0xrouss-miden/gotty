@@ -8,7 +8,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, http, isAddressEqual, keccak256, numberToHex, type Hex } from 'viem';
 import { getBalance } from 'viem/actions';
-import { arcTestnet, ArcRequestDeclined, BridgeError, type ArcCall, type ArcSubmission } from '@gotty/bridge';
+import { arcTestnet, ArcRequestDeclined, BridgeError, type FundingCall, type FundingRoute, type FundingSubmission } from '@gotty/bridge';
 import { verifiedEvmWallets, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { requireWalletAccess } from '../sign-in.ts';
 
@@ -62,30 +62,33 @@ async function verifyEmbedded({ client, verify }: FundingWallet, signal: AbortSi
   if (!verified) throw new BridgeError('Complete wallet verification first.');
 }
 
-const chainId = numberToHex(arcTestnet.id);
-
-async function prepareEmbedded(binding: FundingWallet, call: ArcCall, amount: bigint) {
-  const { from, to, data } = call;
-  const arc = createWalletClient({ chain: arcTestnet, transport: http(undefined, { retryCount: 0 }) });
+async function prepareEmbedded(binding: FundingWallet, call: FundingCall, route: FundingRoute, amount: bigint) {
+  const { from, to, data, value } = call;
+  const { chain } = route;
+  const evm = createWalletClient({ chain, transport: http(undefined, { retryCount: 0 }) });
   const { account } = await createWalletClientForWalletAccount({ walletAccount: binding.selected }, binding.client);
   if (account.type !== 'local' || !isAddressEqual(account.address, from)) throw new BridgeError('Reconnect the selected embedded wallet.');
   const { nonce, gas, maxFeePerGas, maxPriorityFeePerGas } =
-    await arc.prepareTransactionRequest({ account, data, to, value: 0n, type: 'eip1559' });
+    await evm.prepareTransactionRequest({ account, data, to, value, type: 'eip1559' });
   const fee = gas * maxFeePerGas;
   // Gas uses 18 decimals and the ERC-20 uses six. Both draw on the same Arc balance.
-  if (await getBalance(arc, { address: from }) < fee + amount * 10n ** 12n) {
-    throw new BridgeError('Leave more USDC in the wallet for Arc gas.');
+  const spend = chain.id === arcTestnet.id ? amount * 10n ** 12n : value;
+  if (await getBalance(evm, { address: from }) < fee + spend) {
+    throw new BridgeError('Leave more ' + chain.nativeCurrency.symbol + ' for gas on ' + chain.name + '.');
   }
   return {
-    fee, arc,
-    sign: () => account.signTransaction({ type: 'eip1559', chainId: arcTestnet.id, nonce, gas,
-      maxFeePerGas, maxPriorityFeePerGas, to, data, value: 0n }),
+    fee, evm,
+    sign: () => account.signTransaction({ type: 'eip1559', chainId: chain.id, nonce, gas,
+      maxFeePerGas, maxPriorityFeePerGas, to, data, value }),
   };
 }
 
-export function arcWallet(binding: FundingWallet, amount: bigint, confirmGas: (fee: bigint) => Promise<void>):
-  Pick<ArcSubmission, 'prepareWallet' | 'send'> {
+export function fundingWallet(binding: FundingWallet, route: FundingRoute, amount: bigint, confirmGas: (fee: bigint) => Promise<void>):
+  Pick<FundingSubmission, 'prepareWallet' | 'send'> {
   const { client, selected } = binding;
+  const { chain } = route;
+  const chainId = numberToHex(chain.id);
+  let preparedCall: FundingCall | undefined;
   const user = client.user;
   const embedded = isWaasWalletAccount({ walletAccount: selected });
   const provider = getWalletProviderFromWalletAccount({ walletAccount: selected }, client);
@@ -103,48 +106,53 @@ export function arcWallet(binding: FundingWallet, amount: bigint, confirmGas: (f
   }
 
   async function checkExternal(sender: string, signal: AbortSignal) {
-    if (!request) throw new BridgeError('This wallet cannot send Arc transactions.');
+    if (!request) throw new BridgeError('This wallet cannot send transactions on this network.');
     const accounts = await request<string[]>({ method: 'eth_accounts', params: [] });
     const network = await request<string>({ method: 'eth_chainId', params: [] });
     check(sender, signal);
-    if (accounts[0]?.toLowerCase() !== sender.toLowerCase() || Number(network) !== arcTestnet.id) {
-      throw new BridgeError('Select the original account on Arc Testnet.');
+    if (accounts[0]?.toLowerCase() !== sender.toLowerCase() || Number(network) !== chain.id) {
+      throw new BridgeError('Select the original account on ' + chain.name + '.');
     }
   }
 
   return {
     async prepareWallet(sender, signal, call) {
       check(sender, signal);
+      if (call.chainId !== chain.id || !isAddressEqual(call.from, sender)) throw new BridgeError('The selected network or sender changed.');
+      preparedCall = { ...call };
       if (embedded) {
-        prepared = await prepareEmbedded(binding, call, amount);
+        prepared = await prepareEmbedded(binding, call, route, amount);
         check(sender, signal);
         await confirmGas(prepared.fee);
         check(sender, signal);
         return verifyEmbedded(binding, signal, () => check(sender, signal));
       }
-      if (!request) throw new BridgeError('This wallet cannot send Arc transactions.');
+      if (!request) throw new BridgeError('This wallet cannot send transactions on this network.');
       const current = await request<string>({ method: 'eth_chainId', params: [] });
       check(sender, signal);
-      if (Number(current) !== arcTestnet.id) {
+      if (Number(current) !== chain.id) {
         try { await request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] }); }
         catch (error) {
           if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 4902) throw error;
           check(sender, signal);
           await request({ method: 'wallet_addEthereumChain', params: [{
-            chainId, chainName: arcTestnet.name, rpcUrls: arcTestnet.rpcUrls.default.http,
-            nativeCurrency: arcTestnet.nativeCurrency, blockExplorerUrls: [arcTestnet.blockExplorers.default.url],
+            chainId, chainName: chain.name, rpcUrls: chain.rpcUrls.default.http,
+            nativeCurrency: chain.nativeCurrency, blockExplorerUrls: chain.blockExplorers && [chain.blockExplorers.default.url],
           }] });
         }
       }
       await checkExternal(sender, signal);
     },
-    async send({ from, to, data }, signal, beforeBroadcast) {
+    async send({ from, to, data, value, chainId: network }, signal, beforeBroadcast) {
+      if (!preparedCall || network !== chain.id || from !== preparedCall.from || to !== preparedCall.to ||
+          data !== preparedCall.data || value !== preparedCall.value) throw new ArcRequestDeclined('The reviewed call changed.');
+      preparedCall = undefined;
       if (!embedded && request) {
         try { await checkExternal(from, signal); }
-        catch { throw new ArcRequestDeclined('Check the selected wallet and Arc network before retrying.'); }
+        catch { throw new ArcRequestDeclined('Check the selected wallet and network before retrying.'); }
         try {
           // A single provider request. Never let a transport retry a wallet prompt.
-          return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: '0x0' }] });
+          return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });
         } catch (error) {
           if (error && typeof error === 'object' && 'code' in error && error.code === 4001) {
             throw new ArcRequestDeclined('Wallet request declined.');
@@ -152,18 +160,18 @@ export function arcWallet(binding: FundingWallet, amount: bigint, confirmGas: (f
           throw error;
         }
       }
-      if (!embedded || !prepared) throw new ArcRequestDeclined('This wallet cannot send Arc transactions.');
+      if (!embedded || !prepared) throw new ArcRequestDeclined('This wallet cannot send transactions on this network.');
       let signed: Hex;
       try {
         check(from, signal);
         signed = await prepared.sign();
         check(from, signal);
       } catch {
-        throw new ArcRequestDeclined('Could not sign the Arc transaction. Check your embedded wallet and gas balance.');
+        throw new ArcRequestDeclined('Could not sign the transaction. Check your embedded wallet and gas balance.');
       }
       await beforeBroadcast(keccak256(signed));
       check(from, signal);
-      return prepared.arc.sendRawTransaction({ serializedTransaction: signed });
+      return prepared.evm.sendRawTransaction({ serializedTransaction: signed });
     },
   };
 }

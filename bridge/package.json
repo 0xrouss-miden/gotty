@@ -3,13 +3,19 @@
   "version": "0.1.0-dev.1",
   "private": true,
   "type": "module",
-  "description": "Recoverable Circle xReserve deposits from Arc Testnet to Miden Testnet",
+  "description": "Recoverable inbound transfers to Miden through Circle xReserve, Agglayer, Epoch and NEAR Intents",
   "files": [
     "dist",
-    "NOTICE"
+    "NOTICE",
+    "*.md"
   ],
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./agglayer": "./dist/agglayer.js",
+    "./cctp": "./dist/cctp.js",
+    "./epoch": "./dist/epoch.js",
+    "./near": "./dist/near.js",
+    "./near/server": "./dist/near/server.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

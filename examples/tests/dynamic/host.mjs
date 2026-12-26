@@ -12,7 +12,10 @@ const funding = params.has('bridge');
 const id = funding ? recipient : '0x' + '22'.repeat(15);
 const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
 const word = number => '0x' + number.toString(16).padStart(64, '0');
-const note = funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
+const eth = params.has('eth');
+const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
+const note = eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
+  : funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
   : { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
 const selection = [{ id: 'wallet', address: funding ? sender : '0x' + '11'.repeat(20) }];
 export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
@@ -55,7 +58,20 @@ export function createWalletClientForWalletAccount() {
 export const getWalletProviderFromWalletAccount = () => ({
   async request({ method, params }) {
     if (method === 'eth_accounts') return [sender];
-    if (method === 'eth_chainId') return '0x4cef52';
+    if (method === 'eth_chainId') return sessionStorage.network ?? '0x4cef52';
+    if (method === 'wallet_switchEthereumChain') {
+      if (!eth || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
+      sessionStorage.network = params[0].chainId;
+      return null;
+    }
+    if (eth && method === 'eth_sendTransaction') {
+      const [tx] = params;
+      if (tx.to.toLowerCase() !== '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582' || tx.from.toLowerCase() !== sender ||
+          tx.chainId !== sessionStorage.network || BigInt(tx.value) !== 10n ** 18n) throw new Error('Unexpected ETH transfer');
+      countPrompt('deposit ETH');
+      sessionStorage.ethTransfer = JSON.stringify(tx);
+      throw new Error('Lost Sepolia wallet reply');
+    }
     const [tx] = params;
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
     if (tx.to === token) { countPrompt('approve'); return approvalHash; }
@@ -188,7 +204,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     watchAccount: () => () => {}, async close() {}, cancelReview() { retained = undefined; },
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
-      return { balance: scenario.balance ?? 0n, notes: [note], pending, syncHeight: pending ? 131 : 105,
+      return { balance: scenario.balance ?? (eth ? 1_000_000n : 0n), notes: [note], pending, syncHeight: pending ? 131 : 105,
         history: scenario.historyUnavailable ? [] : (scenario.history ?? []).slice(0, 12),
         historyUnavailable: scenario.historyUnavailable, receipt: scenario.receipt,
         retryProof: scenario.outcome === 'unproved',
@@ -229,12 +245,13 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       return { kind: 'send', id: operation.proposalId, operation, noteId: word(22), recipient: to, amount, visibility,
         faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
-    async prepareClaim(noteId) {
+    async prepareClaim(noteId, options) {
+      if (eth && options?.faucetId !== ethIssuer) throw new Error('Unexpected note issuer');
       if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');
       if (noteId !== note.id || pending) throw new Error('Unexpected claim');
       propose(2);
       return { kind: 'claim', id: operation.proposalId, operation, noteId, amount: note.amount,
-        visibility: 'public', faucetId: tokenId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
+        visibility: 'public', faucetId: note.faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
     async authorize(proposalId, lifetime, progress) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');

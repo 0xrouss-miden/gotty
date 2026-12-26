@@ -51,13 +51,16 @@ test('Epoch pins the four active receive assets and registers a payout-bound Com
     assert.equal(state.calls.length, 2);
     assert.equal((await f.check()).step, 'pending');
     const destination = { status: 'completed', chainId: 999999999, transactionHash: word(5) };
-    for (const rows of [[{ ...destination, chainId: 11155111 }], [destination, { ...destination, status: 'pending' }],
+    state.rows = [destination];
+    assert.equal((await f.check()).step, 'pending', 'A provider report cannot discard a funded lock');
+    state.lock = 0n;
+    for (const rows of [[destination, { ...destination, transactionHash: word(6) }], [{ ...destination, transactionHash: word(0) }],
+      [{ ...destination, chainId: 11155111 }], [destination, { ...destination, status: 'pending' }],
       [destination, { status: 'failed' }], [{ ...destination, transactionHash: '0x1234' }]]) {
       state.rows = rows;
       assert.equal((await f.check()).step, 'pending');
     }
     state.rows = [destination];
-    state.lock = 0n;
     const settled = await f.check();
     assert.equal(settled.step, 'settled');
     assert.equal(settled.midenTxId, word(5));

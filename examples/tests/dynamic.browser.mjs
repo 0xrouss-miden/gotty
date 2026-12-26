@@ -1065,3 +1065,55 @@ test('Dynamic demo explains signing prompts and isolates cancellation, retry and
   assert.match(await metric('Last submission stage'), /^\d+\.\d s$/);
   assert.equal(await metric('Errors · Submitting to Miden'), '1');
 });
+
+test('Fund account lists only Testnet routes and recovers the original Agglayer ETH deposit and claim', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(10000);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const dialog = page.getByRole('dialog', { name: 'Fund account' });
+  async function connect(reload = false) {
+    if (reload) await page.reload();
+    else await page.goto(origin + '?external&bridge&eth');
+    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+    await button('Connect to Miden').click();
+    await button(reload ? 'View deposit' : 'Fund account').click();
+  }
+  await connect();
+  const routes = dialog.getByLabel('Funding route');
+  await routes.waitFor();
+  const options = await routes.locator('option').allTextContents();
+  assert.equal(options.length, 10);
+  assert.equal(options.filter(name => /Circle/.test(name)).length, 4);
+  assert.equal(options.filter(name => /Agglayer/.test(name)).length, 2);
+  assert.equal(options.filter(name => /Epoch/.test(name)).length, 4);
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  // A failed remote quote never reaches the wallet or consumes the recovery slot.
+  for (const [route, service] of [['circle:sepolia', 'iris-api-sandbox.circle.com'], ['epoch:sepolia:usdc', 'testnet-dev.epochprotocol.xyz']]) {
+    await routes.selectOption(route + ':miden-testnet:v1');
+    await dialog.getByLabel('Amount (USDC)').fill('1');
+    await button('Review deposit').click();
+    await page.waitForFunction(host => sessionStorage.service === host, service);
+    await dialog.getByRole('alert').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+  }
+  await routes.selectOption('agglayer:sepolia:eth:miden-testnet:v1');
+  await dialog.getByLabel('Amount (ETH)').fill('1.000000001');
+  await button('Review deposit').click();
+  await dialog.getByText(/at most 8 decimal/).waitFor();
+  await dialog.getByLabel('Amount (ETH)').fill('1');
+  await button('Review deposit').click();
+  await button('Deposit ETH').click();
+  await dialog.getByLabel('Original Sepolia transaction hash').waitFor();
+  await connect(true);
+  await dialog.getByLabel('Original Sepolia transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await button('Recover from hash').click();
+  await dialog.getByText(/Waiting for the exact Agglayer/).waitFor();
+  await page.evaluate(() => { sessionStorage.minted = 'yes'; });
+  await connect(true);
+  await button('Review claim').click();
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  await connect(true);
+  await dialog.getByText(/Checking the original claim/).waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
+});

@@ -1,57 +1,73 @@
 # @gotty/bridge
 
-Fund a Miden Testnet account with USDC from Arc Testnet through Circle xReserve. This private browser package supports direct deposits only. It has no login, wallet picker, storage or React dependency. The [demo](../demo/README.md#fund-account) supplies those pieces and claims the resulting public USDCx note through `@gotty/miden`.
+Use this private workspace to fund Miden accounts. The host owns authentication, wallet selection, consent and durable storage. The package builds provider calls and checks the original transfer. It has no React dependency.
 
-From the repository root, run `npm ci`, `npm run test:bridge` and `npm run pack:bridge`. Install the resulting archive in your app alongside `@miden-sdk/miden-sdk@0.19.2`. Load the bridge when a user opens the funding flow or reconnects with a saved transfer.
+| Provider | Source | Miden destination |
+| --- | --- | --- |
+| Circle xReserve | Arc Testnet USDC | Testnet USDCx |
+| [Circle CCTP and xReserve](./CCTP.md) | Ethereum Sepolia, Base Sepolia or Arbitrum Sepolia USDC | Testnet USDCx |
+| [Agglayer](#agglayer) | Sepolia ETH or test USDC | Testnet ETH or USDC |
+| [Epoch Fast](./EPOCH.md) | Sepolia test USDC, DAI, USDT or WBTC | Matching Testnet asset, subject to a quote |
+| [NEAR Intents](./NEAR.md) | 22 mainnet pairs on eight source networks | Mainnet only, through `@gotty/bridge/near` |
 
-## Review and submit
+The [demo](../demo/README.md#fund-account) uses all ten enabled Testnet receive routes. The separate NEAR entry point requires a server credential and a mainnet wallet integration. The package does not support outbound transfers.
 
-Use the selected EVM address and the connected session’s canonical account ID. Pass the amount as six-decimal ERC-20 base units. One USDC is `1_000_000n`.
+From the repository root, run `npm ci`, `npm run test:bridge` and `npm run pack:bridge`. Install the resulting archive in your app alongside `@miden-sdk/miden-sdk@0.19.2`. Load the bridge when someone opens funding or reconnects with a saved transfer.
+
+## Review a Testnet deposit
+
+Choose a route from `testnetRoutes`. Use the selected EVM address, the session’s canonical Miden account ID and an integer amount in source base units. This example starts with one USDC on Arc.
 
 ```ts
 import {
-  createArcBridge, parseArcTransfer, prepareArcDeposit,
-  type ArcSubmission, type ArcTransfer,
+  directArc, fundingProvider, type FundingAction, type FundingRecord, type FundingSubmission,
 } from '@gotty/bridge';
 
-const bridge = createArcBridge();
-
 export async function review(sender: string, recipient: string, signal: AbortSignal) {
-  const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
-  return bridge.check(draft, signal);
+  const route = directArc.id;
+  const provider = await fundingProvider(route);
+  const draft = await provider.quote({ route, sender, recipient, amount: 1_000_000n }, signal);
+  return provider.check(draft, signal);
 }
 
-export async function confirm(
-  transfer: ArcTransfer, action: 'approve' | 'deposit', host: ArcSubmission,
-) {
-  return bridge.submit(transfer, action, host);
+export async function confirm(record: FundingRecord, action: FundingAction, host: FundingSubmission) {
+  return (await fundingProvider(record.route)).submit(record, action, host);
 }
 
-export async function resume(
-  json: string, sender: string, recipient: string, signal: AbortSignal,
-) {
-  const transfer = parseArcTransfer(JSON.parse(json), { sender, recipient });
-  return bridge.check(transfer, signal);
+export async function resume(json: string, sender: string, recipient: string, signal: AbortSignal) {
+  const saved = JSON.parse(json);
+  const provider = await fundingProvider(saved.route);
+  const record = provider.parse(saved, { sender, recipient });
+  return provider.check(record, signal);
 }
 ```
 
-1. Call `review(address, session.id, session.signal)`. Persist the returned `transfer` as JSON under the selected wallet and Miden account. Show both accounts, amount, token, network, spender and fees.
-2. On each explicit confirmation, pass the displayed action to `confirm`. An existing allowance can skip approval. Each call checks the action, route, balance and simulation, then requests at most one transaction.
-3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Implement `send` to dispatch the given zero-value call once. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. Throw `ArcRequestDeclined` only for a definite refusal before dispatch.
-4. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store signatures, signed transactions or wallet secrets. See the demo’s [record](../demo/src/funding/record.ts) and [wallet adapter](../demo/src/funding/wallet.ts).
+1. Call `review(address, session.id, session.signal)`. Show both accounts, token contract, network, spender, destination issuer, amount and all quote details. Derive display units from the selected route. Insert the returned `transfer` as JSON under the selected account pair, rejecting any existing record.
+2. On each explicit confirmation, pass the displayed action to `confirm`. An existing allowance can skip approval. For Epoch, the solver submission is a separate action after registration.
+3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout. Implement `send` to dispatch the given call once, including its exact native value. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. Throw `ArcRequestDeclined` only for a definite refusal before dispatch.
+4. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store wallet signatures, signed transactions or secrets. See the [record](../demo/src/funding/record.ts) and [wallet adapter](../demo/src/funding/wallet.ts).
 
 ## Resume and claim
 
-Reconnect the same wallet and Miden account, then use `resume`. Poll read-only checks with the session signal. Save any recovered hash in `status.transfer` using the same comparison. Never repeat a wallet call on reload or on a timeout.
+Reconnect the same wallet and Miden account, then use `resume`. Poll read-only checks with the session signal. Save any changed `status.transfer` using the same comparison, including recovered hashes and scan progress. Never repeat a wallet call or solver submission on reload or on a timeout.
 
-| Step | What the app should do |
+| Step | Host action |
 | --- | --- |
-| `approve` or `deposit` | Present the next review and wait for consent. |
-| `approving` or `depositing` | Check the original transaction. For a missing hash, an allowance can establish readiness or a unique matching event can locate the deposit in the first 1,000 blocks after the checkpoint. Supply the original hash as the third argument to `bridge.check` if needed. |
-| `reverted` | Show the confirmed Arc failure and its action. A new attempt requires a fresh review. |
-| `attesting` or `delivering` | Wait for Circle’s matching deposit intent and Miden’s inclusion of the exact public P2ID note. |
-| `delivered` | Review `session.prepareClaim(status.noteId)`. Match the issuer, amount, visibility and note ID. Authorize separately and follow [Gotty recovery](../sdk/guides/recovery.md) through the exact transaction and block. |
+| `reset`, `approve`, `deposit` | Present the next transaction and wait for consent. |
+| `pending` | Check the original attempt. If `recoverHash` is set, pass the original confirmed source hash as the third argument to `check`. |
+| `expired`, `reverted` | Explain why funding stopped. A new attempt requires a fresh review. Check any remaining allowance. |
+| `allocate`, `recover`, `withdraw`, `refunded` | Follow the [Epoch recovery procedure](./EPOCH.md#resume-and-recover). |
+| `settled` | The provider reports a payment. Verify the Miden transaction and review received notes separately. |
+| `delivered` | Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and follow [Gotty recovery](../sdk/guides/recovery.md) through the exact transaction and block. |
 
-The default client reads the public Arc RPC, Circle’s testnet attestation service and the Miden Testnet RPC. These services receive the relevant public addresses, hashes or note IDs. The client matches Circle’s payload against the Arc event and reads the derived note from Miden. It relies on the configured services and Miden’s mint verification. It does not independently verify Circle signatures. Hosts can supply a viem transport, Miden RPC URL or read callbacks for their infrastructure and tests.
+## Direct Circle xReserve
 
-The [pinned deployment](https://github.com/0xMiden/bridge-portal/blob/31921433e04611f9f3fe8ff528bbc0e2b91097d1/docs/arc-testnet.md#deployment-and-protocol) uses Arc chain `5042002`, Miden domain `10007` and issuer `0x4cbdcaffe75f0a317482224dae6436`. The deposit authorizes a maximum Circle fee of zero with empty hook data. Arc gas and Miden claim fees are separate. A testnet reset or deployment change requires reviewing the route and note fixture before updating the package.
+The [pinned deployment](https://github.com/0xMiden/bridge-portal/blob/31921433e04611f9f3fe8ff528bbc0e2b91097d1/docs/arc-testnet.md#deployment-and-protocol) uses Arc chain `5042002`, Miden domain `10007` and issuer `0x4cbdcaffe75f0a317482224dae6436`. The deposit authorizes a maximum Circle fee of zero with empty hook data. Arc gas and Miden claim fees are separate.
+
+A unique matching event within 1,000 blocks can recover a lost Arc deposit hash. The default client matches Circle’s payload against the Arc event and reads the derived public P2ID note from Miden. It relies on the configured services and Miden’s mint verification. The direct `createArcBridge` API and existing Arc records remain supported.
+
+## Agglayer
+
+The Sepolia bridge accepts native ETH and an 18-decimal test USDC. Miden uses eight decimals for both. Amounts with more than eight fractional digits are rejected. The adapter verifies the source call and exit event, scans Miden from a checkpoint taken before deposit, matches the claim’s index, path and leaf, and checks consumption and inclusion of the exact resulting mint note. A missing hash needs the original Sepolia transaction from your wallet.
+
+Public services receive addresses, transfer details, hashes or note IDs as required for the selected route. You can inject a per-chain viem transport, Miden RPC URL and read callbacks through `FundingServices`. A network reset or contract change requires reviewing the pinned routes and fixtures.

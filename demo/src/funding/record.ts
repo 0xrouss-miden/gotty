@@ -1,13 +1,21 @@
-import type { ArcStatus, ArcTransfer } from '@gotty/bridge';
+import type { FundingRecord, ProviderStatus } from '@gotty/bridge';
 import { PilotError, type OperationHandle, type Review } from '@gotty/miden';
 import { parseOperationHandle } from '@gotty/miden/operations';
-import { isUsdcx } from '../assets.ts';
+import type { Hex } from 'viem';
 
 export const fundingKey = (sender: string, accountId: string) =>
   'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + accountId;
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
 const deliveryKey = (key: string) => key + '/delivery';
-type Delivery = Extract<ArcStatus, { step: 'delivered' }>;
+export type Delivery = ProviderStatus & { step: 'delivered'; block: number; noteId: Hex };
+
+// Keep the original Arc storage format and lock name so upgrades and older
+// tabs see the same reservation. New routes use their versioned provider record.
+function stored(transfer: FundingRecord) {
+  const { route, sender, recipient, amount, state } = transfer;
+  return route === 'circle:arc-testnet:miden-testnet:v1'
+    ? { route, sender, recipient, amount, ...state as object } : transfer;
+}
 
 export function hasFunding(key: string) {
   try { return localStorage.getItem(key) !== null; }
@@ -20,13 +28,13 @@ function locked<T>(key: string, action: () => T) {
 }
 
 /** Compare the whole selected transfer inside the lock. A stale tab cannot overwrite another prompt. */
-export function saveFunding(key: string, next: ArcTransfer | null, previous: ArcTransfer | null) {
+export function saveFunding(key: string, next: FundingRecord | null, previous: FundingRecord | null) {
   return locked(key, () => {
     const current = localStorage.getItem(key);
-    if (current !== (previous && JSON.stringify(previous))) {
+    if (current !== (previous && JSON.stringify(stored(previous)))) {
       throw new PilotError('This deposit changed in another tab. Check its status before continuing.');
     }
-    if (next) localStorage.setItem(key, JSON.stringify(next));
+    if (next) localStorage.setItem(key, JSON.stringify(stored(next)));
     else {
       localStorage.removeItem(key);
       localStorage.removeItem(deliveryKey(key));
@@ -36,20 +44,20 @@ export function saveFunding(key: string, next: ArcTransfer | null, previous: Arc
 
 // An index for looking up an existing claim when Arc or Circle is offline.
 // Always use live checks before offering a new claim.
-export function savedDelivery(key: string, transfer: ArcTransfer): Delivery | undefined {
+export function savedDelivery(key: string, transfer: FundingRecord): Delivery | undefined {
   const raw = localStorage.getItem(deliveryKey(key));
-  if (!raw || !transfer.deposit?.hash) return;
+  if (!raw) return;
   const saved = JSON.parse(raw) as Delivery;
-  if (saved?.step === 'delivered' && JSON.stringify(saved.transfer) === JSON.stringify(transfer) &&
+  if (saved?.step === 'delivered' && JSON.stringify(saved.transfer) === JSON.stringify(stored(transfer)) &&
       /^0x[0-9a-f]{64}$/.test(saved.noteId) && Number.isSafeInteger(saved.block) && saved.block >= 0 && saved.block <= 0xffffffff) {
-    return { step: 'delivered', transfer, noteId: saved.noteId, block: saved.block };
+    return { step: 'delivered', message: 'Checking your saved claim.', transfer, noteId: saved.noteId, block: saved.block };
   }
 }
 
 export function indexDelivery(key: string, delivery: Delivery) {
   return locked(key, () => {
-    if (localStorage.getItem(key) !== JSON.stringify(delivery.transfer)) throw new PilotError('Check the current deposit again.');
-    localStorage.setItem(deliveryKey(key), JSON.stringify(delivery));
+    if (localStorage.getItem(key) !== JSON.stringify(stored(delivery.transfer))) throw new PilotError('Check the current deposit again.');
+    localStorage.setItem(deliveryKey(key), JSON.stringify({ step: delivery.step, transfer: stored(delivery.transfer), noteId: delivery.noteId, block: delivery.block }));
   });
 }
 
@@ -67,15 +75,26 @@ export function releaseClaim(key: string, noteId: string, operation: OperationHa
 }
 
 // The dashboard may discover a note before Circle returns its attestation.
-// Index public USDCx claims by exact note ID while a deposit is in flight.
-export async function reserveClaim(key: string, review: Review, signal: AbortSignal, sender?: string) {
-  if (review.kind !== 'claim' || review.visibility !== 'public' || !isUsdcx(review.faucetId) || !hasFunding(key)) return;
+// Index public mint claims by exact note ID while a deposit is in flight.
+export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
+  if (review.kind !== 'claim' || review.visibility !== 'public') return;
+  const key = fundingKey(evmAddress, review.operation.accountId);
+  if (!hasFunding(key)) return;
+  const { fundingProvider, fundingRoute } = await import('@gotty/bridge');
+  const raw = localStorage.getItem(key);
+  if (!raw) return;
+  const input = JSON.parse(raw);
+  const route = fundingRoute(input.route);
+  if (route.faucetId !== review.faucetId) return;
+  const provider = await fundingProvider(route.id);
+  const active = provider.parse(input, { sender: evmAddress, recipient: review.operation.accountId });
+  const state = active.state as { deposit?: unknown; action?: string } | null;
+  if ((!state?.deposit && state?.action !== 'deposit') || active.output !== String(review.amount)) return;
   const id = claimKey(key, review.noteId);
   const operation = parseOperationHandle(review.operation, review.operation.accountId);
   return locked(key, () => {
     signal.throwIfAborted();
-    const active: ArcTransfer | null = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (!active?.deposit || active.amount !== String(review.amount)) return;
+    if (localStorage.getItem(key) !== raw) throw new PilotError('The deposit changed. Check its status and review again.');
     const delivered = savedDelivery(key, active);
     if (delivered ? delivered.noteId !== review.noteId : sender !== review.faucetId) return;
     if (localStorage.getItem(id) !== null) throw new PilotError('This claim already has a saved attempt. Check its status in Fund account.');

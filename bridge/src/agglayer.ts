@@ -2,25 +2,20 @@ import {
   createPublicClient, encodeFunctionData, erc20Abi, getAddress, http, isAddress, isAddressEqual,
   parseAbi, parseEventLogs, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hex,
 } from 'viem';
+import { agglayerRoutes } from './catalog.ts';
+export { agglayerRoutes } from './catalog.ts';
 import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from './arc.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import { validateRecipient } from './delivery.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './agglayer-note.ts';
-import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingRoute, FundingServices, ProviderStatus } from './funding.ts';
+import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
 
 export const agglayerBridge = '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582';
 const abi = parseAbi([
   'function isEmergencyState() view returns (bool)',
   'function bridgeAsset(uint32,address,uint256,address,bool,bytes) payable',
   'event BridgeEvent(uint8 leafType,uint32 originNetwork,address originAddress,uint32 destinationNetwork,address destinationAddress,uint256 amount,bytes metadata,uint32 depositCount)',
-]);
-const common = { provider: 'agglayer', chain: sepolia, decimals: 18, destinationDecimals: 8 } as const;
-export const agglayerRoutes: readonly FundingRoute[] = Object.freeze([
-  Object.freeze({ ...common, id: 'agglayer:sepolia:eth:miden-testnet:v1', symbol: 'ETH', destinationSymbol: 'ETH',
-    faucetId: '0x7c6d1dc7fb7045913d524bbef017f5' } as const),
-  Object.freeze({ ...common, id: 'agglayer:sepolia:usdc:miden-testnet:v1', symbol: 'USDC', destinationSymbol: 'USDC',
-    token: '0x2bb4ffd7e2c6d432b697554efd77fa13bdbefd69', faucetId: '0xb41aed8db850a3d140fc2079216c60' } as const),
 ]);
 type Attempt = { action: 'reset' | 'approve' | 'deposit'; after: string; hash?: Hex; from?: number };
 type Record = FundingRecord & { state: Attempt | null };
@@ -118,6 +113,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
       const call = build(record, state.action);
       if (receipt.blockNumber <= BigInt(state.after) || receipt.transactionHash.toLowerCase() !== hash.toLowerCase() ||
           !receipt.to || !isAddressEqual(receipt.to, call.to) || !isAddressEqual(receipt.from, sender) ||
+          tx.blockNumber !== receipt.blockNumber || tx.blockHash !== receipt.blockHash ||
           tx.hash.toLowerCase() !== hash.toLowerCase() || !tx.to || !isAddressEqual(tx.to, call.to) ||
           !isAddressEqual(tx.from, sender) || tx.value !== call.value || tx.input !== call.data) {
         throw new BridgeError('The Sepolia transaction does not match the reviewed transfer.');
@@ -150,7 +146,8 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
     if (state && (step === state.action || (state.action === 'approve' && step !== 'deposit'))) return { ...waiting, transfer: record };
     const message = step === 'reset' ? 'Reset the existing Sepolia allowance before approving the exact amount.'
       : step === 'approve' ? 'Approve only this deposit amount for Agglayer.' : 'Confirm the deposit on Ethereum Sepolia.';
-    return { transfer: record, step, message, approvalHash: hash };
+    return { transfer: record, step, message, approvalHash: hash,
+      details: [{ label: 'Agglayer bridge', value: agglayerBridge }] };
   }
 
   return {

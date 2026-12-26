@@ -1,10 +1,9 @@
 import {
   concatHex, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, getAbiItem, maxUint256,
-  pad, parseAbi, parseAbiParameters, size, stringToHex, toFunctionSignature, type Address, type Chain, type Hex,
+  pad, parseAbi, parseAbiParameters, size, stringToHex, toFunctionSignature, type Address, type Hex,
 } from 'viem';
-import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
 import { arcRoute, BridgeError, embeddedId, parseArcTransfer, xReserveAbi, type ArcAttempt } from '../arc.ts';
-import type { FundingCall, FundingOwner, FundingRecord, FundingRoute } from '../funding.ts';
+import type { FundingCall, FundingOwner, FundingRecord } from '../funding.ts';
 
 export const arcDomain = 26;
 export const executor = '0xEdC81040756AcCfF070c21D37b265b9D0b5Ba45e';
@@ -18,18 +17,9 @@ export const cctpAbi = parseAbi([
   'function paused() view returns (bool)',
 ]);
 
-function route(name: string, chain: Chain, domain: number, token: Address) {
-  return Object.freeze({
-    id: 'circle:' + name + ':miden-testnet:v1', provider: 'xreserve', chain, token, domain,
-    symbol: 'USDC', decimals: 6, destinationSymbol: 'USDCx', destinationDecimals: 6, faucetId: arcRoute.faucetId,
-  } as const satisfies FundingRoute & { domain: number });
-}
+import { cctpRoutes } from '../catalog.ts';
+export { cctpRoutes };
 
-export const cctpRoutes = Object.freeze([
-  route('sepolia', sepolia, 0, '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238'),
-  route('base-sepolia', baseSepolia, 6, '0x036CbD53842c5426634e7929541eC2318f3dCF7e'),
-  route('arbitrum-sepolia', arbitrumSepolia, 3, '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d'),
-]);
 export function sourceFor(id: string) {
   const source = cctpRoutes.find(r => r.id === id);
   if (!source) throw new BridgeError('Select a supported Circle Testnet route.');

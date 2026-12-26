@@ -81,13 +81,14 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     }
 
     signal.throwIfAborted();
-    if (allocation) {
+    const lock = await chain.lock(t);
+    if (allocation && (lock.balance === 0n || lock.timestamp < BigInt(expires))) {
       // Even if /compact lost its response, the nonce was saved before deposit.
       const midenTxId = await api.settlement(t, signal).catch(() => undefined);
       signal.throwIfAborted();
-      if (midenTxId) return status(t, 'settled', 'Epoch reports settlement. Verify the payment in your Miden account.', { midenTxId });
+      if (midenTxId && lock.balance === 0n) return status(t, 'settled', 'Epoch reports settlement. Verify the payment in your Miden account.', { midenTxId });
+      if (lock.balance === 0n) return status(t, 'pending', 'Waiting for Epoch to confirm the Miden transaction.');
     }
-    const lock = await chain.lock(t);
     if (lock.balance !== amount) {
       return status(t, 'pending', 'The Compact balance does not match this deposit. Check the original Epoch intent.');
     }

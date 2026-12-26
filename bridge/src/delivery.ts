@@ -25,8 +25,8 @@ export function readNonce(response: unknown, transfer: ArcTransfer): Hex | undef
   return nonce;
 }
 
-export async function fetchAttestation(hash: Hex, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch('https://xreserve-api-testnet.circle.com/v1/attestations?txHash=' + hash,
+export async function fetchAttestation(hash: Hex, signal: AbortSignal, request = fetch): Promise<unknown> {
+  const response = await request('https://xreserve-api-testnet.circle.com/v1/attestations?txHash=' + hash,
     { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       redirect: 'error', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
   if (response.status === 404) return { attestations: [] };

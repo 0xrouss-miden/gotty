@@ -1,171 +1,76 @@
-import {
-  createPublicClient, decodeFunctionResult, erc20Abi, http, isAddressEqual, parseEventLogs, TransactionReceiptNotFoundError,
-  type Address, type Hex, type TransactionReceipt, type Transport,
-} from 'viem';
-import {
-  arcCall, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
-  type ArcCall, type ArcStep, type ArcTransfer,
-} from './arc.ts';
-import { dispatchPrepared } from './dispatch.ts';
-import { arcNoteId, fetchAttestation, readNonce, readNoteBlock, validateRecipient } from './delivery.ts';
+export * from './arc-client.ts';
+export type * from './funding.ts';
+export { testnetRoutes, fundingRoute, directArc, agglayerRoutes, cctpRoutes, epochRoutes } from './catalog.ts';
 
-export {
-  ArcRequestDeclined, arcRoute, arcTestnet, BridgeError, parseArcTransfer, prepareArcDeposit,
-  type ArcCall, type ArcStep, type ArcTransfer,
-} from './arc.ts';
+import { arcRoute, arcTestnet, BridgeError, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './arc.ts';
+import { createArcBridge, type ArcStatus } from './arc-client.ts';
+import { directArc, fundingRoute } from './catalog.ts';
+import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
 
-export type ArcStatus = { transfer: ArcTransfer } & (
-  | { step: ArcStep | 'approving' | 'depositing' | 'attesting' }
-  | { step: 'reverted'; action: ArcStep }
-  | { step: 'delivering'; noteId: Hex }
-  | { step: 'delivered'; noteId: Hex; block: number }
-);
-
-export interface ArcServices {
-  transport?: Transport;
-  midenRpcUrl?: string;
-  getAttestation?: (hash: Hex, signal: AbortSignal) => Promise<unknown>;
-  getNoteBlock?: (noteId: Hex, signal: AbortSignal) => Promise<number | undefined>;
+function wrap({ route, sender, recipient, amount, ...state }: ArcTransfer): FundingRecord {
+  return { route, sender, recipient, amount, output: amount, state };
 }
 
-export interface ArcSubmission {
-  signal: AbortSignal;
-  /** Atomically compare with the previous record and durably replace it. Throw on a conflict. */
-  save: (next: ArcTransfer, previous: ArcTransfer) => Promise<void>;
-  /** Check selected account and chain. Network switching and step-up consent belong here. */
-  prepareWallet: (sender: Address, signal: AbortSignal, call: ArcCall) => Promise<void>;
-  /** Dispatch once. A local signer must await beforeBroadcast with its hash before sending signed bytes. */
-  send: (call: ArcCall, signal: AbortSignal, beforeBroadcast: (hash: Hex) => Promise<void>) => Promise<Hex>;
+function unwrap(value: unknown, owner: FundingOwner) {
+  const { route, sender, recipient, amount, output, state } = (value ?? {}) as FundingRecord;
+  // Accept the original Arc-only record on an upgrade.
+  if (state === undefined && output === undefined) return parseArcTransfer(value, owner);
+  if (!state || typeof state !== 'object' || Array.isArray(state) || amount !== output) throw new BridgeError('Invalid Arc transfer.');
+  return parseArcTransfer({ ...state, route, sender, recipient, amount }, owner);
 }
 
-const { xReserve, usdc, faucetId, midenDomain } = arcRoute;
+const messages: Record<ArcStatus['step'], string> = {
+  approve: 'Approve the exact amount of USDC for Circle xReserve. The deposit is a separate transaction.',
+  approving: 'Waiting for the original USDC approval on Arc.',
+  deposit: 'Your USDC allowance covers this deposit. Confirm it on Arc Testnet.',
+  depositing: 'Checking the original deposit on Arc. Do not send another deposit.',
+  attesting: 'Arc confirmed the deposit. Waiting for Circle’s attestation.',
+  delivering: 'Circle attested the deposit. Waiting for the exact USDCx note on Miden.',
+  delivered: 'Your USDCx note arrived. Review and claim it to make the funds spendable.',
+  reverted: 'Arc reverted this transaction. No deposit was completed.',
+};
 
-function matchesDeposit(receipt: TransactionReceipt, transfer: ArcTransfer) {
-  const events = parseEventLogs({ abi: xReserveAbi, eventName: 'DepositedToRemote', strict: true,
-    logs: receipt.logs.filter(log => isAddressEqual(log.address, xReserve) && !log.removed) });
-  if (events.length !== 1) return false;
-  const { args } = events[0];
-  return args.remoteDomain === midenDomain && args.value === BigInt(transfer.amount) && args.maxFee === 0n &&
-    args.hookData === '0x' && isAddressEqual(args.localDepositor, transfer.sender) && isAddressEqual(args.localToken, usdc) &&
-    args.remoteToken === embeddedId(faucetId) && args.remoteRecipient === embeddedId(transfer.recipient);
+export function createArcProvider(services: FundingServices = {}): FundingProvider {
+  const bridge = createArcBridge({ transport: services.transport?.(arcTestnet), midenRpcUrl: services.midenRpcUrl,
+    getNoteBlock: services.getNoteBlock, fetch: services.fetch });
+  return {
+    routes: [directArc],
+    parse: (value, owner) => wrap(unwrap(value, owner)),
+    async quote(input, signal) {
+      signal.throwIfAborted();
+      if (input.route !== directArc.id) throw new BridgeError('Select Arc Testnet.');
+      return wrap(prepareArcDeposit(input));
+    },
+    async check(input, signal, recoveredHash): Promise<ProviderStatus> {
+      const status = await bridge.check(unwrap(input, input), signal, recoveredHash);
+      const { step, transfer } = status;
+      const attempt = transfer.deposit ?? transfer.approval;
+      return {
+        transfer: wrap(transfer), message: messages[step],
+        step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'delivered' ? step : 'pending',
+        sourceHash: transfer.deposit?.hash, approvalHash: transfer.approval?.hash,
+        recoverHash: (step === 'approving' || step === 'depositing') && !attempt?.hash,
+        ...(step === 'delivered' && { noteId: status.noteId, block: status.block }),
+        details: [{ label: 'Circle fee limit', value: '0 USDC' }, { label: 'Circle xReserve contract', value: arcRoute.xReserve }],
+      };
+    },
+    async submit(input, action, options) {
+      if (action !== 'approve' && action !== 'deposit') throw new BridgeError('Invalid Arc action.');
+      return wrap(await bridge.submit(unwrap(input, input), action, {
+        signal: options.signal,
+        save: (next, previous) => options.save(wrap(next), wrap(previous)),
+        prepareWallet: (sender, signal, call) => options.prepareWallet(sender, signal, { ...call, value: 0n }),
+        send: (call, signal, recordHash) => options.send({ ...call, value: 0n }, signal, recordHash),
+      }));
+    },
+  };
 }
 
-export function createArcBridge(services: ArcServices = {}) {
-  const client = createPublicClient({ chain: arcTestnet, transport: services.transport ?? http(undefined, { retryCount: 0 }) });
-  const attestation = services.getAttestation ?? fetchAttestation;
-  const url = services.midenRpcUrl ?? 'https://rpc.testnet.miden.io';
-  const noteBlock = services.getNoteBlock ?? ((id: Hex) => readNoteBlock(id, url));
-
-  async function allowance(sender: Address) {
-    return client.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [sender, xReserve] });
-  }
-
-  async function receiptFor(hash: Hex) {
-    try { return await client.getTransactionReceipt({ hash }); }
-    catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }
-  }
-
-  // A browser wallet can broadcast before returning its hash. Look for an exact
-  // event since the checkpoint. For older attempts the user can supply a hash.
-  async function findDeposit(transfer: ArcTransfer, after: bigint) {
-    const tip = await client.getBlockNumber({ cacheTime: 0 });
-    if (tip <= after) return;
-    const logs = await client.getLogs({ address: xReserve, event: xReserveAbi[3], strict: true,
-      fromBlock: after + 1n, toBlock: tip > after + 1000n ? after + 1000n : tip, args: { localDepositor: transfer.sender, localToken: usdc,
-        remoteRecipient: embeddedId(transfer.recipient) } });
-    const matches = logs.filter(log => log.args.value === BigInt(transfer.amount) && log.args.remoteDomain === midenDomain);
-    if (matches.length === 1) return matches[0].transactionHash;
-  }
-
-  async function inspect(transfer: ArcTransfer, signal: AbortSignal, recoveredHash?: Hex): Promise<ArcStatus> {
-    signal.throwIfAborted();
-    if (await client.getChainId() !== arcTestnet.id) throw new BridgeError('Expected Arc Testnet.');
-    signal.throwIfAborted();
-    const amount = BigInt(transfer.amount);
-    const attempt = transfer.deposit ?? transfer.approval;
-    const action = transfer.deposit ? 'deposit' : 'approve';
-    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt || attempt.hash)) throw new BridgeError('Enter the missing Arc transaction hash.');
-    if (!attempt) return { transfer, step: await allowance(transfer.sender) >= amount ? 'deposit' : 'approve' };
-    const after = BigInt(attempt.afterBlock);
-    // Providers can disable log scans. Keep the manual hash path available.
-    const hash = attempt.hash ?? recoveredHash ?? (action === 'deposit' ? await findDeposit(transfer, after).catch(() => undefined) : undefined);
-    const receipt = hash && await receiptFor(hash);
-    if (!receipt || !hash) {
-      if (recoveredHash) throw new BridgeError('No confirmed Arc transaction was found for this hash yet.');
-      if (action === 'approve' && !attempt.hash && await allowance(transfer.sender) >= amount) return { step: 'deposit', transfer };
-      return { step: action === 'deposit' ? 'depositing' : 'approving', transfer };
-    }
-    const call = arcCall(transfer, action);
-    if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase() || receipt.blockNumber <= after ||
-        !receipt.to || !isAddressEqual(receipt.to, call.to) || !isAddressEqual(receipt.from, transfer.sender)) {
-      throw new BridgeError('The Arc receipt does not match the reviewed transfer.');
-    }
-    if (!attempt.hash) {
-      const tx = await client.getTransaction({ hash });
-      if (tx.input !== call.data || tx.value !== 0n || !tx.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(tx.from, call.from)) {
-        throw new BridgeError('This transaction does not match the reviewed Arc call.');
-      }
-      transfer = parseArcTransfer({ ...transfer, [action === 'approve' ? 'approval' : 'deposit']: { ...attempt, hash } }, transfer);
-    }
-    if (receipt.status === 'reverted') return { step: 'reverted', action, transfer };
-    if (receipt.status !== 'success') throw new BridgeError('Arc transaction status unavailable.');
-    if (action === 'approve') {
-      if (await allowance(transfer.sender) < amount) throw new BridgeError('Arc has not confirmed enough USDC allowance.');
-      return { step: 'deposit', transfer };
-    }
-    if (!matchesDeposit(receipt, transfer)) throw new BridgeError('The xReserve event does not match this deposit.');
-    // Let the host persist a recovered hash before depending on Circle or Miden.
-    if (!attempt.hash) return { step: 'attesting', transfer };
-    signal.throwIfAborted();
-    const nonce = readNonce(await attestation(hash, signal), transfer);
-    if (!nonce) return { step: 'attesting', transfer };
-    const noteId = await arcNoteId(transfer, nonce);
-    signal.throwIfAborted();
-    const block = await noteBlock(noteId, signal);
-    if (block === undefined) return { step: 'delivering', transfer, noteId };
-    if (!Number.isSafeInteger(block) || block < 0 || block > 0xffffffff) throw new BridgeError('Invalid Miden inclusion block.');
-    return { step: 'delivered', transfer, noteId, block };
-  }
-
-  /** Read only, even when called with a saved pre-prompt checkpoint. */
-  async function check(saved: ArcTransfer, signal: AbortSignal, recoveredHash?: Hex) {
-    const status = await inspect(parseArcTransfer(saved, saved), signal, recoveredHash);
-    signal.throwIfAborted();
-    return status;
-  }
-
-  /** Each invocation requires explicit consent for one specific action. */
-  async function submit(saved: ArcTransfer, step: ArcStep, options: ArcSubmission): Promise<ArcTransfer> {
-    const { signal, prepareWallet } = options;
-    const { transfer, step: required } = await check(saved, signal);
-    if ((step !== 'approve' && step !== 'deposit') || step !== required) throw new BridgeError('Check this transfer before continuing.');
-    await validateRecipient(transfer.recipient);
-    signal.throwIfAborted();
-    const [registered, remote, balance] = await Promise.all([
-      client.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'isRemoteDomainRegistered', args: [midenDomain] }),
-      client.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'getRemoteToken', args: [midenDomain, usdc] }),
-      client.readContract({ address: usdc, abi: erc20Abi, functionName: 'balanceOf', args: [transfer.sender] }),
-    ]);
-    if (!registered || remote !== embeddedId(faucetId)) throw new BridgeError('Arc does not confirm the Miden Testnet USDCx issuer.');
-    if (balance <= BigInt(transfer.amount)) throw new BridgeError('Keep some USDC on Arc Testnet to pay gas. Try a smaller amount.');
-    signal.throwIfAborted();
-    const call = arcCall(transfer, step);
-    await prepareWallet(transfer.sender, signal, call);
-    signal.throwIfAborted();
-    const afterBlock = String(await client.getBlockNumber({ cacheTime: 0 }));
-    const { data } = await client.call({ account: call.from, to: call.to, data: call.data });
-    if (step === 'approve' && (!data || !decodeFunctionResult({ abi: erc20Abi, functionName: 'approve', data }))) {
-      throw new BridgeError('Arc refused the USDC approval.');
-    }
-    if ((await allowance(transfer.sender) >= BigInt(transfer.amount)) !== (step === 'deposit')) {
-      throw new BridgeError('The USDC allowance changed. Check this transfer again.');
-    }
-    signal.throwIfAborted();
-    const key = step === 'approve' ? 'approval' : 'deposit';
-    return dispatchPrepared(transfer, call, options, hash => parseArcTransfer({
-      ...transfer, [key]: { afterBlock, ...(hash && { hash }) },
-    }, transfer));
-  }
-
-  return { check, submit };
+/** Resolve from the pinned catalog. Never take a provider or URL from a receipt. */
+export async function fundingProvider(id: string, services: FundingServices = {}): Promise<FundingProvider> {
+  const route = fundingRoute(id);
+  if (route.id === directArc.id) return createArcProvider(services);
+  if (route.provider === 'agglayer') return (await import('./agglayer.ts')).createAgglayerProvider(services);
+  if (route.provider === 'epoch') return (await import('./epoch.ts')).createEpochProvider(services);
+  return (await import('./cctp.ts')).createCctpProvider(services);
 }
