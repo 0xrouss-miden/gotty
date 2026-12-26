@@ -35,7 +35,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
   async function inspect(t: EpochRecord, signal: AbortSignal, recoveredHash?: Hex) {
     signal.throwIfAborted();
     const latest = actions.filter(action => t.state[action]).at(-1);
-    if (recoveredHash !== undefined && (!latest || t.state[latest]?.hash || !isHash(recoveredHash))) {
+    if (recoveredHash !== undefined && (!latest || !isHash(recoveredHash))) {
       throw new BridgeError('Enter the missing Sepolia transaction hash.');
     }
     await chain.network();
@@ -49,8 +49,8 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       const attempt = t.state[latest]!;
       const receipt = await chain.receipt(t, latest, recoveredHash);
       if (!receipt) return status(t, 'pending', 'Check the original Sepolia transaction. Do not send it again.',
-        { recoverHash: !attempt.hash });
-      if (!attempt.hash) {
+        { recoverHash: true });
+      if (receipt.transactionHash.toLowerCase() !== attempt.hash?.toLowerCase()) {
         const saved = update(t, { [latest]: { ...attempt, hash: receipt.transactionHash } });
         return status(saved, 'pending', 'Found the original Sepolia transaction. Check it again after saving.');
       }
@@ -73,7 +73,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       }
       if (allowance >= amount) return status(t, 'deposit', 'Deposit the reviewed tokens and register the minimum payout with The Compact.');
       if (latest === 'approve' || (latest === 'reset' && allowance !== 0n)) {
-        return status(t, 'pending', 'The confirmed transaction did not establish the expected allowance. Check the token approval.');
+        return status(t, 'expired', 'The confirmed allowance is too low. Review the amount again.');
       }
       return allowance === 0n
         ? status(t, 'approve', 'Approve the exact Sepolia amount for The Compact.')

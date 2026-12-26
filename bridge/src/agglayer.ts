@@ -1,11 +1,11 @@
 import {
   createPublicClient, encodeFunctionData, erc20Abi, getAddress, http, isAddress, isAddressEqual,
-  parseAbi, parseEventLogs, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hex,
+  parseAbi, parseEventLogs, zeroAddress, type Address, type Hex,
 } from 'viem';
 import { agglayerRoutes } from './catalog.ts';
 import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from './arc.ts';
-import { logsAt, verifySourceCall } from './receipt.ts';
+import { logsAt, sourceReceipt } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import { validateRecipient } from './delivery.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './agglayer-note.ts';
@@ -97,20 +97,17 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
     const { token, faucetId } = routeFor(record.route);
     await network(false);
     signal.throwIfAborted();
-    if (recoveredHash !== undefined && (!state || state.hash || !isHash(recoveredHash))) throw new BridgeError('Enter the missing Sepolia transaction hash.');
+    if (recoveredHash !== undefined && (!state || !isHash(recoveredHash))) throw new BridgeError('Enter the missing Sepolia transaction hash.');
     const hash = state?.hash ?? recoveredHash;
     const deposit = state?.action === 'deposit';
     const waiting: ProviderStatus = { transfer: record, step: 'pending', recoverHash: !hash,
       ...(deposit ? { sourceHash: hash } : { approvalHash: hash }), message: 'Checking the original Sepolia transaction.' };
     if (state && hash) {
-      const receipt = await client.getTransactionReceipt({ hash }).catch(error => {
-        if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
-      });
-      if (!receipt) {
-        if (recoveredHash) throw new BridgeError('This transaction has no Sepolia receipt yet.');
-        return waiting;
-      }
-      verifySourceCall('Agglayer', build(record, state.action), hash, BigInt(state.after), receipt, await client.getTransaction({ hash }));
+      const receipt = await sourceReceipt(client, 'Agglayer', build(record, state.action), BigInt(state.after), state.hash, recoveredHash);
+      if (!receipt) return { ...waiting, recoverHash: true };
+      const hash = receipt.transactionHash;
+      if (deposit) waiting.sourceHash = hash;
+      else waiting.approvalHash = hash;
       record = parse({ ...record, state: { ...state, hash } }, record);
       if (receipt.status === 'reverted') return { ...waiting, transfer: record, step: 'reverted', message: 'Sepolia reverted this transaction.' };
       if (deposit) {
@@ -135,10 +132,13 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
       }
     } else if (deposit) return waiting;
     const step = await nextStep(record);
-    if (state && (step === state.action || (state.action === 'approve' && step !== 'deposit'))) return { ...waiting, transfer: record };
+    if (state && (step === state.action || (state.action === 'approve' && step !== 'deposit'))) {
+      if (hash) return { ...waiting, transfer: record, step: 'expired', message: 'The allowance is too low. Review the amount again.' };
+      return { ...waiting, transfer: record };
+    }
     const message = step === 'reset' ? 'Reset the existing Sepolia allowance before approving the exact amount.'
       : step === 'approve' ? 'Approve only this deposit amount for Agglayer.' : 'Confirm the deposit on Ethereum Sepolia.';
-    return { transfer: record, step, message, approvalHash: hash,
+    return { transfer: record, step, message, approvalHash: record.state?.hash,
       details: [{ label: 'Agglayer bridge', value: agglayerBridge }] };
   }
 

@@ -3,11 +3,11 @@ import {
 } from 'viem';
 import { arcRoute, ArcRequestDeclined, arcTestnet, BridgeError, embeddedId, isHash, xReserveAbi } from './arc.ts';
 import { validateRecipient } from './delivery.ts';
-import { verifySourceCall } from './receipt.ts';
+import { sourceReceipt } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
 import { connect, deadline, quote, verifyFee } from './cctp/circle.ts';
-import { delivery, readBurn, receiptFor } from './cctp/delivery.ts';
+import { delivery, readBurn } from './cctp/delivery.ts';
 import { callFor, cctpAbi, cctpRoutes, executor, handler, parse, sourceFor, spender, total, type Transfer } from './cctp/terms.ts';
 
 export { cctpRoutes } from './cctp/terms.ts';
@@ -57,19 +57,15 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
     const { approval, deposit } = t.state;
     const pending = { transfer: t, approvalHash: approval?.hash, sourceHash: deposit?.hash, step: 'pending' as const };
     const attempt = deposit ?? approval;
-    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt || attempt.hash)) {
+    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt)) {
       throw new BridgeError('Enter the missing transaction hash from the original wallet.');
     }
     if (attempt) {
       const action = deposit ? 'deposit' : 'approve';
-      const hash = attempt.hash ?? recoveredHash;
-      if (!hash) return { ...pending, recoverHash: true, message: 'Find the original transaction hash in your wallet.' };
-      const receipt = await receiptFor(client, hash);
-      if (!receipt) {
-        if (recoveredHash) throw new BridgeError('No confirmed transaction was found for this hash yet.');
-        return { ...pending, message: deposit ? 'Waiting for the Circle burn.' : 'Waiting for the USDC approval.' };
-      }
-      verifySourceCall('Circle', callFor(t, action), hash, BigInt(attempt.afterBlock), receipt, await client.getTransaction({ hash }));
+      const receipt = await sourceReceipt(client, 'Circle', callFor(t, action), BigInt(attempt.afterBlock), attempt.hash, recoveredHash);
+      if (!receipt) return { ...pending, recoverHash: true,
+        message: deposit ? 'Waiting for the Circle burn.' : 'Waiting for the USDC approval.' };
+      const hash = receipt.transactionHash;
       const source = deposit && receipt.status === 'success' ? readBurn(receipt, t) : undefined;
       // Let the host durably save the original hash before any Circle/Miden reads.
       if (recoveredHash) return { ...pending, transfer: checkpoint(t, action, attempt.afterBlock, hash),
@@ -80,7 +76,7 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
     }
     const [enough, until] = await Promise.all([approved(client, t), deadline(services, t, signal), verifyFee(client, t)]);
     if (performance.now() >= until) return { ...pending, step: 'expired', message: 'Review a new Circle quote before sending.' };
-    if (approval && !enough) throw new BridgeError('The confirmed allowance no longer covers the amount and fee.');
+    if (approval && !enough) return { ...pending, step: 'expired', message: 'The allowance is too low. Review the amount and fee again.' };
     return { ...pending, step: enough ? 'deposit' : 'approve', details: details(t),
       message: enough ? 'Burn USDC and forward it through Arc to Miden.' : 'Approve the amount plus Circle’s USDC fee.' };
   }

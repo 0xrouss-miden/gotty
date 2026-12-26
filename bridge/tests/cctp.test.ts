@@ -26,7 +26,7 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     assert.equal((await check()).approvalHash, approvalHash);
     await assert.rejects(submit('approve'), BridgeError);
     state.approved = true;
-    await assert.rejects(check(), /allowance/);
+    assert.equal((await check()).step, 'expired');
     state.allowance = total;
     assert.equal((await check()).step, 'deposit');
     await submit('deposit');

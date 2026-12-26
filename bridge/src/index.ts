@@ -27,6 +27,7 @@ const messages: Record<ArcStatus['step'], string> = {
   attesting: 'Arc confirmed the deposit. Waiting for Circle’s attestation.',
   delivering: 'Circle attested the deposit. Waiting for the exact USDCx note on Miden.',
   delivered: 'Your USDCx note arrived. Review and claim it to make the funds spendable.',
+  expired: 'The allowance is too low. Review the deposit amount again.',
   reverted: 'Arc reverted this transaction. No deposit was completed.',
 };
 
@@ -44,12 +45,11 @@ export function createArcProvider(services: FundingServices = {}): FundingProvid
     async check(input, signal, recoveredHash): Promise<ProviderStatus> {
       const status = await bridge.check(unwrap(input, input), signal, recoveredHash);
       const { step, transfer } = status;
-      const attempt = transfer.deposit ?? transfer.approval;
       return {
         transfer: wrap(transfer), message: messages[step],
-        step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'delivered' ? step : 'pending',
+        step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'expired' || step === 'delivered' ? step : 'pending',
         sourceHash: transfer.deposit?.hash, approvalHash: transfer.approval?.hash,
-        recoverHash: (step === 'approving' || step === 'depositing') && !attempt?.hash,
+        recoverHash: step === 'approving' || step === 'depositing',
         ...(step === 'delivered' && { noteId: status.noteId, block: status.block }),
         details: [{ label: 'Circle fee limit', value: '0 USDC' }, { label: 'Circle xReserve contract', value: arcRoute.xReserve }],
       };

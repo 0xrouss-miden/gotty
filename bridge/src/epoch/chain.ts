@@ -1,11 +1,11 @@
 import {
   createPublicClient, encodeFunctionData, erc20Abi, http, isAddressEqual, parseAbi, parseEventLogs, toHex,
-  TransactionReceiptNotFoundError, type Hex, type TransactionReceipt,
+  type Hex, type TransactionReceipt,
 } from 'viem';
 import { sepolia } from 'viem/chains';
 import { BridgeError, isHash } from '../arc.ts';
 import type { FundingCall, FundingServices } from '../funding.ts';
-import { logsAt, verifySourceCall } from '../receipt.ts';
+import { logsAt, sourceReceipt } from '../receipt.ts';
 import { compact, lockId, lockTag, routeFor, typehash, type EpochRecord, type WalletAction } from './intent.ts';
 
 const abi = parseAbi([
@@ -98,18 +98,9 @@ export function epochChain(services: FundingServices) {
   async function receipt(t: EpochRecord, action: WalletAction, recoveredHash?: Hex) {
     const attempt = t.state[action]!;
     const after = BigInt(attempt.afterBlock);
-    const hash = attempt.hash ?? recoveredHash ??
-      (action === 'deposit' ? await findDeposit(t, after).catch(() => undefined) : undefined);
-    if (!hash) return;
-    if (!isHash(hash)) throw new BridgeError('Enter the original Sepolia transaction hash.');
-    const result = await client.getTransactionReceipt({ hash }).catch(error => {
-      if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
-    });
-    if (!result) {
-      if (recoveredHash) throw new BridgeError('No confirmed Sepolia transaction was found for this hash yet.');
-      return;
-    }
-    verifySourceCall('Epoch', walletCall(t, action), hash, after, result, await client.getTransaction({ hash }));
+    const result = await sourceReceipt(client, 'Epoch', walletCall(t, action), after, attempt.hash,
+      recoveredHash, action === 'deposit' ? () => findDeposit(t, after) : undefined);
+    if (!result) return;
     if (result.status === 'success') evidence(t, action, result);
     return result;
   }

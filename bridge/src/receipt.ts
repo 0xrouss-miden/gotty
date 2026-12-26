@@ -1,22 +1,67 @@
-import { isAddressEqual, type Address, type Hex, type Transaction, type TransactionReceipt } from 'viem';
+import {
+  isAddressEqual, TransactionNotFoundError, TransactionReceiptNotFoundError,
+  type Address, type Hex, type PublicClient, type TransactionReceipt,
+} from 'viem';
 import { BridgeError, isHash } from './arc.ts';
 import type { FundingCall } from './funding.ts';
 
-/** A reverted call can close tracking too. Apply the same identity checks to
- * persisted, discovered and user-supplied hashes before inspecting the result. */
-export function verifySourceCall(provider: string, call: FundingCall, hash: Hex, after: bigint,
-  receipt: TransactionReceipt, tx: Transaction) {
+type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
+
+export function logsAt(receipt: TransactionReceipt, address: Address) {
+  return receipt.logs.filter(log => !log.removed && isAddressEqual(address, log.address) &&
+    log.transactionHash.toLowerCase() === receipt.transactionHash.toLowerCase() && log.blockNumber === receipt.blockNumber);
+}
+
+async function read(client: Source, hash: Hex) {
+  try { return await client.getTransactionReceipt({ hash }); }
+  catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }
+}
+
+// Wallets can edit the ERC-20 spending cap. Require the exact approve method
+// and spender, then use live allowance for the next step. Deposits stay exact.
+function sameInput(expected: Hex, actual: Hex) {
+  const lower = actual.toLowerCase();
+  if (lower === expected.toLowerCase()) return true;
+  return expected.startsWith('0x095ea7b3') && expected.length === 138 && lower.length === 138 &&
+    lower.slice(0, 74) === expected.slice(0, 74).toLowerCase();
+}
+
+/** Never replace a mined hash. An unresolved hash may have been sped up.
+ * Re-establish the complete call and, if available, its original nonce. */
+export async function sourceReceipt(client: Source, provider: string, call: FundingCall, after: bigint,
+  original?: Hex, supplied?: Hex, discover?: () => Promise<Hex | undefined>) {
+  if (supplied !== undefined && (!isHash(supplied) || supplied.toLowerCase() === original?.toLowerCase())) {
+    throw new BridgeError('Enter the missing transaction hash or its confirmed replacement.');
+  }
+  let hash = original;
+  let receipt = hash && await read(client, hash);
+  if (receipt && supplied) throw new BridgeError('The original transaction is already confirmed.');
+  if (!receipt) {
+    hash = supplied ?? await discover?.().catch(() => undefined);
+    if (!hash || hash.toLowerCase() === original?.toLowerCase()) return;
+    if (!isHash(hash)) throw new BridgeError('Invalid source transaction hash.');
+    receipt = await read(client, hash);
+    if (!receipt) {
+      if (supplied) throw new BridgeError('No confirmed receipt was found for this hash yet.');
+      return;
+    }
+  }
+  if (!hash) return;
+  const tx = await client.getTransaction({ hash });
   if (receipt.blockNumber <= after || !isHash(receipt.blockHash) || tx.blockNumber !== receipt.blockNumber ||
       tx.blockHash !== receipt.blockHash || receipt.transactionHash.toLowerCase() !== hash.toLowerCase() ||
-      tx.hash.toLowerCase() !== hash.toLowerCase() || tx.value !== call.value || tx.input.toLowerCase() !== call.data.toLowerCase() ||
+      tx.hash.toLowerCase() !== hash.toLowerCase() || tx.value !== call.value || !sameInput(call.data, tx.input) ||
       !tx.to || !receipt.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(receipt.to, call.to) ||
       !isAddressEqual(tx.from, call.from) || !isAddressEqual(receipt.from, call.from) ||
       (receipt.status !== 'success' && receipt.status !== 'reverted')) {
     throw new BridgeError('This transaction does not match the reviewed ' + provider + ' call.');
   }
-}
-
-export function logsAt(receipt: TransactionReceipt, address: Address) {
-  return receipt.logs.filter(log => !log.removed && isAddressEqual(address, log.address) &&
-    log.transactionHash.toLowerCase() === receipt.transactionHash.toLowerCase() && log.blockNumber === receipt.blockNumber);
+  if (original && hash !== original) {
+    const prior = await client.getTransaction({ hash: original }).catch(error => {
+      if (!(error instanceof TransactionNotFoundError)) throw error;
+    });
+    if (prior ? prior.nonce !== tx.nonce || !isAddressEqual(prior.from, call.from) || prior.blockNumber !== null :
+      receipt.status !== 'success') throw new BridgeError('Check the original transaction and its replacement in your wallet.');
+  }
+  return receipt;
 }

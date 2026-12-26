@@ -1,12 +1,12 @@
 import {
-  createPublicClient, decodeFunctionResult, erc20Abi, http, isAddressEqual, parseEventLogs, TransactionReceiptNotFoundError,
+  createPublicClient, decodeFunctionResult, erc20Abi, http, isAddressEqual, parseEventLogs,
   type Address, type Hex, type TransactionReceipt, type Transport,
 } from 'viem';
 import {
   arcCall, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
   type ArcCall, type ArcStep, type ArcTransfer,
 } from './arc.ts';
-import { logsAt, verifySourceCall } from './receipt.ts';
+import { logsAt, sourceReceipt } from './receipt.ts';
 import { dispatchPrepared } from './dispatch.ts';
 import { arcNoteId, fetchAttestation, readNonce, readNoteBlock, validateRecipient } from './delivery.ts';
 
@@ -17,6 +17,7 @@ export {
 
 export type ArcStatus = { transfer: ArcTransfer } & (
   | { step: ArcStep | 'approving' | 'depositing' | 'attesting' }
+  | { step: 'expired' }
   | { step: 'reverted'; action: ArcStep }
   | { step: 'delivering'; noteId: Hex }
   | { step: 'delivered'; noteId: Hex; block: number }
@@ -62,11 +63,6 @@ export function createArcBridge(services: ArcServices = {}) {
     return client.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [sender, xReserve] });
   }
 
-  async function receiptFor(hash: Hex) {
-    try { return await client.getTransactionReceipt({ hash }); }
-    catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }
-  }
-
   // A browser wallet can broadcast before returning its hash. Look for an exact
   // event since the checkpoint. For older attempts the user can supply a hash.
   async function findDeposit(transfer: ArcTransfer, after: bigint) {
@@ -86,30 +82,28 @@ export function createArcBridge(services: ArcServices = {}) {
     const amount = BigInt(transfer.amount);
     const attempt = transfer.deposit ?? transfer.approval;
     const action = transfer.deposit ? 'deposit' : 'approve';
-    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt || attempt.hash)) throw new BridgeError('Enter the missing Arc transaction hash.');
+    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt)) throw new BridgeError('Enter the missing Arc transaction hash.');
     if (!attempt) return { transfer, step: await allowance(transfer.sender) >= amount ? 'deposit' : 'approve' };
     const after = BigInt(attempt.afterBlock);
-    // Providers can disable log scans. Keep the manual hash path available.
-    const hash = attempt.hash ?? recoveredHash ?? (action === 'deposit' ? await findDeposit(transfer, after).catch(() => undefined) : undefined);
-    const receipt = hash && await receiptFor(hash);
-    if (!receipt || !hash) {
-      if (recoveredHash) throw new BridgeError('No confirmed Arc transaction was found for this hash yet.');
+    const receipt = await sourceReceipt(client, 'Arc', { ...arcCall(transfer, action), value: 0n },
+      after, attempt.hash, recoveredHash, action === 'deposit' ? () => findDeposit(transfer, after) : undefined);
+    if (!receipt) {
       if (action === 'approve' && !attempt.hash && await allowance(transfer.sender) >= amount) return { step: 'deposit', transfer };
       return { step: action === 'deposit' ? 'depositing' : 'approving', transfer };
     }
-    const call = arcCall(transfer, action);
-    verifySourceCall('Arc', { ...call, value: 0n }, hash, after, receipt, await client.getTransaction({ hash }));
-    if (!attempt.hash) {
+    const hash = receipt.transactionHash;
+    const updated = hash.toLowerCase() !== attempt.hash?.toLowerCase();
+    if (updated) {
       transfer = parseArcTransfer({ ...transfer, [action === 'approve' ? 'approval' : 'deposit']: { ...attempt, hash } }, transfer);
     }
     if (receipt.status === 'reverted') return { step: 'reverted', action, transfer };
     if (action === 'approve') {
-      if (await allowance(transfer.sender) < amount) throw new BridgeError('Arc has not confirmed enough USDC allowance.');
+      if (await allowance(transfer.sender) < amount) return { step: 'expired', transfer };
       return { step: 'deposit', transfer };
     }
     if (!matchesDeposit(receipt, transfer)) throw new BridgeError('The xReserve event does not match this deposit.');
     // Let the host persist a recovered hash before depending on Circle or Miden.
-    if (!attempt.hash) return { step: 'attesting', transfer };
+    if (updated) return { step: 'attesting', transfer };
     signal.throwIfAborted();
     const nonce = readNonce(await attestation(hash, signal), transfer);
     if (!nonce) return { step: 'attesting', transfer };
