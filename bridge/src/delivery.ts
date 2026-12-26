@@ -34,7 +34,7 @@ export async function fetchAttestation(hash: Hex, signal: AbortSignal): Promise<
   return response.json();
 }
 
-function handles() {
+export function handles() {
   const resources: { free(): void }[] = [];
   return {
     keep<T extends { free(): void }>(value: T) { resources.push(value); return value; },
@@ -48,26 +48,33 @@ export async function validateRecipient(id: Hex) {
   catch { throw new BridgeError('Invalid Miden account ID.'); }
 }
 
-// Match the Miden xReserve mint note. Use the SDK's own P2ID template so
-// the script and account storage track the version used for the claim.
-export async function arcNoteId(transfer: ArcTransfer, nonce: Hex): Promise<Hex> {
+export function littleEndianWords(hex: Hex) {
+  const bytes = hexToBytes(hex);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return Array.from({ length: bytes.length / 4 }, (_, i) => BigInt(view.getUint32(i * 4, true)));
+}
+
+export function arcNoteId(transfer: ArcTransfer, nonce: Hex) {
+  return publicMintNote(arcRoute.faucetId, transfer.recipient, BigInt(transfer.amount), littleEndianWords(nonce));
+}
+
+// Both bridges use a faucet-issued P2ID with a provider-specific serial.
+export async function publicMintNote(issuer: Hex, account: Hex, amount: bigint, inputs: bigint[]): Promise<Hex> {
   const sdk = await import('@miden-sdk/miden-sdk');
   const { keep, close } = handles();
   try {
-    const bytes = hexToBytes(nonce);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const limbs = new sdk.FeltArray(); // Consumed by hashElements.
-    for (let i = 0; i < 8; i++) limbs.push(keep(new sdk.Felt(BigInt(view.getUint32(i * 4, true)))));
+    for (const input of inputs) limbs.push(keep(new sdk.Felt(input)));
     const serial = keep(sdk.Poseidon2.hashElements(limbs));
-    const faucet = keep(sdk.AccountId.fromHex(arcRoute.faucetId));
-    const target = keep(sdk.AccountId.fromHex(transfer.recipient));
+    const faucet = keep(sdk.AccountId.fromHex(issuer));
+    const target = keep(sdk.AccountId.fromHex(account));
     const assets = keep(new sdk.NoteAssets());
-    assets.push(keep(new sdk.FungibleAsset(faucet, BigInt(transfer.amount))));
+    assets.push(keep(new sdk.FungibleAsset(faucet, amount)));
     const template = keep(sdk.Note.createP2IDNote(faucet, target, assets, sdk.NoteType.Public, keep(new sdk.NoteAttachment())));
     const recipient = keep(new sdk.NoteRecipient(serial, keep(template.script()), keep(keep(template.recipient()).storage())));
     const metadata = keep(new sdk.NoteMetadata(faucet, sdk.NoteType.Public, keep(sdk.NoteTag.withAccountTarget(target))));
     const id = keep(keep(new sdk.Note(assets, metadata, recipient)).id()).toString();
-    if (!isHash(id)) throw new BridgeError('Invalid USDCx note ID.');
+    if (!isHash(id)) throw new BridgeError('Invalid mint note ID.');
     return id;
   } finally { close(); }
 }

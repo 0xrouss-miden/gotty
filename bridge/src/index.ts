@@ -3,9 +3,10 @@ import {
   type Address, type Hex, type TransactionReceipt, type Transport,
 } from 'viem';
 import {
-  arcCall, ArcRequestDeclined, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
+  arcCall, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
   type ArcCall, type ArcStep, type ArcTransfer,
 } from './arc.ts';
+import { dispatchPrepared } from './dispatch.ts';
 import { arcNoteId, fetchAttestation, readNonce, readNoteBlock, validateRecipient } from './delivery.ts';
 
 export {
@@ -135,7 +136,7 @@ export function createArcBridge(services: ArcServices = {}) {
 
   /** Each invocation requires explicit consent for one specific action. */
   async function submit(saved: ArcTransfer, step: ArcStep, options: ArcSubmission): Promise<ArcTransfer> {
-    const { signal, prepareWallet, send, save } = options;
+    const { signal, prepareWallet } = options;
     const { transfer, step: required } = await check(saved, signal);
     if ((step !== 'approve' && step !== 'deposit') || step !== required) throw new BridgeError('Check this transfer before continuing.');
     await validateRecipient(transfer.recipient);
@@ -161,34 +162,9 @@ export function createArcBridge(services: ArcServices = {}) {
     }
     signal.throwIfAborted();
     const key = step === 'approve' ? 'approval' : 'deposit';
-    const pending = parseArcTransfer({ ...transfer, [key]: { afterBlock } }, transfer);
-    await save(pending, transfer);
-    if (signal.aborted) {
-      await save(transfer, pending);
-      signal.throwIfAborted();
-    }
-    let submitted: ArcTransfer | undefined;
-    async function recordHash(hash: Hex) {
-      if (!isHash(hash)) throw new BridgeError('The wallet did not return a valid Arc transaction hash.');
-      if (submitted) {
-        if (submitted[key]?.hash !== hash) throw new BridgeError('The Arc transaction hash changed.');
-        return;
-      }
-      const next = parseArcTransfer({ ...pending, [key]: { afterBlock, hash } }, transfer);
-      await save(next, pending);
-      submitted = next;
-    }
-    try {
-      signal.throwIfAborted();
-      const hash = await send(call, signal, recordHash);
-      // A late wallet response still belongs to the original sender, even after logout.
-      await recordHash(hash);
-      signal.throwIfAborted();
-      return submitted!;
-    } catch (error) {
-      if (!submitted && error instanceof ArcRequestDeclined) await save(transfer, pending);
-      throw error;
-    }
+    return dispatchPrepared(transfer, call, options, hash => parseArcTransfer({
+      ...transfer, [key]: { afterBlock, ...(hash && { hash }) },
+    }, transfer));
   }
 
   return { check, submit };

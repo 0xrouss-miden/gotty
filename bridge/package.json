@@ -4,8 +4,13 @@
   "private": true,
   "type": "module",
   "description": "Recoverable Circle xReserve deposits from Arc Testnet to Miden Testnet",
-  "files": ["dist", "NOTICE"],
-  "exports": { ".": "./dist/index.js" },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": "./dist/index.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
@@ -13,6 +18,9 @@
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
+    "@defuse-protocol/one-click-sdk-typescript": "0.1.26",
+    "@epoch-protocol/epoch-commons-sdk": "2.1.0",
+    "@scure/base": "1.2.6",
     "viem": "2.47.5"
   },
   "peerDependencies": {
