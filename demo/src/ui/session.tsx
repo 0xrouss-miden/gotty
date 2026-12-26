@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-hooks';
 import { isUserMissingMfaAuth, refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
@@ -19,6 +19,11 @@ import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
+import { fundingKey, hasFunding, reserveClaim } from '../funding/record.ts';
+import type { FundingWallet } from '../funding/wallet.ts';
+import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+
+const FundAccount = lazy(() => import('../funding/FundAccount.tsx'));
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
@@ -91,7 +96,7 @@ function Diagnostics({ metrics, proving }: { metrics: Metrics; proving: ProvingM
 }
 
 type EvmIdentity = { id: string; address: string };
-type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession<ProvingMode>; recallJournal?: RecallJournal; detach?: () => void };
+type Binding = { lifetime: AbortController; identity?: EvmIdentity; funding?: FundingWallet; wallet?: MidenSession<ProvingMode>; recallJournal?: RecallJournal; detach?: () => void };
 type Reconnect = { identity: EvmIdentity; accountId: string };
 
 function sameWallet(left: EvmIdentity, right: EvmIdentity) {
@@ -132,7 +137,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
   const [missingModule, setMissingModule] = useState(false);
-  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
+  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' | 'fund' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
   const [review, setReview] = useState<Review>();
   const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
@@ -390,6 +395,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         throw new PilotError('This EVM wallet is no longer available. Select a verified wallet to connect again.');
       }
       current.identity = identity;
+      current.funding = { client, selected, verify: (challenge, lifetime) =>
+        verify(challenge, AbortSignal.any([signal, lifetime]), 'signature') };
       metrics.proofMs = undefined;
       metrics.submissionMs = undefined;
       metrics.verificationPrompts = 0;
@@ -524,6 +531,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
     changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
+    let releaseClaim: (() => Promise<void>) | undefined;
     try {
       if (action.kind === 'retry-submission') {
         setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
@@ -533,6 +541,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       } else if (resuming) {
         await wallet.resumeSignedApproval(action.id, controller.signal, progress);
       } else {
+        const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
+        const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
+        releaseClaim = await reserveClaim(fundingKey(evmAddress, wallet.id), action, controller.signal, sender);
+        controller.signal.throwIfAborted();
         setAuthorization({ id: action.id });
         metrics.authorizations += 1;
         await wallet.authorize(action.id, controller.signal, progress);
@@ -542,6 +554,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
           : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
+      if (releaseClaim && failure instanceof SpendingSignatureRejectedError && failure.proposalId === approvedReview?.id) {
+        await releaseClaim().catch(() => undefined);
+      }
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
         setAuthorization({ id: approvedReview.id, publicationUnknown: true });
@@ -587,6 +602,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   const journalBusy = Boolean(stage || panel || review);
   const journal = useSavedOperations(wallet, journalBusy, currentSnapshot?.pending);
+  const showFunding = () => { setError(undefined); setPanel({ kind: 'fund' }); };
+  const funding = binding.current?.funding;
 
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
@@ -623,6 +640,20 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
+        fund={showFunding}
+        funding={funding && (panel?.kind === 'fund' || hasFunding(fundingKey(evmAddress, wallet.id))) &&
+          <Suspense fallback={<p role="status">Loading Arc Testnet…</p>}>
+            <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} open={panel?.kind === 'fund'}
+              paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
+              show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error}
+              claim={(noteId, amount) => void prepare(async connected => {
+                const next = await connected.prepareClaim(noteId);
+                if (next.kind === 'claim' && next.visibility === 'public' && next.amount === amount &&
+                    next.noteId === noteId && next.faucetId === connected.tokenId) return next;
+                connected.cancelReview(next.id);
+                throw new PilotError('This claim does not match the delivered USDCx note.');
+              })} />
+          </Suspense>}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
         downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)}
         deliverNote={(nonce, noteId, recipientId) => { setError(undefined); setNoteNotice(undefined); setPanel({ kind: 'delivery', nonce, noteId, recipientId }); }}
@@ -660,7 +691,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         </button>
       )}</div>
     </Modal>}
-    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={verificationPurpose(stage, review)} signIn={stage === 'signIn'}
+    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={panel?.kind === 'fund' ? 'Verify this Arc Testnet transaction.' : verificationPurpose(stage, review)} signIn={stage === 'signIn'}
       challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>

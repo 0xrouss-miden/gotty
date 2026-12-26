@@ -1,0 +1,80 @@
+import { defineChain, encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, type Address, type Hex } from 'viem';
+
+// This version pins one deployment. Never take a URL, spender or token from a saved transfer.
+export const arcTestnet = defineChain({
+  id: 5042002, name: 'Arc Testnet', testnet: true,
+  nativeCurrency: { name: 'USDC', symbol: 'USDC', decimals: 18 },
+  rpcUrls: { default: { http: ['https://rpc.testnet.arc.io'] } },
+  blockExplorers: { default: { name: 'Arc explorer', url: 'https://explorer.testnet.arc.io' } },
+});
+export const arcRoute = Object.freeze({
+  id: 'circle:arc-testnet:miden-testnet:v1',
+  usdc: '0x3600000000000000000000000000000000000000',
+  xReserve: '0x008888878f94C0d87defdf0B07f46B93C1934442',
+  midenDomain: 10007,
+  faucetId: '0x4cbdcaffe75f0a317482224dae6436',
+  maxFee: 0n,
+} as const);
+
+export const xReserveAbi = parseAbi([
+  'function isRemoteDomainRegistered(uint32 remoteDomain) view returns (bool)',
+  'function getRemoteToken(uint32 remoteDomain, address localToken) view returns (bytes32)',
+  'function depositToRemote(uint256 value, uint32 remoteDomain, bytes32 remoteRecipient, address localToken, uint256 maxFee, bytes hookData)',
+  'event DepositedToRemote(address indexed localToken, uint256 value, address indexed localDepositor, bytes32 indexed remoteRecipient, uint32 remoteDomain, bytes32 remoteToken, uint256 maxFee, bytes hookData)',
+]);
+
+export class BridgeError extends Error {}
+/** Only throw this when the wallet definitely did not dispatch the transaction. */
+export class ArcRequestDeclined extends BridgeError {}
+export type ArcStep = 'approve' | 'deposit';
+export type ArcAttempt = Readonly<{ afterBlock: string; hash?: Hex }>;
+export type ArcTransfer = Readonly<{
+  route: typeof arcRoute.id;
+  sender: Address;
+  recipient: Hex;
+  /** ERC-20 base units, six decimals. */
+  amount: string;
+  approval?: ArcAttempt;
+  deposit?: ArcAttempt;
+}>;
+
+export const isHash = (value: unknown): value is Hex => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+export const embeddedId = (id: Hex) => pad(`${id}00`, { size: 32 });
+
+function attempt(value: unknown): ArcAttempt {
+  if (value && typeof value === 'object' && 'afterBlock' in value && typeof value.afterBlock === 'string' &&
+    /^(0|[1-9]\d{0,18})$/.test(value.afterBlock)) {
+    if (!('hash' in value)) return Object.freeze({ afterBlock: value.afterBlock });
+    if (isHash(value.hash)) return Object.freeze({ afterBlock: value.afterBlock, hash: value.hash });
+  }
+  throw new BridgeError('Invalid Arc transaction checkpoint.');
+}
+
+/** Validate and copy untrusted JSON before using it. Supply the selected account IDs separately. */
+export function parseArcTransfer(value: unknown, owner: { sender: string; recipient: string }): ArcTransfer {
+  const { route, sender, recipient, amount, approval, deposit } = (value ?? {}) as Partial<ArcTransfer>;
+  if (route !== arcRoute.id || typeof sender !== 'string' || !isAddress(sender) || sender.toLowerCase() !== owner.sender.toLowerCase() ||
+      typeof recipient !== 'string' || !/^0x[0-9a-f]{30}$/.test(recipient) || recipient !== owner.recipient ||
+      typeof amount !== 'string' || !/^[1-9]\d{0,18}$/.test(amount) || BigInt(amount) > (1n << 63n) - (1n << 31n)) {
+    throw new BridgeError('Check the Arc sender, Miden Testnet account and positive USDC amount.');
+  }
+  return Object.freeze({ route, sender: getAddress(sender), recipient, amount,
+    ...(approval !== undefined && { approval: attempt(approval) }),
+    ...(deposit !== undefined && { deposit: attempt(deposit) }) });
+}
+
+export function prepareArcDeposit(input: { sender: string; recipient: string; amount: bigint }): ArcTransfer {
+  if (typeof input.amount !== 'bigint') throw new BridgeError('Use USDC base units.');
+  return parseArcTransfer({ route: arcRoute.id, sender: input.sender, recipient: input.recipient, amount: String(input.amount) }, input);
+}
+
+export function arcCall(transfer: ArcTransfer, step: ArcStep) {
+  const { usdc, xReserve, midenDomain, maxFee } = arcRoute;
+  const amount = BigInt(transfer.amount);
+  const call = step === 'approve'
+    ? { to: usdc, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [xReserve, amount] }) }
+    : { to: xReserve, data: encodeFunctionData({ abi: xReserveAbi, functionName: 'depositToRemote',
+      args: [amount, midenDomain, embeddedId(transfer.recipient), usdc, maxFee, '0x'] }) };
+  return Object.freeze({ ...call, from: transfer.sender, chainId: arcTestnet.id });
+}
+export type ArcCall = ReturnType<typeof arcCall>;

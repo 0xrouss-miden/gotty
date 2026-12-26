@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { browserFixture } from './browserFixture.mjs';
+import { dynamicSessionFixture } from './browserFixture.mjs';
 
 async function setupFixture(t) {
-  const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
-    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
-    /^\.\/wallet-login\.tsx$/,
-  ].map(find => ({ find, replacement })), { 'import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP': '"true"' });
+  const { browser, origin } = await dynamicSessionFixture(t, { 'import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP': '"true"' });
   const page = await browser.newPage();
   const faults = [];
   page.setDefaultTimeout(4000);

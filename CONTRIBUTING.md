@@ -17,7 +17,9 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 
 | Command | What it checks |
 | --- | --- |
-| `npm test` | SDK build, wallet signatures, sessions, payments, swaps and recovery |
+| `npm test` | SDK and bridge builds, wallet signatures, sessions, payments, swaps and recovery |
+| `npm run test:bridge` | Arc approval and deposit checkpoints, Circle payloads and the exact USDCx note using local fixtures |
+| `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |
 | `npm run check:api` | Public types against the [dev.1 baseline](./scripts/api/README.md) and runtime exports |
@@ -26,7 +28,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | `npm run check:performance` | Install the archive in a clean Vite app, measure five entries and check the first local wallet prompt in Chrome |
 | `npm run test:demo` | Vite startup before the first build |
 | `npm run build` | SDK compilation and static demo build in `demo/dist/` |
-| `npm run test:examples` | Wallet prompts, backup and recovery in Chrome |
+| `npm run test:examples` | Wallet prompts, backup and recovery in Chrome, including reloads during Fund account |
 
 The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
 

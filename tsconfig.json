@@ -6,6 +6,7 @@
     "moduleResolution": "Bundler",
     "paths": {
       "#session-store": ["./sdk/src/miden/account/store-browser.ts"],
+      "@gotty/bridge": ["./bridge/src/index.ts"],
       "@gotty/miden": ["./sdk/src/index.ts"],
       "@gotty/miden/*": ["./sdk/src/*"]
     },
@@ -18,5 +19,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["demo/src", "demo/vite.config.ts", "sdk/src", "sdk/guides", "sdk/examples", "sdk/tests"]
+  "include": ["demo/src", "demo/vite.config.ts", "bridge/src", "bridge/tests", "sdk/src", "sdk/guides", "sdk/examples", "sdk/tests"]
 }

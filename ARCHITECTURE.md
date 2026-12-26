@@ -19,6 +19,12 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 | [Operation recovery](./sdk/src/miden/operation-recovery/lookup.ts) | Bind a [saved handle](./sdk/src/miden/operation-recovery/handle.ts) to this account and Guardian. Check the proposal, transaction and receipt against the chain. Rebuild a [private payment's file](./sdk/src/miden/operation-recovery/private-note.ts) from Guardian's record. Give its [note](./sdk/src/miden/notes/private.ts) to Note Transport or look for its claim when the host asks. |
 | [Candidate recovery](./sdk/src/miden/candidate-recovery/recovery.ts) | Inspect the signed interval of an expired proposal and consume one session's review. Another session can check a [portable checkpoint](./sdk/src/miden/candidate-recovery/checkpoint.ts) without inheriting permission to sign. |
 
+## Funding a Miden account
+
+The optional [bridge workspace](./bridge/README.md) owns the Arc Testnet calls and matches a Circle xReserve deposit to one public Miden USDCx note. The [demo](./demo/src/funding/FundAccount.tsx) owns consent, wallet selection, network changes and browser storage. Its [transfer record](./demo/src/funding/record.ts) binds the Arc attempts to the selected EVM address and Miden account. Reloading checks the stored attempt without dispatching a transaction.
+
+After delivery, the demo uses the ordinary Miden claim review. It links the exact note to the saved proposal and looks up the pre-broadcast transaction in the [operation journal](./demo/src/ui/operation-journal.tsx). Only a matching receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.
+
 ## Checkout and wallet adapters
 
 The [host](./sdk/src/dapp/host.ts) grants a frame access to selected features. [Checkout](./sdk/src/dapp/checkout.ts) matches requested terms and disclosure to the prepared review. The [order manager](./sdk/src/dapp/orders.ts) owns in-flight requests, reservations, approval retries and receipt lookup. The [journal](./sdk/src/dapp/journal.ts) ties each order to its original operation. The [outbox](./sdk/src/dapp/outbox.ts) stores the original private payment file and records the recipient’s acknowledgement.

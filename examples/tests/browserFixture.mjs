@@ -5,6 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 
+export function dynamicSessionFixture(t, define) {
+  const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
+  const mocks = [
+    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/(?:waas|core))?|evm\/(?:core|viem))$/,
+    /^\.\/wallet-login\.tsx$/,
+  ].map(find => ({ find, replacement }));
+  mocks.push({ find: /^@gotty\/bridge$/, replacement: fileURLToPath(new URL('./dynamic/bridge.mjs', import.meta.url)) });
+  return browserFixture(t, 'dynamic/session.jsx', mocks, define);
+}
+
 export async function browserFixture(t, entry, alias = [], define = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const outDir = await mkdtemp(join(tmpdir(), 'gotty-host-test-'));

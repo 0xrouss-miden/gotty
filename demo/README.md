@@ -21,6 +21,19 @@ Once Dynamic has selected an EVM wallet, choose **This browser** under **Transac
 
 After recovery, open a **Confirmed activity** row to see its full **Note ID**. Compare it with the sender’s note ID to distinguish payments for the same amount. The send and claim have separate transaction IDs. Use the original receipts to check their blocks and transaction links.
 
+## Fund account
+
+Connect the EVM wallet holding Arc Testnet USDC. You can get test funds from the [Circle faucet](https://faucet.circle.com/). Select **Arc Testnet** and send to the EVM address shown under **Your account**. Use the same browser profile and origin throughout. Funding requires HTTPS or localhost, Web Locks and available local storage.
+
+1. Choose **Fund account**, enter USDC with up to six decimal places, then choose **Review deposit**. Leave USDC for Arc gas and allow for the Miden claim fee. The deposit links the two accounts publicly.
+2. Check both accounts and the amount. **Approve USDC** grants Circle xReserve the exact amount when needed. **Deposit USDC** is a separate transaction. An external wallet may ask to switch to Arc Testnet. For an embedded wallet, review the maximum gas charge and complete any Dynamic verification.
+3. Keep the Arc transaction hash. The demo checks the xReserve event, Circle attestation and exact USDCx note on Miden. You can close the dialog and follow progress on the dashboard.
+4. Choose **Review claim**, check the note and Miden fee, then **Authorize with wallet**. The account is funded once the saved claim transaction has an inclusion block. Select **Done** to clear this transfer from the dashboard.
+
+After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per wallet and account. **Check status** only reads the original attempt. If the wallet broadcast before returning a hash, the demo looks for the deposit on Arc. You can also paste the original transaction hash. A timeout or missing reply leaves the attempt pending. Check the original wallet activity before taking any further action. Clearing site data or changing devices loses the local recovery record.
+
+The [bridge package](../bridge/README.md) supports direct Arc Testnet deposits to the default USDCx issuer. It uses public RPC and Circle testnet endpoints. The demo stores the route, addresses, amount, transaction checkpoints, delivered note ID and claim handle locally. Keep those records private.
+
 ## Dynamic setup
 
 Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `demo/.env.local` to the public sandbox environment ID. In the Dynamic Console, enable **Email OTP**, **Embedded Wallets (WaaS)**, and EVM under **Chains & Networks**. Allow `http://localhost:5173` as an origin and add the demo’s HTTPS origin if you deploy it. Configure the step-up rules for `wallet:sign` and the device registration settings you want to test. In the Login/User Profile settings, keep the email and any [additional user information](https://www.dynamic.xyz/docs/react/users/information-capture) optional. The demo has no form for these fields, so a required email stops everyone who signs in with a wallet. [Dynamic quickstart](https://www.dynamic.xyz/docs/javascript/reference/react-quickstart) · [EVM setup](https://www.dynamic.xyz/docs/javascript/reference/evm/adding-evm-extensions) · [Device registration](https://www.dynamic.xyz/docs/javascript/authentication-methods/device-registration) · [Step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)

@@ -3,7 +3,7 @@ import { PilotError, type MidenSession, type OperationHandle, type OperationStat
 import { pastApprovalWindow } from '../../../examples/shared/ApprovalWindow.tsx';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
-import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
+import { isIncludedReceipt, mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { explorerUrl } from '../config.ts';
 
 const prefix = (id: string) => `gotty:operations/v1/${id}/`;
@@ -18,6 +18,19 @@ export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
 }
 
 type Row = { operation: OperationHandle; result: OperationStatus };
+
+/** Reuse the pre-broadcast checkpoint even if a reload interrupted the funding view. */
+export function savedExecution(reservation: OperationHandle) {
+  let result = reservation;
+  const proposal = storageKey(reservation).slice(0, -'review'.length);
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(proposal)) continue;
+    const handle = parseOperationHandle(JSON.parse(localStorage.getItem(key)!), reservation.accountId);
+    if (storageKey(handle) !== key) throw new PilotError('Invalid saved claim.');
+    result = mergeOperationHandle(result, handle);
+  }
+  return result;
+}
 
 async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal, included: Map<string, Required<Receipt>>) {
   const proposals = new Map<string, OperationHandle[]>();

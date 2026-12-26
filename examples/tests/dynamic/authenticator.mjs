@@ -3,8 +3,9 @@ const setup = window.setup = { registers: 0, verifies: 0, reads: 0, backups: 0, 
 
 export class MfaInvalidOtpError extends Error {}
 export class MfaRateLimitedError extends Error {}
-export const TokenScope = { Credentiallink: 'credential:link' };
+export const TokenScope = { Credentiallink: 'credential:link', Walletsign: 'wallet:sign' };
 export async function checkStepUpAuth({ scope }) {
+  if (scope === TokenScope.Walletsign) return { isRequired: true, credentials: [{ format: 'totp' }] };
   if (scope !== 'credential:link') throw new Error('Unexpected scope');
   if (setup.unconfirmed) return { isRequired: true, credentials: [] };
   return { isRequired: !!setup.emailRequired && !setup.linked, credentials: [{ format: 'email' }] };
@@ -61,6 +62,11 @@ export async function authenticatePasskeyMFA(params, client) {
 
 export async function authenticateTotpMfaDevice(params, client) {
   setup.verifies++;
+  if (params.requestedScopes?.[0] === TokenScope.Walletsign && params.code === window.signing.expectedCode) {
+    delete window.signing.expectedCode;
+    setup.verifiedArc = true;
+    return;
+  }
   if (Object.keys(params).sort().join() !== 'code,deviceId' || params.deviceId !== 'test-device') {
     throw new Error('Unexpected scopes or device');
   }

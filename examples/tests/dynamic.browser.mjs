@@ -2,14 +2,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { browserFixture } from './browserFixture.mjs';
+import { keccak256 } from 'viem';
+import { dynamicSessionFixture } from './browserFixture.mjs';
 
 async function dynamicFixture(t) {
-  const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
-    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
-    /^\.\/wallet-login\.tsx$/,
-  ].map(find => ({ find, replacement })));
+  const { browser, origin } = await dynamicSessionFixture(t);
   const page = await browser.newPage();
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
@@ -37,6 +34,98 @@ async function dynamicFixture(t) {
   t.after(() => assert.deepEqual(faults, []));
   return { page, origin, button, challenge, verify, input, sign, faults };
 }
+
+test('Fund account recovers an approval, a lost Arc reply and a Miden claim after reload without another signature', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(7500);
+  await page.setViewportSize({ width: 360, height: 800 });
+  async function connect(reload = false) {
+    if (reload) await page.reload();
+    else await page.goto(origin + '?external&bridge');
+    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+    await button('Connect to Miden').click();
+    await button('Fund account').waitFor();
+    assert.ok(await page.locator('.balance-actions button').evaluateAll(buttons =>
+      buttons.every(button => button.clientHeight < 54 && button.scrollWidth <= button.clientWidth)));
+    await button(reload ? 'View deposit' : 'Fund account').click();
+  }
+  const dialog = page.getByRole('dialog', { name: 'Fund account' });
+  await connect();
+  await dialog.getByLabel('Amount (USDC)').fill('1');
+  await button('Review deposit').click();
+  await button('Approve USDC').waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button('Approve USDC').click();
+  await dialog.getByText(/Waiting for the original USDC approval/).waitFor();
+  await page.evaluate(() => { sessionStorage.approved = 'yes'; });
+  await connect(true);
+  await button('Deposit USDC').click();
+  await dialog.getByLabel('Original Arc transaction hash').waitFor();
+  await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
+  await connect(true);
+  await dialog.getByText(/Waiting for Circle’s attestation/).waitFor();
+  await page.evaluate(() => { sessionStorage.circleOffline = 'yes'; });
+  await connect(true);
+  await dialog.getByText(/Could not verify the saved transfer/).waitFor();
+  await dialog.getByRole('link', { name: 'View deposit' }).waitFor();
+  assert.equal(await button('Deposit USDC').count(), 0);
+  await page.evaluate(() => { delete sessionStorage.circleOffline; });
+  await connect(true);
+  await button('Review claim').click();
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  await page.evaluate(() => { sessionStorage.circleOffline = 'yes'; });
+  await connect(true);
+  await dialog.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.equal(await button('Done').count(), 0);
+  await page.evaluate(() => { window.signing.included = true; });
+  await button('Check status').click();
+  await dialog.getByText('Block 109').waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit', 'claim']);
+  await button('Done').click();
+  await dialog.waitFor({ state: 'detached' });
+  await button('View deposit').waitFor({ state: 'detached' });
+  await page.reload();
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await button('Review deposit').waitFor();
+});
+
+test('Fund account shows embedded Arc gas and saves the hash before broadcasting once', async t => {
+  const { page, origin, button, sign } = await dynamicFixture(t);
+  page.setDefaultTimeout(10000);
+  const broadcasts = [];
+  const hash = keccak256('0x1234');
+  await page.route('https://rpc.testnet.arc.io/**', async route => {
+    const { method, id } = route.request().postDataJSON();
+    const results = {
+      eth_chainId: '0x4cef52', eth_getTransactionCount: '0x1', eth_estimateGas: '0xc350', eth_getBalance: '0x1bc16d674ec80000',
+      eth_getBlockByNumber: { number: '0xa', baseFeePerGas: '0x3b9aca00', transactions: [] },
+      eth_maxPriorityFeePerGas: '0x3b9aca00', eth_sendRawTransaction: hash,
+    };
+    if (method === 'eth_sendRawTransaction') broadcasts.push(await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+      return JSON.parse(localStorage.getItem(key))?.approval?.hash;
+    }));
+    await route.fulfill({ json: { id, jsonrpc: '2.0', result: results[method] } });
+  });
+  await page.goto(origin + '?bridge');
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await page.getByLabel('Amount (USDC)').fill('1');
+  await button('Review deposit').click();
+  await button('Approve USDC').click();
+  await page.getByText('Maximum Arc gas').waitFor();
+  await button('Cancel').click();
+  assert.deepEqual(broadcasts, []);
+  await button('Approve USDC').click();
+  await button('Sign approval').click();
+  await sign();
+  await page.getByText(/Waiting for the original USDC approval/).waitFor();
+  assert.deepEqual(broadcasts, [hash]);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['sign']);
+});
 
 test('the demo keeps recovery controls aligned with the wallet at narrow and wide widths', async t => {
   const { page, origin, button } = await dynamicFixture(t);

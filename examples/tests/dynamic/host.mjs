@@ -2,17 +2,20 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import { ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
+import { sender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
-const id = '0x' + '22'.repeat(15);
-const tokenId = '0x' + '33'.repeat(15);
-const word = number => '0x' + number.toString(16).padStart(64, '0');
-const note = { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
-const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
-export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
 const params = new URLSearchParams(location.search);
+const funding = params.has('bridge');
+const id = funding ? recipient : '0x' + '22'.repeat(15);
+const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
+const word = number => '0x' + number.toString(16).padStart(64, '0');
+const note = funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
+  : { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
+const selection = [{ id: 'wallet', address: funding ? sender : '0x' + '11'.repeat(20) }];
+export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
 if (params.has('login')) user.needsMfa = true;
 if (params.has('external')) {
   selection[0].verifiedCredentialId = 'external';
@@ -36,6 +39,32 @@ export function verifiedEvmWallets() {
   return selection;
 }
 export const isWaasWalletAccount = () => !params.has('external');
+function countPrompt(action) {
+  sessionStorage.prompts = JSON.stringify([...JSON.parse(sessionStorage.prompts ?? '[]'), action]);
+}
+export const isEvmWalletProvider = () => true;
+export function createWalletClientForWalletAccount() {
+  if (!funding || params.has('external')) throw new Error('Unexpected embedded transaction');
+  return { account: { type: 'local', address: sender, async signTransaction(tx) {
+    if (tx.to !== token || tx.chainId !== 5042002 || tx.value !== 0n || tx.gas !== 50000n ||
+        !tx.data.startsWith('0x095ea7b3') || !window.setup.verifiedArc) throw new Error('Unexpected approval');
+    countPrompt('sign');
+    return '0x1234';
+  } } };
+}
+export const getWalletProviderFromWalletAccount = () => ({
+  async request({ method, params }) {
+    if (method === 'eth_accounts') return [sender];
+    if (method === 'eth_chainId') return '0x4cef52';
+    const [tx] = params;
+    if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
+    if (tx.to === token) { countPrompt('approve'); return approvalHash; }
+    if (tx.to !== reserve) throw new Error('Wrong xReserve contract');
+    countPrompt('deposit');
+    sessionStorage.depositData = tx.data;
+    throw new Error('Lost wallet reply');
+  },
+});
 export const refreshAuth = async () => {
   scenario.authRefreshes++;
   if (scenario.failure === 'device') {
@@ -165,7 +194,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         retryProof: scenario.outcome === 'unproved',
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
-    async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
+    async getOperationStatus(handle) {
+      if (funding && handle.txId === word(99)) return { status: 'confirmed', receipt: { proposalId: handle.proposalId,
+        ...(scenario.included && { txId: handle.txId, block: 109 }) } };
+      return { status: handle.txId ? 'pending' : 'unknown' };
+    },
     async getHistory({ cursor }) {
       const from = Number(cursor ?? 0), to = from + 13;
       return { entries: scenario.history.slice(from, to), nextCursor: to < scenario.history.length ? String(to) : undefined };
@@ -206,6 +239,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async authorize(proposalId, lifetime, progress) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
+      if (funding) {
+        countPrompt('claim');
+        await submit(lifetime, progress);
+        throw new Error('Lost Miden reply');
+      }
       if (operation.nonce === 3) {
         if (scenario.outcome === 'unproved') throw new Error('private fixture proof');
         await submit(lifetime, progress);
