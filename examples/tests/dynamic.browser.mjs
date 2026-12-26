@@ -115,6 +115,57 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await button('Review deposit').waitFor();
 });
 
+test('Fund account isolates identical Arc deposits and frees the slot after an unanswered approval or remote claim', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(15000);
+  const dialog = page.getByRole('dialog', { name: 'Fund account' });
+  async function connect(reload = false) {
+    if (reload) await page.reload();
+    else await page.goto(origin + '?external&bridge');
+    await button('Connect to Miden').click();
+    await button(reload ? 'View deposit' : 'Fund account').click();
+  }
+  async function review() {
+    await dialog.getByLabel('Amount (USDC)').fill('1');
+    await button('Review deposit').click();
+  }
+  async function archive() {
+    await button('Archive transfer').click();
+    await button('Confirm archive').click();
+    await button('Review deposit').waitFor();
+  }
+  await connect();
+  await review();
+  await page.evaluate(() => { window.signing.lostApproval = true; });
+  await button('Approve USDC').click();
+  await dialog.getByText(/Waiting for the original USDC approval/).waitFor();
+  await connect(true);
+  await archive();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve']);
+
+  // The approval eventually landed. The first deposit prompt lost its
+  // response, and the user explicitly archived it before starting another.
+  await page.evaluate(() => { sessionStorage.approved = 'yes'; });
+  await review();
+  await button('Deposit USDC').click();
+  await dialog.getByLabel('Original Arc transaction hash').waitFor();
+  await archive();
+  await review();
+  await button('Deposit USDC').click();
+  await dialog.getByLabel('Original Arc transaction hash').waitFor();
+  await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
+  await connect(true);
+  await dialog.getByText(/Another deposit could match/).waitFor();
+  await dialog.getByLabel('Original Arc transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await button('Recover from hash').click();
+  await page.evaluate(() => { window.signing.consumed = true; });
+  await button('Review claim').click();
+  await dialog.getByText(/This note has already been claimed/).waitFor();
+  await archive();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit', 'deposit']);
+  assert.equal(await dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ }).count(), 3);
+});
+
 test('Fund account shows embedded Arc gas and saves the hash before broadcasting once', async t => {
   const { page, origin, button, sign } = await dynamicFixture(t);
   page.setDefaultTimeout(10000);

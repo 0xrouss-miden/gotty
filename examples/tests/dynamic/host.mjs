@@ -78,6 +78,7 @@ export const getWalletProviderFromWalletAccount = () => ({
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
     if (tx.to === token) {
       countPrompt('approve');
+      if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
       if (scenario.delayApproval) await hold('returnApproval');
       return approvalHash;
     }
@@ -257,6 +258,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
     async prepareClaim(noteId, options) {
+      if (scenario.consumed) throw new PilotError('This note has already been claimed.');
       if (eth && options?.faucetId !== ethIssuer) throw new Error('Unexpected note issuer');
       if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');
       if (noteId !== note.id || pending) throw new Error('Unexpected claim');

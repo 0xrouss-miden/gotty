@@ -5,6 +5,7 @@ import { decodeFunctionData, erc20Abi, getAddress } from 'viem';
 import { createNearBridge, nearRoutes, type NearSubmission, type NearTransfer } from '../src/near.ts';
 import { createNearHandler } from '../src/near/server.ts';
 import { depositPlan } from '../src/near/deposit.ts';
+import { intent } from '../src/near/quote.ts';
 import { signed } from './near-fixtures.ts';
 
 const signal = new AbortController().signal;
@@ -130,6 +131,19 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
       assert.equal(plan.data, '0x');
     }
   }
+});
+
+test('the supported Miden wallet suffix preserves the NEAR recipient and resolves to the same account', async () => {
+  const { AccountId } = await import('@miden-sdk/miden-sdk');
+  const input = { route: routeFor('bitcoin').id, sender: signed.bitcoin.quoteRequest.refundTo, amount: '1' };
+  const suffixed = recipient + '_qr7qqq9wr6w';
+  const target = intent({ ...input, recipient: suffixed });
+  assert.equal(target.recipient, suffixed);
+  assert.throws(() => intent({ ...input, recipient: suffixed + '0' }), /mainnet address/);
+  const original = AccountId.fromBech32(recipient);
+  const wallet = AccountId.fromBech32(target.recipient);
+  try { assert.equal(wallet.toString(), original.toString()); }
+  finally { original.free?.(); wallet.free?.(); }
 });
 
 test('invalid mainnet accounts and out-of-range amounts stop before a quote leaves the client', async () => {
