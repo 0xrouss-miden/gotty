@@ -19,6 +19,7 @@ const abi = parseAbi([
   'function isRegistered(address sponsor, bytes32 claimHash, bytes32 typehash)',
   'function depositERC20AndRegister(address token, bytes12 lockTag, uint256 amount, bytes32 claimHash, bytes32 typehash)',
   'function enableForcedWithdrawal(uint256 id)',
+  'function disableForcedWithdrawal(uint256 id)',
   'function forcedWithdrawal(uint256 id, address recipient, uint256 amount)',
 ]);
 
@@ -78,6 +79,7 @@ export function fixture(route = epochRoutes[0]) {
           case 'isRegistered': return word(Number(state.registered));
           case 'depositERC20AndRegister': return word(state.simulation ? id : 0n);
           case 'enableForcedWithdrawal': return word(state.timestamp + 3900);
+          case 'disableForcedWithdrawal': return word(Number(state.simulation));
           case 'forcedWithdrawal': return word(1);
         }
         break;
@@ -138,7 +140,7 @@ export function fixture(route = epochRoutes[0]) {
           assert.equal(value, amount);
           logs.push({ address: compact, topics: encodeEventTopics({ abi, eventName: 'CompactRegistered', args: { sponsor: sender } }),
             data: encodeAbiParameters([{ type: 'bytes32' }, { type: 'bytes32' }], [claimHash, typehash]) });
-        } else if (decoded.functionName === 'enableForcedWithdrawal') {
+        } else if (decoded.functionName === 'enableForcedWithdrawal' || decoded.functionName === 'disableForcedWithdrawal') {
           assert.deepEqual(decoded.args, [id]);
         } else if (decoded.functionName === 'forcedWithdrawal') {
           assert.deepEqual(decoded.args, [id, sender, amount]);

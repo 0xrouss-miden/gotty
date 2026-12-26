@@ -15,6 +15,7 @@ const abi = parseAbi([
   'function isRegistered(address sponsor, bytes32 claimHash, bytes32 typehash) view returns (bool)',
   'function depositERC20AndRegister(address token, bytes12 lockTag, uint256 amount, bytes32 claimHash, bytes32 typehash) returns (uint256 id)',
   'function enableForcedWithdrawal(uint256 id) returns (uint256 withdrawableAt)',
+  'function disableForcedWithdrawal(uint256 id) returns (bool)',
   'function forcedWithdrawal(uint256 id, address recipient, uint256 amount) returns (bool)',
 ]);
 
@@ -23,6 +24,8 @@ export function walletCall(t: EpochRecord, action: WalletAction): FundingCall {
   const amount = BigInt(t.amount);
   const call = { chainId: sepolia.id, from: t.sender, to: compact, value: 0n };
   switch (action) {
+    case 'disable':
+      return { ...call, data: encodeFunctionData({ abi, functionName: 'disableForcedWithdrawal', args: [lockId(token)] }) };
     case 'reset':
     case 'approve':
       return { ...call, to: token, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve',

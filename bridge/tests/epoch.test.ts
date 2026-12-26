@@ -269,3 +269,94 @@ test('Epoch preserves deposit tracking after a failed recovery and only retries 
   assert.equal(state.calls.length, 3);
   assert.equal((await f.check()).step, 'pending');
 });
+
+test('Epoch separately confirms cancellation of an empty withdrawal and rereads the allowance', async () => {
+  for (const withdrawal of [1, 2]) {
+    const f = fixture();
+    f.state.withdrawal = withdrawal;
+    f.state.allowance = amount;
+    await f.begin();
+    assert.equal((await f.check()).step, 'disable');
+    await assert.rejects(f.submit('deposit'), BridgeError);
+    await f.submit('disable');
+    assert.equal(f.state.calls[0].to, compact);
+    assert.equal(f.state.calls[0].data.slice(0, 10), keccak256(toBytes('disableForcedWithdrawal(uint256)')).slice(0, 10));
+    assert.equal((await f.check()).step, 'pending');
+    f.state.block++;
+    await assert.rejects(f.submit('disable'), BridgeError);
+    f.state.withdrawal = 0;
+    f.state.allowance = 0n;
+    assert.equal((await f.check()).step, 'approve');
+    await assert.rejects(f.submit('deposit'), BridgeError);
+    await f.submit('approve');
+    f.state.block++;
+    f.state.allowance = amount;
+    await f.submit('deposit');
+    f.state.block++;
+    f.state.withdrawal = 2;
+    await assert.rejects(f.submit('disable'), BridgeError);
+    assert.equal(f.state.calls.length, 3);
+  }
+});
+
+test('Epoch refuses to cancel funded, inactive or changed locks even during storage', async () => {
+  const f = fixture();
+  const draft = await f.begin();
+  await assert.rejects(f.submit('disable'), BridgeError);
+  f.state.withdrawal = 2;
+  f.state.lock = 1n;
+  await assert.rejects(f.submit('disable'), BridgeError);
+  f.state.lock = 0n;
+  await assert.rejects(f.submit('disable', { async prepareWallet() { f.state.lock = amount; } }), BridgeError);
+  f.state.lock = 0n;
+  await assert.rejects(f.submit('disable', { async save(...args) {
+    await f.options.save(...args);
+    f.state.lock = amount;
+  } }), BridgeError);
+  assert.deepEqual(f.load(), draft);
+  f.state.lock = 0n;
+  f.state.simulation = false;
+  await assert.rejects(f.submit('disable'), /simulate/);
+  assert.equal(f.state.calls.length, 0);
+});
+
+test('Epoch recovers a missing cancellation hash and allows a new confirmation only after a proven revert', async () => {
+  const f = fixture();
+  await f.begin();
+  f.state.withdrawal = 1;
+  await assert.rejects(f.submit('disable', { async send(...args) {
+    await f.options.send(...args);
+    throw new Error('lost');
+  } }), /lost/);
+  f.state.block++;
+  f.state.txs[0].success = false;
+  assert.equal((await f.check()).recoverHash, true);
+  await assert.rejects(f.submit('disable'), BridgeError);
+  const original = await f.check(word(1));
+  await f.options.save(original.transfer, f.load());
+  const retry = await f.check();
+  assert.equal(retry.step, 'disable');
+  assert.match(retry.message, /reverted/);
+  assert.equal(f.state.calls.length, 1);
+  await f.submit('disable');
+  f.state.block++;
+  f.state.withdrawal = 0;
+  assert.equal((await f.check()).step, 'approve');
+  assert.equal(f.state.calls.length, 2);
+});
+
+test('Epoch never cancels against an expired quote or an earlier approval checkpoint', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = fixture();
+  await f.begin();
+  await f.submit('approve');
+  f.state.block++;
+  f.state.withdrawal = 2;
+  f.state.allowance = amount;
+  assert.equal((await f.check()).step, 'expired');
+  await assert.rejects(f.submit('disable'), BridgeError);
+  await f.begin();
+  await assert.rejects(f.submit('disable', { async prepareWallet() { t.mock.timers.tick(60_000); } }), BridgeError);
+  assert.equal((await f.check()).step, 'expired');
+  assert.equal(f.state.calls.length, 1);
+});

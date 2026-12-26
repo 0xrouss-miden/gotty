@@ -19,6 +19,7 @@ function status(t: EpochRecord, step: ProviderStatus['step'], message: string, e
     details: [
       { label: 'Epoch fee', value: 'Included in the payout. Sepolia gas is separate.' },
       { label: 'Compact spender', value: compact },
+      ...(t.state.disable?.hash ? [{ label: 'Cancel withdrawal transaction', value: t.state.disable.hash }] : []),
       { label: deposit ? 'Intent expires' : 'Quote expires', value: date(deposit ? expires : quoteDeadline(t)) },
       ...(deposit ? [{ label: 'Epoch claim hash', value: claimHash }] : []),
       ...(recover?.hash ? [{ label: 'Recovery transaction', value: recover.hash }] : []),
@@ -56,7 +57,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       }
       if (receipt.status === 'reverted') {
         // A reverted recovery call leaves the original deposit in place.
-        if (latest !== 'recover' && latest !== 'withdraw') {
+        if (latest !== 'recover' && latest !== 'withdraw' && latest !== 'disable') {
           return status(t, 'reverted', `The Epoch ${latest} transaction reverted on Sepolia.`);
         }
         recoveryReverted = true;
@@ -68,8 +69,20 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     if (!deposit) {
       if (now() >= quoteDeadline(t)) return status(t, 'expired', 'Request a fresh Epoch quote before depositing.');
       const [lock, allowance] = await Promise.all([chain.lock(t), chain.allowance(t)]);
-      if (lock.status !== 0 || lock.balance !== 0n) {
-        return status(t, 'pending', 'This token already has a Compact balance or withdrawal. Check the original lock first.');
+      if (lock.balance !== 0n) {
+        return status(t, 'pending', 'This token already has a Compact balance. Check the original lock first.');
+      }
+      if (lock.status === 1 || lock.status === 2) {
+        // A refund can leave the empty lock in withdrawal mode. Never cancel
+        // it automatically or reorder an approval already in this record.
+        if (latest === 'approve' || latest === 'reset') {
+          return status(t, 'expired', 'The withdrawal status changed after approval. Review a new quote.');
+        }
+        if (latest === 'disable' && !recoveryReverted) {
+          return status(t, 'pending', 'Waiting for Sepolia to confirm that the empty lock has left withdrawal mode.');
+        }
+        return status(t, 'disable', recoveryReverted ? 'Cancellation reverted. Review cancelling the empty withdrawal again.'
+          : 'Cancel the withdrawal on this empty Compact lock before making a new deposit. Sepolia gas applies.');
       }
       if (allowance >= amount) return status(t, 'deposit', 'Deposit the reviewed tokens and register the minimum payout with The Compact.');
       if (latest === 'approve' || (latest === 'reset' && allowance !== 0n)) {
@@ -150,7 +163,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
         return pending;
       }
 
-      const funding = action === 'reset' || action === 'approve' || action === 'deposit';
+      const funding = action === 'disable' || action === 'reset' || action === 'approve' || action === 'deposit';
       if (funding) {
         await validateRecipient(t.recipient);
         await api.verify(t, signal);
@@ -164,6 +177,12 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       return dispatchPrepared(t, call, {
         signal, save,
         async send(...args) {
+          if (action === 'disable') {
+            // The storage lock can outlast the preflight. If we cannot prove
+            // the lock is still empty, release only this unsent checkpoint.
+            const current = await check(t, signal).catch(() => undefined);
+            if (current?.step !== 'disable') throw new ArcRequestDeclined('Recheck the empty Epoch withdrawal before cancelling.');
+          }
           // A slow storage lock may have taken the last seconds of the quote.
           if (funding && now() >= quoteDeadline(t)) throw new ArcRequestDeclined('The Epoch quote expired.');
           return options.send(...args);

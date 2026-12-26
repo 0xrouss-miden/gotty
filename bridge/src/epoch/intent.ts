@@ -32,7 +32,7 @@ export const now = () => Math.floor(Date.now() / 1000);
 
 type Terms = Omit<FundingRecord, 'state'> & { state: { nonce: string; expires: number; quotedAt: number } };
 type Attempt = Readonly<{ afterBlock: string; hash?: Hex }>;
-export const actions = ['reset', 'approve', 'deposit', 'recover', 'withdraw'] as const;
+export const actions = ['disable', 'reset', 'approve', 'deposit', 'recover', 'withdraw'] as const;
 export type WalletAction = typeof actions[number];
 export type EpochRecord = Terms & {
   state: Readonly<Partial<Record<WalletAction, Attempt>> & { claimHash: Hex; allocation?: true }>;
