@@ -1,0 +1,87 @@
+import type { Hex } from 'viem';
+import { intent, midenLimit, review, time, units, type NearTransfer } from './quote.ts';
+import { nearRoute, sourceHash } from './routes.ts';
+
+const states = ['PENDING_DEPOSIT', 'KNOWN_DEPOSIT_TX', 'INCOMPLETE_DEPOSIT', 'PROCESSING', 'SUCCESS', 'REFUNDED', 'FAILED'] as const;
+type State = typeof states[number];
+
+export type NearStatus = { transfer: NearTransfer } & (
+  | { step: 'deposit' | 'expired' }
+  | { step: 'pending' | 'attention'; status: State }
+  | { step: 'settled'; status: 'SUCCESS'; midenTxId: Hex; receivedAmount: string }
+  | { step: 'refunded'; status: 'REFUNDED'; refundedAmount: string }
+);
+
+function transactionHashes(value: unknown, validate: (hash: unknown) => string) {
+  if (!Array.isArray(value) || value.length > 32) throw new Error('Invalid 1Click transaction list.');
+  return value.map(item => ({ hash: validate(item?.hash) }));
+}
+
+function midenHash(hash: unknown): Hex {
+  if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash) || !BigInt(hash)) throw new Error('Invalid Miden transaction ID.');
+  return hash.toLowerCase() as Hex;
+}
+
+interface WireStatus {
+  status: State;
+  updatedAt: string;
+  quoteResponse: Partial<NearTransfer['quote']>;
+  swapDetails: {
+    originChainTxHashes: unknown; destinationChainTxHashes: unknown;
+    amountIn?: string; amountOut?: string; refundedAmount?: string; depositedAmount?: string;
+  };
+}
+
+/** Both sides reverify the quote echo. Only tracing and relay metadata can be missing. */
+export function readStatus(value: unknown, transfer: NearTransfer) {
+  const { status, updatedAt, quoteResponse, swapDetails } = (value ?? {}) as WireStatus;
+  const { quote: original } = transfer;
+  if (!states.includes(status) || !quoteResponse?.quoteRequest || !swapDetails ||
+      time(updatedAt) > Date.now() + 30_000 || time(updatedAt) < time(original.timestamp) - 30_000) {
+    throw new Error('Invalid NEAR status.');
+  }
+  const echo = review({
+    correlationId: original.correlationId, ...quoteResponse,
+    quoteRequest: { quoteWaitingTimeMs: original.quoteRequest.quoteWaitingTimeMs, ...quoteResponse.quoteRequest },
+  }, intent(transfer), original.quoteRequest.deadline);
+  if (echo.id !== transfer.id || echo.quote.signature !== original.signature ||
+      echo.quote.quote.depositAddress !== original.quote.depositAddress || echo.expiresAt !== transfer.expiresAt) {
+    throw new Error('NEAR status does not match this quote.');
+  }
+  const route = nearRoute(transfer.route);
+  const origins = transactionHashes(swapDetails.originChainTxHashes, hash => sourceHash(route, hash));
+  const destinations = transactionHashes(swapDetails.destinationChainTxHashes, midenHash);
+  const { amountIn, amountOut, refundedAmount, depositedAmount } = swapDetails;
+  if (origins.length && transfer.sourceHash && !origins.some(tx => tx.hash === transfer.sourceHash)) {
+    throw new Error('NEAR reported a different source transaction.');
+  }
+  if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount)) ||
+      (status === 'SUCCESS' && (
+        origins.length > 1 || destinations.length > 1 ||
+        [amountIn, depositedAmount].some(amount => amount != null && amount !== transfer.amount) ||
+        (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)))) ||
+      (status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount))) {
+    throw new Error('NEAR settlement does not match this deposit.');
+  }
+  // Drop upstream URLs, diagnostic strings and other unrelated metadata.
+  return { status, updatedAt, quoteResponse: original,
+    swapDetails: { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountIn, depositedAmount, amountOut, refundedAmount } };
+}
+
+export function settlement(transfer: NearTransfer, value: unknown): NearStatus {
+  const { status, swapDetails } = readStatus(value, transfer);
+  const { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountOut, refundedAmount } = swapDetails;
+  // A notification or a refund can name a different transaction. Only adopt
+  // a unique deposit credited by 1Click to the original signed quote.
+  if (!transfer.sourceHash && origins.length === 1 && (status === 'PROCESSING' || status === 'SUCCESS')) {
+    transfer = Object.freeze({ ...transfer, sourceHash: origins[0].hash });
+  }
+  if (status === 'SUCCESS' && origins.length === 1 && destinations.length === 1 && amountOut) {
+    return { transfer, step: 'settled', status, midenTxId: midenHash(destinations[0].hash), receivedAmount: amountOut };
+  }
+  if (status === 'REFUNDED' && transfer.sourceHash && origins.length && !destinations.length && refundedAmount && refundedAmount !== '0') {
+    return { transfer, step: 'refunded', status, refundedAmount };
+  }
+  const attention = status === 'FAILED' || status === 'INCOMPLETE_DEPOSIT' || status === 'REFUNDED';
+  return { transfer, step: attention ? 'attention' : 'pending', status };
+}
