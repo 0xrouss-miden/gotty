@@ -1131,6 +1131,18 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   await dialog.getByLabel('Original Sepolia transaction hash').fill('0x' + '2'.padStart(64, '0'));
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for the exact Agglayer/).waitFor();
+  await button('Archive transfer').click();
+  const cursor = () => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+    return JSON.parse(localStorage.getItem(key)).state.from;
+  };
+  const before = await page.evaluate(cursor);
+  await button('Check status').click();
+  await page.waitForFunction(previous => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+    return JSON.parse(localStorage.getItem(key)).state.from > previous;
+  }, before);
+  await button('Keep tracking').click();
   await page.evaluate(() => { sessionStorage.minted = 'yes'; });
   await connect(true);
   await button('Review claim').click();

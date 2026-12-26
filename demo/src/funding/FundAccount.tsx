@@ -143,7 +143,11 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
   const archive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced'].includes(step);
-  const confirming = archiving !== undefined && archiving === JSON.stringify(transfer);
+  // Agglayer advances its scan cursor while the same exit is pending. Keep
+  // the dialog open for that exit. The write still compares the full record.
+  const archiveId = transfer && route.provider === 'agglayer' && status?.sourceHash
+    ? JSON.stringify([key, route.id, transfer.amount, status.sourceHash]) : JSON.stringify(transfer);
+  const confirming = archiving !== undefined && archiving === archiveId;
   function finish() {
     if (!transfer) return;
     void run('Updating…', async () => {
@@ -225,7 +229,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
               setStatus(undefined); setArchiving(undefined); setHash(''); setAmount(''); setCheckError('');
             })}>Confirm archive</button>
           </div>
-        </> : <button className="text-button" disabled={disabled} onClick={() => setArchiving(JSON.stringify(transfer))}>Archive transfer</button>)}
+        </> : <button className="text-button" disabled={disabled} onClick={() => setArchiving(archiveId)}>Archive transfer</button>)}
         {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
         {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
           <button className="button primary" disabled={disabled} onClick={finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
