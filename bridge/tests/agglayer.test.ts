@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, keccak256, pad, parseAbi,
+  toHex, zeroAddress, type Hex,
+} from 'viem';
+import { agglayerBridge, agglayerRoutes, createAgglayerProvider } from '../src/agglayer.ts';
+import { agglayerMint, type AgglayerExit } from '../src/agglayer-note.ts';
+import { littleEndianWords } from '../src/delivery.ts';
+import type { FundingCall, FundingRecord, FundingSubmission } from '../src/funding.ts';
+import { recipient, sender } from './arc-fixture.ts';
+
+const signal = new AbortController().signal;
+const amount = 1000000000000000000n;
+const destination = '0x000000004E6fb40fd2f6A55140Df2C42dfB5B700';
+const abi = parseAbi([
+  'event BridgeEvent(uint8 leafType,uint32 originNetwork,address originAddress,uint32 destinationNetwork,address destinationAddress,uint256 amount,bytes metadata,uint32 depositCount)',
+  'function bridgeAsset(uint32,address,uint256,address,bool,bytes) payable',
+]);
+function fixture(asset = 0) {
+  const route = agglayerRoutes[asset];
+  const token = route.token ?? zeroAddress;
+  let saved: FundingRecord;
+  const state = { allowed: 0n, paused: false, block: 1n, wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
+  const id = pad('0x51');
+  const bridge = createAgglayerProvider({
+    getHeight: async () => 20,
+    async scan(exit, from) {
+      assert.deepEqual(exit, { count: 99, metadata: '0x', token, recipient, amount, destination, faucetId: route.faucetId, output: 100000000n });
+      return state.delivered ? { from, noteId: id, block: 24 } : { from: from + 1 };
+    },
+    transport: () => custom({ async request({ method, params = [] }: { method: string; params?: unknown[] }) {
+      const current = state.attempts.at(-1)!;
+      const hash = pad(toHex(state.attempts.length));
+      switch (method) {
+        case 'eth_chainId': return toHex(11155111);
+        case 'eth_blockNumber': return toHex(state.block);
+        case 'eth_getBalance': return toHex(amount * 2n);
+        case 'eth_estimateGas': return '0x40000';
+        case 'eth_gasPrice': return '0x100';
+        case 'eth_call': {
+          const { data } = params[0] as { data: Hex };
+          switch (data.slice(0, 10)) {
+            case '0x15064c96': return pad(toHex(state.paused));
+            case '0xdd62ed3e': return pad(toHex(state.allowed));
+            case '0x70a08231': return pad(toHex(amount));
+            case '0x095ea7b3': return pad('0x01');
+            default: return '0x';
+          }
+        }
+        case 'eth_getTransactionByHash': return { hash, from: sender, to: current.to, input: current.data, value: toHex(current.value) };
+        case 'eth_getTransactionReceipt': {
+          if (hash !== params[0]) return null;
+          const topics = encodeEventTopics({ abi, eventName: 'BridgeEvent' });
+          const data = encodeAbiParameters(abi[0].inputs, [0, 0, token, state.wrongEvent ? 30 : 73, destination, amount, '0x', 99]);
+          return { transactionHash: hash, status: '0x1', from: sender, to: current.to, blockNumber: toHex(state.block),
+            logs: [{ address: agglayerBridge, topics, data, removed: false }] };
+        }
+      }
+      throw new Error('Unexpected request ' + method);
+    } }, { retryCount: 0 }),
+  });
+  const input = { route: route.id, sender, recipient, amount };
+  const options: FundingSubmission = {
+    signal, async prepareWallet() {},
+    async save(next, previous) {
+      assert.deepEqual(previous, saved);
+      saved = JSON.parse(JSON.stringify(next));
+    },
+    async send(call) {
+      assert.ok(saved.state);
+      state.attempts.push(call);
+      state.block++;
+      if (state.lost) throw new Error('Reply lost');
+      return pad(toHex(state.attempts.length));
+    },
+  };
+  return { bridge, input, state, options, start: async () => saved = await bridge.quote(input, signal),
+    resume: () => bridge.parse(saved, input), id };
+}
+
+test('Sepolia ETH requires exact precision, records value, binds the exit and advances the scan cursor across reloads', async () => {
+  const { bridge, state, start, resume, input, options, id } = fixture();
+  await assert.rejects(bridge.quote({ ...input, amount: amount + 1n }, signal), /eight/);
+  state.paused = true;
+  await assert.rejects(start(), /paused/);
+  state.paused = false;
+  await start();
+  assert.throws(() => bridge.parse({ ...resume(), output: '2' }, input));
+  assert.equal((await bridge.check(resume(), signal)).step, 'deposit');
+  await bridge.submit(resume(), 'deposit', options);
+  const [tx] = state.attempts;
+  assert.equal(tx.value, amount);
+  assert.deepEqual(decodeFunctionData({ abi, data: tx.data }).args, [73, destination, amount, zeroAddress, true, '0x']);
+  state.wrongEvent = true;
+  await assert.rejects(bridge.check(resume(), signal), /exit/);
+  state.wrongEvent = false;
+  const pending = await bridge.check(resume(), signal);
+  assert.equal(pending.step, 'pending');
+  await options.save(pending.transfer, resume());
+  state.delivered = true;
+  assert.equal((await bridge.check(resume(), signal)).noteId, id);
+  await assert.rejects(bridge.submit(resume(), 'deposit', options));
+  assert.equal(state.attempts.length, 1);
+});
+
+test('Sepolia token deposits reset partial approvals, never replay a lost reply and verify manual recovery', async () => {
+  const { bridge, state, start, resume, options } = fixture(1);
+  state.allowed = 1n;
+  await start();
+  await bridge.submit(resume(), 'reset', options);
+  state.allowed = 0n;
+  await bridge.submit(resume(), 'approve', options);
+  state.allowed = amount;
+  state.lost = true;
+  await assert.rejects(bridge.submit(resume(), 'deposit', options), /lost/);
+  assert.equal((await bridge.check(resume(), signal)).recoverHash, true);
+  await assert.rejects(bridge.submit(resume(), 'deposit', options));
+  await assert.rejects(bridge.check(resume(), signal, pad('0x01')), /receipt/);
+  const recovered = await bridge.check(resume(), signal, pad('0x03'));
+  assert.equal(recovered.sourceHash, pad('0x03'));
+  assert.equal(state.attempts.length, 3);
+  assert.equal(state.attempts[2].value, 0n);
+});
+
+test('the Agglayer mint binds the 32-level exit path, global index, leaf and scaled amount', async () => {
+  const exit: AgglayerExit = { count: 0, token: zeroAddress, destination, recipient, metadata: '0x', amount,
+    faucetId: agglayerRoutes[0].faucetId, output: 100000000n };
+  const leaf = encodePacked(['uint8', 'uint32', 'address', 'uint32', 'address', 'uint256', 'bytes32'],
+    [0, 0, zeroAddress, 73, destination, amount, keccak256('0x')]);
+  let root = keccak256(leaf);
+  for (let i = 0; i < 32; i++) root = keccak256(concatHex([root, pad('0x00')]));
+  const proof = [...Array<bigint>(512).fill(0n), ...littleEndianWords(pad(toHex(1n << 64n))),
+    ...littleEndianWords(root), ...Array<bigint>(8).fill(0n)];
+  const items = [...proof, 0n, ...littleEndianWords(`0x${leaf.slice(4)}`), 0n, 0n, 0n, exit.output];
+  assert.match((await agglayerMint(exit, items))!, /^0x[0-9a-f]{64}$/);
+  for (const pos of [0, 513, 520, 536, 568]) {
+    const changed = items.slice();
+    changed[pos]++;
+    assert.equal(await agglayerMint(exit, changed), undefined);
+  }
+});
