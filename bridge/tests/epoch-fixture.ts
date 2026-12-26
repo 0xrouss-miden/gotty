@@ -4,7 +4,7 @@ import {
   type Address, type Hex,
 } from 'viem';
 import { createEpochProvider, epochRoutes } from '../src/epoch.ts';
-import type { FundingAction, FundingCall, FundingRecord, FundingSubmission } from '../src/funding.ts';
+import type { FundingAction, FundingCall, FundingRecord, FundingServices, FundingSubmission } from '../src/funding.ts';
 
 export const sender = '0x1111111111111111111111111111111111111111';
 export const recipient = '0x4e6fb40fd2f6a55140df2c42dfb5b7';
@@ -98,7 +98,7 @@ export function fixture(route = epochRoutes[0]) {
     throw new Error('Unexpected request ' + method);
   } }, { retryCount: 0 });
 
-  const connect = () => createEpochProvider({ transport: () => transport, async fetch(url, init) {
+  const services: FundingServices = { transport: () => transport, async fetch(url, init) {
     const { origin, pathname } = new URL(String(url));
     assert.equal(origin, 'https://testnet-dev.epochprotocol.xyz');
     requests.push({ endpoint: pathname, body: JSON.parse(String(init?.body ?? '{}')) });
@@ -112,8 +112,9 @@ export function fixture(route = epochRoutes[0]) {
       return Response.json({ success: true });
     }
     throw new Error('Unexpected API request');
-  } });
+  } };
 
+  const connect = () => createEpochProvider(services);
   let json = '';
   const load = () => connect().parse(JSON.parse(json), owner);
   const options: FundingSubmission = {
@@ -157,7 +158,7 @@ export function fixture(route = epochRoutes[0]) {
     },
   };
   return {
-    connect, load, state, options, input,
+    connect, load, state, services, options, input,
     async begin() { const draft = await connect().quote(input, signal); json = JSON.stringify(draft); return draft; },
     check: (hash?: Hex) => connect().check(load(), signal, hash),
     submit: (action: FundingAction, opts?: Partial<FundingSubmission>, record?: FundingRecord) =>

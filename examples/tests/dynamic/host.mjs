@@ -2,7 +2,7 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import { ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
-import { sender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
+import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
@@ -13,6 +13,7 @@ const id = funding ? recipient : '0x' + '22'.repeat(15);
 const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
 const word = number => '0x' + number.toString(16).padStart(64, '0');
 const eth = params.has('eth');
+const sender = params.has('sepolia') ? '0x' + '11'.repeat(20) : arcSender;
 const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
 const note = eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
   : funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
@@ -60,10 +61,11 @@ export const getWalletProviderFromWalletAccount = () => ({
     if (method === 'eth_accounts') return [sender];
     if (method === 'eth_chainId') return sessionStorage.network ?? '0x4cef52';
     if (method === 'wallet_switchEthereumChain') {
-      if (!eth || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
+      if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
       return null;
     }
+    if (window.testBridgeSend && method === 'eth_sendTransaction') return window.testBridgeSend(params[0]);
     if (eth && method === 'eth_sendTransaction') {
       const [tx] = params;
       if (tx.to.toLowerCase() !== '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582' || tx.from.toLowerCase() !== sender ||

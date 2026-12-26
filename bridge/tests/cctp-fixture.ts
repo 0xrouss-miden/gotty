@@ -184,5 +184,5 @@ export function fixture(index = 1) {
   const check = (hash?: Hex) => connect().check(load(), signal, hash);
   const submit = (action: 'approve' | 'deposit', host = options, record: FundingRecord = load()) =>
     connect().submit(record, action, host);
-  return { input, state, connect, quote, load, check, submit, options, controller };
+  return { input, state, services, connect, quote, load, check, submit, options, controller };
 }

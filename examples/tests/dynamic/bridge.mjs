@@ -8,6 +8,14 @@ import { depositHash, noteId, sender } from '../../../bridge/tests/arc-fixture.t
 export * from '../../../bridge/src/index.ts';
 
 export async function fundingProvider(id, options) {
+  if (window.testBridgeRpc) return real(id, {
+    transport: chain => custom({ request: request => window.testBridgeRpc(chain.id, request) }, { retryCount: 0 }),
+    async fetch(url, init) {
+      const { status, body } = await window.testBridgeFetch(url, { ...init, signal: undefined });
+      return new Response(body, { status });
+    },
+    getNoteBlock: id => window.testBridgeNote(id),
+  });
   if (id.startsWith('agglayer:')) return createAgglayerProvider({
     transport: sepolia, async getHeight() { return 20; },
     async scan(_, from) { return sessionStorage.minted ? { from, noteId, block: 24 } : { from: from + 1 }; },

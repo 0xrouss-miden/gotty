@@ -30,7 +30,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | `npm run build` | SDK compilation and static demo build in `demo/dist/` |
 | `npm run test:examples` | Wallet prompts, backup and recovery in Chrome, including reloads during Fund account |
 
-The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
+The examples use a separate install. Run `npm run build --workspace ./sdk`, `npm run build --workspace ./bridge` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK or bridge changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
 
 ### Check the installed package
 
