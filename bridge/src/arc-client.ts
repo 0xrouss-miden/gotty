@@ -24,6 +24,7 @@ export type ArcStatus = { transfer: ArcTransfer } & (
 );
 
 export interface ArcServices {
+  discoverArcDeposits?: boolean;
   transport?: Transport;
   fetch?: typeof fetch;
   midenRpcUrl?: string;
@@ -86,7 +87,8 @@ export function createArcBridge(services: ArcServices = {}) {
     if (!attempt) return { transfer, step: await allowance(transfer.sender) >= amount ? 'deposit' : 'approve' };
     const after = BigInt(attempt.afterBlock);
     const receipt = await sourceReceipt(client, 'Arc', { ...arcCall(transfer, action), value: 0n },
-      after, attempt.hash, recoveredHash, action === 'deposit' ? () => findDeposit(transfer, after) : undefined);
+      after, attempt.hash, recoveredHash, action === 'deposit' && services.discoverArcDeposits !== false
+        ? () => findDeposit(transfer, after) : undefined);
     if (!receipt) {
       if (action === 'approve' && !attempt.hash && await allowance(transfer.sender) >= amount) return { step: 'deposit', transfer };
       return { step: action === 'deposit' ? 'depositing' : 'approving', transfer };

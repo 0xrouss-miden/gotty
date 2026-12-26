@@ -66,6 +66,8 @@ The [pinned deployment](https://github.com/0xMiden/bridge-portal/blob/31921433e0
 
 A unique matching event within 1,000 blocks can recover a lost Arc deposit hash. The default client matches Circle’s payload against the Arc event and reads the derived public P2ID note from Miden. It relies on the configured services and Miden’s mint verification. The direct `createArcBridge` API and existing Arc records remain supported.
 
+When two identical deposits could share a search window, pass `{ discoverArcDeposits: false }` to `fundingProvider`. The client then requires a saved or manually supplied transaction hash. The demo does this after restoring a deposit and when the same account pair has an archived Arc transfer of the same amount. It holds a Web Lock until each wallet reply has been saved so another tab cannot archive an open request.
+
 ## Agglayer
 
 The Sepolia bridge accepts native ETH and an 18-decimal test USDC. Miden uses eight decimals for both. Amounts with more than eight fractional digits are rejected. The adapter verifies the source call and exit event, scans Miden from a checkpoint taken before deposit, matches the claim’s index, path and leaf, and checks consumption and inclusion of the exact resulting mint note. A missing hash needs the original Sepolia transaction from your wallet.

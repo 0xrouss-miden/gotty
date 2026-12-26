@@ -1,12 +1,15 @@
-import { BridgeError, fundingProvider, fundingRoute, type FundingRecord, type ProviderStatus } from '@gotty/bridge';
+import { BridgeError, directArc, fundingProvider, fundingRoute, type FundingRecord, type ProviderStatus } from '@gotty/bridge';
 import type { MidenSession, ProvingMode, Receipt } from '@gotty/miden';
 import { isIncludedReceipt } from '@gotty/miden/operations';
 import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
 import { savedExecution } from '../ui/operation-journal.tsx';
-import { fundingKey, indexDelivery, releaseClaim, savedClaim, savedDelivery, saveFunding, type Delivery } from './record.ts';
+import {
+  canDiscoverArc, fundingKey, indexDelivery, releaseClaim, savedClaim, savedDelivery, saveFunding, withFundingPrompt, type Delivery,
+} from './record.ts';
 
-export const providerFor = (id: string) => fundingProvider(id, { midenRpcUrl: midenConfig.rpcUrl });
+export const providerFor = (id: string, discoverArcDeposits = true) =>
+  fundingProvider(id, { midenRpcUrl: midenConfig.rpcUrl, discoverArcDeposits });
 export type FundingStatus = Omit<ProviderStatus, 'step'> & {
   step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'claimExpired' | 'replaced';
   receipt?: Required<Receipt>;
@@ -63,10 +66,13 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, transfer: 
   const key = fundingKey(transfer.sender, wallet.id);
   const cached = savedDelivery(key, transfer);
   const existing = cached && savedClaim(key, cached.noteId, wallet.id);
+  const provider = await providerFor(transfer.route, transfer.route !== directArc.id || canDiscoverArc(key, transfer));
   const status = cached && existing ? { ...cached, ...evidence(transfer) }
-    : await (await providerFor(transfer.route)).check(transfer, signal, recoveredHash);
+    : await provider.check(transfer, signal, recoveredHash);
   signal.throwIfAborted();
-  if (JSON.stringify(status.transfer) !== JSON.stringify(transfer)) await saveFunding(key, status.transfer, transfer);
+  if (JSON.stringify(status.transfer) !== JSON.stringify(transfer)) {
+    await withFundingPrompt(key, () => saveFunding(key, status.transfer, transfer));
+  }
   signal.throwIfAborted();
   if (status.step !== 'delivered') return status;
   if (!delivered(status)) throw new BridgeError('Missing Miden inclusion evidence.');
@@ -84,7 +90,7 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, transfer: 
     // The local delivery index can locate an in-flight claim during an outage.
     // Re-establish the deposit-to-note link before allowing tracking to end.
     if (existing) {
-      const current = await (await providerFor(transfer.route)).check(transfer, signal).catch(() => undefined);
+      const current = await provider.check(transfer, signal).catch(() => undefined);
       signal.throwIfAborted();
       if (!current || !delivered(current) || current.noteId !== status.noteId || current.block !== status.block) {
         return { ...verifying, message: 'Claim included. Waiting to verify the original deposit with the bridge again.' };

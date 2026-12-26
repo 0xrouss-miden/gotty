@@ -161,6 +161,19 @@ test('recover a missing deposit hash only from one matching event or a checked t
   assert.equal(prompts(), 1);
 });
 
+test('a later identical deposit cannot supply a missing or replacement hash when discovery is disabled', async () => {
+  const { services, state } = arcFixture();
+  state.deposited = true;
+  const bridge = createArcBridge({ ...services, discoverArcDeposits: false });
+  for (const hash of [undefined, pad('0xfa')]) {
+    const saved = parseArcTransfer({ ...draft, deposit: { afterBlock: '11', ...(hash && { hash }) } }, input);
+    assert.deepEqual(await bridge.check(saved, signal), { step: 'depositing', transfer: saved });
+    const recovered = await bridge.check(saved, signal, depositHash);
+    assert.equal(recovered.transfer.deposit?.hash, depositHash);
+    assert.equal((await bridge.check(recovered.transfer, signal)).step, 'delivered');
+  }
+});
+
 test('a local signer saves the hash before broadcast and a late response stays with its original account', async () => {
   const { state, connect, options, load } = fixture();
   state.approved = true;

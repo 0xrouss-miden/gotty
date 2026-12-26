@@ -74,6 +74,10 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit']);
   await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
   await connect(true);
+  // A later matching event alone is ambiguous after archiving. Require the
+  // wallet's actual hash, even if the transfer has since been restored.
+  await dialog.getByLabel('Original Arc transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await button('Recover from hash').click();
   await dialog.getByText(/Waiting for Circle’s attestation/).waitFor();
   await page.evaluate(() => { sessionStorage.circleOffline = 'yes'; });
   await connect(true);
@@ -1137,7 +1141,7 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
 });
 
-test('Fund account lets only one of two tabs dispatch a reviewed approval', async t => {
+test('Fund account prevents a second tab from dispatching or archiving a live approval and saves the late hash', async t => {
   const { browser, origin } = await dynamicSessionFixture(t);
   const context = await browser.newContext();
   context.setDefaultTimeout(15000);
@@ -1159,21 +1163,33 @@ test('Fund account lets only one of two tabs dispatch a reviewed approval', asyn
       await click('Review deposit');
     }
     await page.getByRole('button', { name: 'Approve USDC' }).waitFor();
+    await page.evaluate(() => { window.signing.delayApproval = true; });
     return { page, click };
   }
   const first = await connect();
   const second = await connect(true);
-  // Hold the real journal lock until both tabs have finished their preflight.
+  // Hold the journal lock until both tabs have competed for the prompt.
   await first.page.evaluate(() => new Promise(resolve => {
     const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
     navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
   }));
   await Promise.all([first.click('Approve USDC'), second.click('Approve USDC')]);
-  await first.page.waitForFunction(async () => (await navigator.locks.query()).pending
-    .filter(lock => lock.name.startsWith('gotty:arc-testnet/')).length === 2);
+  const conflict = /A funding request is open in another tab/;
+  const other = await Promise.any([first, second].map(async tab => {
+    await tab.page.getByText(conflict).waitFor();
+    return tab;
+  }));
+  const wallet = other === first ? second : first;
   await first.page.evaluate(() => window.release());
+  await wallet.page.waitForFunction(() => !!window.signing.returnApproval);
+  await other.click('Archive transfer');
+  await other.click('Confirm archive');
+  await other.page.getByText(conflict).waitFor();
+  await other.click('Keep tracking');
+  await wallet.page.evaluate(() => window.signing.returnApproval());
   const prompts = await Promise.all([first, second].map(async ({ page }) => {
     await page.getByText(/Waiting for the original USDC approval/).waitFor();
+    await page.getByRole('link', { name: 'View approval' }).waitFor();
     return page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
   }));
   assert.deepEqual(prompts.flat(), ['approve']);

@@ -74,7 +74,11 @@ export const getWalletProviderFromWalletAccount = () => ({
     }
     const [tx] = params;
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
-    if (tx.to === token) { countPrompt('approve'); return approvalHash; }
+    if (tx.to === token) {
+      countPrompt('approve');
+      if (scenario.delayApproval) await hold('returnApproval');
+      return approvalHash;
+    }
     if (tx.to !== reserve) throw new Error('Wrong xReserve contract');
     countPrompt('deposit');
     sessionStorage.depositData = tx.data;

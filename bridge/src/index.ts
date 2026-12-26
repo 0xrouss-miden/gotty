@@ -33,7 +33,7 @@ const messages: Record<ArcStatus['step'], string> = {
 
 export function createArcProvider(services: FundingServices = {}): FundingProvider {
   const bridge = createArcBridge({ transport: services.transport?.(arcTestnet), midenRpcUrl: services.midenRpcUrl,
-    getNoteBlock: services.getNoteBlock, fetch: services.fetch });
+    discoverArcDeposits: services.discoverArcDeposits, getNoteBlock: services.getNoteBlock, fetch: services.fetch });
   return {
     routes: [directArc],
     parse: (value, owner) => wrap(unwrap(value, owner)),
@@ -46,7 +46,8 @@ export function createArcProvider(services: FundingServices = {}): FundingProvid
       const status = await bridge.check(unwrap(input, input), signal, recoveredHash);
       const { step, transfer } = status;
       return {
-        transfer: wrap(transfer), message: messages[step],
+        transfer: wrap(transfer), message: step === 'depositing' && services.discoverArcDeposits === false && !transfer.deposit?.hash
+          ? 'Another deposit could match this amount. Enter the original Arc hash from your wallet.' : messages[step],
         step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'expired' || step === 'delivered' ? step : 'pending',
         sourceHash: transfer.deposit?.hash, approvalHash: transfer.approval?.hash,
         recoverHash: step === 'approving' || step === 'depositing',

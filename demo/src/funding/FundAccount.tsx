@@ -4,7 +4,7 @@ import { BridgeError, directArc, fundingRoute, testnetRoutes, type FundingAction
 import type { MidenSession, ProvingMode } from '@gotty/miden';
 import { formatUnits, type Hex } from 'viem';
 import { describeError, ErrorMessage, Modal } from '../ui/shared.tsx';
-import { archiveFunding, archives, fundingKey, hasFunding, restoreFunding, saveFunding } from './record.ts';
+import { archiveFunding, archives, fundingKey, hasFunding, restoreFunding, saveFunding, withFundingPrompt } from './record.ts';
 import { actions, Routes, sourceAmount, Terms } from './terms.tsx';
 import { evidence, loadFunding, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
 import { fundingWallet, type FundingWallet } from './wallet.ts';
@@ -127,10 +127,10 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
         setGas({ fee, finish });
       });
       const provider = await providerFor(original.route);
-      const updated = await provider.submit(original, action, {
+      const updated = await withFundingPrompt(key, () => provider.submit(original, action, {
         ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
         save: (next, previous) => saveFunding(key, next, previous),
-      });
+      }));
       setStatus({ transfer: updated, step: 'pending', ...evidence(updated), message: 'Checking your transaction…' });
     });
   }
@@ -147,7 +147,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   function finish() {
     if (!transfer) return;
     void run('Updating…', async () => {
-      await saveFunding(key, null, transfer);
+      await withFundingPrompt(key, () => saveFunding(key, null, transfer));
       setStatus(undefined);
       select(route.id);
       setAmount('');

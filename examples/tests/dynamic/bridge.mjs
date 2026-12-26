@@ -21,6 +21,7 @@ export async function fundingProvider(id, options) {
   state.deposited = Boolean(sessionStorage.deposited);
   state.input = sessionStorage.depositData;
   return createArcProvider({
+    discoverArcDeposits: options?.discoverArcDeposits,
     transport: () => services.transport, getNoteBlock: services.getNoteBlock,
     async fetch(input) {
       if (sessionStorage.circleOffline) throw new Error('Circle unavailable');

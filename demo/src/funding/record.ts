@@ -7,6 +7,7 @@ export const fundingKey = (sender: string, accountId: string) =>
   'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + accountId;
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
 const deliveryKey = (key: string) => key + '/delivery';
+const resumedKey = (key: string) => key + '/resumed';
 export type Delivery = ProviderStatus & { step: 'delivered'; block: number; noteId: Hex };
 
 // Keep the original Arc storage format and lock name so upgrades and older
@@ -27,6 +28,16 @@ function locked<T>(key: string, action: () => T) {
   return navigator.locks.request(key, action);
 }
 
+// Hold this lock through the wallet reply. Another tab may keep polling but
+// cannot move or replace a checkpoint before its hash is durably attached.
+export function withFundingPrompt<T>(key: string, action: () => Promise<T>) {
+  if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
+  return navigator.locks.request(key + '/prompt', { ifAvailable: true }, lock => {
+    if (!lock) throw new PilotError('A funding request is open in another tab. Finish it there and check again.');
+    return action();
+  });
+}
+
 /** Compare the whole selected transfer inside the lock. A stale tab cannot overwrite another prompt. */
 export function saveFunding(key: string, next: FundingRecord | null, previous: FundingRecord | null) {
   return locked(key, () => {
@@ -34,6 +45,7 @@ export function saveFunding(key: string, next: FundingRecord | null, previous: F
     if (current !== (previous && JSON.stringify(stored(previous)))) {
       throw new PilotError('This deposit changed in another tab. Check its status before continuing.');
     }
+    if (!previous || !next) localStorage.removeItem(resumedKey(key));
     if (next) localStorage.setItem(key, JSON.stringify(stored(next)));
     else {
       localStorage.removeItem(key);
@@ -106,19 +118,36 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
 // Archiving never cancels a transfer. Keep the original account pair and
 // checkpoint so a user can return to it without replaying a wallet call.
 const archivePrefix = (key: string) => key + '/archive/';
+const archiveIds = (key: string) => Object.keys(localStorage).filter(id => id.startsWith(archivePrefix(key)));
+
+function readArchive(id: string) {
+  try {
+    const raw = localStorage.getItem(id)!;
+    const { saved, time } = JSON.parse(raw);
+    const { route, amount } = JSON.parse(saved);
+    if (typeof route === 'string' && typeof amount === 'string' && typeof time === 'number') {
+      return { id, raw, time, route, amount };
+    }
+  } catch { /* Leave damaged entries intact, without hiding other deposits. */ }
+}
+
 export function archives(key: string) {
   try {
-    return Object.keys(localStorage).filter(id => id.startsWith(archivePrefix(key))).sort().reverse().map(id => {
-      const raw = localStorage.getItem(id)!;
-      const { saved, time } = JSON.parse(raw);
-      const { route } = JSON.parse(saved);
-      return { id, raw, time, route };
-    });
+    return archiveIds(key).sort().reverse().map(readArchive).filter(item => item !== undefined);
   } catch { return []; }
 }
 
+// Arc's event has no attempt ID. Once two attempts might overlap, only the
+// saved hash or a user-supplied hash can disambiguate their matching events.
+export function canDiscoverArc(key: string, transfer: FundingRecord) {
+  return !localStorage.getItem(resumedKey(key)) && archiveIds(key).every(id => {
+    const item = readArchive(id);
+    return item && (item.route !== transfer.route || item.amount !== transfer.amount);
+  });
+}
+
 export function archiveFunding(key: string, transfer: FundingRecord, signal: AbortSignal) {
-  return locked(key, () => {
+  return withFundingPrompt(key, () => locked(key, () => {
     signal.throwIfAborted();
     const saved = localStorage.getItem(key);
     if (saved !== JSON.stringify(stored(transfer))) throw new PilotError('This deposit changed. Check its status again.');
@@ -127,7 +156,8 @@ export function archiveFunding(key: string, transfer: FundingRecord, signal: Abo
     localStorage.setItem(archivePrefix(key) + time + '/' + crypto.randomUUID(), JSON.stringify(snapshot));
     localStorage.removeItem(key);
     localStorage.removeItem(deliveryKey(key));
-  });
+    localStorage.removeItem(resumedKey(key));
+  }));
 }
 
 export async function restoreFunding(sender: string, recipient: string, archive: ReturnType<typeof archives>[number], signal: AbortSignal) {
@@ -144,6 +174,8 @@ export async function restoreFunding(sender: string, recipient: string, archive:
       throw new PilotError('This deposit changed in another tab. Check its status again.');
     }
     // A write failure must leave the archive intact.
+    if (input.deposit) localStorage.setItem(resumedKey(key), '1');
+    else localStorage.removeItem(resumedKey(key));
     if (typeof delivery === 'string') localStorage.setItem(deliveryKey(key), delivery);
     else localStorage.removeItem(deliveryKey(key));
     localStorage.setItem(key, saved);

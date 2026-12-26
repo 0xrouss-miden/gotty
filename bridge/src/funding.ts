@@ -59,6 +59,8 @@ export type ProviderStatus = {
 };
 
 export interface FundingServices {
+  /** Disable event discovery if an identical Arc deposit could belong to another attempt. */
+  discoverArcDeposits?: boolean;
   transport?: (chain: Chain) => Transport;
   midenRpcUrl?: string;
   getNoteBlock?: (noteId: Hex, signal: AbortSignal) => Promise<number | undefined>;
