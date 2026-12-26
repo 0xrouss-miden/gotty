@@ -33,15 +33,13 @@ export interface FundingCall {
   value: bigint;
 }
 
-export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'sign';
+export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'allocate';
 export type FundingSubmission = {
   signal: AbortSignal;
   /** Compare and replace one record under a host storage lock. */
   save: (next: FundingRecord, previous: FundingRecord) => Promise<void>;
   prepareWallet: (sender: Address, signal: AbortSignal, call: FundingCall) => Promise<void>;
   send: (call: FundingCall, signal: AbortSignal, beforeBroadcast: (hash: Hex) => Promise<void>) => Promise<Hex>;
-  /** Only a provider with a separate typed intent may request this after review. */
-  signTypedData?: (sender: Address, data: unknown, signal: AbortSignal) => Promise<Hex>;
 };
 
 export type ProviderStatus = {
