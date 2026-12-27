@@ -3,13 +3,15 @@ import type { HistoryEntry, MidenSession, ProvingMode, Receipt } from '@gotty/mi
 import { isIncludedReceipt } from '@gotty/miden/operations';
 import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
-import { savedExecution } from '../ui/operation-journal.tsx';
+import { savedExecution } from '../operation-store.ts';
 import {
-  canDiscoverArc, fundingKey, indexDelivery, releaseClaim, savedClaim, savedDelivery, saveFunding, withFundingPrompt, type Delivery,
-} from './record.ts';
+  canDiscoverArc, fundingKey, indexDelivery, readFunding, releaseClaim, savedClaim, savedDelivery,
+  saveFunding, withFundingPrompt, type Delivery,
+} from './transfer-journal.ts';
 
 export const providerFor = (id: string, discoverArcDeposits = true) =>
   fundingProvider(id, { midenRpcUrl: midenConfig.rpcUrl, discoverArcDeposits });
+
 export type FundingStatus = Omit<ProviderStatus, 'step'> & {
   step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'claimExpired' | 'replaced' | 'inHistory';
   receipt?: Required<Receipt>;
@@ -20,11 +22,45 @@ function delivered(status: ProviderStatus): status is Delivery {
     status.block !== undefined && Number.isSafeInteger(status.block) && status.block >= 0 && status.block <= 0xffffffff;
 }
 
-export function matchesClaim(entry: HistoryEntry, { transfer, noteId }: FundingStatus) {
+function matchesClaim(entry: HistoryEntry, { transfer, noteId }: FundingStatus) {
   const { faucetId } = fundingRoute(transfer.route);
   return entry.status === 'canonical' && entry.inputNotes.some(note =>
     note.noteId === noteId && note.tag === 'p2id' && note.noteType === 'public' && note.assets.length === 1 &&
     note.assets[0].kind === 'fungible' && note.assets[0].assetId === faucetId && note.assets[0].amount === transfer.output);
+}
+
+export function withClaimHistory(tracked?: FundingStatus, history?: readonly HistoryEntry[]): FundingStatus | undefined {
+  // Another host can claim the note without writing a local operation handle.
+  // History can prevent a repeat prompt, but cannot supply a missing receipt.
+  return tracked?.noteId && ['delivered', 'claimExpired', 'replaced'].includes(tracked.step) &&
+    history?.some(entry => matchesClaim(entry, tracked))
+    ? { ...tracked, step: 'inHistory' as const,
+      message: 'Your Miden history shows this note was claimed. Check the transaction in the app that claimed it, then archive this transfer.' }
+    : tracked;
+}
+
+export type FundingView = { status?: FundingStatus; unreadable?: string; checkError?: string };
+
+// Reopening, polling and account recovery never enter the wallet submission path.
+export async function readFundingStatus(sender: string, wallet: MidenSession<ProvingMode>, signal: AbortSignal): Promise<FundingView> {
+  let checkpoint: Awaited<ReturnType<typeof readFunding>>;
+  try {
+    checkpoint = await readFunding(sender, wallet.id);
+    signal.throwIfAborted();
+    if (!checkpoint) return {};
+    if (!checkpoint.saved) return {
+      unreadable: checkpoint.raw,
+      checkError: 'This version cannot read this saved transfer. Keep the original transaction and check your wallet before funding again.',
+    };
+    return { status: await trackFunding(wallet, checkpoint.saved.transfer, signal) };
+  } catch {
+    if (signal.aborted) return {};
+    const saved = checkpoint?.saved;
+    return {
+      status: saved && { step: 'unverified', transfer: saved.transfer, ...saved.evidence, message: 'Showing your saved transfer.' },
+      checkError: 'Could not verify the saved transfer. Keep the original transaction and check again.',
+    };
+  }
 }
 
 // A saved handle proves an account operation. Match its canonical input as

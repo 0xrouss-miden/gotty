@@ -24,10 +24,11 @@ type SavedTransfer = { transfer: FundingRecord; route: FundingRoute; evidence: F
 // Only local decoding failures make a checkpoint unreadable. A failed module
 // download or provider outage must leave the normal recovery path available.
 async function decode(raw: string, sender: string, recipient: string): Promise<SavedTransfer | undefined> {
-  let input;
+  let input: unknown;
   try { input = JSON.parse(raw); } catch { return; }
+  if (!input || typeof input !== 'object' || !('route' in input)) return;
   const { fundingProvider, testnetRoutes } = await import('@gotty/bridge');
-  const route = testnetRoutes.find(item => item.id === input?.route);
+  const route = testnetRoutes.find(item => item.id === input.route);
   if (!route) return;
   const provider = await fundingProvider(route.id);
   try {
@@ -59,9 +60,9 @@ function locked<T>(key: string, action: () => T) {
 
 // Hold this lock through the wallet reply. Another tab may keep polling but
 // cannot move or replace a checkpoint before its hash is durably attached.
-export function withFundingPrompt<T>(key: string, action: () => Promise<T>) {
+export async function withFundingPrompt<T>(key: string, action: () => Promise<T>): Promise<T> {
   if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
-  return navigator.locks.request(key + '/prompt', { ifAvailable: true }, lock => {
+  return await navigator.locks.request(key + '/prompt', { ifAvailable: true }, lock => {
     if (!lock) throw new PilotError('A funding request is open in another tab. Finish it there and check again.');
     return action();
   });

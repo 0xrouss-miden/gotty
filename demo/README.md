@@ -41,11 +41,15 @@ For an empty account start with Circle. Get test USDC from the [Circle faucet](h
 
 If MetaMask denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
 
-After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a matching Arc or Epoch deposit by event. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
+After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a missing Arc or Epoch hash from a matching event. To replace a saved hash automatically, it must also verify the original sender and nonce. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
 
 If another app claimed the exact note, the demo hides the claim action when it finds that claim in recent Miden history. Check the transaction and block in the app that signed it. Older claims can fall outside the recent history window.
 
 If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
+
+Archiving keeps the reservation for a claim that lost its reply. The dashboard checks that reservation even after a reload or a new deposit. Resume the original record to check the claim before trying again.
+
+If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. This version cannot resume an unreadable record. An unrelated public note is still available to claim.
 
 The [bridge package](../bridge/README.md) calls public RPCs and the selected provider’s Testnet services. The demo stores route, addresses, amounts, quote, transaction checkpoints, delivered note ID and claim handle locally. Keep these records private. Changing browser profiles, devices or origins or clearing site data loses access to this recovery record. NEAR Intents requires mainnet and stays outside this Testnet demo.
 

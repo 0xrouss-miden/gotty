@@ -1,0 +1,94 @@
+import { useState, type ReactNode } from 'react';
+import { CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
+import { testnetRoutes } from '@gotty/bridge';
+import { formatUnits } from 'viem';
+import { ErrorMessage, Modal } from '../ui/shared.tsx';
+import { DepositActions, DepositForm, DepositTerms, FundingRoutes, HashRecovery } from './deposit-review.tsx';
+import { useFundingTransfer, type FundingOptions } from './use-funding-transfer.ts';
+
+type Props = FundingOptions & {
+  open: boolean;
+  canClaim: boolean;
+  error?: string;
+  show: () => void;
+};
+
+function ArchiveTransfer({ unreadable, disabled, archive, children }: {
+  unreadable: boolean; disabled: boolean; archive: () => void; children?: ReactNode;
+}) {
+  const [confirming, confirm] = useState(false);
+  if (!confirming) return <>
+    {children}
+    <button className="text-button" disabled={disabled} onClick={() => confirm(true)}>Archive transfer</button>
+  </>;
+  return <>
+    <p className="notice info">Archiving does not cancel the original transfer. It may still complete. Check your wallet before funding again. {unreadable
+      ? 'The original data stays in this browser. This version cannot resume it.'
+      : 'Resume this record from Fund account.'}</p>
+    <div className="modal-actions">
+      <button className="button secondary" disabled={disabled} onClick={() => confirm(false)}>Keep tracking</button>
+      <button className="button primary" disabled={disabled} onClick={archive}>Confirm archive</button>
+    </div>
+  </>;
+}
+
+export default function FundAccount(props: Props) {
+  const { wallet, open, canClaim, show, close } = props;
+  const funding = useFundingTransfer(props);
+  const { route, status, pending, editable, disabled, feeMissing, archiveTarget, checkError, busy, gas } = funding;
+  const transfer = status?.transfer;
+  const step = status?.step;
+  const done = step === 'claimed';
+  const unreadable = typeof archiveTarget === 'string';
+  const error = props.error || funding.failure || checkError;
+
+  // Agglayer may advance the cursor for the same exit during confirmation.
+  // The write still compares the complete record under the storage lock.
+  const archiveId = transfer && route.provider === 'agglayer' && status.sourceHash
+    ? JSON.stringify([route.id, transfer.amount, status.sourceHash]) : JSON.stringify(archiveTarget);
+
+  if (!open) {
+    if (!pending) return null;
+    const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
+    const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : unreadable ? 'Saved deposit' : route.chain.name + ' deposit';
+    return <div className={'notice fund-summary ' + (done ? 'success' : 'info')} role="status">
+      {done ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}
+      <span>{title}{summary && ' · ' + summary}{(checkError || status) && ' · ' + (checkError || status?.message)}</span>
+      <button className="button secondary small notice-link" disabled={disabled} onClick={show}>View deposit</button>
+    </div>;
+  }
+
+  return <Modal title="Fund account" onClose={disabled ? undefined : close}>
+    <div className="form-stack funding">
+      {(!pending || status) && <FundingRoutes route={route} disabled={disabled} select={pending ? undefined : funding.selectRoute} />}
+      {!status && !pending && <DepositForm key={route.id} route={route} disabled={disabled} feeMissing={feeMissing} review={funding.review} />}
+      {funding.archived.map(item => {
+        const previous = testnetRoutes.find(r => r.id === item.route);
+        return previous && <button className="button secondary" key={item.id} disabled={disabled} onClick={() => funding.restore(item)}>
+          Resume {previous.chain.name} {previous.symbol} · {new Date(item.time).toLocaleString()}
+        </button>;
+      })}
+      {feeMissing && (!pending || editable) && <p className="notice info">Fund USDCx through Circle first to cover Miden claim fees.</p>}
+      {!status && pending && !checkError && <p role="status">Checking your saved deposit…</p>}
+      {status && <>
+        <DepositTerms route={route} status={status} address={wallet.address} gas={gas?.fee} />
+        <p role="status" className={done ? 'notice success' : 'notice info'}>{status.message}</p>
+        {status.recoverHash && <HashRecovery route={route} disabled={disabled} recover={funding.recover} />}
+        <DepositActions route={route} status={status} editable={editable} disabled={disabled} feeMissing={feeMissing}
+          gas={gas} finish={funding.finish} submit={funding.submit} requestAccess={funding.requestAccess} />
+        {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
+        {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
+          <button className="button primary" disabled={disabled} onClick={funding.finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
+      </>}
+      {archiveTarget !== undefined && <ArchiveTransfer key={archiveId} unreadable={unreadable} disabled={disabled} archive={funding.archive}>
+        {status?.noteId && (step === 'delivered' || step === 'claimExpired' || step === 'replaced') &&
+          <button className="button primary" disabled={disabled || !canClaim} onClick={funding.reviewClaim}>
+            {step === 'delivered' ? 'Review claim' : 'Review new claim'}</button>}
+      </ArchiveTransfer>}
+      {busy && !gas && <p role="status"><RefreshCw className="rotating" size={16} /> {busy}</p>}
+      {error && <ErrorMessage>{error}</ErrorMessage>}
+      {pending && !done && <button className="text-button" disabled={disabled} onClick={funding.check}>Check status</button>}
+      <p className="muted">This browser saves your progress. Reconnect the same wallet and Miden account after a reload.</p>
+    </div>
+  </Modal>;
+}

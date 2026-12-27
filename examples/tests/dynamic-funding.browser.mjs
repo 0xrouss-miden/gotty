@@ -513,6 +513,12 @@ test('the dashboard honors a lost claim across archive, reload and a different a
   await button('Close').click();
   await claimFromDashboard(/already has a saved attempt/);
   assert.deepEqual(await prompts(), ['claim']);
+
+  await page.evaluate(key => localStorage.setItem(key, '{damaged'), key);
+  await page.reload();
+  await button('Connect to Miden').click();
+  await claimFromDashboard(/already has a saved attempt/);
+  assert.deepEqual(await prompts(), ['claim']);
 });
 
 test('unreadable transfers leave unrelated claims available and archive only the reviewed bytes', async t => {

@@ -3,7 +3,7 @@ import { fromDynamicWallet } from '@gotty/miden/dynamic';
 import { directArc } from '@gotty/bridge';
 import { useEmbeddedWallet } from '../../bridge/scripts/live/browser.mjs';
 import { createPilotDynamic } from '../src/dynamic.ts';
-import { fundingWallet } from '../src/funding/wallet.ts';
+import { fundingWallet } from '../src/funding/dynamic-wallet.ts';
 import { requireWalletAccess } from '../src/sign-in.ts';
 import { embeddedEvmWallets } from '../src/wallets.ts';
 import { assertSandbox, testAuthenticator } from './mfa-fixture.mjs';

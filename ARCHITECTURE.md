@@ -21,9 +21,11 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 
 ## Funding a Miden account
 
-The optional [bridge workspace](./bridge/README.md) pins provider deployments, prepares calls and tracks inbound transfers. The [demo](./demo/src/funding/FundAccount.tsx) selects a Testnet route and owns consent, network changes, wallet checks and storage. Its [transfer record](./demo/src/funding/record.ts) binds attempts to both accounts and compares the previous checkpoint under a Web Lock. Reloading only reads the original attempt. Circle and Agglayer derive an exact Miden note before offering a claim. Epoch reports solver settlement separately. NEAR Intents uses separate mainnet and server exports.
+The optional [bridge workspace](./bridge/README.md) exposes the [Testnet catalog](./bridge/src/catalog.ts) and loads the selected [provider](./bridge/src/providers) through [public exports](./bridge/src/index.ts). Each provider reads its own record format and returns [typed evidence](./bridge/src/core/types.ts) for offline display. Providers share [wallet dispatch](./bridge/src/core/dispatch.ts) and [source receipt checks](./bridge/src/core/source-receipt.ts). Circle and Agglayer derive an [exact mint note](./bridge/src/miden/mint-note.ts). Epoch reports solver settlement separately. NEAR Intents uses separate mainnet client and server exports.
 
-After delivery, the demo uses the ordinary Miden claim review. It links the exact note to the saved proposal and looks up the pre-broadcast transaction in the [operation journal](./demo/src/ui/operation-journal.tsx). Only a matching receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.
+The [funding panel](./demo/src/funding/fund-account.tsx) shows the [deposit terms](./demo/src/funding/deposit-review.tsx). The [funding hook](./demo/src/funding/use-funding-transfer.ts) polls the original transfer on reload. Only explicit user actions can reach the [Dynamic wallet adapter](./demo/src/funding/dynamic-wallet.ts). The [transfer journal](./demo/src/funding/transfer-journal.ts) scopes records to both accounts and compares the previous checkpoint under a Web Lock. Per-note claim reservations survive archiving and replacement of the active transfer.
+
+After delivery, the demo uses the ordinary Miden claim review. [Transfer recovery](./demo/src/funding/transfer-recovery.ts) looks up the pre-broadcast transaction in the [operation store](./demo/src/operation-store.ts). Only a matching input note, receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.
 
 ## Checkout and wallet adapters
 

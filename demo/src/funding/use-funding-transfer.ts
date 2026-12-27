@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from 'react';
+import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRecord, type FundingRoute } from '@gotty/bridge';
+import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
+import { isHex, parseUnits } from 'viem';
+import { describeError } from '../ui/shared.tsx';
+import { FundingAccessRequired, fundingWallet, type FundingWallet } from './dynamic-wallet.ts';
+import {
+  archiveFunding, archives, fundingKey, hasFunding, loadFunding, restoreFunding, saveFunding, withFundingPrompt,
+} from './transfer-journal.ts';
+import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
+
+export type FundingOptions = {
+  wallet: MidenSession<ProvingMode>;
+  binding: FundingWallet;
+  balance: bigint;
+  paused: boolean;
+  history?: readonly HistoryEntry[];
+  close: () => void;
+  claim: (noteId: string, amount: bigint, faucetId: string) => void;
+};
+
+export type GasReview = { fee: bigint; finish: (approved: boolean) => void };
+
+function sourceAmount(input: string, route: FundingRoute) {
+  const decimals = route.provider === 'agglayer' ? route.destinationDecimals : route.decimals;
+  const value = input.trim();
+  if (!/^\d{1,78}(\.\d+)?$/.test(value) || (value.split('.')[1]?.length ?? 0) > decimals) {
+    throw new BridgeError(`Enter an amount with at most ${decimals} decimal places.`);
+  }
+  const amount = parseUnits(value, route.decimals);
+  if (!amount) throw new BridgeError('Enter an amount greater than zero.');
+  return amount;
+}
+
+export function useFundingTransfer({ wallet, binding, balance, paused, history, close, claim }: FundingOptions) {
+  const sender = binding.selected.address;
+  const key = fundingKey(sender, wallet.id);
+  const [selection, select] = useState<string>(directArc.id);
+  const [{ status: tracked, unreadable, checkError }, setView] = useState<FundingView>({});
+  const [failure, setFailure] = useState<string | FundingAccessRequired>('');
+  const [busy, setBusy] = useState('');
+  const [gas, setGas] = useState<GasReview>();
+  const [revision, setRevision] = useState(0);
+  const running = useRef<AbortController | null>(null);
+  useEffect(() => () => running.current?.abort(), []);
+  const refresh = () => setRevision(n => n + 1);
+  const pending = hasFunding(key);
+
+  const status = withClaimHistory(tracked, history);
+  const transfer = status?.transfer;
+  const route = fundingRoute(transfer?.route ?? selection);
+  const feeMissing = route.faucetId !== wallet.tokenId && balance === 0n;
+
+  const step = status?.step;
+  const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
+  const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
+  const archiveTarget = canArchive ? transfer : unreadable;
+  const archived = !pending && !status ? archives(key) : [];
+
+  useEffect(() => {
+    if (busy || paused) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([wallet.signal, controller.signal]);
+    let timer: number | undefined;
+    async function read() {
+      const view = await readFundingStatus(sender, wallet, signal);
+      if (signal.aborted || running.current) return;
+      setView(view);
+      const step = view.status?.step;
+      const repeat = step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step);
+      if (repeat || (view.checkError && view.unreadable === undefined)) {
+        timer = window.setTimeout(() => void read(), 6_000);
+      }
+    }
+    void read();
+    window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(key)) refresh(); }, { signal });
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [sender, key, wallet, revision, paused, busy]);
+
+  async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
+    if (running.current || paused) return;
+    const controller = new AbortController();
+    running.current = controller;
+    const signal = AbortSignal.any([controller.signal, wallet.signal]);
+    setBusy(label);
+    setFailure('');
+    try {
+      signal.throwIfAborted();
+      await action(signal);
+    } catch (reason) {
+      if (!signal.aborted) setFailure(reason instanceof FundingAccessRequired ? reason : reason instanceof BridgeError ? reason.message :
+        describeError(reason, 'Could not complete the request. Check the original transaction in your wallet.'));
+    } finally {
+      running.current = null;
+      if (!signal.aborted) { setBusy(''); refresh(); }
+    }
+  }
+
+  function review(amount: string) {
+    void run('Checking the route…', async signal => {
+      if (wallet.tokenId !== directArc.faucetId || feeMissing) throw new BridgeError('Fund this Testnet account with USDCx first.');
+      const input = { route: route.id, sender, recipient: wallet.id, amount: sourceAmount(amount, route) };
+      const provider = await providerFor(route.id);
+      const draft = await provider.quote(input, signal);
+      const next = await provider.check(draft, signal);
+      signal.throwIfAborted();
+      if (!['approve', 'reset', 'disable', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
+      await saveFunding(key, next.transfer, null);
+      setView({ status: next });
+    });
+  }
+
+  function submit(original: FundingRecord, action: FundingAction) {
+    const label = action === 'allocate' ? 'Submitting to Epoch…' : action === 'resumeRecovery' ? 'Checking the lock…' : 'Waiting for your wallet…';
+    void run(label, async signal => {
+      const current = await loadFunding(sender, wallet.id);
+      if (JSON.stringify(current) !== JSON.stringify(original)) {
+        throw new BridgeError('This deposit changed in another tab. Check its status again.');
+      }
+      const confirmGas = (fee: bigint) => new Promise<void>((resolve, reject) => {
+        signal.throwIfAborted();
+        const cancel = () => finish(false);
+        function finish(approved: boolean) {
+          signal.removeEventListener('abort', cancel);
+          setGas(undefined);
+          if (approved) resolve();
+          else reject(new BridgeError('Wallet request canceled.'));
+        }
+        signal.addEventListener('abort', cancel, { once: true });
+        setGas({ fee, finish });
+      });
+      const provider = await providerFor(original.route);
+      const updated = await withFundingPrompt(key, () => provider.submit(original, action, {
+        ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
+        save: (next, previous) => saveFunding(key, next, previous),
+      }));
+      setView({ status: { transfer: updated, step: 'pending', ...provider.evidence(updated), message: 'Checking your transaction…' } });
+    });
+  }
+
+  function recover(hash: string) {
+    if (!transfer) return;
+    void run('Checking transaction…', async signal => {
+      if (!isHex(hash)) throw new BridgeError('Enter the confirmed transaction hash.');
+      setView({ status: await trackFunding(wallet, transfer, signal, hash) });
+    });
+  }
+
+  function reviewClaim() {
+    if (!transfer || !status?.noteId) return;
+    const { noteId } = status;
+    const review = () => claim(noteId, BigInt(transfer.output), route.faucetId);
+    if (status.step === 'delivered') review();
+    else if (status.step === 'claimExpired' || status.step === 'replaced') {
+      void run('Checking the previous claim…', async signal => {
+        await reopenClaim(wallet, transfer, noteId, signal);
+        review();
+      });
+    }
+  }
+
+  function finish() {
+    if (!transfer) return;
+    void run('Updating…', async () => {
+      await withFundingPrompt(key, () => saveFunding(key, null, transfer));
+      setView({});
+      select(route.id);
+      if (!editable) close();
+    });
+  }
+
+  function archive() {
+    if (archiveTarget === undefined) return;
+    void run('Archiving…', async signal => {
+      await archiveFunding(key, archiveTarget, signal);
+      setView({});
+    });
+  }
+
+  const access = failure instanceof FundingAccessRequired ? failure : undefined;
+  return {
+    route, status, pending, feeMissing, editable, gas, busy, disabled: Boolean(busy || paused),
+    checkError, failure: typeof failure === 'string' ? failure : failure.message, archiveTarget, archived,
+    review, submit, recover, reviewClaim, finish, archive,
+    selectRoute(id: string) { select(id); setFailure(''); },
+    check() { setFailure(''); refresh(); },
+    restore(item: typeof archived[number]) {
+      void run('Resuming deposit…', signal => restoreFunding(sender, wallet.id, item, signal));
+    },
+    requestAccess: access && (() => void run('Checking wallet access…', signal =>
+      withFundingPrompt(key, () => access.requestAccess(signal)))),
+  };
+}

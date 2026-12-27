@@ -9,7 +9,8 @@ import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWa
 import { connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { DeliveryDialog, DisclosureDialog, downloadNoteFile, isClaimed, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
-import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
+import { saveOperation } from '../operation-store.ts';
+import { SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { approvalAttempt } from '../../../examples/shared/approvalAttempt.ts';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -19,11 +20,11 @@ import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
-import { fundingKey, hasFunding, reserveClaim } from '../funding/record.ts';
-import type { FundingWallet } from '../funding/wallet.ts';
+import { fundingKey, hasFunding, reserveClaim } from '../funding/transfer-journal.ts';
+import type { FundingWallet } from '../funding/dynamic-wallet.ts';
 import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
 
-const FundAccount = lazy(() => import('../funding/FundAccount.tsx'));
+const FundAccount = lazy(() => import('../funding/fund-account.tsx'));
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',

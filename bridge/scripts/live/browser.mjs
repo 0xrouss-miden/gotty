@@ -5,9 +5,9 @@ import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations
 import { directArc, fundingRoute } from '@gotty/bridge';
 import {
   archiveFunding, archives, fundingKey, loadFunding, reserveClaim, restoreFunding, saveFunding, withFundingPrompt,
-} from '../../../demo/src/funding/record.ts';
-import { providerFor, trackFunding } from '../../../demo/src/funding/track.ts';
-import { savedExecution, saveOperation } from '../../../demo/src/ui/operation-journal.tsx';
+} from '../../../demo/src/funding/transfer-journal.ts';
+import { providerFor, trackFunding } from '../../../demo/src/funding/transfer-recovery.ts';
+import { savedExecution, saveOperation } from '../../../demo/src/operation-store.ts';
 
 let wallet, sender, key, panel, embedded;
 export function useEmbeddedWallet(binding) {
@@ -140,7 +140,7 @@ window.testnet = {
   },
   async showPanel() {
     const [{ createRoot }, { createElement }, { default: FundAccount }] = await Promise.all([
-      import('react-dom/client'), import('react'), import('../../../demo/src/funding/FundAccount.tsx'),
+      import('react-dom/client'), import('react'), import('../../../demo/src/funding/fund-account.tsx'),
     ]);
     panel = createRoot(document.body.appendChild(document.createElement('main')));
     const unexpected = () => { throw new Error('The recovery panel must be read-only.'); };
