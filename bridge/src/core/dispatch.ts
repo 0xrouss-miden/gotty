@@ -19,21 +19,26 @@ export async function dispatchPrepared<T, C extends { from: Address }>(transfer:
     await save(transfer, pending);
     signal.throwIfAborted();
   }
-  let submitted: { hash: Hex; record: T } | undefined;
+  let submitted: { hash: Hex; record: T; saving: Promise<void> } | undefined;
   async function recordHash(hash: Hex) {
     if (!isHash(hash)) throw new BridgeError('The wallet did not return a valid transaction hash.');
-    if (submitted) {
-      if (submitted.hash.toLowerCase() !== hash.toLowerCase()) throw new BridgeError('The transaction hash changed.');
-      return submitted.record;
+    if (!submitted) {
+      const record = checkpoint(hash);
+      submitted = { hash, record, saving: save(record, pending) };
     }
-    const record = checkpoint(hash);
-    await save(record, pending);
-    submitted = { hash, record };
-    return record;
+    if (submitted.hash.toLowerCase() !== hash.toLowerCase()) throw new BridgeError('The transaction hash changed.');
+    await submitted.saving;
+    return submitted.record;
+  }
+  async function beforeBroadcast(hash: Hex) {
+    signal.throwIfAborted();
+    await recordHash(hash);
+    // Saving may have waited for a storage lock across a wallet switch.
+    signal.throwIfAborted();
   }
   let result: Hex;
   try {
-    result = await send(call, signal, async hash => { await recordHash(hash); });
+    result = await send(call, signal, beforeBroadcast);
   } catch (error) {
     if (!submitted && error instanceof WalletRequestDeclinedError) await save(transfer, pending);
     throw error;
