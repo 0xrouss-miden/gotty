@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { createTestClient, erc20Abi, http, parseAbi, publicActions, walletActions } from 'viem';
+import { createPublicClient, createTestClient, erc20Abi, http, parseAbi, publicActions, walletActions } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
 import { epochRoutes, fundingProvider } from '@gotty/bridge';
+import { verifyEpochRefund } from './refund-receipts.mjs';
 
 // Only the quote and the fork's upstream reads go to Testnet. No solver
 // allocation, user key, existing node or user-supplied transport is accepted.
@@ -117,13 +118,29 @@ async function exercise(transport) {
   assert.equal(transfer.state.withdraw.hash, refundHash);
   assert.equal(await balance(), amount);
   assert.deepEqual(actions, ['approve', 'deposit', 'recover', 'withdraw']);
+  await verifyEpochRefund(chain, [transfer.state.deposit.hash, transfer.state.recover.hash, refundHash]);
 }
 
-try {
-  await withFork(exercise);
-  console.log('Sepolia fork verified expiry, withdrawal delay and one full refund after a lost reply.');
-} catch {
-  // A raw RPC error may include a signed transaction.
-  console.error('Fork check failed. Check Foundry Anvil, Sepolia RPC and the Epoch Testnet quote service.');
+const args = process.argv.slice(2);
+if (!args.length) {
+  try {
+    await withFork(exercise);
+    console.log('Sepolia fork verified expiry, withdrawal delay and one full refund after a lost reply.');
+  } catch {
+    // A raw RPC error may include a signed transaction.
+    console.error('Fork check failed. Check Foundry Anvil, Sepolia RPC and the Epoch Testnet quote service.');
+    process.exitCode = 1;
+  }
+} else if (args[0] === '--verify' && args.length === 4) {
+  try {
+    const chain = createPublicClient({ chain: sepolia, transport: http('https://ethereum-sepolia-rpc.publicnode.com') });
+    const blocks = await verifyEpochRefund(chain, args.slice(1));
+    console.log('Verified Sepolia deposit, withdrawal delay and full refund in blocks ' + blocks.join(', ') + '.');
+  } catch {
+    console.error('Could not verify the Sepolia refund. Check the three hashes in order and historical RPC availability.');
+    process.exitCode = 1;
+  }
+} else {
+  console.error('Usage: npm run check:epoch-refund [-- --verify DEPOSIT_HASH RECOVERY_HASH REFUND_HASH]');
   process.exitCode = 1;
 }

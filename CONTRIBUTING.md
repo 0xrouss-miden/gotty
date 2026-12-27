@@ -96,6 +96,16 @@ The disposable key lives in memory. Ending the process discards access, includin
 
 With Foundry's `anvil` on your path, run `npm run check:epoch-refund`. This needs a public Sepolia RPC and an Epoch Testnet quote. The command starts a temporary local fork, funds a new account on that fork, and leaves its deposit unallocated. It advances the fork clock through intent expiry and the 65-minute withdrawal delay. It checks the original balance after restoring a lost refund reply from the wallet hash. Count this as a simulation. All transaction submissions stay on the local fork.
 
+### Verify an existing Epoch refund on Sepolia
+
+For a disposable wallet that deposited its only mock USDC, supply the public transaction hashes in order. The three calls must be consecutive transactions from the same wallet in separate blocks.
+
+```sh
+npm run check:epoch-refund -- --verify DEPOSIT_HASH RECOVERY_HASH REFUND_HASH
+```
+
+This mode only reads public Sepolia data from PublicNode. It checks the registration, the 65-minute withdrawal delay, both token transfers, the wallet and lock balances at the relevant blocks, and the final allowance. It needs no wallet or Anvil. Record intent expiry and reload behavior during the live run because the public receipts alone cannot establish either.
+
 ## Prepare a private candidate
 
 1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, both READMEs and changelog. Skip this step for an existing version.
