@@ -6,6 +6,7 @@ import { cctpRoutes } from '../src/providers/cctp/provider.ts';
 import { fundingProvider } from '../src/index.ts';
 import { approvalHash, depositHash, noteId, token } from './arc-fixture.ts';
 import { fixture, sender } from './cctp-fixture.ts';
+import { changeAllowanceOnSave } from './allowance-fixture.ts';
 
 const total = 1_075_000n;
 
@@ -187,6 +188,23 @@ test('a mismatched source, forwarding message, executor, deposit, attestation or
   state.arc.block = -1;
   await assert.rejects(check(), /inclusion block/);
   assert.equal(state.calls.length, 1);
+});
+
+test('Circle rechecks the allowance including the fee after each checkpoint', async () => {
+  for (const action of ['approve', 'deposit'] as const) {
+    for (const stage of ['attempt', 'signed'] as const) {
+      const { quote, options, submit, load, state, connect } = fixture();
+      const original = await quote();
+      const hash = action === 'deposit' ? depositHash : approvalHash;
+      state.allowance = action === 'deposit' ? total : 0n;
+      const changes = changeAllowanceOnSave(options.save, stage, hash, () => {
+        state.allowance = action === 'deposit' ? total - 1n : total;
+      });
+      await assert.rejects(submit(action, { ...options, ...changes }), /allowance changed/);
+      if (stage === 'attempt') assert.deepEqual(load(), original);
+      else assert.equal(connect().evidence(load())[action === 'deposit' ? 'sourceHash' : 'approvalHash'], hash);
+    }
+  }
 });
 
 test('quote headroom includes the last validation and storage round trip', async context => {

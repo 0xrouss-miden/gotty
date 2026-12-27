@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, keccak256, pad, parseAbi,
+  concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, getAddress, keccak256, pad, parseAbi,
   toHex, zeroAddress, type Hex,
 } from 'viem';
 import {
@@ -11,6 +11,7 @@ import { agglayerMint } from '../src/providers/agglayer/mint-scan.ts';
 import { littleEndianWords } from '../src/miden/mint-note.ts';
 import type { FundingCall, FundingRecord, FundingSubmission } from '../src/core/types.ts';
 import { recipient, sender } from './arc-fixture.ts';
+import { changeAllowanceOnSave } from './allowance-fixture.ts';
 
 const signal = new AbortController().signal;
 const amount = 1000000000000000000n;
@@ -21,7 +22,7 @@ const abi = parseAbi([
 ]);
 function fixture(asset = 0, getHeight = async () => 20) {
   const route = agglayerRoutes[asset];
-  const token = route.token ?? zeroAddress;
+  const token = getAddress(route.token ?? zeroAddress);
   let saved: FundingRecord;
   const state = { allowed: 0n, paused: false, block: 1n, wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
   const id = pad('0x51');
@@ -141,6 +142,39 @@ test('Sepolia ETH requires exact precision, records value, binds the exit and ad
   assert.equal(state.attempts.length, 1);
 });
 
+test('older Agglayer deposits reopen without an approval hash and only token deposits can retain one', async () => {
+  const { bridge, input, start } = fixture(1);
+  const draft = await start();
+  const legacy = { ...draft, state: { action: 'deposit', after: '1', from: 20, hash: pad('0x02') } };
+  assert.deepEqual(bridge.parse(legacy, input), legacy);
+  assert.deepEqual(bridge.evidence(legacy), { depositAttempted: true, sourceHash: legacy.state.hash });
+  const approvalHash = pad('0x01');
+  const saved = { ...legacy, state: { ...legacy.state, approvalHash } };
+  assert.deepEqual(bridge.parse(saved, input), saved);
+  for (const invalid of [
+    { ...saved, route: agglayerRoutes[0].id },
+    { ...saved, state: { ...saved.state, approvalHash: 'invalid' } },
+    { ...saved, state: { action: 'approve', after: '1', approvalHash } },
+  ]) assert.throws(() => bridge.parse(invalid, input), /checkpoint/);
+});
+
+test('Agglayer rechecks the allowance after saving a reset, approval or deposit', async () => {
+  for (const action of ['reset', 'approve', 'deposit'] as const) {
+    for (const stage of ['attempt', 'signed'] as const) {
+      const { bridge, state, start, resume, options } = fixture(1);
+      state.allowed = action === 'reset' ? 1n : action === 'deposit' ? amount : 0n;
+      const draft = await start();
+      const hash = pad('0x03');
+      const changes = changeAllowanceOnSave(options.save, stage, hash, () => {
+        state.allowed = action === 'deposit' ? 0n : amount;
+      });
+      await assert.rejects(bridge.submit(draft, action, { ...options, ...changes }), /allowance changed/);
+      if (stage === 'attempt') assert.deepEqual(resume(), draft);
+      else assert.equal(bridge.evidence(resume())[action === 'deposit' ? 'sourceHash' : 'approvalHash'], hash);
+    }
+  }
+});
+
 test('Sepolia token deposits reset partial approvals, never replay a lost reply and verify manual recovery', async () => {
   const { bridge, state, start, resume, options } = fixture(1);
   state.allowed = 1n;
@@ -154,12 +188,17 @@ test('Sepolia token deposits reset partial approvals, never replay a lost reply 
   state.allowed = amount;
   state.lost = true;
   await assert.rejects(bridge.submit(resume(), 'deposit', options), /lost/);
-  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: undefined });
-  assert.equal((await bridge.check(resume(), signal)).recoverHash, true);
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: undefined, approvalHash: pad('0x02') });
+  const pending = await bridge.check(resume(), signal);
+  assert.equal(pending.recoverHash, true);
+  assert.equal(pending.approvalHash, pad('0x02'));
   await assert.rejects(bridge.submit(resume(), 'deposit', options));
   await assert.rejects(bridge.check(resume(), signal, pad('0x01')), /receipt/);
   const recovered = await bridge.check(resume(), signal, pad('0x03'));
   assert.equal(recovered.sourceHash, pad('0x03'));
+  await options.save(recovered.transfer, resume());
+  assert.equal((await bridge.check(resume(), signal)).approvalHash, pad('0x02'));
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: pad('0x03'), approvalHash: pad('0x02') });
   assert.equal(state.attempts.length, 3);
   assert.equal(state.attempts[2].value, 0n);
 });

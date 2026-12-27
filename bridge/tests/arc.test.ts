@@ -5,6 +5,7 @@ import {
   WalletRequestDeclinedError, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
 } from '@gotty/bridge';
 import { approvalHash, arcFixture, depositHash, noteId, proof, recipient, reserve, sender, token } from './arc-fixture.ts';
+import { changeAllowanceOnSave } from './allowance-fixture.ts';
 
 const input = { sender, recipient, amount: 1_000_000n };
 const draft = prepareArcDeposit(input);
@@ -92,6 +93,20 @@ test('wrong network, issuer, balance or failed persistence cannot dispatch a cal
   const abort = new AbortController();
   await assert.rejects(connect().submit(draft, 'approve', { ...options, signal: abort.signal, async prepareWallet() { abort.abort(); } }), { name: 'AbortError' });
   assert.equal(prompts(), 0);
+});
+
+test('Arc rechecks the allowance after saving the attempt and the signed hash', async () => {
+  for (const action of ['approve', 'deposit'] as const) {
+    for (const stage of ['attempt', 'signed'] as const) {
+      const { state, connect, load, options } = fixture();
+      const hash = action === 'deposit' ? depositHash : approvalHash;
+      state.approved = action === 'deposit';
+      const changes = changeAllowanceOnSave(options.save, stage, hash, () => { state.approved = !state.approved; });
+      await assert.rejects(connect().submit(draft, action, { ...options, ...changes }), /allowance changed/);
+      if (stage === 'attempt') assert.deepEqual(load(), draft);
+      else assert.equal(load()[action === 'deposit' ? 'deposit' : 'approval']?.hash, hash);
+    }
+  }
 });
 
 test('decline releases the checkpoint, a lost reply preserves it and an old tab cannot dispatch', async () => {

@@ -118,12 +118,16 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       signal.throwIfAborted();
       await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
-      const [afterBlock, enough, until] = await Promise.all([
-        client.getBlockNumber({ cacheTime: 0 }), approved(client, t), deadline(services, t, signal),
+      const recheck = async () => {
+        const [chain, enough] = await Promise.all([client.getChainId(), approved(client, t)]);
+        if (chain !== call.chainId) throw new BridgeError('Check the Circle Testnet network.');
+        if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
+      };
+      const [afterBlock, until] = await Promise.all([
+        client.getBlockNumber({ cacheTime: 0 }), deadline(services, t, signal), recheck(),
       ]);
-      if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
-        signal, save, send,
+        signal, save, send, recheck,
         checkDeadline() {
           if (performance.now() >= until) throw new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
         },

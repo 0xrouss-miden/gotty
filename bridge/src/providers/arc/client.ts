@@ -150,12 +150,16 @@ export function createArcBridge(services: ArcServices = {}) {
     if (step === 'approve' && (!data || !decodeFunctionResult({ abi: erc20Abi, functionName: 'approve', data }))) {
       throw new BridgeError('Arc refused the USDC approval.');
     }
-    if ((await allowance(transfer.sender) >= BigInt(transfer.amount)) !== (step === 'deposit')) {
-      throw new BridgeError('The USDC allowance changed. Check this transfer again.');
-    }
-    signal.throwIfAborted();
+    const recheck = async () => {
+      const [chain, available] = await Promise.all([client.getChainId(), allowance(transfer.sender)]);
+      if (chain !== arcTestnet.id) throw new BridgeError('Expected Arc Testnet.');
+      if ((available >= BigInt(transfer.amount)) !== (step === 'deposit')) {
+        throw new BridgeError('The USDC allowance changed. Check this transfer again.');
+      }
+    };
+    await recheck();
     const key = step === 'approve' ? 'approval' : 'deposit';
-    return dispatchPrepared(transfer, call, submission, hash => parseArcTransfer({
+    return dispatchPrepared(transfer, call, { ...submission, recheck }, hash => parseArcTransfer({
       ...transfer, [key]: { afterBlock, ...(hash && { hash }) },
     }, transfer));
   }
