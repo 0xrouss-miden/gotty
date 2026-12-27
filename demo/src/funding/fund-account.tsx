@@ -40,7 +40,7 @@ export default function FundAccount(props: Props) {
   const step = status?.step;
   const done = step === 'claimed';
   const unreadable = archiveTarget !== undefined && !archiveTarget.transfer;
-  const error = props.error || funding.failure || checkError;
+  const error = funding.failure || props.error || checkError;
 
   // Agglayer may advance the cursor for the same exit during confirmation.
   // The write still compares the complete record under the storage lock.

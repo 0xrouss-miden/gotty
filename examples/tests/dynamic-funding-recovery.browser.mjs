@@ -113,6 +113,30 @@ test('closing Dynamic verification frees only the unsigned claim and a lost repl
   assert.deepEqual(await prompts(), ['claim']);
 });
 
+test('expiry during Dynamic verification frees a fresh claim, while expiry after signing keeps it reserved', async t => {
+  const { page, key, button, prompts, seed, sign } = await savedArcFixture(t, true);
+  await seed(JSON.stringify(delivered));
+  for (const boundary of ['before', 'after']) {
+    await page.evaluate(boundary => {
+      window.signing.claimMfa = true;
+      window.signing.expireClaim = boundary;
+    }, boundary);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    await sign();
+    await page.getByRole('alert').filter({ hasText: /review expired/i }).waitFor();
+    const signed = boundary === 'after';
+    assert.deepEqual(await prompts(), signed ? ['claim'] : []);
+    assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), signed);
+    await page.reload();
+    await button('Connect to Miden').click();
+    await button('View deposit').click();
+  }
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.deepEqual(await prompts(), ['claim']);
+});
+
 test('a different claim reservation during Dynamic verification stops the spending signature', async t => {
   const { page, key, button, prompts, seed, challenge, sign } = await savedArcFixture(t, true);
   await seed(JSON.stringify(delivered));
@@ -129,6 +153,20 @@ test('a different claim reservation during Dynamic verification stops the spendi
   await sign();
   await page.getByRole('alert').filter({ hasText: /saved attempt/ }).waitFor();
   assert.equal(await page.evaluate(id => localStorage.getItem(id), other.id), other.raw);
+  assert.deepEqual(await prompts(), []);
+});
+
+test('a failed claim does not mask a new deposit error in the same dialog', async t => {
+  const { page, button, dialog, prompts, seed, archive } = await savedArcFixture(t);
+  await seed(JSON.stringify(delivered));
+  await page.evaluate(() => { window.signing.consumed = true; });
+  await button('Review claim').click();
+  await dialog.getByText(/This note has already been claimed/).waitFor();
+  await archive();
+  assert.equal(await dialog.getByRole('alert').count(), 0);
+  await dialog.getByLabel('Amount (USDC)').fill('1.0000001');
+  await button('Review deposit').click();
+  await dialog.getByRole('alert').filter({ hasText: /at most 6 decimal places/ }).waitFor();
   assert.deepEqual(await prompts(), []);
 });
 

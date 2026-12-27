@@ -1,5 +1,5 @@
 import { PilotError, type MidenSession, type OperationHandle, type ProvingMode, type Review } from '@gotty/miden';
-import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+import { ReviewExpiredError, SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { savedExecution } from '../operation-store.ts';
 import { archives, fundingKey, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer } from './transfer-journal.ts';
@@ -15,15 +15,23 @@ export function savedClaim(key: string, noteId: string, accountId: string): Rese
   return raw === null ? undefined : { raw, operation: parseOperationHandle(JSON.parse(raw), accountId) };
 }
 
+// The SDK writes the transaction separately from the review reservation.
+function sameExecution(reservation: Reservation, expected: OperationHandle) {
+  const current = savedExecution(reservation.operation);
+  return current.txId === expected.txId && current.txExpiresAt === expected.txExpiresAt;
+}
+
 export function releaseClaim(key: string, noteId: string, reservation: Reservation,
-  retry?: { reviewed: TransferSnapshot; signal: AbortSignal }) {
+  retry?: { reviewed: TransferSnapshot; signal: AbortSignal; execution: OperationHandle }) {
   const id = claimKey(key, noteId);
   return withFundingLock(key, () => {
     if (retry) {
       retry.signal.throwIfAborted();
       requireCurrent(key, retry.reviewed);
     }
-    if (localStorage.getItem(id) !== reservation.raw) throw new PilotError('Check the current claim again.');
+    if (localStorage.getItem(id) !== reservation.raw || !sameExecution(reservation, retry?.execution ?? reservation.operation)) {
+      throw new PilotError('Check the current claim again.');
+    }
     localStorage.removeItem(id);
   });
 }
@@ -60,10 +68,7 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
   const checkAvailable = () => {
     signal.throwIfAborted();
     if (localStorage.getItem(id) !== (retry?.raw ?? null)) throw savedAttempt();
-    if (retry) {
-      const current = savedExecution(retry.operation);
-      if (current.txId !== retry.execution.txId || current.txExpiresAt !== retry.execution.txExpiresAt) throw savedAttempt();
-    }
+    if (retry && !sameExecution(retry, retry.execution)) throw savedAttempt();
   };
   checkAvailable();
   const active = await readFunding(evmAddress, accountId, review);
@@ -131,9 +136,11 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       if (localStorage.getItem(id) !== (reserved?.raw ?? null)) throw savedAttempt();
     },
     async reject(error: unknown) {
-      if (reserved && !operation.txId && error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId) {
-        await releaseClaim(key, review.noteId, reserved);
-      }
+      if (!reserved || operation.txId) return;
+      const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId;
+      const expired = error instanceof ReviewExpiredError && error.code === 'review_expired' &&
+        error.unsignedProposalId === operation.proposalId;
+      if (refused || expired) await releaseClaim(key, review.noteId, reserved);
     },
   };
 }

@@ -3,8 +3,10 @@ import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operati
 
 export const operationPrefix = (id: string) => `gotty:operations/v1/${id}/`;
 
-export const operationKey = (handle: OperationHandle) => operationPrefix(handle.accountId) +
-  [handle.network, handle.guardianCommitment, handle.proposalId, handle.txId ?? 'review'].join('/');
+const proposalPrefix = (handle: OperationHandle) => operationPrefix(handle.accountId) +
+  [handle.network, handle.guardianCommitment, handle.proposalId].join('/') + '/';
+
+export const operationKey = (handle: OperationHandle) => proposalPrefix(handle) + (handle.txId ?? 'review');
 
 export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -15,7 +17,7 @@ export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
 /** Reuse the pre-broadcast checkpoint even if a reload interrupted the funding view. */
 export function savedExecution(reservation: OperationHandle) {
   let result = reservation;
-  const proposal = operationKey(reservation).slice(0, -'review'.length);
+  const proposal = proposalPrefix(reservation);
   for (const key of Object.keys(localStorage)) {
     if (!key.startsWith(proposal)) continue;
     const handle = parseOperationHandle(JSON.parse(localStorage.getItem(key)!), reservation.accountId);

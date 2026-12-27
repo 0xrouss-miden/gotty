@@ -2,7 +2,7 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
-  SpendingSignatureRejectedError, WalletRequestError,
+  ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
@@ -300,7 +300,9 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
           }
           await verifyCheckpoint?.(operation, lifetime);
         }
+        if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
+        if (scenario.expireClaim === 'after') throw new ReviewExpiredError('review_expired');
         await submit(lifetime, progress);
         throw new Error('Lost Miden reply');
       }

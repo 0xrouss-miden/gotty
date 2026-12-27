@@ -654,7 +654,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
             <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} balance={currentSnapshot?.balance ?? 0n} open={panel?.kind === 'fund'}
               history={currentSnapshot?.history}
               paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
-              show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error}
+              show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)}
               claim={(noteId, amount, faucetId) => void prepare(async connected => {
                 const next = await connected.prepareClaim(noteId, { faucetId });
                 if (next.kind === 'claim' && next.visibility === 'public' && next.amount === amount &&

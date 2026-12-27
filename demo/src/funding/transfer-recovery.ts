@@ -137,11 +137,12 @@ export async function reopenClaim(wallet: MidenSession<ProvingMode>, reviewed: T
   const key = fundingKey(transfer.sender, wallet.id);
   const original = savedClaim(key, noteId, wallet.id);
   if (!original) throw new BridgeError('Check the current claim again.');
-  const result = await wallet.getOperationStatus(savedExecution(original.operation));
+  const execution = savedExecution(original.operation);
+  const result = await wallet.getOperationStatus(execution);
   signal.throwIfAborted();
   if (result.status !== 'expired' && result.status !== 'replaced') throw new BridgeError('Check the original claim before continuing.');
   const delivery = await (await providerFor(transfer.route)).check(transfer, signal);
   if (!delivered(delivery) || delivery.noteId !== noteId) throw new BridgeError('Check the original deposit again.');
-  await releaseClaim(key, noteId, original, { reviewed, signal });
+  await releaseClaim(key, noteId, original, { reviewed, signal, execution });
   signal.throwIfAborted();
 }

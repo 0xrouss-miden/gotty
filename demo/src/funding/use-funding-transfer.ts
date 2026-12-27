@@ -17,6 +17,7 @@ export type FundingOptions = {
   paused: boolean;
   history?: readonly HistoryEntry[];
   close: () => void;
+  clearError: () => void;
   claim: (noteId: string, amount: bigint, faucetId: string) => void;
 };
 
@@ -33,7 +34,7 @@ function sourceAmount(input: string, route: FundingRoute) {
   return amount;
 }
 
-export function useFundingTransfer({ wallet, binding, balance, paused, history, close, claim }: FundingOptions) {
+export function useFundingTransfer({ wallet, binding, balance, paused, history, close, clearError, claim }: FundingOptions) {
   const sender = binding.selected.address;
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
@@ -82,13 +83,18 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [sender, key, wallet, revision, paused, busy]);
 
+  function clearFailure() {
+    setFailure('');
+    clearError();
+  }
+
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
     if (running.current || paused) return;
     const controller = new AbortController();
     running.current = controller;
     const signal = AbortSignal.any([controller.signal, wallet.signal]);
     setBusy(label);
-    setFailure('');
+    clearFailure();
     try {
       signal.throwIfAborted();
       await action(signal);
@@ -155,7 +161,10 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   function reviewClaim() {
     if (!transfer || !status?.noteId) return;
     const { noteId } = status;
-    const review = () => claim(noteId, BigInt(transfer.output), route.faucetId);
+    const review = () => {
+      setFailure('');
+      claim(noteId, BigInt(transfer.output), route.faucetId);
+    };
     if (status.step === 'delivered') review();
     else if (status.step === 'claimExpired' || status.step === 'replaced') {
       void run('Checking the previous claim…', async signal => {
@@ -190,8 +199,8 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     route, status, pending, feeMissing, editable, gas, busy, disabled: Boolean(busy || paused),
     checkError, failure: typeof failure === 'string' ? failure : failure.message, archiveTarget, archived,
     review, submit, recover, reviewClaim, finish, archive,
-    selectRoute(id: string) { select(id); setFailure(''); },
-    check() { setFailure(''); refresh(); },
+    selectRoute(id: string) { select(id); clearFailure(); },
+    check() { clearFailure(); refresh(); },
     restore(item: typeof archived[number]) {
       void run('Resuming deposit…', signal => restoreFunding(sender, wallet.id, item, signal));
     },
