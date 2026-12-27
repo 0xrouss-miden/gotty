@@ -2,7 +2,8 @@ export { formatAmount, parseAmount } from './amount.ts';
 export {
   AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianCompatibilityError,
   GuardianSessionEndedError, GuardianUnavailableError, InsufficientBalanceError, LocalProverUnavailableError, PilotError,
-  PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError,
+  PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError, ReviewHeightUnavailableError,
+  SpendingSignatureRejectedError, WalletRequestError,
 } from './errors.ts';
 export { MidenPilotWallet, type MidenPilotConfig } from './wallet.ts';
 export type {

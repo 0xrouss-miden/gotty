@@ -6,6 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
   AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError,
+  ReviewHeightUnavailableError,
 } from '../errors.ts';
 import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
@@ -177,19 +178,26 @@ export class ReviewApproval {
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
-    const checkConditions = async (active: AbortSignal, kind?: 'approval' | 'execution') => {
+    type Check = 'prompt' | 'approval' | 'execution';
+    const checkConditions = async (active: AbortSignal, kind?: Check) => {
       this.#io.check(active);
       if (kind && hasHeightLimit) {
-        const tip = await rpcTip(this.#io.rpc).catch(readFailed);
+        const tip = await rpcTip(this.#io.rpc).catch(error => {
+          this.#io.check(active);
+          // A failed read during publication can follow a signature. Only
+          // the wallet's pre-prompt check can rule that out for a fresh draft.
+          if (kind === 'prompt' && isFreshProposal(draft)) throw new ReviewHeightUnavailableError(proposal.id, error);
+          throw approvalReadError(draft, error);
+        });
         this.#io.check(active);
-        requireReviewWindow(tip, kind === 'approval');
+        requireReviewWindow(tip, kind !== 'execution');
       }
       if (verifyInput) await verifyInput(active).catch(readFailed);
       this.#io.check(active);
     };
     const verifyReservation = verifyCheckpoint && ((active: AbortSignal) =>
       whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed));
-    const verify = async (kind?: 'approval' | 'execution', active = signal) => {
+    const verify = async (kind?: Check, active = signal) => {
       this.#io.check(active);
       if (verifyReservation) await verifyReservation(active);
       await checkConditions(active, kind);
@@ -224,7 +232,7 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('approval', active) : undefined;
+    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('prompt', active) : undefined;
     const beforePublish = async () => {
       if (verifyReservation) await verifyReservation(signal);
       await validateState(true);

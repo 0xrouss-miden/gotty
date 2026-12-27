@@ -35,6 +35,11 @@ declare module '@gotty/previous/miden/errors' {
       readonly unsignedProposalId?: string;
       constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string);
   }
+  export class ReviewHeightUnavailableError extends PilotError {
+      readonly code = "review_height_unavailable";
+      readonly unsignedProposalId: string;
+      constructor(unsignedProposalId: string, cause: unknown);
+  }
   export class LocalProverUnavailableError extends PilotError {
       readonly code = "local_prover_unavailable";
       constructor();
@@ -51,7 +56,7 @@ declare module '@gotty/previous/miden/errors' {
 }
 
 declare module '@gotty/previous/miden' {
-  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError } from "@gotty/previous/miden/errors";
+  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError, ReviewHeightUnavailableError } from "@gotty/previous/miden/errors";
   export { LocalProverUnavailableError, SpendingSignatureRejectedError } from "@gotty/previous/miden/errors";
   export { InsufficientBalanceError } from "@gotty/previous/miden/errors";
 }
@@ -70,7 +75,7 @@ declare module '@gotty/previous' {
   );
   export function getPrivateNoteInbox<Mode extends ProvingMode>(session: MidenSession<Mode>,
     { signal }?: { signal?: AbortSignal }): Promise<readonly PrivateInboxNote[]>;
-  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError } from "@gotty/previous/miden/errors";
+  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError, ReviewHeightUnavailableError } from "@gotty/previous/miden/errors";
   export { LocalProverUnavailableError, SpendingSignatureRejectedError } from "@gotty/previous/miden/errors";
   export { InsufficientBalanceError } from "@gotty/previous/miden/errors";
 }

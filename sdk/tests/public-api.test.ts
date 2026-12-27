@@ -12,7 +12,8 @@ test('all nine package entry points retain the named exports used by existing ap
   const errors = [
     'AccountConflictError', 'AccountSelectionRequiredError', 'ApprovalPublicationError', 'GuardianCompatibilityError',
     'GuardianSessionEndedError', 'GuardianUnavailableError', 'InsufficientBalanceError', 'LocalProverUnavailableError', 'PilotError',
-    'PrivateClaimUnavailableError', 'RecallUnavailableError', 'ReviewExpiredError', 'SpendingSignatureRejectedError', 'WalletRequestError',
+    'PrivateClaimUnavailableError', 'RecallUnavailableError', 'ReviewExpiredError', 'ReviewHeightUnavailableError',
+    'SpendingSignatureRejectedError', 'WalletRequestError',
   ] as const;
   const amounts = ['formatAmount', 'parseAmount'] as const;
   exposes(await import('@gotty/miden'), ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',
