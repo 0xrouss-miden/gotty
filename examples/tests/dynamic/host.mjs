@@ -2,7 +2,7 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
-  ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError,
+  ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
@@ -18,7 +18,8 @@ const word = number => '0x' + number.toString(16).padStart(64, '0');
 const eth = params.has('eth');
 const sender = params.has('sepolia') ? '0x' + '11'.repeat(20) : arcSender;
 const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
-const note = eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
+const note = params.has('payment') ? { id: word(21), visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: id }
+  : eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
   : funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
   : { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
 const selection = [{ id: 'wallet', address: funding ? sender : '0x' + '11'.repeat(20) }];
@@ -291,6 +292,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       if (funding) {
         progress('signing');
         await verifyCheckpoint?.(operation, lifetime);
+        if (scenario.heightUnavailable) throw new ReviewHeightUnavailableError(proposalId, new Error('RPC unavailable'));
         if (scenario.claimMfa) {
           try {
             await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
@@ -305,6 +307,10 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         }
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
+        if (scenario.expireClaim === 'resume') {
+          retained = proposalId;
+          throw new ApprovalPublicationError(proposalId, new Error('Lost response'));
+        }
         if (scenario.expireClaim === 'after') throw new ReviewExpiredError('review_expired');
         await submit(lifetime, progress);
         throw new Error('Lost Miden reply');
@@ -338,6 +344,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async resumeSignedApproval(proposalId, lifetime, progress) {
       lifetime.throwIfAborted();
       if (retained !== proposalId || proving !== 'local') throw new Error('Unexpected resume');
+      if (scenario.expireClaim === 'resume') throw new ReviewExpiredError('review_expired');
       if (++scenario.resumes === 1) throw new LocalProverUnavailableError();
       progress('proving');
       await submit(lifetime, progress);

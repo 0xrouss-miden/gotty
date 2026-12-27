@@ -43,7 +43,7 @@ If MetaMask denies account access after adding a network, choose **Review wallet
 
 After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a missing Arc or Epoch hash from a matching event. To replace a saved hash automatically, it must also verify the original sender and nonce. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
 
-If wallet verification takes too long, the [SDK can identify a claim that expired before signing](../sdk/guides/recovery.md). Open **View deposit** and choose **Review claim** again when available. If a signature might already exist, the demo keeps the note reserved and checks the original attempt.
+If wallet verification takes too long or the final block check fails, the [SDK can identify a claim that stopped before signing](../sdk/guides/recovery.md). Open **View deposit** and choose **Review claim** again when available. If a signature might already exist, the demo keeps the note reserved and checks the original attempt, including after **Resume signed approval**.
 
 If another app claimed the exact note, the demo hides the claim action when it finds that claim in recent Miden history. Check the transaction and block in the app that signed it. Older claims can fall outside the recent history window.
 

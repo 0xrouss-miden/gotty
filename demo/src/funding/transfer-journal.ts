@@ -128,6 +128,16 @@ export function archives(key: string): ArchivedTransfer[] {
   } catch { return []; }
 }
 
+// An index is only a hint to load the provider. A matching record still
+// needs the ordinary owner, transfer and delivery checks.
+export function hasDeliveryForNote(key: string, noteId: string) {
+  function matches(raw: string | null) {
+    try { return raw !== null && JSON.parse(raw)?.noteId === noteId; }
+    catch { return false; }
+  }
+  return matches(localStorage.getItem(deliveryKey(key))) || archives(key).some(item => matches(item.delivery));
+}
+
 // A previous version may have marked a valid transfer unreadable. Check the
 // original bytes against today's provider and both owners before offering it.
 export async function resumableArchives(sender: string, recipient: string) {

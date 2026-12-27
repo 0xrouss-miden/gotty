@@ -1,8 +1,10 @@
 import { PilotError, type MidenSession, type OperationHandle, type ProvingMode, type Review } from '@gotty/miden';
-import { ReviewExpiredError, SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+import { ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
-import { savedExecution } from '../operation-store.ts';
-import { archives, fundingKey, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer } from './transfer-journal.ts';
+import { operationKey, savedExecution } from '../operation-store.ts';
+import {
+  archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer,
+} from './transfer-journal.ts';
 import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type TransferSnapshot } from './transfer-record.ts';
 
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
@@ -32,6 +34,9 @@ export function releaseClaim(key: string, noteId: string, reservation: Reservati
     if (localStorage.getItem(id) !== reservation.raw || !sameExecution(reservation, retry?.execution ?? reservation.operation)) {
       throw new PilotError('Check the current claim again.');
     }
+    // A definite pre-signing failure has no transaction to recover. Keep
+    // the operation for every expired or replaced execution checked later.
+    if (!retry && !reservation.operation.txId) localStorage.removeItem(operationKey(reservation.operation));
     localStorage.removeItem(id);
   });
 }
@@ -71,6 +76,9 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
     if (retry && !sameExecution(retry, retry.execution)) throw savedAttempt();
   };
   checkAvailable();
+  // An ordinary payment can have the same amount as a deposit. Don't make
+  // its approval depend on downloading an optional bridge module.
+  if (!retry && sender !== undefined && sender !== review.faucetId && !hasDeliveryForNote(key, review.noteId)) return;
   const active = await readFunding(evmAddress, accountId, review);
   const activeMatches = () => active?.transfer && matches(review, sender, active, savedDelivery(key, active.transfer));
   const associated = activeMatches();
@@ -138,9 +146,9 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     async reject(error: unknown) {
       if (!reserved) return;
       const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId;
-      const expired = error instanceof ReviewExpiredError && error.code === 'review_expired' &&
-        error.unsignedProposalId === operation.proposalId;
-      if (!operation.txId && (refused || expired)) {
+      const unsigned = (error instanceof ReviewHeightUnavailableError ||
+        (error instanceof ReviewExpiredError && error.code === 'review_expired')) && error.unsignedProposalId === operation.proposalId;
+      if (!operation.txId && (refused || unsigned)) {
         try { await releaseClaim(key, review.noteId, reserved); }
         catch { return savedAttempt(); }
       } else if (error instanceof ReviewExpiredError) {

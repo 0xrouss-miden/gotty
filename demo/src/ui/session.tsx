@@ -31,6 +31,7 @@ function FundingUnavailable({ open, close }: { open: boolean; close: () => void 
 }
 
 const FundAccount = lazy(() => import('../funding/fund-account.tsx').catch(() => ({ default: FundingUnavailable })));
+type ClaimCheckpoint = Awaited<ReturnType<typeof claimCheckpoint>>;
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
@@ -146,7 +147,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [missingModule, setMissingModule] = useState(false);
   const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' | 'fund' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
   const [review, setReview] = useState<Review>();
-  const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
+  const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true; checkpoint?: ClaimCheckpoint }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
   const [pairing, setPairing] = useState(false);
@@ -541,7 +542,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
     changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
-    let checkpoint: Awaited<ReturnType<typeof claimCheckpoint>>;
+    let checkpoint = resuming ? authorization?.checkpoint : undefined;
     try {
       if (action.kind === 'retry-submission') {
         setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
@@ -549,7 +550,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       } else if (action.kind === 'retry-proof') {
         await wallet.retryProof(controller.signal, progress);
       } else if (resuming) {
-        await wallet.resumeSignedApproval(action.id, controller.signal, progress);
+        await wallet.resumeSignedApproval(action.id, controller.signal, progress, checkpoint?.verify);
       } else {
         const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
         const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
@@ -567,7 +568,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       const claimError = await checkpoint?.reject(failure);
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
-        setAuthorization({ id: approvedReview.id, publicationUnknown: true });
+        setAuthorization({ id: approvedReview.id, publicationUnknown: true, checkpoint });
         if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'transaction');
         operation.current = null;
         changeStage();

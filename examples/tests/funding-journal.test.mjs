@@ -12,7 +12,8 @@ import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
 
 // Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
-const { ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError } = fromDemo('@gotty/miden/miden/errors');
+const { ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError } =
+  fromDemo('@gotty/miden/miden/errors');
 
 const word = n => '0x' + n.toString(16).padStart(64, '0');
 const key = fundingKey(sender, recipient);
@@ -135,26 +136,37 @@ test('a dashboard mint before attestation stays reserved after restoring an arch
   assert.equal(storage.getItem(key), JSON.stringify(deposit));
 });
 
-test('only a confirmed refusal or expiry of the original unsigned proposal can release its checkpoint', async t => {
+test('only a definite failure of the original unsigned proposal can release its checkpoint', async t => {
   const { signal, storage } = journal(t);
   const wallet = { id: recipient, getOperationStatus: () => assert.fail('No previous claim') };
   const checkpoint = await claimCheckpoint(wallet, sender, review, signal, issuer);
   const { operation } = review;
   assert.equal(savedClaim(key, noteId, recipient), undefined);
+  saveOperation(operation, signal);
   await checkpoint.verify(operation, signal);
   const claimed = savedClaim(key, noteId, recipient);
   assert.deepEqual(claimed.operation, operation);
   const refusal = new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL');
   for (const failure of [refusal, new DOMException('Session ended', 'AbortError'), new Error('timeout'),
+    new ReviewHeightUnavailableError(word(46), new Error('timeout')),
     new SpendingSignatureRejectedError(word(46), refusal), new ReviewExpiredError('review_expired'),
     new ReviewExpiredError('review_expired', word(46)), new ReviewExpiredError('recovery_block_reached', operation.proposalId)]) {
     await checkpoint.reject(failure);
     assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
+    assert.ok(storage.getItem(operationKey(operation)));
   }
   await checkpoint.verify(operation, signal);
   await checkpoint.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
   assert.equal(savedClaim(key, noteId, recipient), undefined);
+  assert.equal(storage.getItem(operationKey(operation)), null);
   await assert.rejects(checkpoint.verify(operation, signal), /saved attempt/);
+
+  const unavailable = await claimCheckpoint(wallet, sender, review, signal, issuer);
+  saveOperation(operation, signal);
+  await unavailable.verify(operation, signal);
+  await unavailable.reject(new ReviewHeightUnavailableError(operation.proposalId, new Error('timeout')));
+  assert.equal(savedClaim(key, noteId, recipient), undefined);
+  assert.equal(storage.getItem(operationKey(operation)), null);
 
   const expiring = await claimCheckpoint(wallet, sender, review, signal, issuer);
   await expiring.verify(operation, signal);
@@ -166,6 +178,7 @@ test('only a confirmed refusal or expiry of the original unsigned proposal can r
   await another.verify(operation, signal);
   await another.verify({ ...operation, txId: word(45), txExpiresAt: 128 }, signal);
   await another.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
+  await another.reject(new ReviewHeightUnavailableError(operation.proposalId, new Error('timeout')));
   assert.match((await another.reject(expired)).message, /Check the original claim/);
   assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
   storage.setItem(key + '/claim/' + noteId, claimed.raw + ' ');
@@ -251,6 +264,7 @@ test('a late execution checkpoint prevents release after an earlier refusal or s
   const guidance = await checkpoint.reject(new ReviewExpiredError('review_expired', review.operation.proposalId));
   assert.match(guidance.message, /Check its status in Fund account/);
   assert.doesNotMatch(guidance.message, /Prepare the transaction again/);
+  assert.ok(storage.getItem(operationKey(execution)));
   await assert.rejects(releaseClaim(key, noteId, reservation, { reviewed, signal, execution: review.operation }), /current claim/);
   locks.beforeWrite = () => storage.removeItem(operationKey(execution));
   await assert.rejects(releaseClaim(key, noteId, reservation, { reviewed, signal, execution }), /current claim/);
