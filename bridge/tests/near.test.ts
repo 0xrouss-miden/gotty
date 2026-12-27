@@ -401,6 +401,32 @@ test('conflicting 1Click origin hashes require attention and preserve the origin
   assert.equal(prompts(), 1);
 });
 
+test('conflicting 1Click deposit amounts require attention before reporting success or a refund', async t => {
+  const { connect, draft, options, load, settle, status, hash, prompts } = await fixture(t);
+  const receipt = await connect().submit(draft, options);
+  const check = () => connect().check(load(), signal);
+  for (const field of ['amountIn', 'depositedAmount']) {
+    settle();
+    Object.assign(status.swapDetails, { [field]: '50000' });
+    for (const origin of [hash, 'be'.repeat(32)]) {
+      status.swapDetails.originChainTxHashes = [{ hash: origin }];
+      assert.deepEqual(await check(), { transfer: receipt, step: 'attention', status: 'SUCCESS' });
+    }
+    status.status = 'REFUNDED';
+    status.swapDetails.originChainTxHashes = [{ hash }];
+    status.swapDetails.destinationChainTxHashes = [];
+    status.swapDetails.refundedAmount = '98000';
+    assert.deepEqual(await check(), { transfer: receipt, step: 'attention', status: 'REFUNDED' });
+    Object.assign(status.swapDetails, { [field]: '-1' });
+    await assert.rejects(check());
+    Reflect.deleteProperty(status.swapDetails, field);
+    assert.equal((await check()).step, 'refunded');
+    status.swapDetails.refundedAmount = undefined;
+  }
+  assert.deepEqual(load(), receipt);
+  assert.equal(prompts(), 1);
+});
+
 test('notification failure is harmless, and missing evidence never proves settlement', async t => {
   const { connect, draft, options, load, hash, settle, status, failNotification } = await fixture(t);
   failNotification();
@@ -413,7 +439,7 @@ test('notification failure is harmless, and missing evidence never proves settle
     assert.equal((await check()).step, 'pending');
   }
   for (const change of [{ originChainTxHashes: [{ hash: 'bad' }] }, { destinationChainTxHashes: [{ hash: 'bad' }] },
-    { originChainTxHashes: [{ hash }, { hash }] }, { amountOut: '1' }, { depositedAmount: '2' }]) {
+    { originChainTxHashes: [{ hash }, { hash }] }, { amountOut: '1' }]) {
     settle();
     Object.assign(status.swapDetails, change);
     await assert.rejects(check());

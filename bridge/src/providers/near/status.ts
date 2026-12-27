@@ -52,20 +52,22 @@ export function readStatus(value: unknown, transfer: NearTransfer) {
   const origins = transactionHashes(swapDetails.originChainTxHashes, hash => sourceHash(route, hash));
   const destinations = transactionHashes(swapDetails.destinationChainTxHashes, midenHash);
   const { amountIn, amountOut, refundedAmount, depositedAmount } = swapDetails;
+  if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount))) {
+    throw new Error('Invalid NEAR settlement amount.');
+  }
   // A valid but conflicting transaction needs review. Recompute this from
   // the original receipt on both sides, even if the relay reports success.
   const hashConflict = transfer.sourceHash !== undefined && origins.some(tx => tx.hash !== transfer.sourceHash);
   const amountConflict = [amountIn, depositedAmount].some(amount => amount != null && amount !== transfer.amount);
-  if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount)) ||
-      (status === 'SUCCESS' && (
-        (!hashConflict && origins.length > 1) || destinations.length > 1 ||
-        amountConflict ||
-        (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)))) ||
-      (status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount))) {
-    throw new Error('NEAR settlement does not match this deposit.');
+  const sourceConflict = hashConflict || (amountConflict &&
+    (status === 'PROCESSING' || status === 'SUCCESS' || status === 'REFUNDED'));
+  if (!sourceConflict) {
+    const invalidPayout = status === 'SUCCESS' && (origins.length > 1 || destinations.length > 1 ||
+      (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)));
+    const invalidRefund = status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount);
+    if (invalidPayout || invalidRefund) throw new Error('NEAR settlement does not match this deposit.');
   }
   // Drop upstream URLs, diagnostic strings and other unrelated metadata.
-  const sourceConflict = hashConflict || (status === 'PROCESSING' && amountConflict);
   return { status, updatedAt, quoteResponse: original, sourceConflict,
     swapDetails: { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountIn, depositedAmount, amountOut, refundedAmount } };
 }
