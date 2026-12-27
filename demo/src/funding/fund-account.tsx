@@ -39,13 +39,13 @@ export default function FundAccount(props: Props) {
   const transfer = status?.transfer;
   const step = status?.step;
   const done = step === 'claimed';
-  const unreadable = typeof archiveTarget === 'string';
+  const unreadable = archiveTarget !== undefined && !archiveTarget.transfer;
   const error = props.error || funding.failure || checkError;
 
   // Agglayer may advance the cursor for the same exit during confirmation.
   // The write still compares the complete record under the storage lock.
   const archiveId = transfer && route.provider === 'agglayer' && status.sourceHash
-    ? JSON.stringify([route.id, transfer.amount, status.sourceHash]) : JSON.stringify(archiveTarget);
+    ? JSON.stringify([route.id, transfer.amount, status.sourceHash]) : archiveTarget?.raw;
 
   if (!open) {
     if (!pending) return null;

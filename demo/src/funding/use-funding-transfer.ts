@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRecord, type FundingRoute } from '@gotty/bridge';
+import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRoute } from '@gotty/bridge';
 import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
 import { isHex, parseUnits } from 'viem';
 import { describeError } from '../ui/shared.tsx';
-import { FundingAccessRequired, fundingWallet, type FundingWallet } from './dynamic-wallet.ts';
+import { FundingAccessRequired } from './external-wallet.ts';
+import { fundingWallet, type FundingWallet } from './dynamic-wallet.ts';
 import {
-  archiveFunding, archives, fundingKey, hasFunding, loadFunding, restoreFunding, saveFunding, withFundingPrompt,
+  archiveFunding, archives, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
 } from './transfer-journal.ts';
 import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
 
@@ -54,7 +55,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const step = status?.step;
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
   const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
-  const archiveTarget = canArchive ? transfer : unreadable;
+  const archiveTarget = canArchive ? status : unreadable;
   const archived = !pending && !status ? archives(key) : [];
 
   useEffect(() => {
@@ -73,7 +74,12 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       }
     }
     void read();
-    window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(key)) refresh(); }, { signal });
+    window.addEventListener('storage', event => {
+      if (!event.key || event.key.startsWith(key)) {
+        setFailure('');
+        refresh();
+      }
+    }, { signal });
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [sender, key, wallet, revision, paused, busy]);
 
@@ -105,18 +111,16 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const next = await provider.check(draft, signal);
       signal.throwIfAborted();
       if (!['approve', 'reset', 'disable', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
-      await saveFunding(key, next.transfer, null);
-      setView({ status: next });
+      const saved = await saveFunding(key, next.transfer, null);
+      setView({ status: { ...next, raw: saved.raw } });
     });
   }
 
-  function submit(original: FundingRecord, action: FundingAction) {
+  function submit(action: FundingAction) {
+    if (!status || action !== status.step) return;
+    const original = status.transfer;
     const label = action === 'allocate' ? 'Submitting to Epoch…' : action === 'resumeRecovery' ? 'Checking the lock…' : 'Waiting for your wallet…';
     void run(label, async signal => {
-      const current = await loadFunding(sender, wallet.id);
-      if (JSON.stringify(current) !== JSON.stringify(original)) {
-        throw new BridgeError('This deposit changed in another tab. Check its status again.');
-      }
       const confirmGas = (fee: bigint) => new Promise<void>((resolve, reject) => {
         signal.throwIfAborted();
         const cancel = () => finish(false);
@@ -130,19 +134,18 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
         setGas({ fee, finish });
       });
       const provider = await providerFor(original.route);
-      const updated = await withFundingPrompt(key, () => provider.submit(original, action, {
+      const saved = await submitFunding(key, status, provider, action, {
         ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
-        save: (next, previous) => saveFunding(key, next, previous),
-      }));
-      setView({ status: { transfer: updated, step: 'pending', ...provider.evidence(updated), message: 'Checking your transaction…' } });
+      });
+      setView({ status: { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
     });
   }
 
   function recover(hash: string) {
-    if (!transfer) return;
+    if (!status) return;
     void run('Checking transaction…', async signal => {
       if (!isHex(hash)) throw new BridgeError('Enter the confirmed transaction hash.');
-      setView({ status: await trackFunding(wallet, transfer, signal, hash) });
+      setView({ status: await trackFunding(wallet, status, signal, hash) });
     });
   }
 
@@ -153,16 +156,16 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     if (status.step === 'delivered') review();
     else if (status.step === 'claimExpired' || status.step === 'replaced') {
       void run('Checking the previous claim…', async signal => {
-        await reopenClaim(wallet, transfer, noteId, signal);
+        await reopenClaim(wallet, status, noteId, signal);
         review();
       });
     }
   }
 
   function finish() {
-    if (!transfer) return;
+    if (!status) return;
     void run('Updating…', async () => {
-      await withFundingPrompt(key, () => saveFunding(key, null, transfer));
+      await finishFunding(key, status);
       setView({});
       select(route.id);
       if (!editable) close();
@@ -187,7 +190,10 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     restore(item: typeof archived[number]) {
       void run('Resuming deposit…', signal => restoreFunding(sender, wallet.id, item, signal));
     },
-    requestAccess: access && (() => void run('Checking wallet access…', signal =>
-      withFundingPrompt(key, () => access.requestAccess(signal)))),
+    requestAccess: access && status && (() => void run('Checking wallet access…', signal =>
+      withFundingPrompt(key, () => {
+        requireCurrent(key, status);
+        return access.requestAccess(signal);
+      }))),
   };
 }

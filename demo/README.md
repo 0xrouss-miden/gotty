@@ -47,7 +47,7 @@ If another app claimed the exact note, the demo hides the claim action when it f
 
 If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
 
-Archiving keeps the reservation for a claim that lost its reply. The dashboard checks that reservation even after a reload or a new deposit. Resume the original record to check the claim before trying again.
+If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
 
 If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. This version cannot resume an unreadable record. An unrelated public note is still available to claim.
 

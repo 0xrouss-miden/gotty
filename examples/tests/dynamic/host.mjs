@@ -58,13 +58,18 @@ export function createWalletClientForWalletAccount() {
 }
 export const getWalletProviderFromWalletAccount = () => ({
   async request({ method, params }) {
-    if (method === 'eth_accounts') return [scenario.activeAddress ?? sender];
+    if (method === 'eth_accounts') {
+      if (scenario.accountAccess === 'denied') throw Object.assign(new Error('Account access required'), { code: 4100 });
+      if (scenario.accountAccess === 'hidden') return [];
+      return [scenario.activeAddress ?? sender];
+    }
     if (method === 'eth_chainId') return sessionStorage.network ?? '0x4cef52';
     if (method === 'wallet_requestPermissions') {
       if (JSON.stringify(params) !== '[{"eth_accounts":{}}]') throw new Error('Unexpected permissions');
       countPrompt('access');
       if (scenario.switchDuringAccess) scenario.activeAddress = '0x' + '99'.repeat(20);
       scenario.unauthorized = false;
+      delete scenario.accountAccess;
       return [];
     }
     if (method === 'wallet_switchEthereumChain') {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowDownToLine, ArrowRight, ExternalLink } from 'lucide-react';
-import { directArc, testnetRoutes, type FundingAction, type FundingRecord, type FundingRoute } from '@gotty/bridge';
+import { directArc, testnetRoutes, type FundingAction, type FundingRoute } from '@gotty/bridge';
 import { formatEther, formatUnits } from 'viem';
 import { explorerUrl } from '../config.ts';
 import type { FundingStatus } from './transfer-recovery.ts';
@@ -114,9 +114,9 @@ function isAction(step: FundingStatus['step']): step is FundingAction {
 
 export function DepositActions({ route, status, editable, disabled, feeMissing, gas, finish, submit, requestAccess }: {
   route: FundingRoute; status: FundingStatus; editable: boolean; disabled: boolean; feeMissing: boolean; gas?: GasReview;
-  finish: () => void; submit: (transfer: FundingRecord, action: FundingAction) => void; requestAccess?: () => void;
+  finish: () => void; submit: (action: FundingAction) => void; requestAccess?: () => void;
 }) {
-  const { step, transfer } = status;
+  const { step } = status;
   const action = isAction(step) ? step : undefined;
   if (gas && action) return <div className="modal-actions">
     <button className="button secondary" onClick={() => gas.finish(false)}>Cancel</button>
@@ -128,7 +128,7 @@ export function DepositActions({ route, status, editable, disabled, feeMissing, 
     <div className="modal-actions">
       {editable && <button className="button secondary" disabled={disabled} onClick={finish}>
         {step === 'expired' ? 'New quote' : 'Edit amount'}</button>}
-      {action && <button className="button primary" disabled={disabled || (editable && feeMissing)} onClick={() => submit(transfer, action)}>
+      {action && <button className="button primary" disabled={disabled || (editable && feeMissing)} onClick={() => submit(action)}>
         {actions[action][0]}{(action === 'approve' || action === 'deposit') && ' ' + route.symbol}</button>}
     </div>
     {action && requestAccess && <button className="button secondary" disabled={disabled} onClick={requestAccess}>Review wallet access</button>}

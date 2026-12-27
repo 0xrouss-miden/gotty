@@ -4,8 +4,9 @@ import { connectMiden, fromTypedDataSigner } from '@gotty/miden';
 import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
 import { directArc, fundingRoute } from '@gotty/bridge';
 import {
-  archiveFunding, archives, fundingKey, loadFunding, reserveClaim, restoreFunding, saveFunding, withFundingPrompt,
+  archiveFunding, archives, finishFunding, fundingKey, readFunding, restoreFunding, saveFunding, submitFunding,
 } from '../../../demo/src/funding/transfer-journal.ts';
+import { reserveClaim } from '../../../demo/src/funding/claim-journal.ts';
 import { providerFor, trackFunding } from '../../../demo/src/funding/transfer-recovery.ts';
 import { savedExecution, saveOperation } from '../../../demo/src/operation-store.ts';
 
@@ -15,7 +16,11 @@ export function useEmbeddedWallet(binding) {
   embedded = binding;
 }
 const checkpoint = 'testnet-run/';
-const load = () => loadFunding(sender, wallet.id);
+async function load() {
+  const snapshot = await readFunding(sender, wallet.id);
+  check(!snapshot || snapshot.transfer);
+  return snapshot;
+}
 
 function check(value) {
   if (!value) throw new Error('Testnet checkpoint mismatch.');
@@ -66,16 +71,18 @@ window.testnet = {
     return { step: status.step, output: BigInt(draft.output), fee: BigInt(draft.state?.fee ?? 0), ...current };
   },
   async status() {
-    const current = await load();
-    if (!current) return { step: 'empty' };
-    const status = await trackFunding(wallet, current, wallet.signal);
+    const saved = await load();
+    if (!saved) return { step: 'empty' };
+    const status = await trackFunding(wallet, saved, wallet.signal);
+    const current = status.transfer;
     return { route: current.route, amount: BigInt(current.amount), output: BigInt(current.output), step: status.step,
       message: status.message,
       approval: status.approvalHash, source: status.sourceHash, note: status.noteId, block: status.block,
       txId: status.receipt?.txId ?? status.midenTxId, included: status.receipt?.block };
   },
   async submit({ route, amount, step }) {
-    const current = await load();
+    const saved = await load();
+    const current = saved?.transfer;
     check(current?.route === route && BigInt(current.amount) === amount && ['approve', 'deposit', 'allocate'].includes(step));
     const provider = await providerFor(route);
     const source = embedded?.source(current, step, key) ?? {
@@ -92,13 +99,12 @@ window.testnet = {
         return window.testBroadcast(hash);
       },
     };
-    await withFundingPrompt(key, () => provider.submit(current, step, {
-      signal: wallet.signal, save: (next, previous) => saveFunding(key, next, previous), ...source,
-    }));
+    await submitFunding(key, saved, provider, step, { signal: wallet.signal, ...source });
   },
   async claim({ note, faucet, amount, settlement }) {
-    const current = await load();
-    const status = await trackFunding(wallet, current, wallet.signal);
+    const saved = await load();
+    const status = await trackFunding(wallet, saved, wallet.signal);
+    const current = status.transfer;
     check(fundingRoute(current.route).faucetId === faucet);
     if (settlement) {
       check(status.step === 'settled' && status.midenTxId === settlement && amount >= BigInt(current.output));
@@ -152,7 +158,7 @@ window.testnet = {
   hidePanel() { panel.unmount(); },
   async archive(route) {
     const current = await load();
-    check(current?.route === route);
+    check(current?.transfer.route === route);
     await archiveFunding(key, current, wallet.signal);
   },
   async restore(route) {
@@ -162,7 +168,8 @@ window.testnet = {
   },
   async finish() {
     const current = await load();
-    check((await trackFunding(wallet, current, wallet.signal)).step === 'claimed');
-    await saveFunding(key, null, current);
+    const status = await trackFunding(wallet, current, wallet.signal);
+    check(status.step === 'claimed');
+    await finishFunding(key, status);
   },
 };

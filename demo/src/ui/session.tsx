@@ -20,7 +20,8 @@ import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
-import { fundingKey, hasFunding, reserveClaim } from '../funding/transfer-journal.ts';
+import { reserveClaim } from '../funding/claim-journal.ts';
+import { fundingKey, hasFunding } from '../funding/transfer-journal.ts';
 import type { FundingWallet } from '../funding/dynamic-wallet.ts';
 import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
 
