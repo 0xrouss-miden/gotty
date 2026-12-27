@@ -372,8 +372,11 @@ test('Epoch follows a sped-up wallet deposit to allocation without dispatching a
     f.state.block++;
     f.state.lock = amount;
     f.state.scan = scan;
-    if (!scan) assert.equal((await f.check()).recoverHash, true);
-    const found = await f.check(scan ? undefined : replacement);
+    // The RPC dropped the original. Even a matching event cannot establish its nonce.
+    const pending = await f.check();
+    assert.equal(pending.recoverHash, true);
+    assert.equal(pending.sourceHash, word(1));
+    const found = await f.check(replacement);
     assert.equal(found.step, 'pending');
     assert.equal(found.sourceHash, replacement);
     await f.options.save(found.transfer, f.load());

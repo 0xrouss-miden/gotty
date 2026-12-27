@@ -27,7 +27,7 @@ const log = {
 export function arcFixture() {
   const state = {
     chain: 5042002, balance: 2_000_000n, registered: true, remote: faucet, approved: false, deposited: false,
-    cap: 1_000_000n, spender: reserve as Address, replacementNonce: 7, reverted: false, logs: [log], input: encodeFunctionData({
+    cap: 1_000_000n, spender: reserve as Address, originalVisible: true, replacementNonce: 7, reverted: false, logs: [log], input: encodeFunctionData({
       abi: parseAbi(['function depositToRemote(uint256,uint32,bytes32,address,uint256,bytes)']),
       functionName: 'depositToRemote', args: [1_000_000n, 10007, target, token, 0n, '0x'],
     }), attestations: [proof], block: 75 as number | undefined,
@@ -57,6 +57,7 @@ export function arcFixture() {
       }
       case 'eth_getLogs': return state.logs;
       case 'eth_getTransactionByHash': {
+        if (arg === pad('0xfa') && !state.originalVisible) return null;
         if (arg === pad('0xfa')) return { hash: arg, from: sender, nonce: '0x7', blockNumber: null, input: state.input, to: reserve };
         return { hash: arg, nonce: toHex(state.replacementNonce), to: arg === depositHash ? reserve : token,
         from: sender, value: '0x0', input: arg === depositHash ? state.input :

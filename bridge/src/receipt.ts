@@ -26,8 +26,8 @@ function sameInput(expected: Hex, actual: Hex) {
     lower.slice(0, 74) === expected.slice(0, 74).toLowerCase();
 }
 
-/** Never replace a mined hash. An unresolved hash may have been sped up.
- * Re-establish the complete call and, if available, its original nonce. */
+/** Never replace a mined hash. An event alone cannot distinguish two
+ * identical calls. Automatic replacement also needs the original nonce. */
 export async function sourceReceipt(client: Source, provider: string, call: FundingCall, after: bigint,
   original?: Hex, supplied?: Hex, discover?: () => Promise<Hex | undefined>) {
   if (supplied !== undefined && (!isHash(supplied) || supplied.toLowerCase() === original?.toLowerCase())) {
@@ -60,8 +60,16 @@ export async function sourceReceipt(client: Source, provider: string, call: Fund
     const prior = await client.getTransaction({ hash: original }).catch(error => {
       if (!(error instanceof TransactionNotFoundError)) throw error;
     });
-    if (prior ? prior.nonce !== tx.nonce || !isAddressEqual(prior.from, call.from) || prior.blockNumber !== null :
-      receipt.status !== 'success') throw new BridgeError('Check the original transaction and its replacement in your wallet.');
+    const sameNonce = prior && prior.hash.toLowerCase() === original.toLowerCase() &&
+      prior.blockNumber === null && isAddressEqual(prior.from, call.from) &&
+      Number.isSafeInteger(prior.nonce) && prior.nonce >= 0 && prior.nonce === tx.nonce;
+    if (!sameNonce) {
+      if (!supplied) return;
+      // Only a user-confirmed successful call can recover a dropped original.
+      if (prior || receipt.status !== 'success') {
+        throw new BridgeError('Check the original transaction and its replacement in your wallet.');
+      }
+    }
   }
   return receipt;
 }

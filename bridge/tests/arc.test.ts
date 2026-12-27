@@ -263,3 +263,25 @@ test('a replacement Arc deposit must match the pending nonce or a dropped origin
   assert.equal((await connect().check(found.transfer, signal)).step, 'delivered');
   assert.equal(prompts(), 1);
 });
+
+test('a matching event cannot replace a known Arc hash without a verified nonce', async () => {
+  const { services, state } = arcFixture();
+  const original = pad('0xfa');
+  const saved = { ...draft, deposit: { afterBlock: '11', hash: original } };
+  const bridge = createArcBridge(services);
+  state.deposited = true;
+  state.replacementNonce = 8;
+  const other = await bridge.check(saved, signal);
+  assert.equal(other.step, 'depositing');
+  assert.equal(other.transfer.deposit?.hash, original);
+
+  state.originalVisible = false;
+  const first = await bridge.check(saved, signal);
+  const next = await bridge.check(JSON.parse(JSON.stringify(first.transfer)), signal);
+  assert.equal(first.step, 'depositing');
+  assert.equal(next.step, 'depositing');
+  assert.deepEqual(next.transfer, saved);
+  const recovered = await bridge.check(next.transfer, signal, depositHash);
+  assert.equal(recovered.transfer.deposit?.hash, depositHash);
+  assert.equal(recovered.step, 'attesting');
+});
