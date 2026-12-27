@@ -86,8 +86,8 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
   return {
     routes: cctpRoutes, parse,
     evidence(saved) {
-      const { approval, deposit } = parse(saved, saved).state;
-      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash };
+      const { approval, deposit, fee } = parse(saved, saved).state;
+      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash, forwardingFee: fee };
     },
     quote: (input, signal) => quote(services, input, signal),
     async check(saved: FundingRecord, signal, recoveredHash) {

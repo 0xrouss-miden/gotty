@@ -30,7 +30,9 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     state.allowance = total;
     assert.equal((await check()).step, 'deposit');
     await submit('deposit');
-    assert.deepEqual(connect().evidence(load()), { depositAttempted: true, sourceHash: depositHash, approvalHash });
+    assert.deepEqual(connect().evidence(load()), {
+      depositAttempted: true, sourceHash: depositHash, approvalHash, forwardingFee: '75000',
+    });
     assert.equal((await check()).sourceHash, depositHash);
     state.secondsRemaining = 0;
     state.deposited = true;

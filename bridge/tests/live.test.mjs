@@ -37,11 +37,13 @@ async function example(route) {
 test('disposable wallet checks the exact deposit and recipient before signing on every Testnet route', async () => {
   for (const route of testnetRoutes) {
     const [record, call] = await example(route);
-    const action = { route, amount: testAmount(route), fee: BigInt(record.state?.fee ?? 0), output: BigInt(record.output) };
+    const fee = route.provider === 'xreserve' && route.id !== directArc.id ? 75_000n : 0n;
+    const action = { route, amount: testAmount(route), fee, output: BigInt(record.output) };
     const owner = { sender: record.sender, recipient: record.recipient };
     await checkDeposit(action, call, record, owner);
     await assert.rejects(checkDeposit(action, { data: '0x' }, record, owner));
     await assert.rejects(checkDeposit({ ...action, amount: action.amount + 1n }, call, record, owner));
+    await assert.rejects(checkDeposit({ ...action, fee: fee + 1n }, call, record, owner));
     await assert.rejects(checkDeposit(action, call, record, { ...owner, recipient: directArc.faucetId }));
   }
 });

@@ -30,6 +30,8 @@ export interface FundingEvidence {
   readonly depositAttempted: boolean;
   readonly sourceHash?: Hex;
   readonly approvalHash?: Hex;
+  /** Additional Circle forwarding fee in source base units, excluding gas. */
+  readonly forwardingFee?: string;
 }
 
 export interface FundingCall {

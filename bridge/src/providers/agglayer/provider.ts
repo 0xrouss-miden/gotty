@@ -20,7 +20,7 @@ const abi = parseAbi([
   'event BridgeEvent(uint8 leafType,uint32 originNetwork,address originAddress,uint32 destinationNetwork,address destinationAddress,uint256 amount,bytes metadata,uint32 depositCount)',
 ]);
 type Attempt = { action: 'reset' | 'approve' | 'deposit'; after: string; hash?: Hex; from?: number };
-type Record = FundingRecord & { state: Attempt | null };
+type AgglayerRecord = FundingRecord & { state: Attempt | null };
 
 export interface AgglayerServices extends FundingServices {
   getHeight?: () => Promise<number>;
@@ -42,26 +42,27 @@ function payout(value: string) {
   return String(output);
 }
 
-function parse(input: unknown, owner: FundingOwner): Record {
-  const { sender, recipient, route, amount, output, state } = (input ?? {}) as Record;
+function parse(input: unknown, owner: FundingOwner): AgglayerRecord {
+  const { sender, recipient, route, amount, output, state } = (input ?? {}) as AgglayerRecord;
   const asset = routeFor(route);
-  if (typeof sender !== 'string' || !isAddress(sender) || !isAddressEqual(sender, getAddress(owner.sender)) ||
+  if (typeof sender !== 'string' || !isAddress(sender) || !isAddress(owner.sender) || !isAddressEqual(sender, owner.sender) ||
       typeof recipient !== 'string' || !/^0x[0-9a-f]{30}$/.test(recipient) || owner.recipient !== recipient || payout(amount) !== output) {
     throw new BridgeError('Invalid Agglayer transfer for this wallet.');
   }
   const base = { route, sender: getAddress(sender), recipient, amount, output };
-  if (state === null) return { ...base, state };
+  if (state === null) return Object.freeze({ ...base, state });
   const { action, after, hash, from } = state ?? {};
   if ((action !== 'approve' && action !== 'deposit' && action !== 'reset') || (!asset.token && action !== 'deposit') ||
       typeof after !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(after) || (hash !== undefined && !isHash(hash)) ||
       (action === 'deposit' ? typeof from !== 'number' || !Number.isInteger(from) || from < 0 || from > 0xffffffff : from !== undefined)) {
     throw new BridgeError('Invalid Agglayer checkpoint.');
   }
-  return { ...base, state: { action, after, ...(hash && { hash }), ...(from !== undefined && { from }) } };
+  const attempt = Object.freeze({ action, after, ...(hash && { hash }), ...(from !== undefined && { from }) });
+  return Object.freeze({ ...base, state: attempt });
 }
 
 const destination = (account: Hex): Address => `0x00000000${account.slice(2)}00`;
-function build(record: Record, action: Attempt['action']): FundingCall {
+function build(record: AgglayerRecord, action: Attempt['action']): FundingCall {
   const { token } = routeFor(record.route);
   const amount = BigInt(record.amount);
   const base = { chainId: sepolia.id, from: record.sender };
@@ -85,7 +86,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
     }
   }
 
-  async function nextStep(record: Record): Promise<Attempt['action']> {
+  async function nextStep(record: AgglayerRecord): Promise<Attempt['action']> {
     const { token } = routeFor(record.route);
     if (!token) return 'deposit';
     const allowance = await client.readContract({ address: token, abi: erc20Abi, functionName: 'allowance',
@@ -93,7 +94,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
     return allowance >= BigInt(record.amount) ? 'deposit' : allowance === 0n ? 'approve' : 'reset';
   }
 
-  async function check(record: Record, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
+  async function check(record: AgglayerRecord, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
     const { state, recipient, amount, output } = record;
     const { token, faucetId } = routeFor(record.route);
     await network(false);

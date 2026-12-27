@@ -68,7 +68,8 @@ window.testnet = {
       check(fundingRoute(route).faucetId === wallet.tokenId || current.feeBalance > 0n);
       await saveFunding(key, status.transfer, null);
     }
-    return { step: status.step, output: BigInt(draft.output), fee: BigInt(draft.state?.fee ?? 0), ...current };
+    const fee = BigInt(provider.evidence(draft).forwardingFee ?? 0);
+    return { step: status.step, output: BigInt(draft.output), fee, ...current };
   },
   async status() {
     const saved = await load();

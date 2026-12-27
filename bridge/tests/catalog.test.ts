@@ -35,6 +35,7 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.throws(() => provider.parse({ ...draft, output: '1' }, input));
   const pending = { ...old, approval: { afterBlock: '10' } };
   const restored = provider.parse(JSON.parse(JSON.stringify(pending)), input);
+  assert.ok(Object.isFrozen(restored) && Object.isFrozen(restored.state));
   assert.equal(provider.evidence(restored).depositAttempted, false);
   const lost = provider.parse({ ...old, deposit: { afterBlock: '11' } }, input);
   assert.equal(provider.evidence(lost).depositAttempted, true);

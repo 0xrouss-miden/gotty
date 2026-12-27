@@ -31,7 +31,7 @@ export async function checkDeposit({ route, amount, fee, output }, call, input, 
   const provider = await fundingProvider(route.id);
   const record = provider.parse(input, owner);
   assert.ok(record.route === route.id && BigInt(record.amount) === amount && BigInt(record.output) === output);
-  assert.equal(BigInt(record.state?.fee ?? 0), fee);
+  assert.equal(BigInt(provider.evidence(record).forwardingFee ?? 0), fee);
   if (route.id === directArc.id) assert.equal(call.data, arcCall(record, 'deposit').data);
   else if (route.provider === 'xreserve') assert.equal(call.data, callFor(record, 'deposit').data);
   else if (route.provider === 'epoch') assert.equal(call.data, walletCall(record, 'deposit').data);

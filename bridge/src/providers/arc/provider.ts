@@ -5,7 +5,7 @@ import { directArc } from '../../catalog.ts';
 import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
 function wrap({ route, sender, recipient, amount, ...state }: ArcTransfer): FundingRecord {
-  return { route, sender, recipient, amount, output: amount, state };
+  return Object.freeze({ route, sender, recipient, amount, output: amount, state: Object.freeze(state) });
 }
 
 function unwrap(value: unknown, owner: FundingOwner) {
