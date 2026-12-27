@@ -216,7 +216,7 @@ test('only a definite failure of the original unsigned proposal can release its 
 });
 
 for (const outcome of ['expired', 'replaced']) {
-  test('a same-value dashboard mint can be reviewed again after a different delivery and an ' + outcome + ' attempt', async t => {
+  test('a same-value dashboard mint can reopen after a different delivery when its prior attempt is ' + outcome, async t => {
     const { signal, storage, locks } = journal(t);
     const other = { ...review, noteId: word(33) };
     const first = await reserveClaim(sender, other, signal, issuer);
@@ -246,15 +246,43 @@ for (const outcome of ['expired', 'replaced']) {
     assert.deepEqual(savedClaim(key, other.noteId, recipient).operation, next.operation);
     assert.equal(savedClaim(key, noteId, recipient), undefined);
   });
+
+  test('a linked ' + outcome + ' claim stops before the dashboard saves another review, even after archive', async t => {
+    const { signal, storage } = journal(t);
+    const active = await readFunding(sender, recipient);
+    await indexDelivery(key, { ...active, ...delivery }, signal);
+    const original = await reserveClaim(sender, review, signal);
+    const execution = { ...review.operation, txId: word(44), txExpiresAt: 125 };
+    saveOperation(execution, signal);
+    const next = { ...review, operation: { ...review.operation, proposalId: word(35) } };
+    const wallet = { id: recipient, async getOperationStatus(handle) { assert.deepEqual(handle, execution); return { status: outcome }; } };
+    async function authorize() {
+      const checkpoint = await claimCheckpoint(wallet, sender, next, signal, issuer);
+      saveOperation(next.operation, signal);
+      await checkpoint.verify(next.operation, signal);
+    }
+    async function expectOriginal() {
+      await assert.rejects(authorize(), /saved attempt/);
+      assert.equal(storage.getItem(operationKey(next.operation)), null);
+      assert.ok(storage.getItem(operationKey(execution)));
+      assert.deepEqual(savedClaim(key, noteId, recipient), original);
+    }
+    await expectOriginal();
+    await archiveFunding(key, active, signal);
+    await expectOriginal();
+  });
 }
 
-test('a linked deposit still requires the live provider check before retrying an expired claim', async t => {
+test('a delivery linked after retry preparation still blocks the new reservation', async t => {
   const { signal } = journal(t);
-  await indexDelivery(key, { ...await readFunding(sender, recipient), ...delivery }, signal);
-  const original = await reserveClaim(sender, review, signal);
-  const retry = await claimCheckpoint({ id: recipient, getOperationStatus: async () => ({ status: 'expired' }) },
-    sender, review, signal, issuer);
-  await assert.rejects(retry.verify(review.operation, signal), /saved attempt/);
+  const original = await reserveClaim(sender, review, signal, issuer);
+  const active = await readFunding(sender, recipient);
+  await indexDelivery(key, { ...active, ...delivery, noteId: word(33) }, signal);
+  const next = { ...review, operation: { ...review.operation, proposalId: word(35) } };
+  const wallet = { id: recipient, getOperationStatus: async () => ({ status: 'expired' }) };
+  const retry = await claimCheckpoint(wallet, sender, next, signal, issuer);
+  await indexDelivery(key, { ...active, ...delivery }, signal);
+  await assert.rejects(retry.verify(next.operation, signal), /saved attempt/);
   assert.deepEqual(savedClaim(key, noteId, recipient), original);
 });
 

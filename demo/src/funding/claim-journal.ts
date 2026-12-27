@@ -66,51 +66,80 @@ async function matchingArchive(items: ArchivedTransfer[], evmAddress: string, re
 
 const savedAttempt = () => new PilotError('This claim already has a saved attempt. Check its status in Fund account.');
 
-export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string, retry?: Retry) {
-  if (review.kind !== 'claim' || review.visibility !== 'public') return;
+// Decode providers outside the lock. The returned check is synchronous so
+// it can run both before authorization and inside the storage lock.
+async function prepareDepositCheck(evmAddress: string, review: Claim, signal: AbortSignal, sender?: string) {
   const { accountId } = review.operation;
   const key = fundingKey(evmAddress, accountId);
-  const id = claimKey(key, review.noteId);
-  const checkAvailable = () => {
-    signal.throwIfAborted();
-    if (localStorage.getItem(id) !== (retry?.raw ?? null)) throw savedAttempt();
-    if (retry && !sameExecution(retry, retry.execution)) throw savedAttempt();
-  };
-  checkAvailable();
-  // An ordinary payment can have the same amount as a deposit. Don't make
-  // its approval depend on downloading an optional bridge module.
-  if (!retry && sender !== undefined && sender !== review.faucetId && !hasDeliveryForNote(key, review.noteId)) return;
   const active = await readFunding(evmAddress, accountId, review);
   const activeMatches = () => active?.transfer && matches(review, sender, active, savedDelivery(key, active.transfer));
   const associated = activeMatches();
   const archived = associated ? [] : archives(key);
   const match = await matchingArchive(archived, evmAddress, review, sender, signal);
-
-  const reserve = () => {
-    checkAvailable();
+  signal.throwIfAborted();
+  return () => {
     requireCurrent(key, active ?? null);
-    const currentMatch = activeMatches();
-    if (!currentMatch) {
-      // An archive can appear and the active slot become empty again while
-      // decoding a previous snapshot. Don't approve from a stale decision.
-      const current = archives(key);
-      if (associated || current.length !== archived.length ||
-          current.some((item, i) => item.id !== archived[i].id || item.raw !== archived[i].raw)) {
-        throw new PilotError('The deposit changed. Check its status and review again.');
-      }
-      if (!match && !retry) return;
+    if (activeMatches()) return true;
+    // An archive can appear and the active slot become empty again while
+    // decoding a previous snapshot. Don't approve from a stale decision.
+    const current = archives(key);
+    if (associated || current.length !== archived.length ||
+        current.some((item, i) => item.id !== archived[i].id || item.raw !== archived[i].raw)) {
+      throw new PilotError('The deposit changed. Check its status and review again.');
     }
+    return !!match;
+  };
+}
+
+function requireAvailable(id: string, retry?: Retry) {
+  if (localStorage.getItem(id) !== (retry?.raw ?? null) || (retry && !sameExecution(retry, retry.execution))) {
+    throw savedAttempt();
+  }
+}
+
+async function prepareReservation(evmAddress: string, review: Review, signal: AbortSignal, sender?: string, retry?: Retry) {
+  if (review.kind !== 'claim' || review.visibility !== 'public') return;
+  signal.throwIfAborted();
+  const { accountId } = review.operation;
+  const key = fundingKey(evmAddress, accountId);
+  const id = claimKey(key, review.noteId);
+  requireAvailable(id, retry);
+  // An ordinary payment can have the same amount as a deposit. Don't make
+  // its approval depend on downloading an optional bridge module.
+  if (!retry && sender !== undefined && sender !== review.faucetId && !hasDeliveryForNote(key, review.noteId)) return;
+  const linkedToDeposit = await prepareDepositCheck(evmAddress, review, signal, sender).catch(error => {
+    signal.throwIfAborted();
+    throw new PilotError('Could not check the saved deposit. Reload and check Fund account before claiming.', { cause: error });
+  });
+  const shouldReserve = (active: AbortSignal) => {
+    active.throwIfAborted();
+    requireAvailable(id, retry);
+    const linked = linkedToDeposit();
+    if (!linked && !retry) return false;
     // Linked deposits must reopen through the live provider check in Fund account.
-    if (retry && (currentMatch || match)) throw savedAttempt();
+    if (retry && linked) throw savedAttempt();
     if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
-    const operation = parseOperationHandle(review.operation, accountId);
-    const raw = JSON.stringify(operation);
-    localStorage.setItem(id, raw);
-    return { raw, operation };
+    return true;
   };
 
-  // A dashboard without funding must still work in browsers without Web Locks.
-  return navigator.locks ? withFundingLock(key, reserve) : reserve();
+  // Stop a known conflict before the SDK saves a new review. Only write
+  // the reservation once the SDK confirms that save and the account checks.
+  shouldReserve(signal);
+  return (active: AbortSignal) => {
+    const reserve = () => {
+      if (!shouldReserve(active)) return;
+      const operation = parseOperationHandle(review.operation, accountId);
+      const raw = JSON.stringify(operation);
+      localStorage.setItem(id, raw);
+      return { raw, operation };
+    };
+    return navigator.locks ? withFundingLock(key, reserve) : reserve();
+  };
+}
+
+export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
+  const reserve = await prepareReservation(evmAddress, review, signal, sender);
+  return reserve?.(signal);
 }
 
 /** Check an earlier attempt outside the SDK's exclusive approval. A same-value
@@ -131,6 +160,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     if (status !== 'expired' && status !== 'replaced') throw savedAttempt();
     retry = { ...prior, execution };
   }
+  const reserve = await prepareReservation(evmAddress, review, signal, sender, retry);
   let reserved: Reservation | null | undefined;
   return {
     async verify(next: OperationHandle, active: AbortSignal) {
@@ -138,9 +168,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       operation = mergeOperationHandle(operation, next);
       // The first checkpoint follows the durable review and account checks.
       // Recheck the same reservation through signing, proving and broadcast.
-      if (reserved === undefined) {
-        reserved = await reserveClaim(evmAddress, review, active, sender, retry) ?? null;
-      }
+      if (reserved === undefined) reserved = await reserve?.(active) ?? null;
       active.throwIfAborted();
       if (localStorage.getItem(id) !== (reserved?.raw ?? null)) throw savedAttempt();
     },

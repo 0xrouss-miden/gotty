@@ -133,6 +133,7 @@ test('expiry during sync or Dynamic verification frees a fresh claim, while expi
     if (signed) assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
     assert.deepEqual(await prompts(), signed ? ['claim'] : []);
     assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), signed);
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).some(id => id.startsWith('gotty:operations/'))), signed);
     await page.reload();
     await button('Connect to Miden').click();
     await button('View deposit').click();
@@ -259,7 +260,7 @@ test('an unavailable funding module leaves the dashboard and the original receip
   await dialog.waitFor();
 });
 
-test('a same-value public payment can be claimed when the optional bridge is offline', async t => {
+async function offlineClaim(t, query = '') {
   const { page, origin, button } = await dynamicFixture(t);
   const key = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + recipient;
   const record = JSON.stringify(delivered);
@@ -268,16 +269,30 @@ test('a same-value public payment can be claimed when the optional bridge is off
     requested.push(new URL(route.request().url()).pathname);
     return route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("Offline")' });
   });
-  await page.goto(origin + '?external&bridge&payment');
+  await page.goto(origin + '?external&bridge' + query);
   await page.evaluate(({ key, record }) => localStorage.setItem(key, record), { key, record });
   await button('Connect to Miden').click();
   await page.getByText(/Could not load funding/).waitFor();
   await button('Claim').click();
   await button('Authorize with wallet').click();
+  return { page, key, record, requested };
+}
+
+test('a same-value public payment can be claimed when the optional bridge is offline', async t => {
+  const { page, key, record, requested } = await offlineClaim(t, '&payment');
   await page.getByRole('alert').filter({ hasText: /transaction was interrupted/ }).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]')), ['claim']);
   assert.equal(await page.evaluate(key => localStorage.getItem(key), key), record);
   assert.ok(requested.some(path => path.includes('/bridge-')), 'The bridge chunk must be offline during authorization');
+});
+
+test('an offline bridge stops a matching mint before saving a review or prompting the wallet', async t => {
+  const { page, key, record, requested } = await offlineClaim(t);
+  await page.getByRole('alert').filter({ hasText: /Could not check the saved deposit/ }).waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]')), []);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), record);
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).some(id => id.startsWith('gotty:operations/'))), false);
+  assert.ok(requested.some(path => path.includes('/bridge-')));
 });
 
 test('a dashboard claim made after archive is still reserved when the transfer resumes', async t => {
