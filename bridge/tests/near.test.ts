@@ -38,16 +38,19 @@ async function fixture(t: TestContext, network: keyof typeof signed = 'bitcoin')
   };
   const calls: Request[] = [];
   let notificationFails = false;
-  const handler = createNearHandler({
+  const server: Parameters<typeof createNearHandler>[0] = {
     apiKey: fakeKey,
-    fetch: async (target, init) => {
+    async fetch(target, init) {
+      assert.equal(this, server);
       const outbound = new Request(target, init);
       calls.push(outbound);
       if (outbound.url === api + 'quote') return Response.json(quote);
       if (outbound.url === api + 'deposit/submit' && notificationFails) return new Response(null, { status: 503 });
       return Response.json(status);
     },
-  });
+  };
+  const handler = createNearHandler(server);
+  server.fetch = neverFetch;
   const local: typeof fetch = async (target, init) => {
     if (target === 'https://rpc.mainnet.fastnear.com') {
       const args = JSON.parse(String(init?.body)).params;
@@ -65,7 +68,14 @@ async function fixture(t: TestContext, network: keyof typeof signed = 'bitcoin')
     assert.ok(!(await response.clone().text()).includes(fakeKey));
     return response;
   };
-  const connect = () => createNearBridge(owner, { fetch: local });
+  const connect = () => {
+    const client: { fetch: typeof fetch } = {
+      fetch(target, init) { assert.equal(this, client); return local(target, init); },
+    };
+    const bridge = createNearBridge(owner, client);
+    client.fetch = neverFetch;
+    return bridge;
+  };
   const draft = await connect().quote(input, signal);
   let json = JSON.stringify(draft);
   let prompts = 0;

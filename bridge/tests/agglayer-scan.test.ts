@@ -6,7 +6,8 @@ import {
   Poseidon2, type NoteSyncInfo, type RpcClient,
 } from '@miden-sdk/miden-sdk';
 import { concatHex, encodePacked, keccak256, pad, toHex, zeroAddress, zeroHash } from 'viem';
-import { scanAgglayerWindows, type AgglayerExit } from '../src/providers/agglayer/mint-scan.ts';
+import { scanAgglayerWindows } from '../src/providers/agglayer/mint-scan.ts';
+import type { AgglayerExit } from '../src/providers/agglayer/provider.ts';
 import { recipient } from './arc-fixture.ts';
 
 const exit: AgglayerExit = {

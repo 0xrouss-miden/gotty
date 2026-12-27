@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodeFunctionData, erc20Abi, getAddress, pad, parseAbi } from 'viem';
+import { decodeFunctionData, erc20Abi, getAddress, pad, parseAbi, type Hex } from 'viem';
 import {
   WalletRequestDeclinedError, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
 } from '@gotty/bridge';
@@ -164,7 +164,9 @@ test('recover a missing deposit hash only from one matching event or a checked t
 test('a later identical deposit cannot supply a missing or replacement hash when discovery is disabled', async () => {
   const { services, state } = arcFixture();
   state.deposited = true;
-  const bridge = createArcBridge({ ...services, discoverArcDeposits: false });
+  const host = { ...services, discoverArcDeposits: false };
+  const bridge = createArcBridge(host);
+  host.discoverArcDeposits = true;
   for (const hash of [undefined, pad('0xfa')]) {
     const saved = parseArcTransfer({ ...draft, deposit: { afterBlock: '11', ...(hash && { hash }) } }, input);
     assert.deepEqual(await bridge.check(saved, signal), { step: 'depositing', transfer: saved });
@@ -172,6 +174,26 @@ test('a later identical deposit cannot supply a missing or replacement hash when
     assert.equal(recovered.transfer.deposit?.hash, depositHash);
     assert.equal((await bridge.check(recovered.transfer, signal)).step, 'delivered');
   }
+});
+
+test('Arc retains the original read methods and their receiver when the host reuses its options', async () => {
+  const { services, state } = arcFixture();
+  state.deposited = true;
+  const host = {
+    transport: services.transport,
+    async getAttestation(hash: Hex) {
+      assert.equal(this, host);
+      return services.getAttestation(hash);
+    },
+    async getNoteBlock(id: Hex) {
+      assert.equal(this, host);
+      return services.getNoteBlock(id);
+    },
+  };
+  const bridge = createArcBridge(host);
+  host.getNoteBlock = async () => assert.fail('Read crossed sessions');
+  const saved = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
+  assert.equal((await bridge.check(saved, signal)).step, 'delivered');
 });
 
 test('a local signer saves the hash before broadcast and a late response stays with its original account', async () => {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
-import type { FundingSubmission } from '../src/index.ts';
-import { approvalHash, arcFixture, recipient, sender } from './arc-fixture.ts';
+import type { FundingServices, FundingSubmission } from '../src/index.ts';
+import { approvalHash, arcFixture, depositHash, proof, recipient, sender } from './arc-fixture.ts';
 
 test('only enabled Testnet receive routes resolve through the demo entry point', async () => {
   assert.equal(new Set(testnetRoutes.map(route => route.id)).size, 10);
@@ -46,6 +46,28 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.equal(status.step, 'pending');
   state.approved = true;
   assert.equal((await provider.check(restored, signal)).step, 'deposit');
+});
+
+test('the Arc adapter keeps the original discovery policy and read methods through manual recovery', async () => {
+  const { services, state } = arcFixture();
+  state.deposited = true;
+  const host: FundingServices = {
+    discoverArcDeposits: false,
+    transport: () => services.transport,
+    async fetch() { assert.equal(this, host); return Response.json({ attestations: [proof] }); },
+    async getNoteBlock(id) { assert.equal(this, host); return services.getNoteBlock(id); },
+  };
+  const provider = await fundingProvider(directArc.id, host);
+  host.discoverArcDeposits = true;
+  host.fetch = async () => assert.fail('Read crossed sessions');
+  const signal = new AbortController().signal;
+  const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
+  const pending = provider.parse({ ...draft, deposit: { afterBlock: '11' } }, draft);
+  const status = await provider.check(pending, signal);
+  assert.equal(status.sourceHash, undefined);
+  assert.match(status.message, /original Arc hash/);
+  const recovered = await provider.check(pending, signal, depositHash);
+  assert.equal((await provider.check(recovered.transfer, signal)).step, 'delivered');
 });
 
 test('the Arc adapter saves a late wallet reply through the original session callbacks', async () => {

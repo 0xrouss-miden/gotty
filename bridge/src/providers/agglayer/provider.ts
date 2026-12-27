@@ -9,10 +9,12 @@ import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
-import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './mint-scan.ts';
-import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
+import { agglayerNetwork, midenHeight, scanAgglayer } from './mint-scan.ts';
+import { captureAgglayerServices, type AgglayerServices } from './services.ts';
+import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, ProviderStatus } from '../../core/types.ts';
 
 export { agglayerRoutes };
+export type { AgglayerExit, AgglayerScan, AgglayerServices } from './services.ts';
 export const agglayerBridge = '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582';
 const abi = parseAbi([
   'function isEmergencyState() view returns (bool)',
@@ -21,11 +23,6 @@ const abi = parseAbi([
 ]);
 type Attempt = { action: 'reset' | 'approve' | 'deposit'; after: string; hash?: Hex; from?: number };
 type AgglayerRecord = FundingRecord & { state: Attempt | null };
-
-export interface AgglayerServices extends FundingServices {
-  getHeight?: () => Promise<number>;
-  scan?: (exit: AgglayerExit, from: number, signal: AbortSignal) => Promise<AgglayerScan>;
-}
 
 function routeFor(id: string) {
   const route = agglayerRoutes.find(item => item.id === id);
@@ -73,7 +70,8 @@ function build(record: AgglayerRecord, action: Attempt['action']): FundingCall {
       args: [agglayerNetwork, destination(record.recipient), amount, token ?? zeroAddress, true, '0x'] }) };
 }
 
-export function createAgglayerProvider(services: AgglayerServices = {}): FundingProvider {
+export function createAgglayerProvider(host: AgglayerServices = {}): FundingProvider {
+  const services = captureAgglayerServices(host);
   const client = createPublicClient({ chain: sepolia, transport: services.transport?.(sepolia) ?? http(undefined, { retryCount: 0 }) });
   const url = services.midenRpcUrl ?? 'https://rpc.testnet.miden.io';
   const height = services.getHeight ?? (() => midenHeight(url));

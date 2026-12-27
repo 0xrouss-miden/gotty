@@ -1,6 +1,7 @@
 import { arcRoute, arcTestnet, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './terms.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
+import { captureServices } from '../../core/services.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
 import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -29,9 +30,9 @@ const messages: Record<ArcStatus['step'], string> = {
   reverted: 'Arc reverted this transaction. No deposit was completed.',
 };
 
-export function createArcProvider(services: FundingServices = {}): FundingProvider {
-  const bridge = createArcBridge({ transport: services.transport?.(arcTestnet), midenRpcUrl: services.midenRpcUrl,
-    discoverArcDeposits: services.discoverArcDeposits, getNoteBlock: services.getNoteBlock, fetch: services.fetch });
+export function createArcProvider(host: FundingServices = {}): FundingProvider {
+  const services = captureServices(host);
+  const bridge = createArcBridge({ ...services, transport: services.transport?.(arcTestnet) });
   return {
     routes: [directArc],
     parse: (value, owner) => wrap(unwrap(value, owner)),

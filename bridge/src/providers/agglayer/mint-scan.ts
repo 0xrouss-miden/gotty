@@ -1,25 +1,15 @@
-import { concatHex, encodePacked, keccak256, toHex, type Address, type Hex } from 'viem';
+import { concatHex, encodePacked, keccak256, toHex, type Hex } from 'viem';
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import { BridgeError } from '../../core/errors.ts';
 import { handles } from '../../miden/handles.ts';
 import { readPublicNotes } from '../../miden/note-inclusion.ts';
 import { littleEndianWords, publicMintNote } from '../../miden/mint-note.ts';
+import type { AgglayerExit, AgglayerScan } from './services.ts';
 
 // miden-agglayer 0.17.1 ClaimNoteStorage, ProofData and LeafData.
 export const agglayerNetwork = 73;
 const bridgeId = '0x187cabbc404359d16be94954ca9879';
 const claimScript = '0x62bc24169c05ecd31d8ec35d2ce18a3e46af1b0b034cbdfceddbe3ae78742188';
-export interface AgglayerExit {
-  token: Address;
-  amount: bigint;
-  destination: Address;
-  metadata: Hex;
-  count: number;
-  recipient: Hex;
-  faucetId: Hex;
-  output: bigint;
-}
-export type AgglayerScan = { from: number; noteId?: Hex; block?: number };
 
 function contains(items: bigint[], offset: number, expected: bigint[]) {
   return expected.every((value, i) => value === items[offset + i]);

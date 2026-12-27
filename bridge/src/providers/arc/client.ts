@@ -10,6 +10,7 @@ import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
+import { captureFetch } from '../../core/services.ts';
 import { arcNoteId, fetchAttestation, readNonce } from './attestation.ts';
 import { readNoteBlock, validateRecipient } from '../../miden/note-inclusion.ts';
 
@@ -54,9 +55,11 @@ function matchesDeposit(receipt: TransactionReceipt, transfer: ArcTransfer) {
 
 export function createArcBridge(services: ArcServices = {}) {
   const client = createPublicClient({ chain: arcTestnet, transport: services.transport ?? http(undefined, { retryCount: 0 }) });
-  const attestation = services.getAttestation ?? ((hash, signal) => fetchAttestation(hash, signal, services.fetch));
+  const discover = services.discoverArcDeposits !== false;
+  const request = captureFetch(services);
+  const attestation = services.getAttestation?.bind(services) ?? ((hash, signal) => fetchAttestation(hash, signal, request));
   const url = services.midenRpcUrl ?? 'https://rpc.testnet.miden.io';
-  const noteBlock = services.getNoteBlock ?? ((id: Hex, signal: AbortSignal) => readNoteBlock(id, url, signal));
+  const noteBlock = services.getNoteBlock?.bind(services) ?? ((id: Hex, signal: AbortSignal) => readNoteBlock(id, url, signal));
 
   async function allowance(sender: Address) {
     return client.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [sender, xReserve] });
@@ -85,7 +88,7 @@ export function createArcBridge(services: ArcServices = {}) {
     if (!attempt) return { transfer, step: await allowance(transfer.sender) >= amount ? 'deposit' : 'approve' };
     const after = BigInt(attempt.afterBlock);
     const receipt = await sourceReceipt(client, 'Arc', { ...arcCall(transfer, action), value: 0n },
-      after, attempt.hash, recoveredHash, action === 'deposit' && services.discoverArcDeposits !== false
+      after, attempt.hash, recoveredHash, action === 'deposit' && discover
         ? () => findDeposit(transfer, after) : undefined);
     if (!receipt) {
       if (action === 'approve' && !attempt.hash && await allowance(transfer.sender) >= amount) return { step: 'deposit', transfer };

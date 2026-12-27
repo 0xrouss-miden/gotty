@@ -1,3 +1,4 @@
+import { captureFetch } from '../../core/services.ts';
 import { depositPlan, type NearDeposit } from './deposit.ts';
 import { boundedJson, requestOptions } from './http.ts';
 import { intent, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './quote.ts';
@@ -19,7 +20,8 @@ export interface NearSubmission {
 }
 
 /** One source wallet and Miden mainnet recipient per instance. Abort on a change to either. */
-export function createNearBridge(owner: NearOwner, { fetch: request = fetch }: { fetch?: typeof fetch } = {}) {
+export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fetch } = {}) {
+  const request = captureFetch(services) ?? fetch;
   const account = Object.freeze({ sender: owner.sender, recipient: owner.recipient });
   const parse = (value: unknown) => parseNearTransfer(value, account);
 

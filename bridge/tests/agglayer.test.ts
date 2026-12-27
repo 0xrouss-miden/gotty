@@ -4,8 +4,10 @@ import {
   concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, keccak256, pad, parseAbi,
   toHex, zeroAddress, type Hex,
 } from 'viem';
-import { agglayerBridge, agglayerRoutes, createAgglayerProvider } from '../src/providers/agglayer/provider.ts';
-import { agglayerMint, type AgglayerExit } from '../src/providers/agglayer/mint-scan.ts';
+import {
+  agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerServices,
+} from '../src/providers/agglayer/provider.ts';
+import { agglayerMint } from '../src/providers/agglayer/mint-scan.ts';
 import { littleEndianWords } from '../src/miden/mint-note.ts';
 import type { FundingCall, FundingRecord, FundingSubmission } from '../src/core/types.ts';
 import { recipient, sender } from './arc-fixture.ts';
@@ -23,9 +25,10 @@ function fixture(asset = 0, getHeight = async () => 20) {
   let saved: FundingRecord;
   const state = { allowed: 0n, paused: false, block: 1n, wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
   const id = pad('0x51');
-  const bridge = createAgglayerProvider({
-    getHeight,
+  const services: AgglayerServices = {
+    getHeight() { assert.equal(this, services); return getHeight(); },
     async scan(exit, from) {
+      assert.equal(this, services);
       assert.deepEqual(exit, { count: 99, metadata: '0x', token, recipient, amount, destination, faucetId: route.faucetId, output: 100000000n });
       return state.delivered ? { from, noteId: id, block: 24 } : { from: from + 1 };
     },
@@ -60,7 +63,8 @@ function fixture(asset = 0, getHeight = async () => 20) {
       }
       throw new Error('Unexpected request ' + method);
     } }, { retryCount: 0 }),
-  });
+  };
+  const bridge = createAgglayerProvider(services);
   const input = { route: route.id, sender, recipient, amount };
   const options: FundingSubmission = {
     signal, async prepareWallet() {},

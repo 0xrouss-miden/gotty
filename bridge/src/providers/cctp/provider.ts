@@ -7,6 +7,7 @@ import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
 import { sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
+import { captureServices } from '../../core/services.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 import { connect, deadline, quote, verifyFee } from './circle.ts';
 import { delivery, readBurn } from './delivery.ts';
@@ -54,7 +55,8 @@ async function preflight(services: FundingServices, client: PublicClient, t: Tra
   if (balance < total(t)) throw new BridgeError('You need enough USDC for the amount and the Circle fee.');
 }
 
-export function createCctpProvider(services: FundingServices = {}): FundingProvider {
+export function createCctpProvider(host: FundingServices = {}): FundingProvider {
+  const services = captureServices(host);
   async function inspect(client: PublicClient, t: Transfer, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
     const { approval, deposit } = t.state;
     const pending = { transfer: t, approvalHash: approval?.hash, sourceHash: deposit?.hash, step: 'pending' as const };
@@ -119,13 +121,10 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
         client.getBlockNumber({ cacheTime: 0 }), approved(client, t), deadline(services, t, signal),
       ]);
       if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
-      const expires = 'Circle’s quote expires too soon. Review a new quote.';
-      if (performance.now() >= until) throw new BridgeError(expires);
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
-        signal, save,
-        send(...args) {
-          if (performance.now() >= until) throw new WalletRequestDeclinedError(expires);
-          return send(...args);
+        signal, save, send,
+        checkDeadline() {
+          if (performance.now() >= until) throw new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
         },
       }, hash => checkpoint(t, action, String(afterBlock), hash));
     },

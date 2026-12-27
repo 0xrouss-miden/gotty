@@ -260,6 +260,25 @@ test('Epoch releases an unsent checkpoint if storage takes the quote past expiry
   assert.deepEqual(f.load(), draft);
 });
 
+test('Epoch keeps a saved deposit hash but stops local broadcast when the quote expires during that write', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = fixture();
+  await f.begin();
+  f.state.allowance = amount;
+  await assert.rejects(f.submit('deposit', {
+    async save(...args) {
+      await f.options.save(...args);
+      if (f.connect().evidence(f.load()).sourceHash) t.mock.timers.tick(61_000);
+    },
+    async send(call, signal, beforeBroadcast) {
+      await beforeBroadcast(word(1));
+      return f.options.send(call, signal, beforeBroadcast);
+    },
+  }), /expired/);
+  assert.equal(f.state.calls.length, 0);
+  assert.equal(f.connect().evidence(f.load()).sourceHash, word(1));
+});
+
 test('Epoch preserves deposit tracking after a failed recovery and only retries with explicit consent', async () => {
   const f = fixture();
   const { state } = f;
@@ -412,6 +431,51 @@ test('Epoch follows a sped-up wallet deposit to allocation without dispatching a
     assert.equal((await f.check()).step, 'allocate');
     assert.equal(f.state.calls.length, 1);
   }
+});
+
+test('Epoch keeps the original deposit if the locked balance changes while saving a refund request', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  await f.begin();
+  await f.submit('deposit');
+  f.state.block++;
+  f.state.timestamp += 1300;
+  const deposit = f.load();
+  for (const action of ['recover', 'withdraw'] as const) {
+    f.state.lock = amount;
+    if (action === 'withdraw') f.state.withdrawal = 2;
+    assert.equal((await f.check()).step, action);
+    await assert.rejects(f.submit(action, { async save(...args) {
+      await f.options.save(...args);
+      f.state.lock = amount + 1n;
+    } }), BridgeError);
+    assert.deepEqual(f.load(), deposit);
+    assert.equal(f.state.calls.length, 1);
+  }
+});
+
+test('a local Epoch refund checks the shared lock after saving its signed hash', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  await f.begin();
+  await f.submit('deposit');
+  f.state.block++;
+  f.state.timestamp += 1300;
+  f.state.lock = amount;
+  let writes = 0;
+  await assert.rejects(f.submit('recover', {
+    async save(...args) {
+      await f.options.save(...args);
+      if (++writes === 2) f.state.lock = amount + 1n;
+    },
+    async send(call, signal, beforeBroadcast) {
+      await beforeBroadcast(word(2));
+      return f.options.send(call, signal, beforeBroadcast);
+    },
+  }), /Epoch lock/);
+  assert.equal(f.state.calls.length, 1);
+  assert.equal(f.connect().evidence(f.load()).sourceHash, word(1));
+  assert.equal((f.load().state as { recover: { hash: string } }).recover.hash, word(2));
 });
 
 test('canceling a missing Epoch refund prompt preserves the deposit and requires a separate wallet review', async () => {

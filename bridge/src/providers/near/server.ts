@@ -1,3 +1,4 @@
+import { captureFetch } from '../../core/services.ts';
 import { boundedJson, requestOptions } from './http.ts';
 import { intent, parseNearTransfer, quoteRequest, requireLive, review } from './quote.ts';
 import { readStatus } from './status.ts';
@@ -10,7 +11,9 @@ function keys(value: object, accepted: string[]) {
 }
 
 /** Mount on a same-origin POST route behind host authentication and rate limits. */
-export function createNearHandler({ apiKey, fetch: request = fetch }: { apiKey: string; fetch?: typeof fetch }) {
+export function createNearHandler(services: { apiKey: string; fetch?: typeof fetch }) {
+  const { apiKey } = services;
+  const request = captureFetch(services) ?? fetch;
   if (typeof window !== 'undefined' || typeof apiKey !== 'string' || !/^[!-~]+$/.test(apiKey)) {
     throw new Error('Configure a server-only 1Click credential.');
   }

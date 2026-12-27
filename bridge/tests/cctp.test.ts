@@ -3,10 +3,25 @@ import test from 'node:test';
 import { pad } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from '../src/core/errors.ts';
 import { cctpRoutes } from '../src/providers/cctp/provider.ts';
+import { fundingProvider } from '../src/index.ts';
 import { approvalHash, depositHash, noteId, token } from './arc-fixture.ts';
 import { fixture, sender } from './cctp-fixture.ts';
 
 const total = 1_075_000n;
+
+test('direct and lazy Circle providers capture read services before the host reuses its options', async () => {
+  for (const lazy of [true, false]) {
+    const { services, input, controller, connect } = fixture();
+    const { transport, fetch } = services;
+    services.transport = function (chain) { assert.equal(this, services); return transport!(chain); };
+    services.fetch = function (...args) { assert.equal(this, services); return fetch!(...args); };
+    const creating = lazy ? fundingProvider(input.route, services) : connect();
+    services.fetch = async () => assert.fail('Read crossed sessions');
+    services.transport = () => assert.fail('Transport crossed sessions');
+    const provider = await creating;
+    assert.equal((await provider.quote(input, controller.signal)).route, input.route);
+  }
+});
 
 test('all three sources approve the reviewed total and burn the full amount, even across reloads', async () => {
   assert.deepEqual(cctpRoutes.map(r => [r.provider, r.chain.id, r.domain, r.token]), [
@@ -187,6 +202,33 @@ test('quote headroom includes the last validation and storage round trip', async
   } }), /expires/);
   assert.deepEqual(t, load());
   assert.equal(state.calls.length, 0);
+});
+
+test('a local Circle burn cannot outlive its quote while signing or saving the hash', async context => {
+  let elapsed = 0;
+  context.mock.method(performance, 'now', () => elapsed);
+  for (const delay of ['sign', 'save']) {
+    const { quote, options, submit, load, state, connect } = fixture();
+    const original = await quote();
+    state.secondsRemaining = 31;
+    state.allowance = total;
+    await assert.rejects(submit('deposit', {
+      ...options,
+      async save(next, previous) {
+        await options.save(next, previous);
+        if (delay === 'save' && connect().evidence(next).sourceHash) elapsed += 32_000;
+      },
+      async send(call, _signal, beforeBroadcast) {
+        if (delay === 'sign') elapsed += 32_000;
+        await beforeBroadcast(depositHash);
+        state.calls.push(call);
+        return depositHash;
+      },
+    }), /expires/);
+    assert.equal(state.calls.length, 0);
+    if (delay === 'sign') assert.deepEqual(load(), original);
+    else assert.equal(connect().evidence(load()).sourceHash, depositHash);
+  }
 });
 
 test('one competing tab dispatches while a stale approval or deposit checkpoint cannot', async () => {

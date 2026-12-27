@@ -34,6 +34,21 @@ test('aborting while reserving a request clears only the undispatched attempt', 
   assert.deepEqual(writes, [checkpoint(), original]);
 });
 
+test('a session ending during the final provider check cannot open a wallet request', async () => {
+  const controller = new AbortController();
+  let saved = original;
+  await assert.rejects(dispatchPrepared(original, { from: sender }, {
+    signal: controller.signal,
+    async save(next, previous) {
+      assert.deepEqual(previous, saved);
+      saved = next;
+    },
+    async recheck() { controller.abort(); },
+    async send() { return assert.fail('Unexpected wallet request'); },
+  }, checkpoint), { name: 'AbortError' });
+  assert.deepEqual(saved, original);
+});
+
 test('a session ending while the local hash is saved stops broadcast and preserves the hash', async () => {
   const { controller, writes, submit } = fixture();
   let broadcasts = 0;

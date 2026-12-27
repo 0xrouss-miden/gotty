@@ -23,13 +23,28 @@ export function captureSubmission<T, C>(host: Host<T, C> & {
 /** The same write barrier protects a local signer and a wallet that broadcasts
  * before returning a hash. Only a definite pre-dispatch failure releases it. */
 export async function dispatchPrepared<T, C extends { from: Address }>(transfer: T, call: C,
-  { signal, save, send }: Host<T, C>, checkpoint: (hash?: Hex) => T): Promise<T> {
-  signal.throwIfAborted();
+  { signal, save, send, recheck, checkDeadline }: Host<T, C> & {
+    recheck?: () => Promise<void>;
+    checkDeadline?: () => void;
+  }, checkpoint: (hash?: Hex) => T): Promise<T> {
+  function assertLive() {
+    signal.throwIfAborted();
+    checkDeadline?.();
+  }
+  function checkAfterSave() {
+    assertLive();
+    return recheck?.();
+  }
+  assertLive();
   const pending = checkpoint();
   await save(pending, transfer);
-  if (signal.aborted) {
+  try {
+    await checkAfterSave();
+    assertLive();
+  } catch (error) {
+    // Nothing has reached the signer yet.
     await save(transfer, pending);
-    signal.throwIfAborted();
+    throw error;
   }
   let submitted: { hash: Hex; record: T; saving: Promise<void> } | undefined;
   async function recordHash(hash: Hex) {
@@ -43,10 +58,11 @@ export async function dispatchPrepared<T, C extends { from: Address }>(transfer:
     return submitted.record;
   }
   async function beforeBroadcast(hash: Hex) {
-    signal.throwIfAborted();
+    assertLive();
     await recordHash(hash);
-    // Saving may have waited for a storage lock across a wallet switch.
-    signal.throwIfAborted();
+    // Saving can outlast the quote, the selected wallet or a shared lock.
+    await checkAfterSave();
+    assertLive();
   }
   let result: Hex;
   try {

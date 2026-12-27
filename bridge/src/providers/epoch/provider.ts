@@ -3,6 +3,7 @@ import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
+import { captureFetch } from '../../core/services.ts';
 import { epochChain, walletCall } from './chain.ts';
 import {
   actions, compact, epochApi, epochRoutes, now, parse, quoteDeadline, update, type EpochRecord,
@@ -35,7 +36,7 @@ function status(t: EpochRecord, step: Exclude<ProviderStatus['step'], 'settled' 
 }
 
 export function createEpochProvider(services: FundingServices = {}): FundingProvider {
-  const api = epochApi(services.fetch ?? fetch);
+  const api = epochApi(captureFetch(services) ?? fetch);
   const chain = epochChain(services);
 
   async function inspect(t: EpochRecord, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
@@ -208,17 +209,13 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       const afterBlock = await chain.simulate(t, action, call);
       if ((await check(t, signal)).step !== action) throw new BridgeError('The Epoch action changed. Review it again.');
       return dispatchPrepared(t, call, {
-        signal, save,
-        async send(...args) {
-          if (action === 'disable' || action === 'deposit') {
-            // The storage lock can outlast the preflight. If we cannot prove
-            // the lock is still empty, release only this unsent checkpoint.
-            const current = await check(t, signal).catch(() => undefined);
-            if (current?.step !== action) throw new WalletRequestDeclinedError('Recheck the Epoch lock before continuing.');
-          }
-          // A slow storage lock may have taken the last seconds of the quote.
+        signal, save, send,
+        async recheck() {
+          // Other intents can change the shared Compact lock while we wait for storage.
+          if ((await check(t, signal)).step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
+        },
+        checkDeadline() {
           if (funding && now() >= quoteDeadline(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');
-          return send(...args);
         },
       }, hash => update(t, { [action]: { afterBlock, ...(hash && { hash }) } }));
     },
