@@ -209,6 +209,31 @@ test('Epoch saves the local hash before dispatch and rejects mismatched registra
   await assert.rejects(f.check(), /does not match/);
 });
 
+test('Epoch rechecks the original deposit after saving and before sending it to the solver', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  await f.begin();
+  await f.submit('deposit');
+  f.state.block++;
+  f.state.lock = amount;
+  const deposit = f.load();
+  const { timestamp } = f.state;
+  const posts = () => f.state.requests.filter(r => r.endpoint === '/compact').length;
+  for (const change of [{ lock: amount + 1n }, { registered: false }, { withdrawal: 1 }, { timestamp: timestamp + 1300 }]) {
+    assert.equal((await f.check()).step, 'allocate');
+    await assert.rejects(f.submit('allocate', { async save(...args) {
+      await f.options.save(...args);
+      Object.assign(f.state, change);
+    } }), BridgeError);
+    assert.equal(posts(), 0);
+    assert.deepEqual(f.load(), deposit);
+    Object.assign(f.state, { lock: amount, registered: true, withdrawal: 0, timestamp });
+  }
+  await f.submit('allocate');
+  assert.equal(posts(), 1);
+  assert.equal(f.state.calls.length, 1);
+});
+
 test('Epoch retains the same nonce after a lost allocation reply and can refund while the allocator is offline', async () => {
   const f = fixture();
   const { state } = f;
@@ -476,6 +501,30 @@ test('a local Epoch refund checks the shared lock after saving its signed hash',
   assert.equal(f.state.calls.length, 1);
   assert.equal(f.connect().evidence(f.load()).sourceHash, word(1));
   assert.equal((f.load().state as { recover: { hash: string } }).recover.hash, word(2));
+});
+
+test('Epoch keeps a missing refund hash if its transaction appears while saving the cancellation', async () => {
+  for (const action of ['recover', 'withdraw'] as const) {
+    const f = fixture();
+    f.state.allowance = amount;
+    await f.begin();
+    await f.submit('deposit');
+    f.state.block++;
+    f.state.lock = amount;
+    f.state.timestamp += 1300;
+    if (action === 'withdraw') f.state.withdrawal = 2;
+    const attempt = await f.submit(action);
+    const delayed = f.state.txs.pop()!;
+    f.state.block++;
+    assert.equal((await f.check()).step, 'resumeRecovery');
+    await assert.rejects(f.submit('resumeRecovery', { async save(...args) {
+      await f.options.save(...args);
+      if (!f.state.txs.includes(delayed)) f.state.txs.push(delayed);
+    } }), BridgeError);
+    assert.deepEqual(f.load(), attempt);
+    assert.equal((await f.check()).step, action === 'recover' ? 'pending' : 'refunded');
+    assert.equal(f.state.calls.length, 2);
+  }
 });
 
 test('canceling a missing Epoch refund prompt preserves the deposit and requires a separate wallet review', async () => {

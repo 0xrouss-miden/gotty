@@ -173,28 +173,27 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
         throw new BridgeError('Check this Epoch transfer before continuing.');
       }
 
-      if (action === 'resumeRecovery') {
-        // A separate confirmation only clears the canceled refund action.
-        // Any subsequent wallet call needs its own live review.
-        const resumed = update(t, t.state.withdraw ? { withdraw: undefined } : { recover: undefined });
-        await save(resumed, t);
-        signal.throwIfAborted();
-        return resumed;
-      }
-
-      if (action === 'allocate') {
-        // The exact on-chain intent is already registered. Never submit twice,
-        // including after timeouts or a response lost between tabs.
-        const pending = update(t, { allocation: true });
-        await save(pending, t);
-        if (signal.aborted || now() >= t.state.expires) {
-          await save(t, pending);
+      if (action === 'allocate' || action === 'resumeRecovery') {
+        const next = action === 'allocate'
+          ? update(t, { allocation: true })
+          : update(t, t.state.withdraw ? { withdraw: undefined } : { recover: undefined });
+        await save(next, t);
+        try {
+          // Only the original record can reveal a late refund transaction
+          // or a changed lock before the first allocation request.
+          const current = await check(t, signal);
           signal.throwIfAborted();
-          throw new BridgeError('The Epoch intent expired.');
+          if (action === 'allocate' && now() >= t.state.expires) throw new BridgeError('The Epoch intent expired.');
+          if (current.step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
+        } catch (error) {
+          await save(t, next);
+          throw error;
         }
-        await api.allocate(pending, signal);
+        // A lost solver response must keep the allocation marker. Clearing a
+        // canceled refund only enables a new review, never a wallet request.
+        if (action === 'allocate') await api.allocate(next, signal);
         signal.throwIfAborted();
-        return pending;
+        return next;
       }
 
       const funding = action === 'disable' || action === 'reset' || action === 'approve' || action === 'deposit';
