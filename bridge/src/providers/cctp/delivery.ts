@@ -97,7 +97,7 @@ export async function delivery(services: FundingServices, signal: AbortSignal, t
   if (!nonce) return { ...pending, message: 'Waiting for Circle’s xReserve attestation.' };
   const noteId = await arcNoteId(deposit, nonce);
   signal.throwIfAborted();
-  const block = await (services.getNoteBlock?.(noteId, signal) ?? readNoteBlock(noteId, services.midenRpcUrl ?? 'https://rpc.testnet.miden.io'));
+  const block = await (services.getNoteBlock?.(noteId, signal) ?? readNoteBlock(noteId, services.midenRpcUrl ?? 'https://rpc.testnet.miden.io', signal));
   if (block === undefined) return { ...pending, message: 'Waiting for Miden to include the USDCx note.' };
   if (!Number.isSafeInteger(block) || block < 0 || block > 0xffffffff) throw new BridgeError('Invalid Miden inclusion block.');
   return { ...pending, step: 'delivered', noteId, block, message: 'Your public USDCx note is ready to claim.' };

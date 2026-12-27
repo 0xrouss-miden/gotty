@@ -2,6 +2,7 @@ import { concatHex, encodePacked, keccak256, toHex, type Address, type Hex } fro
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import { BridgeError } from '../../core/errors.ts';
 import { handles } from '../../miden/handles.ts';
+import { readPublicNotes } from '../../miden/note-inclusion.ts';
 import { littleEndianWords, publicMintNote } from '../../miden/mint-note.ts';
 
 // miden-agglayer 0.17.1 ClaimNoteStorage, ProofData and LeafData.
@@ -56,7 +57,6 @@ export async function midenHeight(url: string) {
 }
 
 type ScanRpc = Pick<RpcClient, 'syncNotes' | 'getNotesById' | 'getNullifierCommitHeight'>;
-type Keep = ReturnType<typeof handles>['keep'];
 type Claim = { block: number; nullifier: string; noteId: Hex };
 
 /** A normal check advances one complete window. Once a CLAIM is pending,
@@ -99,25 +99,6 @@ export async function scanAgglayerWindows(
     } finally { close(); }
   }
 
-  // Verify every response row before examining any scripts. A returned
-  // header cannot stand in for a different, private or omitted body.
-  async function readPublic(ids: string[], keep: Keep) {
-    signal.throwIfAborted();
-    const expected = new Set(ids);
-    const rows = (await rpc.getNotesById(ids.map(id => sdk.NoteId.fromHex(id)))).map(keep);
-    signal.throwIfAborted();
-    return rows.map(row => {
-      const id = keep(row.noteId).toString();
-      if (!expected.delete(id) || row.noteType !== sdk.NoteType.Public) throw new BridgeError('Unexpected Agglayer note.');
-      const note = row.note;
-      if (!note || keep(keep(note).id()).toString() !== id || keep(note.metadata()).noteType() !== sdk.NoteType.Public) {
-        throw new BridgeError('Invalid public Agglayer note.');
-      }
-      const block = keep(keep(row.inclusionProof).location()).blockNum();
-      return { id, note, block };
-    });
-  }
-
   async function claims(first: number, last: number): Promise<Claim[]> {
     const blocks = await list(first, last);
     if (!blocks) {
@@ -130,7 +111,7 @@ export async function scanAgglayerWindows(
       const { keep, close } = handles();
       try {
         const batch = ids.slice(i, i + 64);
-        const rows = await readPublic(batch, keep);
+        const rows = await readPublicNotes(rpc, batch, signal, keep);
         if (rows.length !== batch.length) throw new BridgeError('Miden has not returned every Agglayer note yet.');
         for (const { id, note, block } of rows) {
           if (blocks.get(id) !== block) throw new BridgeError('Agglayer note inclusion block changed.');
@@ -157,7 +138,7 @@ export async function scanAgglayerWindows(
         signal.throwIfAborted();
         if (consumed === undefined || consumed > tip) continue;
         if (!Number.isInteger(consumed) || consumed < block) throw new BridgeError('Invalid Agglayer claim consumption block.');
-        const [mint] = await readPublic([noteId], keep);
+        const [mint] = await readPublicNotes(rpc, [noteId], signal, keep);
         if (mint && Number.isInteger(mint.block) && mint.block >= consumed && mint.block <= tip) {
           return { from, noteId, block: mint.block };
         }

@@ -125,17 +125,18 @@ test('oversized and pagination-limited windows subdivide without skipping a bloc
 });
 
 test('a complete, unique public batch is required before accepting any matching CLAIM', async () => {
-  for (const change of [
-    (rows: FetchedNote[]) => rows.slice(0, 1),
-    (rows: FetchedNote[]) => [rows[0], rows[0]],
-    (rows: FetchedNote[]) => [rows[0], fetched(early.mint, first + 1510)],
-    (rows: FetchedNote[]) => [rows[0], fetched(early.claim, first + 1510, later.claim)],
-    (rows: FetchedNote[]) => [rows[0], fetched(early.claim, first + 1550)],
-  ]) {
+  const cases: [(rows: FetchedNote[]) => FetchedNote[], RegExp][] = [
+    [rows => rows.slice(0, 1), /every Agglayer note/],
+    [rows => [rows[0], rows[0]], /Unexpected public Miden note/],
+    [rows => [rows[0], fetched(early.mint, first + 1510)], /Unexpected public Miden note/],
+    [rows => [rows[0], fetched(early.claim, first + 1510, later.claim)], /Invalid public Miden note/],
+    [rows => [rows[0], fetched(early.claim, first + 1550)], /inclusion block changed/],
+  ];
+  for (const [change, reason] of cases) {
     const { state, scan } = fixture();
     state.listings = [state.listings[1], { note: early.claim, block: first + 1510 }];
     state.changeRows = change;
-    await assert.rejects(scan(first + 1000), /Agglayer/);
+    await assert.rejects(scan(first + 1000), reason);
   }
   const { state, scan } = fixture();
   state.listings.push(state.listings[0]);

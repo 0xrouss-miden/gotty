@@ -56,7 +56,7 @@ export function createArcBridge(services: ArcServices = {}) {
   const client = createPublicClient({ chain: arcTestnet, transport: services.transport ?? http(undefined, { retryCount: 0 }) });
   const attestation = services.getAttestation ?? ((hash, signal) => fetchAttestation(hash, signal, services.fetch));
   const url = services.midenRpcUrl ?? 'https://rpc.testnet.miden.io';
-  const noteBlock = services.getNoteBlock ?? ((id: Hex) => readNoteBlock(id, url));
+  const noteBlock = services.getNoteBlock ?? ((id: Hex, signal: AbortSignal) => readNoteBlock(id, url, signal));
 
   async function allowance(sender: Address) {
     return client.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [sender, xReserve] });
