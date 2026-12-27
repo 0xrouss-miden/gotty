@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Chain } from 'viem';
+import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
 import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
 import type { FundingServices, FundingSubmission } from '../src/index.ts';
@@ -22,6 +24,42 @@ test('only enabled Testnet receive routes resolve through the demo entry point',
   }
   for (const route of nearRoutes) await assert.rejects(fundingProvider(route.id));
   await assert.rejects(fundingProvider('https://invalid.example'));
+});
+
+test('the route catalog owns its immutable network settings without freezing viem exports', () => {
+  for (const { chain } of testnetRoutes) {
+    const shared = [arbitrumSepolia, baseSepolia, sepolia].find(item => item.id === chain.id);
+    if (shared) {
+      assert.notEqual(chain, shared);
+      assert.notEqual(chain.rpcUrls.default.http, shared.rpcUrls.default.http);
+      assert.equal(Object.isFrozen(shared), false);
+    }
+    assert.ok(Object.isFrozen(chain));
+    assert.ok(Object.isFrozen(chain.nativeCurrency));
+    assert.ok(Object.isFrozen(chain.rpcUrls.default.http));
+    assert.ok(Object.isFrozen(chain.blockExplorers?.default));
+  }
+});
+
+test('a retained transport chain cannot change the network between review and dispatch', async () => {
+  const { services, state } = arcFixture();
+  let retained: Chain | undefined;
+  const provider = await fundingProvider(directArc.id, {
+    transport(chain) { retained = chain; return services.transport; },
+  });
+  const signal = new AbortController().signal;
+  const draft = await provider.quote({ route: directArc.id, sender, recipient, amount: 1_000_000n }, signal);
+  assert.equal((await provider.check(draft, signal)).step, 'approve');
+  assert.ok(retained);
+  assert.equal(Reflect.set(retained, 'id', 1), false);
+  assert.equal(Reflect.set(retained.rpcUrls.default.http, '0', 'https://other.invalid'), false);
+  state.chain = 1;
+  await assert.rejects(provider.submit(draft, 'approve', {
+    signal,
+    async prepareWallet() { assert.fail('Unexpected wallet request'); },
+    async save() { assert.fail('Unexpected write'); },
+    async send() { return assert.fail('Unexpected dispatch'); },
+  }), /Expected Arc Testnet/);
 });
 
 test('a legacy Arc receipt and a new deposit resume through the same provider and owner checks', async () => {

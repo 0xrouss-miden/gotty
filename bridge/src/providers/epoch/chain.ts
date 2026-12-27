@@ -2,7 +2,7 @@ import {
   createPublicClient, encodeFunctionData, erc20Abi, http, isAddressEqual, parseAbi, parseEventLogs, toHex, TransactionNotFoundError,
   type Hex, type TransactionReceipt,
 } from 'viem';
-import { sepolia } from 'viem/chains';
+import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import type { FundingCall, FundingServices } from '../../core/types.ts';

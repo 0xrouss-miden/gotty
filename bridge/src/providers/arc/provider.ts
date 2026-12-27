@@ -1,4 +1,5 @@
-import { arcRoute, arcTestnet, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './terms.ts';
+import { arcTestnet } from '../../chains.ts';
+import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './terms.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';

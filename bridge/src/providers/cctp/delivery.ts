@@ -2,7 +2,8 @@ import {
   encodePacked, isAddressEqual, pad, parseAbi, parseEventLogs, size, sliceHex, TransactionReceiptNotFoundError,
   zeroHash, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
-import { arcRoute, arcTestnet, embeddedId, xReserveAbi } from '../arc/terms.ts';
+import { arcTestnet } from '../../chains.ts';
+import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt } from '../../core/source-receipt.ts';

@@ -7,6 +7,7 @@
   "files": [
     "dist/index.*",
     "dist/catalog.*",
+    "dist/chains.*",
     "dist/core",
     "dist/miden",
     "dist/providers",

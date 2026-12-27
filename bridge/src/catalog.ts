@@ -1,6 +1,6 @@
 import type { Address, Chain, Hex } from 'viem';
-import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
-import { arcRoute, arcTestnet } from './providers/arc/terms.ts';
+import { arbitrumSepolia, arcTestnet, baseSepolia, sepolia } from './chains.ts';
+import { arcRoute } from './providers/arc/terms.ts';
 import { BridgeError } from './core/errors.ts';
 import type { FundingRoute } from './core/types.ts';
 

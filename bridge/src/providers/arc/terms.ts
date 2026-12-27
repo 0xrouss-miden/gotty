@@ -1,14 +1,9 @@
-import { defineChain, encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, type Address, type Hex } from 'viem';
+import { encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, type Address, type Hex } from 'viem';
+import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 
 // This version pins one deployment. Never take a URL, spender or token from a saved transfer.
-export const arcTestnet = defineChain({
-  id: 5042002, name: 'Arc Testnet', testnet: true,
-  nativeCurrency: { name: 'USDC', symbol: 'USDC', decimals: 18 },
-  rpcUrls: { default: { http: ['https://rpc.testnet.arc.io'] } },
-  blockExplorers: { default: { name: 'Arc explorer', url: 'https://explorer.testnet.arc.io' } },
-});
 export const arcRoute = Object.freeze({
   id: 'circle:arc-testnet:miden-testnet:v1',
   usdc: '0x3600000000000000000000000000000000000000',

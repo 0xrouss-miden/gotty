@@ -11,9 +11,10 @@ export type {
   FundingRequest, FundingRoute, FundingServices, FundingSubmission, ProviderStatus,
 } from './core/types.ts';
 export { createArcProvider };
+export { arcTestnet } from './chains.ts';
 export { createArcBridge, type ArcServices, type ArcStatus, type ArcSubmission } from './providers/arc/client.ts';
 export {
-  arcRoute, arcTestnet, parseArcTransfer, prepareArcDeposit, type ArcCall, type ArcStep, type ArcTransfer,
+  arcRoute, parseArcTransfer, prepareArcDeposit, type ArcCall, type ArcStep, type ArcTransfer,
 } from './providers/arc/terms.ts';
 
 /** Resolve from the pinned catalog. Never take a provider or URL from a receipt. */

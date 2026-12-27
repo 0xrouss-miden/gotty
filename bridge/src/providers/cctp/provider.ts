@@ -1,7 +1,8 @@
 import {
   decodeFunctionResult, erc20Abi, formatUnits, type Hex, type PublicClient,
 } from 'viem';
-import { arcRoute, arcTestnet, embeddedId, xReserveAbi } from '../arc/terms.ts';
+import { arcTestnet } from '../../chains.ts';
+import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';

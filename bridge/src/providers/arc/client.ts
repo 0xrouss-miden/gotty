@@ -3,9 +3,10 @@ import {
   type Address, type Hex, type TransactionReceipt, type Transport,
 } from 'viem';
 import {
-  arcCall, arcRoute, arcTestnet, embeddedId, parseArcTransfer, xReserveAbi,
+  arcCall, arcRoute, embeddedId, parseArcTransfer, xReserveAbi,
   type ArcCall, type ArcStep, type ArcTransfer,
 } from './terms.ts';
+import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';

@@ -3,7 +3,7 @@ import {
   getClaimHash, getCompactTypehash, MIDEN_CHAIN_ID, parseQuoteFromPath, TaskType, type Path,
 } from '@epoch-protocol/epoch-commons-sdk';
 import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { sepolia } from 'viem/chains';
+import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';

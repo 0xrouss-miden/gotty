@@ -3,7 +3,7 @@ import {
   parseAbi, parseEventLogs, zeroAddress, type Address, type Hex,
 } from 'viem';
 import { agglayerRoutes } from '../../catalog.ts';
-import { sepolia } from 'viem/chains';
+import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
