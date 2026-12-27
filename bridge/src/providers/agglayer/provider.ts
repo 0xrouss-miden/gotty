@@ -206,7 +206,8 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
       const gas = await client.estimateGas({ account: call.from, to: call.to, data: call.data, value: call.value });
       const price = await client.getGasPrice();
       if (await client.getBalance({ address: call.from }) < call.value + gas * price) throw new BridgeError('Leave enough Sepolia ETH for gas.');
-      const approvalHash = action === 'deposit' && record.state?.action === 'approve' ? record.state.hash : undefined;
+      // Both reset and approve use ERC-20 approve. A wallet can edit either cap.
+      const approvalHash = action === 'deposit' ? record.state?.hash : undefined;
       return dispatchPrepared<FundingRecord, FundingCall>(record, call, { ...submission, recheck }, hash =>
         parse({ ...record, state: { action, after, hash, from, approvalHash } }, record));
     },

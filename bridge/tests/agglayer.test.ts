@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, getAddress, keccak256, pad, parseAbi,
-  toHex, zeroAddress, type Hex,
+  concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, encodePacked,
+  erc20Abi, getAddress, keccak256, pad, parseAbi, toHex, zeroAddress, type Hex,
 } from 'viem';
 import {
   agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerServices,
@@ -173,6 +173,21 @@ test('Agglayer rechecks the allowance after saving a reset, approval or deposit'
       else assert.equal(bridge.evidence(resume())[action === 'deposit' ? 'sourceHash' : 'approvalHash'], hash);
     }
   }
+});
+
+test('a wallet that adjusts a reset to a sufficient cap keeps its approval link through deposit and reload', async () => {
+  const { bridge, options, start, resume, state } = fixture(1);
+  state.allowed = 1n;
+  await bridge.submit(await start(), 'reset', options);
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [agglayerBridge, amount] });
+  state.attempts[0] = { ...state.attempts[0], data };
+  state.allowed = amount;
+  const ready = await bridge.check(resume(), signal);
+  assert.equal(ready.step, 'deposit');
+  assert.equal(ready.approvalHash, pad('0x01'));
+  await bridge.submit(ready.transfer, 'deposit', options);
+  assert.equal(bridge.evidence(resume()).approvalHash, ready.approvalHash);
+  assert.equal((await bridge.check(resume(), signal)).approvalHash, ready.approvalHash);
 });
 
 test('Sepolia token deposits reset partial approvals, never replay a lost reply and verify manual recovery', async () => {
