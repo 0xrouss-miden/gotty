@@ -30,6 +30,7 @@
     "test:demo": "node --test demo/tests/*.test.mjs",
     "check:testnet": "node --test sdk/tests/browser/testnet.test.mjs",
     "check:bridge": "npm run build --workspace ./bridge && npm run build --workspace ./sdk && node bridge/scripts/live/check.mjs",
+    "check:epoch-refund": "npm run build --workspace ./bridge && node bridge/scripts/live/refund.mjs",
     "check:payments": "node --test sdk/tests/browser/payments.test.mjs",
     "check:metamask": "node --test sdk/tests/browser/metamask.test.mjs",
     "check:iphone": "node --test sdk/tests/browser/iphone.test.mjs",
