@@ -136,6 +136,36 @@ test('a dashboard mint before attestation stays reserved after restoring an arch
   assert.equal(storage.getItem(key), JSON.stringify(deposit));
 });
 
+test('expiry during the first sync clears only an unsigned review with no competing claim or transaction', async t => {
+  const { signal, storage, locks } = journal(t);
+  const { operation } = review;
+  const checkpoint = await claimCheckpoint({ id: recipient }, sender, review, signal, issuer);
+  saveOperation(operation, signal);
+  const expired = new ReviewExpiredError('review_expired', operation.proposalId);
+  const reviewKey = operationKey(operation);
+  const claimKey = key + '/claim/' + noteId;
+  const other = JSON.stringify({ ...operation, proposalId: word(49) });
+  const execution = { ...operation, txId: word(50), txExpiresAt: 125 };
+
+  await checkpoint.reject(new ReviewExpiredError('review_expired'));
+  await checkpoint.reject(new ReviewExpiredError('review_expired', word(51)));
+  assert.ok(storage.getItem(reviewKey));
+  locks.beforeWrite = () => storage.setItem(claimKey, other);
+  await checkpoint.reject(expired);
+  assert.equal(storage.getItem(claimKey), other);
+  assert.ok(storage.getItem(reviewKey));
+  storage.removeItem(claimKey);
+  locks.beforeWrite = () => saveOperation(execution, signal);
+  await checkpoint.reject(expired);
+  assert.ok(storage.getItem(operationKey(execution)));
+  assert.ok(storage.getItem(reviewKey));
+  storage.removeItem(operationKey(execution));
+  delete locks.beforeWrite;
+  await checkpoint.reject(expired);
+  assert.equal(storage.getItem(reviewKey), null);
+  assert.equal(storage.getItem(claimKey), null);
+});
+
 test('only a definite failure of the original unsigned proposal can release its checkpoint', async t => {
   const { signal, storage } = journal(t);
   const wallet = { id: recipient, getOperationStatus: () => assert.fail('No previous claim') };

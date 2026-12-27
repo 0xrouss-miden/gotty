@@ -290,6 +290,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
       if (funding) {
+        if (scenario.expireClaim === 'sync') throw new ReviewExpiredError('review_expired', proposalId);
         progress('signing');
         await verifyCheckpoint?.(operation, lifetime);
         if (scenario.heightUnavailable) throw new ReviewHeightUnavailableError(proposalId, new Error('RPC unavailable'));

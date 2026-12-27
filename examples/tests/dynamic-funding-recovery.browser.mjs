@@ -114,17 +114,18 @@ test('closing Dynamic verification frees only the unsigned claim and a lost repl
   assert.deepEqual(await prompts(), ['claim']);
 });
 
-test('expiry during Dynamic verification frees a fresh claim, while expiry after signing keeps it reserved', async t => {
+test('expiry during sync or Dynamic verification frees a fresh claim, while expiry after signing keeps it reserved', async t => {
   const { page, key, button, prompts, seed, sign } = await savedArcFixture(t, true);
+  const saved = page.locator('#saved-operations .saved-operation');
   await seed(JSON.stringify(delivered));
-  for (const boundary of ['before', 'after']) {
+  for (const boundary of ['sync', 'before', 'after']) {
     await page.evaluate(boundary => {
       window.signing.claimMfa = true;
       window.signing.expireClaim = boundary;
     }, boundary);
     await button('Review claim').click();
     await button('Authorize with wallet').click();
-    await sign();
+    if (boundary !== 'sync') await sign();
     const signed = boundary === 'after';
     const error = page.getByRole('alert').filter({ hasText: /review expired/i });
     await error.waitFor();
@@ -135,6 +136,8 @@ test('expiry during Dynamic verification frees a fresh claim, while expiry after
     await page.reload();
     await button('Connect to Miden').click();
     await button('View deposit').click();
+    if (signed) await saved.waitFor();
+    assert.equal(await saved.count(), signed ? 1 : 0);
   }
   await page.getByText(/Checking the original claim/).waitFor();
   assert.equal(await button('Review claim').count(), 0);
