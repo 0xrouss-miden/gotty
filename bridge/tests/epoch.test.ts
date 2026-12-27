@@ -292,6 +292,7 @@ test('Epoch separately confirms cancellation of an empty withdrawal and rereads 
     f.state.block++;
     f.state.allowance = amount;
     await f.submit('deposit');
+    assert.deepEqual(f.connect().evidence(f.load()), { depositAttempted: true, sourceHash: word(3), approvalHash: word(2) });
     f.state.block++;
     f.state.withdrawal = 2;
     await assert.rejects(f.submit('disable'), BridgeError);

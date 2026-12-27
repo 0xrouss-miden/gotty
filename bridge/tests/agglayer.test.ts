@@ -111,9 +111,11 @@ test('Sepolia token deposits reset partial approvals, never replay a lost reply 
   await bridge.submit(resume(), 'reset', options);
   state.allowed = 0n;
   await bridge.submit(resume(), 'approve', options);
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: false, approvalHash: pad('0x02') });
   state.allowed = amount;
   state.lost = true;
   await assert.rejects(bridge.submit(resume(), 'deposit', options), /lost/);
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: undefined });
   assert.equal((await bridge.check(resume(), signal)).recoverHash, true);
   await assert.rejects(bridge.submit(resume(), 'deposit', options));
   await assert.rejects(bridge.check(resume(), signal, pad('0x01')), /receipt/);

@@ -37,6 +37,10 @@ export function createArcProvider(services: FundingServices = {}): FundingProvid
   return {
     routes: [directArc],
     parse: (value, owner) => wrap(unwrap(value, owner)),
+    evidence(saved) {
+      const { approval, deposit } = unwrap(saved, saved);
+      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash };
+    },
     async quote(input, signal) {
       signal.throwIfAborted();
       if (input.route !== directArc.id) throw new BridgeError('Select Arc Testnet.');

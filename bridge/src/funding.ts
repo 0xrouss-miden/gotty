@@ -25,6 +25,13 @@ export interface FundingRecord {
   /** Provider-specific JSON, interpreted only by the selected adapter. */
   readonly state: unknown;
 }
+/** Local checkpoints only. Confirm delivery with check() before offering a claim. */
+export interface FundingEvidence {
+  readonly depositAttempted: boolean;
+  readonly sourceHash?: Hex;
+  readonly approvalHash?: Hex;
+}
+
 export interface FundingCall {
   chainId: number;
   from: Address;
@@ -71,6 +78,8 @@ export interface FundingProvider {
   routes: readonly FundingRoute[];
   quote(input: FundingRequest, signal: AbortSignal): Promise<FundingRecord>;
   parse(value: unknown, owner: FundingOwner): FundingRecord;
+  /** Read a validated checkpoint without making any network or wallet requests. */
+  evidence(transfer: FundingRecord): FundingEvidence;
   /** Read only. The caller must persist a changed transfer using compare-and-replace. */
   check(transfer: FundingRecord, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus>;
   submit(transfer: FundingRecord, action: FundingAction, options: FundingSubmission): Promise<FundingRecord>;

@@ -144,6 +144,12 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
 
   return {
     routes: agglayerRoutes, parse,
+    evidence(saved) {
+      const { state } = parse(saved, saved);
+      return state?.action === 'deposit'
+        ? { depositAttempted: true, sourceHash: state.hash }
+        : { depositAttempted: false, approvalHash: state?.hash };
+    },
     async quote(input, signal) {
       signal.throwIfAborted();
       if (typeof input.amount !== 'bigint') throw new BridgeError('Use integer source units.');

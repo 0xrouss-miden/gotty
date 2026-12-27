@@ -15,7 +15,7 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     ['xreserve', 421614, 3, '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d'],
   ]);
   for (const index of cctpRoutes.keys()) {
-    const { state, quote, check, submit } = fixture(index);
+    const { state, quote, check, submit, connect, load } = fixture(index);
     assert.equal((await quote()).output, '1000000');
     const review = await check();
     assert.equal(review.step, 'approve');
@@ -30,6 +30,7 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     state.allowance = total;
     assert.equal((await check()).step, 'deposit');
     await submit('deposit');
+    assert.deepEqual(connect().evidence(load()), { depositAttempted: true, sourceHash: depositHash, approvalHash });
     assert.equal((await check()).sourceHash, depositHash);
     state.secondsRemaining = 0;
     state.deposited = true;

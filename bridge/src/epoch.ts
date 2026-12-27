@@ -146,6 +146,10 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
 
   return {
     routes: epochRoutes, parse, check,
+    evidence(saved) {
+      const { approve, reset, deposit } = parse(saved, saved).state;
+      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approve?.hash ?? reset?.hash };
+    },
     async quote(input, signal) {
       signal.throwIfAborted();
       await chain.network();
