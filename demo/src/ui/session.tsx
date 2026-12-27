@@ -564,7 +564,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
           : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
-      await checkpoint?.reject(failure).catch(() => undefined);
+      const claimError = await checkpoint?.reject(failure);
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
         setAuthorization({ id: approvedReview.id, publicationUnknown: true });
@@ -573,7 +573,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         changeStage();
         return;
       }
-      if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
+      if (binding.current === current) report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
     }
     if (binding.current !== current) return;
     if (approvedReview) {

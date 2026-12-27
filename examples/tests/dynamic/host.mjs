@@ -66,7 +66,10 @@ export const getWalletProviderFromWalletAccount = () => ({
       if (scenario.accountAccess === 'hidden') return [];
       return [scenario.activeAddress ?? sender];
     }
-    if (method === 'eth_chainId') return sessionStorage.network ?? '0x4cef52';
+    if (method === 'eth_chainId') {
+      scenario.onChainRead?.();
+      return sessionStorage.network ?? '0x4cef52';
+    }
     if (method === 'wallet_requestPermissions') {
       if (JSON.stringify(params) !== '[{"eth_accounts":{}}]') throw new Error('Unexpected permissions');
       countPrompt('access');

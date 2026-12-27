@@ -136,11 +136,16 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       if (localStorage.getItem(id) !== (reserved?.raw ?? null)) throw savedAttempt();
     },
     async reject(error: unknown) {
-      if (!reserved || operation.txId) return;
+      if (!reserved) return;
       const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId;
       const expired = error instanceof ReviewExpiredError && error.code === 'review_expired' &&
         error.unsignedProposalId === operation.proposalId;
-      if (refused || expired) await releaseClaim(key, review.noteId, reserved);
+      if (!operation.txId && (refused || expired)) {
+        try { await releaseClaim(key, review.noteId, reserved); }
+        catch { return savedAttempt(); }
+      } else if (error instanceof ReviewExpiredError) {
+        return new PilotError('The review expired. Check the original claim in Fund account.');
+      }
     },
   };
 }

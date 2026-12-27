@@ -159,14 +159,14 @@ test('only a confirmed refusal or expiry of the original unsigned proposal can r
   const expiring = await claimCheckpoint(wallet, sender, review, signal, issuer);
   await expiring.verify(operation, signal);
   const expired = new ReviewExpiredError('review_expired', operation.proposalId);
-  await expiring.reject(expired);
+  assert.equal(await expiring.reject(expired), undefined);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
 
   const another = await claimCheckpoint(wallet, sender, review, signal, issuer);
   await another.verify(operation, signal);
   await another.verify({ ...operation, txId: word(45), txExpiresAt: 128 }, signal);
   await another.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
-  await another.reject(expired);
+  assert.match((await another.reject(expired)).message, /Check the original claim/);
   assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
   storage.setItem(key + '/claim/' + noteId, claimed.raw + ' ');
   await assert.rejects(another.verify(operation, signal), /saved attempt/);
@@ -243,10 +243,14 @@ test('an old retry or signature rejection cannot release another claim', async t
 test('a late execution checkpoint prevents release after an earlier refusal or status check', async t => {
   const { storage, locks, signal } = journal(t);
   const reviewed = await readFunding(sender, recipient);
-  const reservation = await reserveClaim(sender, review, signal, issuer);
+  const checkpoint = await claimCheckpoint({ id: recipient }, sender, review, signal, issuer);
+  await checkpoint.verify(review.operation, signal);
+  const reservation = savedClaim(key, noteId, recipient);
   const execution = { ...review.operation, txId: word(48), txExpiresAt: 125 };
   locks.beforeWrite = () => saveOperation(execution, signal);
-  await assert.rejects(releaseClaim(key, noteId, reservation), /current claim/);
+  const guidance = await checkpoint.reject(new ReviewExpiredError('review_expired', review.operation.proposalId));
+  assert.match(guidance.message, /Check its status in Fund account/);
+  assert.doesNotMatch(guidance.message, /Prepare the transaction again/);
   await assert.rejects(releaseClaim(key, noteId, reservation, { reviewed, signal, execution: review.operation }), /current claim/);
   locks.beforeWrite = () => storage.removeItem(operationKey(execution));
   await assert.rejects(releaseClaim(key, noteId, reservation, { reviewed, signal, execution }), /current claim/);

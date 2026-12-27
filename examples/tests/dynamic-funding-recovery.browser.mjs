@@ -124,8 +124,11 @@ test('expiry during Dynamic verification frees a fresh claim, while expiry after
     await button('Review claim').click();
     await button('Authorize with wallet').click();
     await sign();
-    await page.getByRole('alert').filter({ hasText: /review expired/i }).waitFor();
     const signed = boundary === 'after';
+    const error = page.getByRole('alert').filter({ hasText: /review expired/i });
+    await error.waitFor();
+    assert.match(await error.innerText(), signed ? /Check the original claim in Fund account/ : /Prepare the transaction again/);
+    if (signed) assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
     assert.deepEqual(await prompts(), signed ? ['claim'] : []);
     assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), signed);
     await page.reload();

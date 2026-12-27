@@ -46,6 +46,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
   function accessRequired(sender: string) {
     return new FundingAccessRequired(chain.name, async signal => {
       await hasAccess(sender, signal);
+      check(sender, signal);
       const message = 'Wallet access was not updated. Reconnect the original account in your wallet.';
       try { await request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] }); }
       catch { throw new BridgeError(message); }
@@ -73,8 +74,11 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
 
     async send({ from, to, data, value }: FundingCall, signal: AbortSignal) {
       let authorized: boolean;
-      try { authorized = await hasAccess(from, signal); }
-      catch { throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.'); }
+      try {
+        authorized = await hasAccess(from, signal);
+        // The session can end between the last RPC read and this continuation.
+        check(from, signal);
+      } catch { throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.'); }
       if (!authorized) throw accessRequired(from);
       try {
         // A single provider request. Never let a transport retry a wallet prompt.

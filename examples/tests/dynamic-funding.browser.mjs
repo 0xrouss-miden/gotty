@@ -87,6 +87,39 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await button('Review deposit').waitFor();
 });
 
+for (const request of ['transaction', 'permission']) {
+  test('ending the session after the final access check prevents the ' + request + ' prompt', async t => {
+    const { page, origin, button } = await dynamicFixture(t);
+    await page.goto(origin + '?external&bridge');
+    await button('Connect to Miden').click();
+    await button('Fund account').click();
+    await page.getByLabel('Amount (USDC)').fill('1');
+    await button('Review deposit').click();
+    await button('Approve USDC').waitFor();
+    if (request === 'permission') {
+      await page.evaluate(() => { window.signing.accountAccess = 'hidden'; });
+      await button('Approve USDC').click();
+      await button('Review wallet access').waitFor();
+    }
+    await page.evaluate(request => {
+      const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+      window.signing.onChainRead = () => {
+        if (request === 'transaction' && !JSON.parse(localStorage.getItem(key)).approval) return;
+        delete window.signing.onChainRead;
+        // Disconnect between the resolved access check and the caller resuming.
+        queueMicrotask(() => queueMicrotask(window.signing.suspend));
+      };
+    }, request);
+    await button(request === 'permission' ? 'Review wallet access' : 'Approve USDC').click();
+    await button('Reconnect to Miden').waitFor();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]')), []);
+    await button('Reconnect to Miden').click();
+    await button('View deposit').click();
+    await button('Approve USDC').waitFor();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]')), []);
+  });
+}
+
 test('a wallet permission refusal releases only the unsent approval and never retries on reconnect or switch', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts));
