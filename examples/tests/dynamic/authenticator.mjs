@@ -64,6 +64,7 @@ export async function authenticateTotpMfaDevice(params, client) {
   setup.verifies++;
   if (params.requestedScopes?.[0] === TokenScope.Walletsign && params.code === window.signing.expectedCode) {
     delete window.signing.expectedCode;
+    if (setup.delaySigning) await new Promise(resolve => { setup.releaseSigning = resolve; });
     setup.verifiedArc = true;
     return;
   }

@@ -39,7 +39,11 @@ For an empty account start with Circle. Get test USDC from the [Circle faucet](h
 3. For Epoch, choose **Submit to Epoch** after registration. If an intent expires with funds still locked, the demo can start the withdrawal delay and then withdraw back to the original wallet. Each step needs your confirmation.
 4. For Circle and Agglayer, **Review claim** appears once the exact public note arrives. Check the issuer, amount and Miden fee, then choose **Authorize with wallet**. After confirmation, **Done** clears the tracked transfer. For Epoch, verify the reported Miden transaction and use **Notes to claim** separately. Ordinary non-USDCx claims show whole base units.
 
+If MetaMask denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
+
 After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a matching Arc or Epoch deposit by event. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
+
+If another app claimed the exact note, the demo hides the claim action when it finds that claim in recent Miden history. Check the transaction and block in the app that signed it. Older claims can fall outside the recent history window.
 
 If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
 

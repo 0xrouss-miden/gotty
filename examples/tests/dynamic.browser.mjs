@@ -115,6 +115,38 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await button('Review deposit').waitFor();
 });
 
+test('a wallet permission refusal releases only the unsent approval and never retries on reconnect or switch', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts));
+  await page.goto(origin + '?external&bridge');
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await page.getByLabel('Amount (USDC)').fill('1');
+  await button('Review deposit').click();
+  await page.evaluate(() => { window.signing.unauthorized = true; });
+  await button('Approve USDC').click();
+  await page.getByText(/did not authorize this account on Arc Testnet/).waitFor();
+  assert.deepEqual(await prompts(), ['approve']);
+  assert.equal(await page.getByLabel('Original Arc transaction hash').count(), 0);
+  await button('Review wallet access').click();
+  await page.waitForFunction(() => JSON.parse(sessionStorage.prompts).includes('access'));
+  await button('Review wallet access').waitFor({ state: 'detached' });
+  assert.deepEqual(await prompts(), ['approve', 'access']);
+
+  await page.evaluate(() => { Object.assign(window.signing, { unauthorized: true, switchDuringAccess: true }); });
+  await button('Approve USDC').click();
+  await button('Review wallet access').click();
+  await page.getByText(/Select the original account on Arc Testnet/).waitFor();
+  await button('Approve USDC').click();
+  await page.getByText(/Select the original account on Arc Testnet/).waitFor();
+  assert.deepEqual(await prompts(), ['approve', 'access', 'approve', 'access']);
+
+  await page.evaluate(() => { delete window.signing.activeAddress; });
+  await button('Approve USDC').click();
+  await page.getByText(/Waiting for the original USDC approval/).waitFor();
+  assert.deepEqual(await prompts(), ['approve', 'access', 'approve', 'access', 'approve']);
+});
+
 test('Fund account isolates identical Arc deposits and frees the slot after an unanswered approval or remote claim', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(15000);
@@ -161,13 +193,32 @@ test('Fund account isolates identical Arc deposits and frees the slot after an u
   await page.evaluate(() => { window.signing.consumed = true; });
   await button('Review claim').click();
   await dialog.getByText(/This note has already been claimed/).waitFor();
+
+  // The other host holds the receipt. Recent Guardian history can suppress
+  // another claim prompt, but must never become a made-up local receipt.
+  const { issuer, noteId } = await import('../../bridge/tests/arc-fixture.ts');
+  await page.reload();
+  await page.evaluate(({ issuer, noteId }) => {
+    window.signing.history = [{
+      nonce: 2, timestamp: '2026-01-02T03:04:05Z', status: 'canonical', outputNotes: [],
+      inputNotes: [{ noteId, tag: 'p2id', noteType: 'public',
+        assets: [{ kind: 'fungible', assetId: issuer, amount: '1000000' }] }],
+    }];
+  }, { issuer, noteId });
+  await button('Connect to Miden').click();
+  await button('View deposit').click();
+  await dialog.getByText(/history shows this note was claimed/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.equal(await button('Done').count(), 0);
+  assert.equal(await dialog.getByText('Claim confirmed').count(), 0);
   await archive();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit', 'deposit']);
   assert.equal(await dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ }).count(), 3);
 });
 
-test('Fund account shows embedded Arc gas and saves the hash before broadcasting once', async t => {
-  const { page, origin, button, sign } = await dynamicFixture(t);
+async function embeddedFunding(t) {
+  const fixture = await dynamicFixture(t);
+  const { page, origin, button } = fixture;
   page.setDefaultTimeout(10000);
   const broadcasts = [];
   const hash = keccak256('0x1234');
@@ -191,6 +242,32 @@ test('Fund account shows embedded Arc gas and saves the hash before broadcasting
   await button('Review deposit').click();
   await button('Approve USDC').click();
   await page.getByText('Maximum Arc gas').waitFor();
+  return { ...fixture, broadcasts, hash };
+}
+
+test('switching wallet during funding MFA invalidates the late verification before signing', async t => {
+  const { page, button, sign, challenge, broadcasts } = await embeddedFunding(t);
+  await page.evaluate(() => { window.setup.delaySigning = true; });
+  await button('Sign approval').click();
+  await sign();
+  await page.evaluate(() => {
+    window.signing.otherWallet = '0x' + '99'.repeat(20);
+    window.signing.updateUser({ sessionId: 'replacement' });
+  });
+  await challenge.waitFor({ state: 'detached' });
+  await button('Connect to Miden').waitFor();
+  await page.evaluate(() => window.setup.releaseSigning());
+  await page.waitForFunction(() => window.setup.verifiedArc);
+  assert.deepEqual(broadcasts, []);
+  assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+  assert.equal(await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
+    return JSON.parse(localStorage.getItem(key)).approval;
+  }), undefined);
+});
+
+test('Fund account shows embedded Arc gas and saves the hash before broadcasting once', async t => {
+  const { page, button, sign, broadcasts, hash } = await embeddedFunding(t);
   await button('Cancel').click();
   assert.deepEqual(broadcasts, []);
   await button('Approve USDC').click();

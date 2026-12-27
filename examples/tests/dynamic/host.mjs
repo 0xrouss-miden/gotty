@@ -58,8 +58,15 @@ export function createWalletClientForWalletAccount() {
 }
 export const getWalletProviderFromWalletAccount = () => ({
   async request({ method, params }) {
-    if (method === 'eth_accounts') return [sender];
+    if (method === 'eth_accounts') return [scenario.activeAddress ?? sender];
     if (method === 'eth_chainId') return sessionStorage.network ?? '0x4cef52';
+    if (method === 'wallet_requestPermissions') {
+      if (JSON.stringify(params) !== '[{"eth_accounts":{}}]') throw new Error('Unexpected permissions');
+      countPrompt('access');
+      if (scenario.switchDuringAccess) scenario.activeAddress = '0x' + '99'.repeat(20);
+      scenario.unauthorized = false;
+      return [];
+    }
     if (method === 'wallet_switchEthereumChain') {
       if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
@@ -78,6 +85,7 @@ export const getWalletProviderFromWalletAccount = () => ({
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
     if (tx.to === token) {
       countPrompt('approve');
+      if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });
       if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
       if (scenario.delayApproval) await hold('returnApproval');
       return approvalHash;

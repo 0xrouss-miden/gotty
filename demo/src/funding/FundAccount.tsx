@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
 import { BridgeError, directArc, fundingRoute, testnetRoutes, type FundingAction, type FundingRecord } from '@gotty/bridge';
-import type { MidenSession, ProvingMode } from '@gotty/miden';
+import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
 import { formatUnits, type Hex } from 'viem';
 import { describeError, ErrorMessage, Modal } from '../ui/shared.tsx';
 import { archiveFunding, archives, fundingKey, hasFunding, restoreFunding, saveFunding, withFundingPrompt } from './record.ts';
 import { actions, Routes, sourceAmount, Terms } from './terms.tsx';
-import { evidence, loadFunding, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
-import { fundingWallet, type FundingWallet } from './wallet.ts';
+import { evidence, loadFunding, matchesClaim, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
+import { FundingAccessRequired, fundingWallet, type FundingWallet } from './wallet.ts';
 
 type Props = {
   wallet: MidenSession<ProvingMode>;
@@ -16,21 +16,22 @@ type Props = {
   open: boolean;
   paused: boolean;
   canClaim: boolean;
+  history?: readonly HistoryEntry[];
   error?: string;
   show: () => void;
   close: () => void;
   claim: (noteId: string, amount: bigint, faucetId: string) => void;
 };
 
-export default function FundAccount({ wallet, binding, balance, open, paused, canClaim, error, show, close, claim }: Props) {
+export default function FundAccount({ wallet, binding, balance, open, paused, canClaim, history, error, show, close, claim }: Props) {
   const sender = binding.selected.address;
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
   const [amount, setAmount] = useState('');
   const [archiving, setArchiving] = useState<string>();
   const [hash, setHash] = useState('');
-  const [status, setStatus] = useState<FundingStatus>();
-  const [failure, setFailure] = useState('');
+  const [tracked, setStatus] = useState<FundingStatus>();
+  const [failure, setFailure] = useState<string | FundingAccessRequired>('');
   const [checkError, setCheckError] = useState('');
   const [busy, setBusy] = useState('');
   const [gas, setGas] = useState<{ fee: bigint; finish: (approved: boolean) => void }>();
@@ -40,6 +41,13 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   useEffect(() => () => lifetime.abort(), [lifetime]);
   const refresh = () => setRevision(n => n + 1);
   const pending = hasFunding(key);
+  // Another host can claim the note without writing a local operation handle.
+  // History can prevent a repeat prompt, but cannot supply a missing receipt.
+  const status = tracked?.noteId && ['delivered', 'claimExpired', 'replaced'].includes(tracked.step) &&
+    history?.some(entry => matchesClaim(entry, tracked))
+    ? { ...tracked, step: 'inHistory' as const,
+      message: 'Your Miden history shows this note was claimed. Check the transaction in the app that claimed it, then archive this transfer.' }
+    : tracked;
   const transfer = status?.transfer;
   const route = fundingRoute(transfer?.route ?? selection);
   const arc = route.id === directArc.id;
@@ -85,7 +93,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
       signal.throwIfAborted();
       await action(signal);
     } catch (reason) {
-      if (!signal.aborted) setFailure(reason instanceof BridgeError ? reason.message :
+      if (!signal.aborted) setFailure(reason instanceof FundingAccessRequired ? reason : reason instanceof BridgeError ? reason.message :
         describeError(reason, 'Could not complete the request. Check the original transaction in your wallet.'));
     } finally {
       running.current = false;
@@ -142,7 +150,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
   const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
-  const archive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced'].includes(step);
+  const archive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
   // Agglayer advances its scan cursor while the same exit is pending. Keep
   // the dialog open for that exit. The write still compares the full record.
   const archiveId = transfer && route.provider === 'agglayer' && status?.sourceHash
@@ -235,7 +243,13 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
           <button className="button primary" disabled={disabled} onClick={finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
       </>}
       {busy && !gas && <p role="status"><RefreshCw className="rotating" size={16} /> {busy}</p>}
-      {(failure || error || checkError) && <ErrorMessage>{error || failure || checkError}</ErrorMessage>}
+      {(failure || error || checkError) && <ErrorMessage>
+        {error || (failure instanceof FundingAccessRequired ? failure.message : failure) || checkError}
+      </ErrorMessage>}
+      {failure instanceof FundingAccessRequired && action && <button className="button secondary" disabled={disabled}
+        onClick={() => void run('Checking wallet access…', async signal => {
+          await withFundingPrompt(key, () => failure.requestAccess(signal));
+        })}>Review wallet access</button>}
       {pending && !done && <button className="text-button" disabled={disabled} onClick={() => { setFailure(''); refresh(); }}>Check status</button>}
       <p className="muted">This browser saves your progress. Reconnect the same wallet and Miden account after a reload.</p>
     </div>

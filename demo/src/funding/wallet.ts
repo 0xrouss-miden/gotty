@@ -18,6 +18,17 @@ export type FundingWallet = {
   verify: (challenge: StepUpChallenge, signal: AbortSignal) => Promise<void>;
 };
 
+// A wallet can report the right account and chain, but still lack permission
+// for this account on a newly added network. Reauthorization is a separate
+// user action. It must never replay the transaction that failed.
+export class FundingAccessRequired extends ArcRequestDeclined {
+  readonly requestAccess: (signal: AbortSignal) => Promise<void>;
+  constructor(network: string, requestAccess: (signal: AbortSignal) => Promise<void>) {
+    super('Your wallet did not authorize this account on ' + network + '. Review wallet access or reconnect the same account.');
+    this.requestAccess = requestAccess;
+  }
+}
+
 async function verifyEmbedded({ client, verify }: FundingWallet, signal: AbortSignal, check: () => void) {
   const scope = TokenScope.Walletsign;
   const requestedScopes = [scope];
@@ -154,8 +165,19 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
           // A single provider request. Never let a transport retry a wallet prompt.
           return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });
         } catch (error) {
-          if (error && typeof error === 'object' && 'code' in error && error.code === 4001) {
-            throw new ArcRequestDeclined('Wallet request declined.');
+          if (error && typeof error === 'object' && 'code' in error) {
+            if (error.code === 4001) throw new ArcRequestDeclined('Wallet request declined.');
+            if (error.code === 4100) {
+              throw new FundingAccessRequired(chain.name, async active => {
+                await checkExternal(from, active);
+                try {
+                  await request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] });
+                } catch {
+                  throw new BridgeError('Wallet access was not updated. Reconnect the original account in your wallet.');
+                }
+                await checkExternal(from, active);
+              });
+            }
           }
           throw error;
         }

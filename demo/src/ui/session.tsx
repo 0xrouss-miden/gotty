@@ -644,6 +644,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         funding={funding && (panel?.kind === 'fund' || hasFunding(fundingKey(evmAddress, wallet.id))) &&
           <Suspense fallback={<p role="status">Loading funding routes…</p>}>
             <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} balance={currentSnapshot?.balance ?? 0n} open={panel?.kind === 'fund'}
+              history={currentSnapshot?.history}
               paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
               show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error}
               claim={(noteId, amount, faucetId) => void prepare(async connected => {

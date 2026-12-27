@@ -1,5 +1,5 @@
 import { BridgeError, directArc, fundingProvider, fundingRoute, type FundingRecord, type ProviderStatus } from '@gotty/bridge';
-import type { MidenSession, ProvingMode, Receipt } from '@gotty/miden';
+import type { HistoryEntry, MidenSession, ProvingMode, Receipt } from '@gotty/miden';
 import { isIncludedReceipt } from '@gotty/miden/operations';
 import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
@@ -11,7 +11,7 @@ import {
 export const providerFor = (id: string, discoverArcDeposits = true) =>
   fundingProvider(id, { midenRpcUrl: midenConfig.rpcUrl, discoverArcDeposits });
 export type FundingStatus = Omit<ProviderStatus, 'step'> & {
-  step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'claimExpired' | 'replaced';
+  step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'claimExpired' | 'replaced' | 'inHistory';
   receipt?: Required<Receipt>;
 };
 
@@ -39,11 +39,16 @@ function delivered(status: ProviderStatus): status is Delivery {
     status.block !== undefined && Number.isSafeInteger(status.block) && status.block >= 0 && status.block <= 0xffffffff;
 }
 
+export function matchesClaim(entry: HistoryEntry, { transfer, noteId }: FundingStatus) {
+  const { faucetId } = fundingRoute(transfer.route);
+  return entry.status === 'canonical' && entry.inputNotes.some(note =>
+    note.noteId === noteId && note.tag === 'p2id' && note.noteType === 'public' && note.assets.length === 1 &&
+    note.assets[0].kind === 'fungible' && note.assets[0].assetId === faucetId && note.assets[0].amount === transfer.output);
+}
+
 // A saved handle proves an account operation. Match its canonical input as
 // well, so an unrelated receipt for the same account cannot close a deposit.
 async function claimedNote(wallet: MidenSession<ProvingMode>, nonce: number, delivery: Delivery, signal: AbortSignal) {
-  const { transfer, noteId } = delivery;
-  const { faucetId } = fundingRoute(transfer.route);
   let cursor: string | undefined;
   const seen = new Set<string>();
   do {
@@ -51,9 +56,7 @@ async function claimedNote(wallet: MidenSession<ProvingMode>, nonce: number, del
     const page = await wallet.getHistory({ limit: 50, cursor });
     signal.throwIfAborted();
     const entry = page.entries.find(row => row.nonce === nonce);
-    if (entry) return entry.status === 'canonical' && entry.inputNotes.some(note =>
-      note.noteId === noteId && note.tag === 'p2id' && note.noteType === 'public' && note.assets.length === 1 &&
-      note.assets[0].kind === 'fungible' && note.assets[0].assetId === faucetId && note.assets[0].amount === transfer.output);
+    if (entry) return matchesClaim(entry, delivery);
     if (!page.nextCursor || seen.has(page.nextCursor) || page.entries.some(row => row.nonce < nonce)) return false;
     seen.add(page.nextCursor);
     cursor = page.nextCursor;
