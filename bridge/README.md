@@ -59,8 +59,8 @@ Reconnect the same wallet and Miden account, then use `resume`. Poll read-only c
 | `pending` | Check the original attempt. If `recoverHash` is set, pass the confirmed source hash or a confirmed speed-up as the third argument to `check`. An included hash cannot be replaced. |
 | `expired`, `reverted` | Explain why funding stopped. A new attempt requires a fresh review. Check any remaining allowance. |
 | `disable`, `allocate`, `recover`, `resumeRecovery`, `withdraw`, `refunded` | Follow the [Epoch recovery procedure](./EPOCH.md#resume-and-recover). |
-| `settled` | The provider reports a payment. Verify the Miden transaction and review received notes separately. |
-| `delivered` | Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and use the operation handle to verify the exact claim transaction and block. |
+| `settled` | The provider reports a payment. Verify `status.midenTxId` on Miden and review received notes separately. |
+| `delivered` | The note was included at `status.block`. Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and use the operation handle to verify the exact claim transaction and block. |
 
 ## Direct Circle xReserve
 

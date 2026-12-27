@@ -7,7 +7,7 @@ import { sepolia } from 'viem/chains';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
-import { dispatchPrepared } from '../../core/dispatch.ts';
+import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './mint-scan.ts';
 import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -169,7 +169,8 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
       return status;
     },
     async submit(input, action, options) {
-      const { signal } = options;
+      const submission = captureSubmission(options);
+      const { signal, prepareWallet } = submission;
       signal.throwIfAborted();
       const record = parse(input, input);
       if ((action !== 'deposit' && action !== 'approve' && action !== 'reset') ||
@@ -183,7 +184,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
       }
       const call = Object.freeze(build(record, action));
       signal.throwIfAborted();
-      await options.prepareWallet(record.sender, signal, call);
+      await prepareWallet(record.sender, signal, call);
       signal.throwIfAborted();
       const from = action === 'deposit' ? await height() : undefined;
       const after = String(await client.getBlockNumber({ cacheTime: 0 }));
@@ -193,7 +194,7 @@ export function createAgglayerProvider(services: AgglayerServices = {}): Funding
       const gas = await client.estimateGas({ account: call.from, to: call.to, data: call.data, value: call.value });
       const price = await client.getGasPrice();
       if (await client.getBalance({ address: call.from }) < call.value + gas * price) throw new BridgeError('Leave enough Sepolia ETH for gas.');
-      return dispatchPrepared<FundingRecord, FundingCall>(record, call, options, hash =>
+      return dispatchPrepared<FundingRecord, FundingCall>(record, call, submission, hash =>
         parse({ ...record, state: { action, after, hash, from } }, record));
     },
   };

@@ -18,7 +18,7 @@ const executionAbi = parseAbi(['event Executed(bytes4 indexed transport,uint8 ve
 export async function receiptFor(client: PublicClient, hash: Hex) {
   try {
     const receipt = await client.getTransactionReceipt({ hash });
-    if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase() || !receipt.blockNumber ||
+    if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase() || !receipt.blockNumber || !isHash(receipt.blockHash) ||
         (receipt.status !== 'success' && receipt.status !== 'reverted')) throw new BridgeError('Invalid Circle receipt.');
     return receipt;
   } catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }

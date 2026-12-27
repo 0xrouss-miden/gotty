@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
-import { arcFixture, recipient, sender } from './arc-fixture.ts';
+import type { FundingSubmission } from '../src/index.ts';
+import { approvalHash, arcFixture, recipient, sender } from './arc-fixture.ts';
 
 test('only enabled Testnet receive routes resolve through the demo entry point', async () => {
   assert.equal(new Set(testnetRoutes.map(route => route.id)).size, 10);
@@ -45,4 +46,35 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.equal(status.step, 'pending');
   state.approved = true;
   assert.equal((await provider.check(restored, signal)).step, 'deposit');
+});
+
+test('the Arc adapter saves a late wallet reply through the original session callbacks', async () => {
+  const { services } = arcFixture();
+  const provider = await fundingProvider(directArc.id, { transport: () => services.transport });
+  const controller = new AbortController();
+  const { signal } = controller;
+  let saved = await provider.quote({ route: directArc.id, sender, recipient, amount: 1_000_000n }, signal);
+  const host: FundingSubmission = {
+    signal,
+    async prepareWallet(_, active, call) {
+      assert.equal(this, host);
+      assert.equal(active, signal);
+      assert.equal(call.value, 0n);
+    },
+    async save(next, previous) {
+      assert.equal(this, host);
+      assert.deepEqual(previous, saved);
+      saved = next;
+    },
+    async send(_, active) {
+      assert.equal(this, host);
+      assert.equal(active, signal);
+      controller.abort();
+      this.signal = new AbortController().signal;
+      this.save = async () => assert.fail('A late hash crossed sessions');
+      return approvalHash;
+    },
+  };
+  await assert.rejects(provider.submit(saved, 'approve', host), { name: 'AbortError' });
+  assert.equal(provider.evidence(saved).approvalHash, approvalHash);
 });

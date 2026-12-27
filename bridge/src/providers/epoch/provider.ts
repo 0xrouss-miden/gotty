@@ -2,7 +2,7 @@ import type { Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
-import { dispatchPrepared } from '../../core/dispatch.ts';
+import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { epochChain, walletCall } from './chain.ts';
 import {
   actions, compact, epochApi, epochRoutes, now, parse, quoteDeadline, update, type EpochRecord,
@@ -13,10 +13,10 @@ export { epochRoutes };
 
 const date = (seconds: number) => new Date(seconds * 1000).toISOString();
 
-function status(t: EpochRecord, step: ProviderStatus['step'], message: string, extra?: Partial<ProviderStatus>): ProviderStatus {
+function evidenceFor(t: EpochRecord) {
   const { reset, approve, deposit, recover, withdraw, expires, claimHash } = t.state;
   return {
-    transfer: t, step, message, sourceHash: deposit?.hash, approvalHash: approve?.hash ?? reset?.hash,
+    transfer: t, sourceHash: deposit?.hash, approvalHash: approve?.hash ?? reset?.hash,
     details: [
       { label: 'Epoch fee', value: 'Included in the payout. Sepolia gas is separate.' },
       { label: 'Compact spender', value: compact },
@@ -26,15 +26,19 @@ function status(t: EpochRecord, step: ProviderStatus['step'], message: string, e
       ...(recover?.hash ? [{ label: 'Recovery transaction', value: recover.hash }] : []),
       ...(withdraw?.hash ? [{ label: 'Refund transaction', value: withdraw.hash }] : []),
     ],
-    ...extra,
   };
+}
+
+function status(t: EpochRecord, step: Exclude<ProviderStatus['step'], 'settled' | 'delivered'>,
+  message: string, extra?: Pick<ProviderStatus, 'recoverHash'>): ProviderStatus {
+  return { ...evidenceFor(t), step, message, ...extra };
 }
 
 export function createEpochProvider(services: FundingServices = {}): FundingProvider {
   const api = epochApi(services.fetch ?? fetch);
   const chain = epochChain(services);
 
-  async function inspect(t: EpochRecord, signal: AbortSignal, recoveredHash?: Hex) {
+  async function inspect(t: EpochRecord, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
     signal.throwIfAborted();
     const latest = actions.filter(action => t.state[action]).at(-1);
     if (recoveredHash !== undefined && (!latest || !isHash(recoveredHash))) {
@@ -112,7 +116,8 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       // Even if /compact lost its response, the nonce was saved before deposit.
       const midenTxId = await api.settlement(t, signal).catch(() => undefined);
       signal.throwIfAborted();
-      if (midenTxId && lock.balance === 0n) return status(t, 'settled', 'Epoch reports settlement. Verify the payment in your Miden account.', { midenTxId });
+      if (midenTxId && lock.balance === 0n) return { ...evidenceFor(t), step: 'settled', midenTxId,
+        message: 'Epoch reports settlement. Verify the payment in your Miden account.' };
       if (lock.balance === 0n) return status(t, 'pending', 'Waiting for Epoch to confirm the Miden transaction.');
     }
     if (lock.balance !== amount) {
@@ -153,14 +158,16 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     },
     async quote(input, signal) {
       signal.throwIfAborted();
+      const request = { ...input };
       await chain.network();
-      const quote = await api.quote(input, signal);
+      signal.throwIfAborted();
+      const quote = await api.quote(request, signal);
       signal.throwIfAborted();
       return quote;
     },
     async submit(saved, action, options) {
       const t = parse(saved, saved);
-      const { signal, save } = options;
+      const { signal, prepareWallet, save, send } = captureSubmission(options);
       if ((action !== 'allocate' && action !== 'resumeRecovery' && !actions.includes(action)) || (await check(t, signal)).step !== action) {
         throw new BridgeError('Check this Epoch transfer before continuing.');
       }
@@ -196,22 +203,22 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       }
       signal.throwIfAborted();
       const call = Object.freeze(walletCall(t, action));
-      await options.prepareWallet(t.sender, signal, call);
+      await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
       const afterBlock = await chain.simulate(t, action, call);
       if ((await check(t, signal)).step !== action) throw new BridgeError('The Epoch action changed. Review it again.');
       return dispatchPrepared(t, call, {
         signal, save,
         async send(...args) {
-          if (action === 'disable') {
+          if (action === 'disable' || action === 'deposit') {
             // The storage lock can outlast the preflight. If we cannot prove
             // the lock is still empty, release only this unsent checkpoint.
             const current = await check(t, signal).catch(() => undefined);
-            if (current?.step !== 'disable') throw new WalletRequestDeclinedError('Recheck the empty Epoch withdrawal before cancelling.');
+            if (current?.step !== action) throw new WalletRequestDeclinedError('Recheck the Epoch lock before continuing.');
           }
           // A slow storage lock may have taken the last seconds of the quote.
           if (funding && now() >= quoteDeadline(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');
-          return options.send(...args);
+          return send(...args);
         },
       }, hash => update(t, { [action]: { afterBlock, ...(hash && { hash }) } }));
     },

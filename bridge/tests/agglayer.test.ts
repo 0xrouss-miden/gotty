@@ -17,14 +17,14 @@ const abi = parseAbi([
   'event BridgeEvent(uint8 leafType,uint32 originNetwork,address originAddress,uint32 destinationNetwork,address destinationAddress,uint256 amount,bytes metadata,uint32 depositCount)',
   'function bridgeAsset(uint32,address,uint256,address,bool,bytes) payable',
 ]);
-function fixture(asset = 0) {
+function fixture(asset = 0, getHeight = async () => 20) {
   const route = agglayerRoutes[asset];
   const token = route.token ?? zeroAddress;
   let saved: FundingRecord;
   const state = { allowed: 0n, paused: false, block: 1n, wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
   const id = pad('0x51');
   const bridge = createAgglayerProvider({
-    getHeight: async () => 20,
+    getHeight,
     async scan(exit, from) {
       assert.deepEqual(exit, { count: 99, metadata: '0x', token, recipient, amount, destination, faucetId: route.faucetId, output: 100000000n });
       return state.delivered ? { from, noteId: id, block: 24 } : { from: from + 1 };
@@ -54,7 +54,8 @@ function fixture(asset = 0) {
           const topics = encodeEventTopics({ abi, eventName: 'BridgeEvent' });
           const data = encodeAbiParameters(abi[0].inputs, [0, 0, token, state.wrongEvent ? 30 : 73, destination, amount, '0x', 99]);
           return { transactionHash: hash, status: '0x1', from: sender, to: current.to, blockNumber: toHex(state.block), blockHash: pad(toHex(state.block)),
-            logs: [{ transactionHash: hash, blockNumber: toHex(state.block), address: agglayerBridge, topics, data, removed: false }] };
+            logs: [{ transactionHash: hash, blockNumber: toHex(state.block), blockHash: pad(toHex(state.block)),
+              address: agglayerBridge, topics, data, removed: false }] };
         }
       }
       throw new Error('Unexpected request ' + method);
@@ -78,6 +79,38 @@ function fixture(asset = 0) {
   return { bridge, input, state, options, start: async () => saved = await bridge.quote(input, signal),
     resume: () => bridge.parse(saved, input), id };
 }
+
+test('switching wallet sessions during Agglayer preflight cannot replace the original lifetime', async () => {
+  const controller = new AbortController();
+  const { bridge, options, start, state } = fixture(0, async () => {
+    controller.abort();
+    options.signal = signal;
+    return 20;
+  });
+  options.signal = controller.signal;
+  let saves = 0;
+  options.save = async () => { saves++; };
+  await assert.rejects(bridge.submit(await start(), 'deposit', options), { name: 'AbortError' });
+  assert.equal(saves, 0);
+  assert.equal(state.attempts.length, 0);
+});
+
+test('an in-flight submission keeps the original host methods and their receiver', async () => {
+  const { bridge, options, start } = fixture();
+  const saved: FundingRecord[] = [];
+  const host: FundingSubmission = {
+    signal,
+    async prepareWallet() { assert.equal(this, host); },
+    async save(next) { assert.equal(this, host); saved.push(next); },
+    async send() { assert.equal(this, host); return pad('0x15'); },
+  };
+  const submitting = bridge.submit(await start(), 'deposit', host);
+  Object.assign(host, options);
+  const submitted = await submitting;
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved[1], submitted);
+  assert.deepEqual(bridge.evidence(saved[0]), { depositAttempted: true, sourceHash: undefined });
+});
 
 test('Sepolia ETH requires exact precision, records value, binds the exit and advances the scan cursor across reloads', async () => {
   const { bridge, state, start, resume, input, options, id } = fixture();

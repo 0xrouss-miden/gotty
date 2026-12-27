@@ -26,7 +26,7 @@ const abi = parseAbi([
 // The lock tag for the pinned Sepolia allocator, independently of the adapter.
 export const tag = '0x40085401a3b2bf14a8a2bdf9';
 export const word = (n: number | bigint) => pad(toHex(n));
-type Log = { address: Address; topics: unknown[]; data: Hex };
+type Log = { address: Address; topics: unknown[]; data: Hex; blockHash?: Hex };
 type Tx = { call: FundingCall; logs: Log[]; hash: Hex; block: number; success: boolean };
 
 export function fixture(route = epochRoutes[0]) {
@@ -87,7 +87,9 @@ export function fixture(route = epochRoutes[0]) {
       case 'eth_getTransactionReceipt':
         return tx && tx.block <= state.block ? {
           transactionHash: arg, to: tx.call.to, from: sender, blockNumber: toHex(tx.block), blockHash: word(tx.block),
-          status: tx.success ? '0x1' : '0x0', logs: tx.logs.map(log => ({ ...log, transactionHash: arg, blockNumber: toHex(tx.block) })),
+          status: tx.success ? '0x1' : '0x0', logs: tx.logs.map(log => ({
+            blockHash: word(tx.block), ...log, transactionHash: arg, blockNumber: toHex(tx.block),
+          })),
         } : null;
       case 'eth_getTransactionByHash': return tx && {
         hash: arg, to: tx.call.to, from: sender, input: tx.call.data, value: toHex(tx.call.value), blockNumber: toHex(tx.block), blockHash: word(tx.block),

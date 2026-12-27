@@ -204,6 +204,8 @@ test('reverts, a mismatched deposit, invalid Circle data or missing inclusion ca
   const [event] = state.logs;
   state.logs = [{ ...event, address: sender }];
   await assert.rejects(check(), /xReserve event/);
+  state.logs = [{ ...event, blockHash: depositHash }];
+  await assert.rejects(check(), /xReserve event/);
   state.logs = [event];
   for (const attestations of [[proof, proof], [{ ...proof, attestation: '0x' }],
     [{ ...proof, payload: proof.payload.replace('f4240', 'f4241') }]]) {

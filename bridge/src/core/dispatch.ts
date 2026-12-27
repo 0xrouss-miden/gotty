@@ -8,6 +8,18 @@ type Host<T, C> = {
   send: (call: C, signal: AbortSignal, beforeBroadcast: (hash: Hex) => Promise<void>) => Promise<Hex>;
 };
 
+/** One submission belongs to one wallet lifetime, even if the host reuses its options. */
+export function captureSubmission<T, C>(host: Host<T, C> & {
+  prepareWallet: (sender: Address, signal: AbortSignal, call: C) => Promise<void>;
+}) {
+  return {
+    signal: host.signal,
+    prepareWallet: host.prepareWallet.bind(host),
+    save: host.save.bind(host),
+    send: host.send.bind(host),
+  };
+}
+
 /** The same write barrier protects a local signer and a wallet that broadcasts
  * before returning a hash. Only a definite pre-dispatch failure releases it. */
 export async function dispatchPrepared<T, C extends { from: Address }>(transfer: T, call: C,

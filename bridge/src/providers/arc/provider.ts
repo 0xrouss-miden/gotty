@@ -1,5 +1,6 @@
 import { arcRoute, arcTestnet, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './terms.ts';
 import { BridgeError } from '../../core/errors.ts';
+import { captureSubmission } from '../../core/dispatch.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
 import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -46,23 +47,24 @@ export function createArcProvider(services: FundingServices = {}): FundingProvid
     async check(input, signal, recoveredHash): Promise<ProviderStatus> {
       const status = await bridge.check(unwrap(input, input), signal, recoveredHash);
       const { step, transfer } = status;
-      return {
+      const details = {
         transfer: wrap(transfer), message: step === 'depositing' && services.discoverArcDeposits === false && !transfer.deposit?.hash
           ? 'Another deposit could match this amount. Enter the original Arc hash from your wallet.' : messages[step],
-        step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'expired' || step === 'delivered' ? step : 'pending',
         sourceHash: transfer.deposit?.hash, approvalHash: transfer.approval?.hash,
         recoverHash: step === 'approving' || step === 'depositing',
-        ...(step === 'delivered' && { noteId: status.noteId, block: status.block }),
         details: [{ label: 'Circle fee limit', value: '0 USDC' }, { label: 'Circle xReserve contract', value: arcRoute.xReserve }],
       };
+      if (step === 'delivered') return { ...details, step, noteId: status.noteId, block: status.block };
+      return { ...details, step: step === 'approve' || step === 'deposit' || step === 'reverted' || step === 'expired' ? step : 'pending' };
     },
     async submit(input, action, options) {
       if (action !== 'approve' && action !== 'deposit') throw new BridgeError('Invalid Arc action.');
+      const host = captureSubmission(options);
       return wrap(await bridge.submit(unwrap(input, input), action, {
-        signal: options.signal,
-        save: (next, previous) => options.save(wrap(next), wrap(previous)),
-        prepareWallet: (sender, signal, call) => options.prepareWallet(sender, signal, { ...call, value: 0n }),
-        send: (call, signal, recordHash) => options.send({ ...call, value: 0n }, signal, recordHash),
+        signal: host.signal,
+        save: (next, previous) => host.save(wrap(next), wrap(previous)),
+        prepareWallet: (sender, signal, call) => host.prepareWallet(sender, signal, { ...call, value: 0n }),
+        send: (call, signal, recordHash) => host.send({ ...call, value: 0n }, signal, recordHash),
       }));
     },
   };

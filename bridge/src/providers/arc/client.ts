@@ -9,7 +9,7 @@ import {
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
-import { dispatchPrepared } from '../../core/dispatch.ts';
+import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { arcNoteId, fetchAttestation, readNonce } from './attestation.ts';
 import { readNoteBlock, validateRecipient } from '../../miden/note-inclusion.ts';
 
@@ -124,7 +124,8 @@ export function createArcBridge(services: ArcServices = {}) {
 
   /** Each invocation requires explicit consent for one specific action. */
   async function submit(saved: ArcTransfer, step: ArcStep, options: ArcSubmission): Promise<ArcTransfer> {
-    const { signal, prepareWallet } = options;
+    const submission = captureSubmission(options);
+    const { signal, prepareWallet } = submission;
     const { transfer, step: required } = await check(saved, signal);
     if ((step !== 'approve' && step !== 'deposit') || step !== required) throw new BridgeError('Check this transfer before continuing.');
     await validateRecipient(transfer.recipient);
@@ -150,7 +151,7 @@ export function createArcBridge(services: ArcServices = {}) {
     }
     signal.throwIfAborted();
     const key = step === 'approve' ? 'approval' : 'deposit';
-    return dispatchPrepared(transfer, call, options, hash => parseArcTransfer({
+    return dispatchPrepared(transfer, call, submission, hash => parseArcTransfer({
       ...transfer, [key]: { afterBlock, ...(hash && { hash }) },
     }, transfer));
   }

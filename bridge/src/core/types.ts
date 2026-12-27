@@ -53,19 +53,19 @@ export type FundingSubmission = {
 
 export type ProviderStatus = {
   transfer: FundingRecord;
-  step: FundingAction | 'pending' | 'expired' | 'reverted' | 'refunded' | 'settled' | 'delivered';
   /** Host-visible text must never include raw provider errors. */
   message: string;
   /** Human-readable fee and expiry terms from the verified quote. */
   details?: readonly { label: string; value: string }[];
   sourceHash?: Hex;
   approvalHash?: Hex;
-  midenTxId?: Hex;
   recoverHash?: boolean;
-  /** Only set for an exact, included note. Provider settlement alone is insufficient. */
-  noteId?: Hex;
-  block?: number;
-};
+} & (
+  | { step: FundingAction | 'pending' | 'expired' | 'reverted' | 'refunded'; noteId?: never; block?: never; midenTxId?: never }
+  | { step: 'settled'; midenTxId: Hex; noteId?: never; block?: never }
+  /** Only an exact, included note establishes delivery. */
+  | { step: 'delivered'; noteId: Hex; block: number; midenTxId?: never }
+);
 
 export interface FundingServices {
   /** Disable event discovery if an identical Arc deposit could belong to another attempt. */

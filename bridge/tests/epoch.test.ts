@@ -9,6 +9,17 @@ import { amount, arbiter, compact, fixture, recipient, sender, tag, word } from 
 const witness = 'address tokenIn,uint256 tokenInAmount,address tokenOut,uint256 minTokenOut,uint256 destinationChainId,' +
   'bytes4 taskType,bytes32 protocolHashIdentifier,address recipient,string midenRecipientAccount,string midenFaucetId';
 
+test('Epoch snapshots the requested recipient before checking the source network', async () => {
+  const f = fixture();
+  const quoting = f.begin();
+  f.input.recipient = epochRoutes[0].faucetId;
+  const quote = await quoting;
+  assert.equal(quote.recipient, recipient);
+  const request = f.state.requests.find(r => r.endpoint === '/checkIfDepositNeeded')!;
+  const { mandate } = request.body.compact as { mandate: { midenRecipientAccount: string } };
+  assert.equal(mandate.midenRecipientAccount, recipient);
+});
+
 test('Epoch pins the four active receive assets and registers a payout-bound Compact on Sepolia', async () => {
   assert.deepEqual(epochRoutes.map(r => [r.symbol, r.decimals, r.destinationDecimals]),
     [['USDC', 18, 6], ['DAI', 18, 6], ['USDT', 18, 6], ['WBTC', 18, 6]]);
@@ -230,6 +241,8 @@ test('Epoch retains the same nonce after a lost allocation reply and can refund 
   state.block++;
   state.lock = 0n;
   assert.equal((await f.check()).step, 'refunded');
+  state.txs[2].logs[0].blockHash = word(99);
+  await assert.rejects(f.check(), /refund/);
   state.txs[2].logs = [];
   await assert.rejects(f.check(), /refund/);
   assert.equal(state.calls.length, 3);
@@ -297,6 +310,20 @@ test('Epoch separately confirms cancellation of an empty withdrawal and rereads 
     f.state.withdrawal = 2;
     await assert.rejects(f.submit('disable'), BridgeError);
     assert.equal(f.state.calls.length, 3);
+  }
+});
+
+test('Epoch releases an unsent deposit if its lock or allowance changes during storage', async () => {
+  for (const change of [{ lock: amount }, { allowance: 0n }, { withdrawal: 1 }]) {
+    const f = fixture();
+    f.state.allowance = amount;
+    const draft = await f.begin();
+    await assert.rejects(f.submit('deposit', { async save(...args) {
+      await f.options.save(...args);
+      Object.assign(f.state, change);
+    } }), BridgeError);
+    assert.deepEqual(f.load(), draft);
+    assert.equal(f.state.calls.length, 0);
   }
 });
 

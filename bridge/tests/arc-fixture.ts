@@ -18,7 +18,7 @@ const payload = '0x5a2e0acd00000001' + 'f4240'.padStart(64, '0') + '00002717' +
 export const proof = { remoteDomain: 10007, attestation: '0x1234', payload };
 const event = parseAbi(['event DepositedToRemote(address indexed localToken, uint256 value, address indexed localDepositor, bytes32 indexed remoteRecipient, uint32 remoteDomain, bytes32 remoteToken, uint256 maxFee, bytes hookData)']);
 const log = {
-  address: reserve, transactionHash: depositHash, blockNumber: '0xc', removed: false,
+  address: reserve, transactionHash: depositHash, blockNumber: '0xc', blockHash: pad('0x07'), removed: false,
   topics: encodeEventTopics({ abi: event, eventName: 'DepositedToRemote', args: { localToken: token, localDepositor: sender, remoteRecipient: target } }),
   data: encodeAbiParameters([{ type: 'uint256' }, { type: 'uint32' }, { type: 'bytes32' }, { type: 'uint256' }, { type: 'bytes' }],
     [1_000_000n, 10007, faucet, 0n, '0x']),

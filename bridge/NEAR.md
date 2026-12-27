@@ -65,7 +65,7 @@ if (status.transfer.sourceHash !== previous.sourceHash) {
 }
 ```
 
-`check` is read-only. A missing source hash can be recovered from a single transaction credited to the signed quote during processing or success. If 1Click lists a different source hash from the one already saved, `check` returns `attention` and keeps the original hash, even when the provider reports `SUCCESS`. Use `step` to decide whether a transfer settled. Never replace the saved hash or repeat the payment to resolve a conflict.
+`check` is read-only. A missing source hash can be recovered from a single transaction credited to the signed quote during processing or success. If a processing response reports a different deposit amount, `check` returns `attention` without adopting its hash. If 1Click lists a different source hash from the one already saved, `check` returns `attention` and keeps the original hash, even when the provider reports `SUCCESS`. Use `step` to decide whether a transfer settled. Never replace the saved hash or repeat the payment to resolve a conflict.
 
 When a wallet supplied a hash, `submit` also sends one best-effort indexing hint. `bridge.notify(receipt, signal)` can repeat that hint without another wallet action.
 

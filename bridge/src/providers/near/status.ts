@@ -54,16 +54,18 @@ export function readStatus(value: unknown, transfer: NearTransfer) {
   const { amountIn, amountOut, refundedAmount, depositedAmount } = swapDetails;
   // A valid but conflicting transaction needs review. Recompute this from
   // the original receipt on both sides, even if the relay reports success.
-  const sourceConflict = transfer.sourceHash !== undefined && origins.some(tx => tx.hash !== transfer.sourceHash);
+  const hashConflict = transfer.sourceHash !== undefined && origins.some(tx => tx.hash !== transfer.sourceHash);
+  const amountConflict = [amountIn, depositedAmount].some(amount => amount != null && amount !== transfer.amount);
   if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount)) ||
       (status === 'SUCCESS' && (
-        (!sourceConflict && origins.length > 1) || destinations.length > 1 ||
-        [amountIn, depositedAmount].some(amount => amount != null && amount !== transfer.amount) ||
+        (!hashConflict && origins.length > 1) || destinations.length > 1 ||
+        amountConflict ||
         (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)))) ||
       (status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount))) {
     throw new Error('NEAR settlement does not match this deposit.');
   }
   // Drop upstream URLs, diagnostic strings and other unrelated metadata.
+  const sourceConflict = hashConflict || (status === 'PROCESSING' && amountConflict);
   return { status, updatedAt, quoteResponse: original, sourceConflict,
     swapDetails: { originChainTxHashes: origins, destinationChainTxHashes: destinations, amountIn, depositedAmount, amountOut, refundedAmount } };
 }

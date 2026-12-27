@@ -8,9 +8,14 @@ import type { FundingCall } from './types.ts';
 
 type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
 
+function sameHash(actual: unknown, expected: Hex) {
+  return isHash(actual) && actual.toLowerCase() === expected.toLowerCase();
+}
+
 export function logsAt(receipt: TransactionReceipt, address: Address) {
   return receipt.logs.filter(log => !log.removed && isAddressEqual(address, log.address) &&
-    log.transactionHash.toLowerCase() === receipt.transactionHash.toLowerCase() && log.blockNumber === receipt.blockNumber);
+    log.blockNumber === receipt.blockNumber && sameHash(log.blockHash, receipt.blockHash) &&
+    sameHash(log.transactionHash, receipt.transactionHash));
 }
 
 async function read(client: Source, hash: Hex) {
@@ -50,8 +55,8 @@ export async function sourceReceipt(client: Source, provider: string, call: Fund
   if (!hash) return;
   const tx = await client.getTransaction({ hash });
   if (receipt.blockNumber <= after || !isHash(receipt.blockHash) || tx.blockNumber !== receipt.blockNumber ||
-      tx.blockHash !== receipt.blockHash || receipt.transactionHash.toLowerCase() !== hash.toLowerCase() ||
-      tx.hash.toLowerCase() !== hash.toLowerCase() || tx.value !== call.value || !sameInput(call.data, tx.input) ||
+      !sameHash(tx.blockHash, receipt.blockHash) || !sameHash(receipt.transactionHash, hash) ||
+      !sameHash(tx.hash, hash) || tx.value !== call.value || !sameInput(call.data, tx.input) ||
       !tx.to || !receipt.to || !isAddressEqual(tx.to, call.to) || !isAddressEqual(receipt.to, call.to) ||
       !isAddressEqual(tx.from, call.from) || !isAddressEqual(receipt.from, call.from) ||
       (receipt.status !== 'success' && receipt.status !== 'reverted')) {

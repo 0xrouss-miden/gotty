@@ -275,6 +275,37 @@ test('one tab wins the durable claim, and a lost wallet reply recovers by the or
   assert.equal(prompts(), 1);
 });
 
+test('NEAR approval, save and dispatch keep the submitting host even if its methods are replaced', async t => {
+  const { connect, draft, options, hash } = await fixture(t);
+  const host: NearSubmission = {
+    signal,
+    async approve(...args) { assert.equal(this, host); return options.approve(...args); },
+    async save(...args) { assert.equal(this, host); return options.save(...args); },
+    async send(...args) { assert.equal(this, host); return options.send(...args); },
+  };
+  const submitting = connect().submit(draft, host);
+  const unexpected = async () => assert.fail('A replacement callback was called');
+  Object.assign(host, { approve: unexpected, save: unexpected, send: unexpected });
+  assert.equal((await submitting).sourceHash, hash);
+});
+
+test('a different processing amount cannot pin a hash ahead of the actual NEAR deposit', async t => {
+  const { connect, draft, options, load, settle, hash, status } = await fixture(t);
+  await assert.rejects(connect().submit(draft, { ...options, async send() { throw new Error('lost'); } }), /lost/);
+  status.status = 'PROCESSING';
+  status.swapDetails.originChainTxHashes = [{ hash: 'ab'.repeat(32) }];
+  for (const field of ['amountIn', 'depositedAmount']) {
+    Object.assign(status.swapDetails, { [field]: '50000' });
+    const checked = await connect().check(load(), signal);
+    assert.deepEqual(checked, { transfer: load(), step: 'attention', status: 'PROCESSING' });
+    Reflect.deleteProperty(status.swapDetails, field);
+  }
+  settle();
+  const result = await connect().check(load(), signal);
+  assert.equal(result.step, 'settled');
+  assert.equal(result.transfer.sourceHash, hash);
+});
+
 test('storage failure, abort or expiry during the claim make no spending request', async t => {
   const { connect, draft, options, load, prompts } = await fixture(t);
   await assert.rejects(connect().submit(draft, { ...options, async save() { throw new Error('full'); } }), /full/);

@@ -162,7 +162,8 @@ test('a mismatched source, forwarding message, executor, deposit, attestation or
   assert.equal((await check()).step, 'pending');
   state.attestedAmount = 1_000_000n;
   for (const patch of [{ sourceAmount: 1n }, { matches: 2 }, { executorNonce: pad('0xff') }, { depositor: sender },
-    { output: 1n }, { transport: '0x43435450' }, { payload: state.payload.replace('f4240', 'f4241') }]) {
+    { arcBlock: undefined }, { arcBlock: pad('0x09') }, { output: 1n }, { transport: '0x43435450' },
+    { payload: state.payload.replace('f4240', 'f4241') }]) {
     const before = { ...state };
     Object.assign(state, patch);
     await assert.rejects(check(), BridgeError);

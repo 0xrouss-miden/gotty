@@ -40,7 +40,7 @@ export function fixture(index = 1) {
     expiry: index === 0 ? { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 } : { mode: 'TIMESTAMP', expiresAt: 1_792_663_946 },
     quote: {} as Record<string, unknown>, validation: {} as Record<string, unknown>, secondsRemaining: 120,
     approved: false, deposited: false, reverted: false, badCalldata: false, offline: false, indexed: false,
-    executed: false, attested: false, matches: 1, sourceAmount: amount, attestedAmount: amount,
+    executed: false, attested: false, matches: 1, sourceAmount: amount, attestedAmount: amount, arcBlock: pad('0x08'),
     transport: '0x00000001' as Hex, executorNonce: nonce, depositor: handler as Address, output: amount,
     payload: proof.payload.replace(directSender.slice(2), handler.slice(2).toLowerCase()),
     hook: '0x' as Hex, calls, validationCount: 0,
@@ -54,8 +54,8 @@ export function fixture(index = 1) {
   }
 
   function arcReceipt() {
-    const common = { transactionHash: forwardHash, blockNumber: '0x88' };
-    return { ...common, status: '0x1', logs: [
+    const common = { transactionHash: forwardHash, blockNumber: '0x88', blockHash: pad('0x08') };
+    return { ...common, blockHash: state.arcBlock, status: '0x1', logs: [
       { ...common, address: executor, topics: encodeEventTopics({ abi: execution, eventName: 'Executed',
         args: { transport: state.transport, handler, token } }),
         data: encodeAbiParameters(parseAbiParameters('uint8,uint256,bytes32'), [1, amount, state.executorNonce]) },
@@ -105,7 +105,7 @@ export function fixture(index = 1) {
         if (method === 'eth_getTransactionByHash') return { ...common, hash: arg, value: '0x0',
           input: state.badCalldata ? '0x12' : calls.find(c => c.to === to)?.data };
         return { ...common, transactionHash: arg, status: state.reverted ? '0x0' : '0x1', logs: approval ? [] : [
-          { transactionHash: arg, blockNumber: common.blockNumber, address: transmitter, removed: false,
+          { transactionHash: arg, blockNumber: common.blockNumber, blockHash: common.blockHash, address: transmitter, removed: false,
             topics: encodeEventTopics({ abi: sourceEvent, eventName: 'MessageSent' }),
             data: encodeAbiParameters(parseAbiParameters('bytes'), [message(false)]) },
         ] };

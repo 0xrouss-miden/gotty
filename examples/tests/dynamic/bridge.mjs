@@ -59,7 +59,8 @@ function sepolia() {
         const data = encodeAbiParameters(exit[0].inputs,
           [0, 0, zeroAddress, 73, '0x000000004e6fb40fd2f6a55140df2c42dfb5b700', 10n ** 18n, '0x', 99]);
         return { transactionHash: depositHash, status: '0x1', from: sender, to: tx.to, blockNumber: '0x2', blockHash: pad('0x07'),
-          logs: [{ transactionHash: depositHash, blockNumber: '0x2', address: agglayerBridge, topics, data, removed: false }] };
+          logs: [{ transactionHash: depositHash, blockNumber: '0x2', blockHash: pad('0x07'),
+            address: agglayerBridge, topics, data, removed: false }] };
       }
     }
     throw new Error('Unexpected request ' + method);

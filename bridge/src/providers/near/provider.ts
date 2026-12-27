@@ -62,7 +62,11 @@ export function createNearBridge(owner: NearOwner, { fetch: request = fetch }: {
     await post({ action: 'notify', transfer }, signal);
   }
 
-  async function submit(saved: NearTransfer, { signal, approve, save, send }: NearSubmission): Promise<NearTransfer> {
+  async function submit(saved: NearTransfer, options: NearSubmission): Promise<NearTransfer> {
+    const { signal } = options;
+    const approve = options.approve.bind(options);
+    const save = options.save.bind(options);
+    const send = options.send.bind(options);
     signal.throwIfAborted();
     const transfer = parse(saved);
     if (transfer.phase !== 'review') throw new Error('A deposit was already attempted. Check the original receipt.');

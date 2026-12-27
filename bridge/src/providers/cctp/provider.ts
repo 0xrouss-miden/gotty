@@ -6,7 +6,7 @@ import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
 import { sourceReceipt } from '../../core/source-receipt.ts';
-import { dispatchPrepared } from '../../core/dispatch.ts';
+import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 import { connect, deadline, quote, verifyFee } from './circle.ts';
 import { delivery, readBurn } from './delivery.ts';
@@ -97,7 +97,7 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
       return status;
     },
     async submit(saved, action, options) {
-      const { signal } = options;
+      const { signal, prepareWallet, save, send } = captureSubmission(options);
       const t = parse(saved, saved);
       if ((action !== 'approve' && action !== 'deposit') || t.state.deposit) throw new BridgeError('Check this transfer before continuing.');
       const client = await connect(services, sourceFor(t.route).chain, signal);
@@ -113,7 +113,7 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
         throw new BridgeError('The source chain refused the USDC approval.');
       }
       signal.throwIfAborted();
-      await options.prepareWallet(t.sender, signal, call);
+      await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
       const [afterBlock, enough, until] = await Promise.all([
         client.getBlockNumber({ cacheTime: 0 }), approved(client, t), deadline(services, t, signal),
@@ -122,10 +122,10 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
       const expires = 'Circle’s quote expires too soon. Review a new quote.';
       if (performance.now() >= until) throw new BridgeError(expires);
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
-        signal, save: options.save,
+        signal, save,
         send(...args) {
           if (performance.now() >= until) throw new WalletRequestDeclinedError(expires);
-          return options.send(...args);
+          return send(...args);
         },
       }, hash => checkpoint(t, action, String(afterBlock), hash));
     },
