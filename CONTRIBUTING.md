@@ -11,7 +11,7 @@ npm ci
 npm run verify
 ```
 
-The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 22.23.3. It also checks the SDK and API on Node 22.13.0, 24 and 26. If TypeScript runs out of heap on a smaller machine, use the same limit as CI with `NODE_OPTIONS=--max-old-space-size=4096 npm run verify`.
+The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 22.23.3. It checks both the SDK and bridge archives for missing entry points, declarations and stale build outputs. It also checks the SDK and API on Node 22.13.0, 24 and 26. If TypeScript runs out of heap on a smaller machine, use the same limit as CI with `NODE_OPTIONS=--max-old-space-size=4096 npm run verify`.
 
 ### Focused checks
 
