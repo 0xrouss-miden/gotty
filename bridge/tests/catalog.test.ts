@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
-import { nearRoutes } from '../src/near.ts';
+import { nearRoutes } from '../src/providers/near/provider.ts';
 import { arcFixture, recipient, sender } from './arc-fixture.ts';
 
 test('only enabled Testnet receive routes resolve through the demo entry point', async () => {

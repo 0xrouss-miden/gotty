@@ -2,8 +2,9 @@ import {
   isAddressEqual, TransactionNotFoundError, TransactionReceiptNotFoundError,
   type Address, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
-import { BridgeError, isHash } from './arc.ts';
-import type { FundingCall } from './funding.ts';
+import { BridgeError } from './errors.ts';
+import { isHash } from './validation.ts';
+import type { FundingCall } from './types.ts';
 
 type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
 

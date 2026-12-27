@@ -1,12 +1,13 @@
 import type { Hex } from 'viem';
-import { ArcRequestDeclined, BridgeError, isHash } from './arc.ts';
-import { validateRecipient } from './delivery.ts';
-import { dispatchPrepared } from './dispatch.ts';
-import { epochChain, walletCall } from './epoch/chain.ts';
+import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { dispatchPrepared } from '../../core/dispatch.ts';
+import { epochChain, walletCall } from './chain.ts';
 import {
   actions, compact, epochApi, epochRoutes, now, parse, quoteDeadline, update, type EpochRecord,
-} from './epoch/intent.ts';
-import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
+} from './intent.ts';
+import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
 export { epochRoutes };
 
@@ -206,10 +207,10 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
             // The storage lock can outlast the preflight. If we cannot prove
             // the lock is still empty, release only this unsent checkpoint.
             const current = await check(t, signal).catch(() => undefined);
-            if (current?.step !== 'disable') throw new ArcRequestDeclined('Recheck the empty Epoch withdrawal before cancelling.');
+            if (current?.step !== 'disable') throw new WalletRequestDeclinedError('Recheck the empty Epoch withdrawal before cancelling.');
           }
           // A slow storage lock may have taken the last seconds of the quote.
-          if (funding && now() >= quoteDeadline(t)) throw new ArcRequestDeclined('The Epoch quote expired.');
+          if (funding && now() >= quoteDeadline(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');
           return options.send(...args);
         },
       }, hash => update(t, { [action]: { afterBlock, ...(hash && { hash }) } }));

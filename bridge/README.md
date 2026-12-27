@@ -10,7 +10,7 @@ Use this private workspace to fund Miden accounts. The host owns authentication,
 | [Epoch Fast](./EPOCH.md) | Sepolia test USDC, DAI, USDT or WBTC | Matching Testnet asset, subject to a quote |
 | [NEAR Intents](./NEAR.md) | 22 mainnet pairs on eight source networks | Mainnet only, through `@gotty/bridge/near` |
 
-The [demo](../demo/README.md#fund-account) uses all ten enabled Testnet receive routes. The separate NEAR entry point requires a server credential and a mainnet wallet integration. The package does not support outbound transfers.
+The Dynamic demo in the Gotty repository uses all ten enabled Testnet receive routes. The separate NEAR entry point requires a server credential and a mainnet wallet integration. The package does not support outbound transfers.
 
 From the repository root, run `npm ci`, `npm run test:bridge` and `npm run pack:bridge`. Install the resulting archive in your app alongside `@miden-sdk/miden-sdk@0.19.2`. Load the bridge when someone opens funding or reconnects with a saved transfer.
 
@@ -44,10 +44,12 @@ export async function resume(json: string, sender: string, recipient: string, si
 
 1. Call `review(address, session.id, session.signal)`. Show both accounts, token contract, network, spender, destination issuer, amount and all quote details. Derive display units from the selected route. Insert the returned `transfer` as JSON under the selected account pair, rejecting any existing record.
 2. On each explicit confirmation, pass the displayed action to `confirm`. An existing allowance can skip approval. For Epoch, the solver submission is a separate action after registration.
-3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout. Implement `send` to dispatch the given call once, including its exact native value. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. If it adjusts an approval cap, the provider checks the token, spender and resulting allowance before offering the next step. Throw `ArcRequestDeclined` only for a definite refusal before dispatch.
-4. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store wallet signatures, signed transactions or secrets. See the [record](../demo/src/funding/record.ts) and [wallet adapter](../demo/src/funding/wallet.ts).
+3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout. Implement `send` to dispatch the given call once, including its exact native value. A local signer must await `beforeBroadcast(hash)` before sending bytes. A browser wallet returns its transaction hash. If it adjusts an approval cap, the provider checks the token, spender and resulting allowance before offering the next step. Throw `WalletRequestDeclinedError` only for a definite refusal before dispatch.
+4. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store wallet signatures, signed transactions or secrets.
 
 ## Resume and claim
+
+Treat `record.state` as opaque. Use `provider.evidence(record)` for the saved approval and deposit hashes. A deposit attempt can exist before a wallet returns a hash. Only `check` can verify delivery.
 
 Reconnect the same wallet and Miden account, then use `resume`. Poll read-only checks with the session signal. Save any changed `status.transfer` using the same comparison, including recovered hashes and scan progress. Never repeat a wallet call or solver submission on reload or on a timeout.
 
@@ -58,13 +60,13 @@ Reconnect the same wallet and Miden account, then use `resume`. Poll read-only c
 | `expired`, `reverted` | Explain why funding stopped. A new attempt requires a fresh review. Check any remaining allowance. |
 | `disable`, `allocate`, `recover`, `resumeRecovery`, `withdraw`, `refunded` | Follow the [Epoch recovery procedure](./EPOCH.md#resume-and-recover). |
 | `settled` | The provider reports a payment. Verify the Miden transaction and review received notes separately. |
-| `delivered` | Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and follow [Gotty recovery](../sdk/guides/recovery.md) through the exact transaction and block. |
+| `delivered` | Review `session.prepareClaim(status.noteId, { faucetId: route.faucetId })`. Match public visibility, issuer, output and exact note ID. Authorize separately and use the operation handle to verify the exact claim transaction and block. |
 
 ## Direct Circle xReserve
 
 The [pinned deployment](https://github.com/0xMiden/bridge-portal/blob/31921433e04611f9f3fe8ff528bbc0e2b91097d1/docs/arc-testnet.md#deployment-and-protocol) uses Arc chain `5042002`, Miden domain `10007` and issuer `0x4cbdcaffe75f0a317482224dae6436`. The deposit authorizes a maximum Circle fee of zero with empty hook data. Arc gas and Miden claim fees are separate.
 
-A unique matching event within 1,000 blocks can recover a lost Arc deposit hash. The default client matches Circle’s payload against the Arc event and reads the derived public P2ID note from Miden. It relies on the configured services and Miden’s mint verification. The direct `createArcBridge` API and existing Arc records remain supported.
+A unique matching event within 1,000 blocks can recover a missing Arc deposit hash. If a hash is already saved, automatic recovery requires a pending original from the same sender with the same nonce as the confirmed replacement. If the RPC lost the original, check the wallet and enter the confirmed replacement hash explicitly. The default client matches Circle’s payload against the Arc event and reads the derived public P2ID note from Miden. It relies on the configured services and Miden’s mint verification. The direct `createArcBridge` API and existing Arc records remain supported.
 
 When two identical deposits could share a search window, pass `{ discoverArcDeposits: false }` to `fundingProvider`. The client then requires a saved or manually supplied transaction hash. The demo does this after restoring a deposit and when the same account pair has an archived Arc transfer of the same amount. It holds a Web Lock until each wallet reply has been saved so another tab cannot archive an open request.
 

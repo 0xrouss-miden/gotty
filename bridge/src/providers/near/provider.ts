@@ -1,11 +1,11 @@
-import { depositPlan, type NearDeposit } from './near/deposit.ts';
-import { boundedJson, requestOptions } from './near/http.ts';
-import { intent, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './near/quote.ts';
-import { nearRoute, nearRoutes, sourceHash } from './near/routes.ts';
-import { settlement, type NearStatus } from './near/status.ts';
+import { depositPlan, type NearDeposit } from './deposit.ts';
+import { boundedJson, requestOptions } from './http.ts';
+import { intent, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './quote.ts';
+import { nearRoute, nearRoutes, sourceHash } from './routes.ts';
+import { settlement, type NearStatus } from './status.ts';
 
-export { nearRoutes, type NearRoute } from './near/routes.ts';
-export { parseNearTransfer, type NearOwner, type NearTransfer } from './near/quote.ts';
+export { nearRoutes, type NearRoute } from './routes.ts';
+export { parseNearTransfer, type NearOwner, type NearTransfer } from './quote.ts';
 export type { NearStatus, NearDeposit };
 
 export interface NearSubmission {

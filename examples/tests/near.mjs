@@ -1,4 +1,4 @@
-import { createNearBridge, nearRoutes } from '../../bridge/src/near.ts';
+import { createNearBridge, nearRoutes } from '../../bridge/src/providers/near/provider.ts';
 import { signed } from '../../bridge/tests/near-fixtures.ts';
 
 // Replay a public historical fixture against a simulated same-origin 1Click relay.

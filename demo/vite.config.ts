@@ -16,7 +16,11 @@ export default defineConfig(({ command }) => ({
     alias: command === 'serve'
       ? {
           '@gotty/miden': fileURLToPath(new URL('../sdk/src', import.meta.url)),
-          '@gotty/bridge': fileURLToPath(new URL('../bridge/src', import.meta.url)),
+          '@gotty/bridge/near/server': fileURLToPath(new URL('../bridge/src/providers/near/server.ts', import.meta.url)),
+          ...Object.fromEntries(['agglayer', 'cctp', 'epoch', 'near'].map(provider => [
+            '@gotty/bridge/' + provider, fileURLToPath(new URL('../bridge/src/providers/' + provider + '/provider.ts', import.meta.url)),
+          ])),
+          '@gotty/bridge': fileURLToPath(new URL('../bridge/src/index.ts', import.meta.url)),
           // The packaged import map points at dist, which doesn't exist on a fresh checkout.
           '#session-store': fileURLToPath(new URL('../sdk/src/miden/account/store-browser.ts', import.meta.url)),
         }

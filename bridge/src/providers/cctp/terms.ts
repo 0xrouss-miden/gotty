@@ -2,9 +2,10 @@ import {
   concatHex, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, getAbiItem, maxUint256,
   pad, parseAbi, parseAbiParameters, size, stringToHex, toFunctionSignature, type Address, type Hex,
 } from 'viem';
-import { arcRoute, BridgeError, embeddedId, parseArcTransfer, xReserveAbi, type ArcAttempt } from '../arc.ts';
-import { cctpRoutes } from '../catalog.ts';
-import type { FundingCall, FundingOwner, FundingRecord } from '../funding.ts';
+import { arcRoute, embeddedId, parseArcTransfer, xReserveAbi, type ArcAttempt } from '../arc/terms.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { cctpRoutes } from '../../catalog.ts';
+import type { FundingCall, FundingOwner, FundingRecord } from '../../core/types.ts';
 
 export const arcDomain = 26;
 export const executor = '0xEdC81040756AcCfF070c21D37b265b9D0b5Ba45e';

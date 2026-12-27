@@ -2,7 +2,7 @@
 import { createArcProvider, directArc, fundingProvider as real } from '../../../bridge/src/index.ts';
 import { arcFixture } from '../../../bridge/tests/arc-fixture.ts';
 import { custom, encodeAbiParameters, encodeEventTopics, pad, parseAbi, toHex, zeroAddress } from 'viem';
-import { agglayerBridge, createAgglayerProvider } from '../../../bridge/src/agglayer.ts';
+import { agglayerBridge, createAgglayerProvider } from '../../../bridge/src/providers/agglayer/provider.ts';
 import { depositHash, noteId, sender } from '../../../bridge/tests/arc-fixture.ts';
 
 export * from '../../../bridge/src/index.ts';

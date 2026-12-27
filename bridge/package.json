@@ -5,17 +5,21 @@
   "type": "module",
   "description": "Recoverable inbound transfers to Miden through Circle xReserve, Agglayer, Epoch and NEAR Intents",
   "files": [
-    "dist",
+    "dist/index.*",
+    "dist/catalog.*",
+    "dist/core",
+    "dist/miden",
+    "dist/providers",
     "NOTICE",
     "*.md"
   ],
   "exports": {
     ".": "./dist/index.js",
-    "./agglayer": "./dist/agglayer.js",
-    "./cctp": "./dist/cctp.js",
-    "./epoch": "./dist/epoch.js",
-    "./near": "./dist/near.js",
-    "./near/server": "./dist/near/server.js"
+    "./agglayer": "./dist/providers/agglayer/provider.js",
+    "./cctp": "./dist/providers/cctp/provider.js",
+    "./epoch": "./dist/providers/epoch/provider.js",
+    "./near": "./dist/providers/near/provider.js",
+    "./near/server": "./dist/providers/near/server.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -6,7 +6,8 @@
     "moduleResolution": "Bundler",
     "paths": {
       "#session-store": ["./sdk/src/miden/account/store-browser.ts"],
-      "@gotty/bridge/*": ["./bridge/src/*"],
+      "@gotty/bridge/near/server": ["./bridge/src/providers/near/server.ts"],
+      "@gotty/bridge/*": ["./bridge/src/providers/*/provider.ts"],
       "@gotty/bridge": ["./bridge/src/index.ts"],
       "@gotty/miden": ["./sdk/src/index.ts"],
       "@gotty/miden/*": ["./sdk/src/*"]

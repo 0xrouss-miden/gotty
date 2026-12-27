@@ -1,7 +1,8 @@
 import { concatHex, encodePacked, keccak256, toHex, type Address, type Hex } from 'viem';
 import type { RpcClient } from '@miden-sdk/miden-sdk';
-import { BridgeError } from './arc.ts';
-import { handles, littleEndianWords, publicMintNote } from './delivery.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { handles } from '../../miden/handles.ts';
+import { littleEndianWords, publicMintNote } from '../../miden/mint-note.ts';
 
 // miden-agglayer 0.17.1 ClaimNoteStorage, ProofData and LeafData.
 export const agglayerNetwork = 73;

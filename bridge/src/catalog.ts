@@ -1,7 +1,8 @@
 import type { Address, Chain, Hex } from 'viem';
 import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
-import { arcRoute, arcTestnet, BridgeError } from './arc.ts';
-import type { FundingRoute } from './funding.ts';
+import { arcRoute, arcTestnet } from './providers/arc/terms.ts';
+import { BridgeError } from './core/errors.ts';
+import type { FundingRoute } from './core/types.ts';
 
 // bridge-portal token-connections v6 and Testnet wallet-config 15.
 // This module is deliberately free of provider clients and signing code.

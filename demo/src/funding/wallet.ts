@@ -8,7 +8,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, http, isAddressEqual, keccak256, numberToHex, type Hex } from 'viem';
 import { getBalance } from 'viem/actions';
-import { arcTestnet, ArcRequestDeclined, BridgeError, type FundingCall, type FundingRoute, type FundingSubmission } from '@gotty/bridge';
+import { arcTestnet, WalletRequestDeclinedError, BridgeError, type FundingCall, type FundingRoute, type FundingSubmission } from '@gotty/bridge';
 import { verifiedEvmWallets, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { requireWalletAccess } from '../sign-in.ts';
 
@@ -21,7 +21,7 @@ export type FundingWallet = {
 // A wallet can report the right account and chain, but still lack permission
 // for this account on a newly added network. Reauthorization is a separate
 // user action. It must never replay the transaction that failed.
-export class FundingAccessRequired extends ArcRequestDeclined {
+export class FundingAccessRequired extends WalletRequestDeclinedError {
   readonly requestAccess: (signal: AbortSignal) => Promise<void>;
   constructor(network: string, requestAccess: (signal: AbortSignal) => Promise<void>) {
     super('Your wallet did not authorize this account on ' + network + '. Review wallet access or reconnect the same account.');
@@ -156,17 +156,17 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
     },
     async send({ from, to, data, value, chainId: network }, signal, beforeBroadcast) {
       if (!preparedCall || network !== chain.id || from !== preparedCall.from || to !== preparedCall.to ||
-          data !== preparedCall.data || value !== preparedCall.value) throw new ArcRequestDeclined('The reviewed call changed.');
+          data !== preparedCall.data || value !== preparedCall.value) throw new WalletRequestDeclinedError('The reviewed call changed.');
       preparedCall = undefined;
       if (!embedded && request) {
         try { await checkExternal(from, signal); }
-        catch { throw new ArcRequestDeclined('Check the selected wallet and network before retrying.'); }
+        catch { throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.'); }
         try {
           // A single provider request. Never let a transport retry a wallet prompt.
           return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });
         } catch (error) {
           if (error && typeof error === 'object' && 'code' in error) {
-            if (error.code === 4001) throw new ArcRequestDeclined('Wallet request declined.');
+            if (error.code === 4001) throw new WalletRequestDeclinedError('Wallet request declined.');
             if (error.code === 4100) {
               throw new FundingAccessRequired(chain.name, async active => {
                 await checkExternal(from, active);
@@ -182,14 +182,14 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
           throw error;
         }
       }
-      if (!embedded || !prepared) throw new ArcRequestDeclined('This wallet cannot send transactions on this network.');
+      if (!embedded || !prepared) throw new WalletRequestDeclinedError('This wallet cannot send transactions on this network.');
       let signed: Hex;
       try {
         check(from, signal);
         signed = await prepared.sign();
         check(from, signal);
       } catch {
-        throw new ArcRequestDeclined('Could not sign the transaction. Check your embedded wallet and gas balance.');
+        throw new WalletRequestDeclinedError('Could not sign the transaction. Check your embedded wallet and gas balance.');
       }
       await beforeBroadcast(keccak256(signed));
       check(from, signal);

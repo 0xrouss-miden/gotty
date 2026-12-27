@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arcRoute, testnetRoutes } from '../src/index.ts';
-import { nearRoutes } from '../src/near.ts';
-import { agglayerBridge } from '../src/agglayer.ts';
-import { arcDomain, executor, handler, messenger, spender } from '../src/cctp/terms.ts';
+import { nearRoutes } from '../src/providers/near/provider.ts';
+import { agglayerBridge } from '../src/providers/agglayer/provider.ts';
+import { arcDomain, executor, handler, messenger, spender } from '../src/providers/cctp/terms.ts';
 
 const root = process.argv[2];
 if (!root) throw new Error('Provide the path to a bridge-portal checkout.');

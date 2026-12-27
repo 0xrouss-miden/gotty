@@ -5,8 +5,8 @@ import {
   custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, erc20Abi, getAddress,
   keccak256, pad, parseAbi, parseAbiParameters, toHex, zeroHash, type Address, type Hex,
 } from 'viem';
-import { cctpRoutes, createCctpProvider } from '../src/cctp.ts';
-import type { FundingCall, FundingRecord, FundingServices, FundingSubmission } from '../src/funding.ts';
+import { cctpRoutes, createCctpProvider } from '../src/providers/cctp/provider.ts';
+import type { FundingCall, FundingRecord, FundingServices, FundingSubmission } from '../src/core/types.ts';
 import { approvalHash, arcFixture, depositHash, noteId, proof, recipient, sender as directSender, token } from './arc-fixture.ts';
 
 export const sender = '0x1111111111111111111111111111111111111111';

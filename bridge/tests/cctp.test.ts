@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pad } from 'viem';
-import { ArcRequestDeclined, BridgeError } from '../src/arc.ts';
-import { cctpRoutes } from '../src/cctp.ts';
+import { WalletRequestDeclinedError, BridgeError } from '../src/core/errors.ts';
+import { cctpRoutes } from '../src/providers/cctp/provider.ts';
 import { approvalHash, depositHash, noteId, token } from './arc-fixture.ts';
 import { fixture, sender } from './cctp-fixture.ts';
 
@@ -126,7 +126,7 @@ test('ambiguous replies require the exact matching original transaction, and no 
     const t = await quote();
     const hash = action === 'approve' ? approvalHash : depositHash;
     if (action === 'deposit') state.allowance = total;
-    await assert.rejects(submit(action, { ...options, async send() { throw new ArcRequestDeclined(); } }), ArcRequestDeclined);
+    await assert.rejects(submit(action, { ...options, async send() { throw new WalletRequestDeclinedError(); } }), WalletRequestDeclinedError);
     assert.deepEqual(load(), t);
     await assert.rejects(submit(action, { ...options, async send(...args) { await options.send(...args); throw new Error('lost'); } }), /lost/);
     await assert.rejects(submit(action, options, t), /stale record/);

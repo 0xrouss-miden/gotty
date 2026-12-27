@@ -3,17 +3,15 @@ import {
   type Address, type Hex, type TransactionReceipt, type Transport,
 } from 'viem';
 import {
-  arcCall, arcRoute, arcTestnet, BridgeError, embeddedId, isHash, parseArcTransfer, xReserveAbi,
+  arcCall, arcRoute, arcTestnet, embeddedId, parseArcTransfer, xReserveAbi,
   type ArcCall, type ArcStep, type ArcTransfer,
-} from './arc.ts';
-import { logsAt, sourceReceipt } from './receipt.ts';
-import { dispatchPrepared } from './dispatch.ts';
-import { arcNoteId, fetchAttestation, readNonce, readNoteBlock, validateRecipient } from './delivery.ts';
-
-export {
-  ArcRequestDeclined, arcRoute, arcTestnet, BridgeError, parseArcTransfer, prepareArcDeposit,
-  type ArcCall, type ArcStep, type ArcTransfer,
-} from './arc.ts';
+} from './terms.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
+import { dispatchPrepared } from '../../core/dispatch.ts';
+import { arcNoteId, fetchAttestation, readNonce } from './attestation.ts';
+import { readNoteBlock, validateRecipient } from '../../miden/note-inclusion.ts';
 
 export type ArcStatus = { transfer: ArcTransfer } & (
   | { step: ArcStep | 'approving' | 'depositing' | 'attesting' }

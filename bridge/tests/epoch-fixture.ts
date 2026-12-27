@@ -3,8 +3,8 @@ import {
   custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, erc20Abi, pad, parseAbi, toHex,
   type Address, type Hex,
 } from 'viem';
-import { createEpochProvider, epochRoutes } from '../src/epoch.ts';
-import type { FundingAction, FundingCall, FundingRecord, FundingServices, FundingSubmission } from '../src/funding.ts';
+import { createEpochProvider, epochRoutes } from '../src/providers/epoch/provider.ts';
+import type { FundingAction, FundingCall, FundingRecord, FundingServices, FundingSubmission } from '../src/core/types.ts';
 
 export const sender = '0x1111111111111111111111111111111111111111';
 export const recipient = '0x4e6fb40fd2f6a55140df2c42dfb5b7';

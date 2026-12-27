@@ -1,7 +1,8 @@
 import { createPublicClient, http, isAddressEqual, pad, type Chain, type PublicClient } from 'viem';
-import { BridgeError, prepareArcDeposit } from '../arc.ts';
-import { validateRecipient } from '../delivery.ts';
-import type { FundingRequest, FundingServices } from '../funding.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { prepareArcDeposit } from '../arc/terms.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
+import type { FundingRequest, FundingServices } from '../../core/types.ts';
 import { arcDomain, burn, cctpAbi, executor, hook, object, parse, parseExpiry, sourceFor, spender, type Transfer } from './terms.ts';
 
 export const iris = 'https://iris-api-sandbox.circle.com/v2';

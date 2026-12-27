@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { erc20Abi, isAddressEqual, isHash, parseAbi, parseEventLogs } from 'viem';
 import { sepolia } from 'viem/chains';
 import { epochRoutes } from '@gotty/bridge';
-import { walletCall } from '../../dist/epoch/chain.js';
-import { compact, lockId, typehash } from '../../dist/epoch/intent.js';
-import { logsAt } from '../../dist/receipt.js';
+import { walletCall } from '../../dist/providers/epoch/chain.js';
+import { compact, lockId, typehash } from '../../dist/providers/epoch/intent.js';
+import { logsAt } from '../../dist/core/source-receipt.js';
 
 const route = epochRoutes.find(r => r.symbol === 'USDC');
 const amount = 10n ** 18n;

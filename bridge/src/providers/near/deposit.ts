@@ -1,6 +1,6 @@
 import { base64 } from '@scure/base';
 import { encodeFunctionData, erc20Abi, getAddress } from 'viem';
-import type { FundingCall } from '../funding.ts';
+import type { FundingCall } from '../../core/types.ts';
 import { boundedJson, requestOptions } from './http.ts';
 import { freeze, units, type NearTransfer } from './quote.ts';
 import { nearRoute } from './routes.ts';

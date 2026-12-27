@@ -1,16 +1,18 @@
 import {
   decodeFunctionResult, erc20Abi, formatUnits, type Hex, type PublicClient,
 } from 'viem';
-import { arcRoute, ArcRequestDeclined, arcTestnet, BridgeError, embeddedId, isHash, xReserveAbi } from './arc.ts';
-import { validateRecipient } from './delivery.ts';
-import { sourceReceipt } from './receipt.ts';
-import { dispatchPrepared } from './dispatch.ts';
-import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
-import { connect, deadline, quote, verifyFee } from './cctp/circle.ts';
-import { delivery, readBurn } from './cctp/delivery.ts';
-import { callFor, cctpAbi, cctpRoutes, executor, handler, parse, sourceFor, spender, total, type Transfer } from './cctp/terms.ts';
+import { arcRoute, arcTestnet, embeddedId, xReserveAbi } from '../arc/terms.ts';
+import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { sourceReceipt } from '../../core/source-receipt.ts';
+import { dispatchPrepared } from '../../core/dispatch.ts';
+import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
+import { connect, deadline, quote, verifyFee } from './circle.ts';
+import { delivery, readBurn } from './delivery.ts';
+import { callFor, cctpAbi, cctpRoutes, executor, handler, parse, sourceFor, spender, total, type Transfer } from './terms.ts';
 
-export { cctpRoutes } from './cctp/terms.ts';
+export { cctpRoutes } from './terms.ts';
 
 type Action = 'approve' | 'deposit';
 
@@ -122,7 +124,7 @@ export function createCctpProvider(services: FundingServices = {}): FundingProvi
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
         signal, save: options.save,
         send(...args) {
-          if (performance.now() >= until) throw new ArcRequestDeclined(expires);
+          if (performance.now() >= until) throw new WalletRequestDeclinedError(expires);
           return options.send(...args);
         },
       }, hash => checkpoint(t, action, String(afterBlock), hash));

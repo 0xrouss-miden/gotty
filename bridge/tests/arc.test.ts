@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeFunctionData, erc20Abi, getAddress, pad, parseAbi } from 'viem';
 import {
-  ArcRequestDeclined, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
+  WalletRequestDeclinedError, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
 } from '@gotty/bridge';
 import { approvalHash, arcFixture, depositHash, noteId, proof, recipient, reserve, sender, token } from './arc-fixture.ts';
 
@@ -96,7 +96,7 @@ test('wrong network, issuer, balance or failed persistence cannot dispatch a cal
 
 test('decline releases the checkpoint, a lost reply preserves it and an old tab cannot dispatch', async () => {
   const { connect, state, options, load, prompts } = fixture();
-  await assert.rejects(connect().submit(draft, 'approve', { ...options, async send() { throw new ArcRequestDeclined(); } }), ArcRequestDeclined);
+  await assert.rejects(connect().submit(draft, 'approve', { ...options, async send() { throw new WalletRequestDeclinedError(); } }), WalletRequestDeclinedError);
   assert.deepEqual(load(), draft);
   await assert.rejects(connect().submit(draft, 'approve', { ...options, async send() { throw new Error('lost'); } }), /lost/);
   assert.equal((await connect().check(load(), signal)).step, 'approving');

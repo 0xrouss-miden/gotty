@@ -1,4 +1,6 @@
 import { defineChain, encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, type Address, type Hex } from 'viem';
+import { BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
 
 // This version pins one deployment. Never take a URL, spender or token from a saved transfer.
 export const arcTestnet = defineChain({
@@ -23,9 +25,6 @@ export const xReserveAbi = parseAbi([
   'event DepositedToRemote(address indexed localToken, uint256 value, address indexed localDepositor, bytes32 indexed remoteRecipient, uint32 remoteDomain, bytes32 remoteToken, uint256 maxFee, bytes hookData)',
 ]);
 
-export class BridgeError extends Error {}
-/** Only throw this when the wallet definitely did not dispatch the transaction. */
-export class ArcRequestDeclined extends BridgeError {}
 export type ArcStep = 'approve' | 'deposit';
 export type ArcAttempt = Readonly<{ afterBlock: string; hash?: Hex }>;
 export type ArcTransfer = Readonly<{
@@ -38,7 +37,6 @@ export type ArcTransfer = Readonly<{
   deposit?: ArcAttempt;
 }>;
 
-export const isHash = (value: unknown): value is Hex => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 export const embeddedId = (id: Hex) => pad(`${id}00`, { size: 32 });
 
 function attempt(value: unknown): ArcAttempt {

@@ -1,5 +1,6 @@
 import type { Address, Hex } from 'viem';
-import { ArcRequestDeclined, BridgeError, isHash } from './arc.ts';
+import { WalletRequestDeclinedError, BridgeError } from './errors.ts';
+import { isHash } from './validation.ts';
 
 type Host<T, C> = {
   signal: AbortSignal;
@@ -34,7 +35,7 @@ export async function dispatchPrepared<T, C extends { from: Address }>(transfer:
   try {
     result = await send(call, signal, async hash => { await recordHash(hash); });
   } catch (error) {
-    if (!submitted && error instanceof ArcRequestDeclined) await save(transfer, pending);
+    if (!submitted && error instanceof WalletRequestDeclinedError) await save(transfer, pending);
     throw error;
   }
   // Even a late wallet reply belongs in the original account's journal.

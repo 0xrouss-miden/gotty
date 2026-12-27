@@ -2,10 +2,13 @@ import {
   encodePacked, isAddressEqual, pad, parseAbi, parseEventLogs, size, sliceHex, TransactionReceiptNotFoundError,
   zeroHash, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
-import { arcRoute, arcTestnet, BridgeError, embeddedId, isHash, xReserveAbi } from '../arc.ts';
-import { logsAt } from '../receipt.ts';
-import { arcNoteId, readNonce, readNoteBlock } from '../delivery.ts';
-import type { FundingServices, ProviderStatus } from '../funding.ts';
+import { arcRoute, arcTestnet, embeddedId, xReserveAbi } from '../arc/terms.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import { logsAt } from '../../core/source-receipt.ts';
+import { arcNoteId, readNonce } from '../arc/attestation.ts';
+import { readNoteBlock } from '../../miden/note-inclusion.ts';
+import type { FundingServices, ProviderStatus } from '../../core/types.ts';
 import { circle, connect, iris } from './circle.ts';
 import { arcDomain, executor, handler, hook, messenger, object, sourceFor, spender, transmitter, type Transfer } from './terms.ts';
 

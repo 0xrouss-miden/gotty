@@ -8,7 +8,7 @@ Use `createCctpProvider()` for inbound USDC. Pick a route from `cctpRoutes` and 
 | Base Sepolia | 84532 | 6 | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
 | Arbitrum Sepolia | 421614 | 3 | `0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d` |
 
-The provider pins the [Circle deployments and forwarding hook](./src/cctp/terms.ts) and the [Arc xReserve deployment](./src/arc.ts). The recovery and refund address is the selected source wallet. The Arc handler fills the minted amount into the deposit call for Miden domain 10007 and issuer `0x4cbdcaffe75f0a317482224dae6436`.
+The provider pins the Circle deployments, forwarding hook and Arc xReserve deployment. The recovery and refund address is the selected source wallet. The Arc handler fills the minted amount into the deposit call for Miden domain 10007 and issuer `0x4cbdcaffe75f0a317482224dae6436`.
 
 ## Review and sign
 
@@ -31,4 +31,4 @@ The browser calls Circle’s sandbox Iris and testnet xReserve APIs, public EVM 
 
 Run `npm run test:bridge` for offline fixtures. The [portal reference](https://github.com/0xMiden/bridge-portal/tree/31921433e04611f9f3fe8ff528bbc0e2b91097d1/src/bridge/providers/xreserve) supplies the hook vector and protocol reference under the [MIT license](./NOTICE).
 
-Read-only checks on 2026-12-26 verified browser CORS, sandbox quotes, exact burn validation and `getFee` on all three origins. Arc returned the expected issuer, registered domain and unpaused executor and handler. The signing, forwarding and note inclusion tests used local fixtures. A funded end-to-end transfer and claim remain unverified.
+Read-only checks on 2026-12-26 verified browser CORS, sandbox quotes, exact burn validation and `getFee` on all three origins. Arc returned the expected issuer, registered domain and unpaused executor and handler. Separate funded Testnet runs delivered USDCx from all three origins. Each run recovered the original Miden claim after a lost reply. The [PR verification report](https://github.com/0xrouss-miden/gotty/pull/1) lists the runs and remaining coverage gaps.

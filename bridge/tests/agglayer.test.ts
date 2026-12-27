@@ -4,10 +4,10 @@ import {
   concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodePacked, keccak256, pad, parseAbi,
   toHex, zeroAddress, type Hex,
 } from 'viem';
-import { agglayerBridge, agglayerRoutes, createAgglayerProvider } from '../src/agglayer.ts';
-import { agglayerMint, type AgglayerExit } from '../src/agglayer-note.ts';
-import { littleEndianWords } from '../src/delivery.ts';
-import type { FundingCall, FundingRecord, FundingSubmission } from '../src/funding.ts';
+import { agglayerBridge, agglayerRoutes, createAgglayerProvider } from '../src/providers/agglayer/provider.ts';
+import { agglayerMint, type AgglayerExit } from '../src/providers/agglayer/mint-scan.ts';
+import { littleEndianWords } from '../src/miden/mint-note.ts';
+import type { FundingCall, FundingRecord, FundingSubmission } from '../src/core/types.ts';
 import { recipient, sender } from './arc-fixture.ts';
 
 const signal = new AbortController().signal;

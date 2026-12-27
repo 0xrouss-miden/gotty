@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { base58 } from '@scure/base';
 import { decodeFunctionData, erc20Abi, getAddress } from 'viem';
-import { createNearBridge, nearRoutes, type NearSubmission, type NearTransfer } from '../src/near.ts';
-import { createNearHandler } from '../src/near/server.ts';
-import { depositPlan } from '../src/near/deposit.ts';
-import { intent } from '../src/near/quote.ts';
+import { createNearBridge, nearRoutes, type NearSubmission, type NearTransfer } from '../src/providers/near/provider.ts';
+import { createNearHandler } from '../src/providers/near/server.ts';
+import { depositPlan } from '../src/providers/near/deposit.ts';
+import { intent } from '../src/providers/near/quote.ts';
 import { signed } from './near-fixtures.ts';
 
 const signal = new AbortController().signal;

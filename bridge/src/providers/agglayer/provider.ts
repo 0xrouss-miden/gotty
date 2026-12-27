@@ -2,14 +2,15 @@ import {
   createPublicClient, encodeFunctionData, erc20Abi, getAddress, http, isAddress, isAddressEqual,
   parseAbi, parseEventLogs, zeroAddress, type Address, type Hex,
 } from 'viem';
-import { agglayerRoutes } from './catalog.ts';
+import { agglayerRoutes } from '../../catalog.ts';
 import { sepolia } from 'viem/chains';
-import { BridgeError, isHash } from './arc.ts';
-import { logsAt, sourceReceipt } from './receipt.ts';
-import { dispatchPrepared } from './dispatch.ts';
-import { validateRecipient } from './delivery.ts';
-import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './agglayer-note.ts';
-import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from './funding.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
+import { dispatchPrepared } from '../../core/dispatch.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { agglayerNetwork, midenHeight, scanAgglayer, type AgglayerExit, type AgglayerScan } from './mint-scan.ts';
+import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
 export { agglayerRoutes };
 export const agglayerBridge = '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582';

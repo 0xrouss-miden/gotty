@@ -8,10 +8,10 @@ import { build, preview } from 'vite';
 import { createWalletClient, erc20Abi, decodeFunctionData, http, isAddressEqual, keccak256, parseAbi, zeroAddress } from 'viem';
 import { directArc, arcRoute, fundingProvider, testnetRoutes } from '@gotty/bridge';
 import { agglayerBridge } from '@gotty/bridge/agglayer';
-import { arcCall } from '../../dist/arc.js';
-import { callFor, spender as circleSpender } from '../../dist/cctp/terms.js';
-import { walletCall } from '../../dist/epoch/chain.js';
-import { compact } from '../../dist/epoch/intent.js';
+import { arcCall } from '../../dist/providers/arc/terms.js';
+import { callFor, spender as circleSpender } from '../../dist/providers/cctp/terms.js';
+import { walletCall } from '../../dist/providers/epoch/chain.js';
+import { compact } from '../../dist/providers/epoch/intent.js';
 
 const identity = ['GuardianKeyDiscovery', 'GuardianLookup', 'GuardianRequest', 'GuardianSession'];
 const miden = 'https://rpc.testnet.miden.io';

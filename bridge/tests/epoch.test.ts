@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { keccak256, toBytes, zeroAddress, zeroHash } from 'viem';
 import { getClaimHash, getCompactTypehash } from '@epoch-protocol/epoch-commons-sdk';
-import { epochRoutes } from '../src/epoch.ts';
-import { BridgeError } from '../src/arc.ts';
+import { epochRoutes } from '../src/providers/epoch/provider.ts';
+import { BridgeError } from '../src/core/errors.ts';
 import { amount, arbiter, compact, fixture, recipient, sender, tag, word } from './epoch-fixture.ts';
 
 const witness = 'address tokenIn,uint256 tokenInAmount,address tokenOut,uint256 minTokenOut,uint256 destinationChainId,' +

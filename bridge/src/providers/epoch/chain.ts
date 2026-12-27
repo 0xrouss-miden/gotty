@@ -3,9 +3,10 @@ import {
   type Hex, type TransactionReceipt,
 } from 'viem';
 import { sepolia } from 'viem/chains';
-import { BridgeError, isHash } from '../arc.ts';
-import type { FundingCall, FundingServices } from '../funding.ts';
-import { logsAt, sourceReceipt } from '../receipt.ts';
+import { BridgeError } from '../../core/errors.ts';
+import { isHash } from '../../core/validation.ts';
+import type { FundingCall, FundingServices } from '../../core/types.ts';
+import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { compact, lockId, lockTag, routeFor, typehash, type EpochRecord, type WalletAction } from './intent.ts';
 
 const abi = parseAbi([
