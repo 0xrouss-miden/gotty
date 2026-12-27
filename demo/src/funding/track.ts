@@ -15,25 +15,6 @@ export type FundingStatus = Omit<ProviderStatus, 'step'> & {
   receipt?: Required<Receipt>;
 };
 
-export async function loadFunding(sender: string, recipient: string) {
-  const raw = localStorage.getItem(fundingKey(sender, recipient));
-  if (raw === null) return;
-  const input = JSON.parse(raw);
-  return (await providerFor(input.route)).parse(input, { sender, recipient });
-}
-
-export function evidence(transfer: FundingRecord) {
-  // For offline display only. Never use these hints to advance a transfer.
-  const state = transfer.state as {
-    action?: string; hash?: Hex; deposit?: { hash?: Hex }; approval?: { hash?: Hex }; approve?: { hash?: Hex };
-  } | null;
-  const valid = (value?: Hex) => value && /^0x[0-9a-f]{64}$/i.test(value) ? value : undefined;
-  return {
-    sourceHash: valid(state?.action === 'deposit' ? state.hash : state?.deposit?.hash),
-    approvalHash: valid(state?.action && state.action !== 'deposit' ? state.hash : (state?.approval ?? state?.approve)?.hash),
-  };
-}
-
 function delivered(status: ProviderStatus): status is Delivery {
   return status.step === 'delivered' && !!status.noteId && /^0x[0-9a-f]{64}$/.test(status.noteId) &&
     status.block !== undefined && Number.isSafeInteger(status.block) && status.block >= 0 && status.block <= 0xffffffff;
@@ -70,7 +51,7 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, transfer: 
   const cached = savedDelivery(key, transfer);
   const existing = cached && savedClaim(key, cached.noteId, wallet.id);
   const provider = await providerFor(transfer.route, transfer.route !== directArc.id || canDiscoverArc(key, transfer));
-  const status = cached && existing ? { ...cached, ...evidence(transfer) }
+  const status = cached && existing ? { ...cached, ...provider.evidence(transfer) }
     : await provider.check(transfer, signal, recoveredHash);
   signal.throwIfAborted();
   if (JSON.stringify(status.transfer) !== JSON.stringify(transfer)) {

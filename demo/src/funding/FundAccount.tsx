@@ -4,9 +4,9 @@ import { BridgeError, directArc, fundingRoute, testnetRoutes, type FundingAction
 import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
 import { formatUnits, type Hex } from 'viem';
 import { describeError, ErrorMessage, Modal } from '../ui/shared.tsx';
-import { archiveFunding, archives, fundingKey, hasFunding, restoreFunding, saveFunding, withFundingPrompt } from './record.ts';
+import { archiveFunding, archives, fundingKey, hasFunding, loadFunding, readFunding, restoreFunding, saveFunding, withFundingPrompt } from './record.ts';
 import { actions, Routes, sourceAmount, Terms } from './terms.tsx';
-import { evidence, loadFunding, matchesClaim, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
+import { matchesClaim, providerFor, reopenClaim, trackFunding, type FundingStatus } from './track.ts';
 import { FundingAccessRequired, fundingWallet, type FundingWallet } from './wallet.ts';
 
 type Props = {
@@ -32,6 +32,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const [hash, setHash] = useState('');
   const [tracked, setStatus] = useState<FundingStatus>();
   const [failure, setFailure] = useState<string | FundingAccessRequired>('');
+  const [unreadable, setUnreadable] = useState<string>();
   const [checkError, setCheckError] = useState('');
   const [busy, setBusy] = useState('');
   const [gas, setGas] = useState<{ fee: bigint; finish: (approved: boolean) => void }>();
@@ -61,19 +62,25 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
     let timer: number | undefined;
     async function read() {
       let repeat = true;
-      let saved: FundingRecord | undefined;
+      let checkpoint: Awaited<ReturnType<typeof readFunding>>;
       try {
-        saved = await loadFunding(sender, wallet.id);
+        checkpoint = await readFunding(sender, wallet.id);
         if (signal.aborted || running.current) return;
-        if (!saved) { setStatus(undefined); setCheckError(''); return; }
-        const next = await trackFunding(wallet, saved, signal);
+        setUnreadable(checkpoint && !checkpoint.saved ? checkpoint.raw : undefined);
+        if (!checkpoint?.saved) {
+          setStatus(undefined);
+          setCheckError(checkpoint ? 'This version cannot read this saved transfer. Keep the original transaction and check your wallet before funding again.' : '');
+          return;
+        }
+        const next = await trackFunding(wallet, checkpoint.saved.transfer, signal);
         if (signal.aborted || running.current) return;
         setStatus(next);
         setCheckError('');
         repeat = ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(next.step);
       } catch {
         if (signal.aborted || running.current) return;
-        setStatus(saved && { step: 'unverified', transfer: saved, ...evidence(saved), message: 'Showing your saved transfer.' });
+        const saved = checkpoint?.saved;
+        setStatus(saved && { step: 'unverified', transfer: saved.transfer, ...saved.evidence, message: 'Showing your saved transfer.' });
         setCheckError('Could not verify the saved transfer. Keep the original transaction and check again.');
       }
       if (!signal.aborted && repeat) timer = window.setTimeout(() => void read(), 6_000);
@@ -139,7 +146,7 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
         ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
         save: (next, previous) => saveFunding(key, next, previous),
       }));
-      setStatus({ transfer: updated, step: 'pending', ...evidence(updated), message: 'Checking your transaction…' });
+      setStatus({ transfer: updated, step: 'pending', ...provider.evidence(updated), message: 'Checking your transaction…' });
     });
   }
 
@@ -148,13 +155,14 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
   const action = step && Object.hasOwn(actions, step) ? step as FundingAction : undefined;
   const done = step === 'claimed';
   const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
-  const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
+  const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : unreadable !== undefined ? 'Saved deposit' : route.chain.name + ' deposit';
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
   const archive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
   // Agglayer advances its scan cursor while the same exit is pending. Keep
   // the dialog open for that exit. The write still compares the full record.
+  const archiveTarget = archive ? transfer : unreadable;
   const archiveId = transfer && route.provider === 'agglayer' && status?.sourceHash
-    ? JSON.stringify([key, route.id, transfer.amount, status.sourceHash]) : JSON.stringify(transfer);
+    ? JSON.stringify([key, route.id, transfer.amount, status.sourceHash]) : JSON.stringify(archiveTarget);
   const confirming = archiving !== undefined && archiving === archiveId;
   function finish() {
     if (!transfer) return;
@@ -228,20 +236,23 @@ export default function FundAccount({ wallet, binding, balance, open, paused, ca
             await reopenClaim(wallet, transfer, status.noteId!, signal);
             claim(status.noteId!, BigInt(transfer.output), route.faucetId);
           })}>Review new claim</button>}
-        {archive && (confirming ? <>
-          <p className="notice info">Archiving does not cancel the original transfer. It may still complete. Check your wallet before funding again. Resume this record from Fund account.</p>
-          <div className="modal-actions">
-            <button className="button secondary" disabled={disabled} onClick={() => setArchiving(undefined)}>Keep tracking</button>
-            <button className="button primary" disabled={disabled} onClick={() => void run('Archiving…', async signal => {
-              await archiveFunding(key, transfer, signal);
-              setStatus(undefined); setArchiving(undefined); setHash(''); setAmount(''); setCheckError('');
-            })}>Confirm archive</button>
-          </div>
-        </> : <button className="text-button" disabled={disabled} onClick={() => setArchiving(archiveId)}>Archive transfer</button>)}
         {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
         {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
           <button className="button primary" disabled={disabled} onClick={finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
       </>}
+        {archiveTarget !== undefined && (confirming ? <>
+          <p className="notice info">Archiving does not cancel the original transfer. It may still complete. Check your wallet before funding again. {unreadable !== undefined
+            ? 'The original data stays in this browser. This version cannot resume it.'
+            : 'Resume this record from Fund account.'}</p>
+          <div className="modal-actions">
+            <button className="button secondary" disabled={disabled} onClick={() => setArchiving(undefined)}>Keep tracking</button>
+            <button className="button primary" disabled={disabled} onClick={() => void run('Archiving…', async signal => {
+              await archiveFunding(key, archiveTarget, signal);
+              setUnreadable(undefined);
+              setStatus(undefined); setArchiving(undefined); setHash(''); setAmount(''); setCheckError('');
+            })}>Confirm archive</button>
+          </div>
+        </> : <button className="text-button" disabled={disabled} onClick={() => setArchiving(archiveId)}>Archive transfer</button>)}
       {busy && !gas && <p role="status"><RefreshCw className="rotating" size={16} /> {busy}</p>}
       {(failure || error || checkError) && <ErrorMessage>
         {error || (failure instanceof FundingAccessRequired ? failure.message : failure) || checkError}

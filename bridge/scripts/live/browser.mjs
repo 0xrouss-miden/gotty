@@ -4,9 +4,9 @@ import { connectMiden, fromTypedDataSigner } from '@gotty/miden';
 import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
 import { directArc, fundingRoute } from '@gotty/bridge';
 import {
-  archiveFunding, archives, fundingKey, reserveClaim, restoreFunding, saveFunding, withFundingPrompt,
+  archiveFunding, archives, fundingKey, loadFunding, reserveClaim, restoreFunding, saveFunding, withFundingPrompt,
 } from '../../../demo/src/funding/record.ts';
-import { loadFunding, providerFor, trackFunding } from '../../../demo/src/funding/track.ts';
+import { providerFor, trackFunding } from '../../../demo/src/funding/track.ts';
 import { savedExecution, saveOperation } from '../../../demo/src/ui/operation-journal.tsx';
 
 let wallet, sender, key, panel, embedded;
