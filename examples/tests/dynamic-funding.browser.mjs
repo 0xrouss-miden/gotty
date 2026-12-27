@@ -208,7 +208,9 @@ test('Fund account isolates identical Arc deposits and frees the slot after an u
   assert.equal(await dialog.getByText('Claim confirmed').count(), 0);
   await archive();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'deposit', 'deposit']);
-  assert.equal(await dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ }).count(), 3);
+  const archived = dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ });
+  await archived.nth(2).waitFor();
+  assert.equal(await archived.count(), 3);
 });
 
 async function embeddedFunding(t) {

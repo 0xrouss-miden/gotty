@@ -137,6 +137,29 @@ test('a differently formatted Arc record can be archived, restored and updated w
   assert.deepEqual(await prompts(), []);
 });
 
+test('a previously unreadable archive reopens only for the exact account and a supported record', async t => {
+  const { page, key, button, dialog, prompts } = await savedArcFixture(t);
+  const saved = JSON.stringify({ ...delivered, sender }, null, 2);
+  await page.evaluate(({ key, saved, input }) => {
+    const records = [saved, JSON.stringify({ ...JSON.parse(saved), recipient: '0x' + '99'.repeat(15) }),
+      JSON.stringify({ ...JSON.parse(saved), nextAction: 'unknown' })];
+    records.forEach((value, i) => {
+      const time = Date.now() + i;
+      localStorage.setItem(key + '/archive/' + time + '/' + i, JSON.stringify({ saved: value, time, unreadable: true }));
+    });
+    sessionStorage.deposited = 'yes';
+    sessionStorage.depositData = input;
+  }, { key, saved, input: arcFixture().state.input });
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  const resume = dialog.getByRole('button', { name: /Resume Arc Testnet USDC · 1 ·/ });
+  await resume.click();
+  await button('Review claim').waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), saved);
+  assert.equal(await page.evaluate(key => Object.keys(localStorage).filter(k => k.startsWith(key + '/archive/')).length, key), 2);
+  assert.deepEqual(await prompts(), []);
+});
+
 test('the dashboard honors a lost claim across archive, reload and a different active transfer', async t => {
   const { page, key, button, prompts, claimFromDashboard, seed, archive } = await savedArcFixture(t);
   await seed(JSON.stringify(delivered));

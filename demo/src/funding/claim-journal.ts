@@ -1,6 +1,6 @@
 import { PilotError, type OperationHandle, type Review } from '@gotty/miden';
 import { parseOperationHandle } from '@gotty/miden/operations';
-import { archives, fundingKey, readFunding, requireCurrent, savedDelivery, withFundingLock } from './transfer-journal.ts';
+import { archives, fundingKey, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer } from './transfer-journal.ts';
 import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type TransferSnapshot } from './transfer-record.ts';
 
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
@@ -37,7 +37,7 @@ function matches(review: Claim, sender: string | undefined, { route, transfer, e
 
 // Only load provider modules for plausible mints. None of these reads may
 // hold up a different tab saving its wallet reply under the account lock.
-async function matchingArchive(items: ReturnType<typeof archives>, evmAddress: string, review: Claim,
+async function matchingArchive(items: ArchivedTransfer[], evmAddress: string, review: Claim,
   sender: string | undefined, signal: AbortSignal) {
   for (const item of items) {
     signal.throwIfAborted();

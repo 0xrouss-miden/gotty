@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { prepareArcDeposit } from '../../bridge/src/index.ts';
 import { depositHash, issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
 import {
-  archiveFunding, archives, finishFunding, fundingKey, indexDelivery, readFunding, restoreFunding, saveFunding, submitFunding,
+  archiveFunding, archives, finishFunding, fundingKey, indexDelivery, readFunding, restoreFunding, resumableArchives,
+  savedDelivery, saveFunding, submitFunding,
 } from '../../demo/src/funding/transfer-journal.ts';
 import { releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
 
@@ -147,6 +148,21 @@ test('a future field or different account cannot be normalized away on reload', 
   }
 });
 
+test('a lowercase EVM sender reopens under its checksum address without changing the saved bytes', async t => {
+  const transfer = { ...deposit, sender: sender.toLowerCase() };
+  const { storage, signal } = journal(t, transfer);
+  const raw = storage.getItem(key);
+  storage.setItem(key + '/delivery', JSON.stringify({ ...delivery, transfer }, null, 2));
+  const reviewed = await readFunding(draft.sender, recipient);
+  assert.equal(reviewed.transfer.sender, draft.sender);
+  assert.equal(reviewed.raw, raw);
+  assert.equal(savedDelivery(key, reviewed.transfer).noteId, noteId);
+  await archiveFunding(key, reviewed, signal);
+  await restoreFunding(sender, recipient, archives(key)[0], signal);
+  assert.equal(storage.getItem(key), raw);
+  assert.equal(typeof await reserveClaim(sender, review, signal), 'function');
+});
+
 test('releasing a formatted claim compares the saved bytes from the status check', async t => {
   const { storage, signal } = journal(t);
   const reviewed = await readFunding(sender, recipient);
@@ -181,4 +197,28 @@ test('a browser without Web Locks can claim unrelated notes and cannot dispatch 
   assert.equal(await reserveClaim(sender, { ...review, amount: 1n }, signal, issuer), undefined);
   await assert.rejects(reserveClaim(sender, review, signal, issuer), /Web Locks/);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
+});
+
+test('older archives marked unreadable are reconsidered only if the current provider validates them', async t => {
+  const { storage, signal } = journal(t);
+  storage.removeItem(key);
+  const archive = (index, record) => {
+    const id = key + '/archive/' + index + '/record';
+    const saved = JSON.stringify(record, null, 2);
+    const raw = JSON.stringify({ saved, time: index, delivery: null, unreadable: true });
+    storage.setItem(id, raw);
+    return { id, raw, saved };
+  };
+  const formatted = archive(1, deposit);
+  const future = archive(2, { ...deposit, action: 'v2' });
+  const unrelated = archive(3, { ...deposit, recipient: issuer });
+  assert.equal(typeof await reserveClaim(sender, review, signal, issuer), 'function');
+  const { items, unavailable } = await resumableArchives(sender, recipient);
+  assert.equal(unavailable, false);
+  assert.deepEqual(items.map(item => item.id), [formatted.id]);
+  await restoreFunding(sender, recipient, items[0], signal);
+  assert.equal(storage.getItem(key), formatted.saved);
+  assert.equal(storage.getItem(future.id), future.raw);
+  assert.equal(storage.getItem(unrelated.id), unrelated.raw);
+  await assert.rejects(reserveClaim(sender, review, signal, issuer), /already has a saved attempt/);
 });

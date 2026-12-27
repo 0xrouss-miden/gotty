@@ -5,8 +5,8 @@ import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
 import { savedExecution } from '../operation-store.ts';
 import {
-  canDiscoverArc, fundingKey, indexDelivery, readFunding, savedDelivery,
-  saveFunding, withFundingPrompt,
+  canDiscoverArc, fundingKey, indexDelivery, readFunding, resumableArchives, savedDelivery,
+  saveFunding, withFundingPrompt, type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { releaseClaim, savedClaim } from './claim-journal.ts';
 import { delivered, sameTransfer, type Delivery, type TransferSnapshot, type UnreadableTransfer } from './transfer-record.ts';
@@ -36,7 +36,12 @@ export function withClaimHistory(tracked?: FundingStatus, history?: readonly His
     : tracked;
 }
 
-export type FundingView = { status?: FundingStatus; unreadable?: UnreadableTransfer; checkError?: string };
+export type FundingView = {
+  status?: FundingStatus;
+  unreadable?: UnreadableTransfer;
+  archived?: ArchivedTransfer[];
+  checkError?: string;
+};
 
 // Reopening, polling and account recovery never enter the wallet submission path.
 export async function readFundingStatus(sender: string, wallet: MidenSession<ProvingMode>, signal: AbortSignal): Promise<FundingView> {
@@ -44,7 +49,11 @@ export async function readFundingStatus(sender: string, wallet: MidenSession<Pro
   try {
     checkpoint = await readFunding(sender, wallet.id);
     signal.throwIfAborted();
-    if (!checkpoint) return {};
+    if (!checkpoint) {
+      const { items, unavailable } = await resumableArchives(sender, wallet.id);
+      signal.throwIfAborted();
+      return { archived: items, checkError: unavailable ? 'Could not load some archived deposits. Checking again…' : undefined };
+    }
     if (!checkpoint.transfer) return {
       unreadable: checkpoint,
       checkError: 'This version cannot read this saved transfer. Keep the original transaction and check your wallet before funding again.',

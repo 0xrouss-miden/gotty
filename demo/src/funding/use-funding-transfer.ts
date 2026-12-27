@@ -6,7 +6,7 @@ import { describeError } from '../ui/shared.tsx';
 import { FundingAccessRequired } from './external-wallet.ts';
 import { fundingWallet, type FundingWallet } from './dynamic-wallet.ts';
 import {
-  archiveFunding, archives, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
+  archiveFunding, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
 } from './transfer-journal.ts';
 import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
 
@@ -37,7 +37,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const sender = binding.selected.address;
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
-  const [{ status: tracked, unreadable, checkError }, setView] = useState<FundingView>({});
+  const [{ status: tracked, unreadable, archived = [], checkError }, setView] = useState<FundingView>({});
   const [failure, setFailure] = useState<string | FundingAccessRequired>('');
   const [busy, setBusy] = useState('');
   const [gas, setGas] = useState<GasReview>();
@@ -56,7 +56,6 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
   const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
   const archiveTarget = canArchive ? status : unreadable;
-  const archived = !pending && !status ? archives(key) : [];
 
   useEffect(() => {
     if (busy || paused) return;

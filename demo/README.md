@@ -49,7 +49,7 @@ If a wallet request was canceled during a reload or a note was claimed on anothe
 
 If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
 
-If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. This version cannot resume an unreadable record. An unrelated public note is still available to claim.
+If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. After an upgrade, **Fund account** checks those archives again. **Resume** appears only for records this version can read for the selected wallet and Miden account. Unrelated public notes remain available to claim.
 
 The [bridge package](../bridge/README.md) calls public RPCs and the selected provider’s Testnet services. The demo stores route, addresses, amounts, quote, transaction checkpoints, delivered note ID and claim handle locally. Keep these records private. Changing browser profiles, devices or origins or clearing site data loses access to this recovery record. NEAR Intents requires mainnet and stays outside this Testnet demo.
 

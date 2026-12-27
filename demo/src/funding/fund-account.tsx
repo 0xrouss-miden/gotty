@@ -62,10 +62,10 @@ export default function FundAccount(props: Props) {
     <div className="form-stack funding">
       {(!pending || status) && <FundingRoutes route={route} disabled={disabled} select={pending ? undefined : funding.selectRoute} />}
       {!status && !pending && <DepositForm key={route.id} route={route} disabled={disabled} feeMissing={feeMissing} review={funding.review} />}
-      {funding.archived.map(item => {
+      {!pending && !status && funding.archived.map(item => {
         const previous = testnetRoutes.find(r => r.id === item.route);
         return previous && <button className="button secondary" key={item.id} disabled={disabled} onClick={() => funding.restore(item)}>
-          Resume {previous.chain.name} {previous.symbol} · {new Date(item.time).toLocaleString()}
+          Resume {previous.chain.name} {previous.symbol} · {formatUnits(BigInt(item.amount), previous.decimals)} · {new Date(item.time).toLocaleString()}
         </button>;
       })}
       {feeMissing && (!pending || editable) && <p className="notice info">Fund USDCx through Circle first to cover Miden claim fees.</p>}

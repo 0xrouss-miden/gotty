@@ -30,9 +30,12 @@ export function sameTransfer(left: FundingRecord, right: FundingRecord) {
 }
 
 function matchesRecord(input: unknown, transfer: FundingRecord) {
+  // Providers return the checksummed spelling of a valid lowercase sender.
+  if (!input || typeof input !== 'object' || !('sender' in input)) return false;
+  const record = input.sender === transfer.sender.toLowerCase() ? { ...input, sender: transfer.sender } : input;
   // Don't silently discard unknown fields when a newer host wrote the record.
   const expected = stored(transfer);
-  const json = sortedJson(input);
+  const json = sortedJson(record);
   return json === sortedJson(expected) || (expected !== transfer && json === sortedJson(transfer));
 }
 

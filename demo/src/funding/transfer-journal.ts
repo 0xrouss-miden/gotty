@@ -103,20 +103,39 @@ const archiveIds = (key: string) => Object.keys(localStorage).filter(id => id.st
 
 function readArchive(id: string) {
   try {
-    const raw = localStorage.getItem(id)!;
+    const raw = localStorage.getItem(id);
+    if (raw === null) return;
     const { saved, time, unreadable, delivery } = JSON.parse(raw);
-    if (unreadable || typeof saved !== 'string') return;
+    if (typeof saved !== 'string') return;
     const { route, amount, output = amount } = JSON.parse(saved);
-    if (typeof route === 'string' && typeof amount === 'string' && typeof time === 'number') {
-      return { id, raw, time, route, amount, output, saved, delivery: typeof delivery === 'string' ? delivery : null };
+    if (typeof route === 'string' && typeof amount === 'string' && typeof output === 'string' &&
+        typeof time === 'number' && Number.isSafeInteger(time) && time >= 0 && time <= 8_640_000_000_000_000) {
+      return { id, raw, time, route, amount, output, saved, unreadable: Boolean(unreadable),
+        delivery: typeof delivery === 'string' ? delivery : null };
     }
   } catch { /* Leave damaged entries intact, without hiding other deposits. */ }
 }
 
-export function archives(key: string) {
+export type ArchivedTransfer = NonNullable<ReturnType<typeof readArchive>>;
+
+export function archives(key: string): ArchivedTransfer[] {
   try {
     return archiveIds(key).sort().reverse().map(readArchive).filter(item => item !== undefined);
   } catch { return []; }
+}
+
+// A previous version may have marked a valid transfer unreadable. Check the
+// original bytes against today's provider and both owners before offering it.
+export async function resumableArchives(sender: string, recipient: string) {
+  const entries = archives(fundingKey(sender, recipient));
+  const checks = await Promise.allSettled(entries.map(item => decodeTransfer(item.saved, sender, recipient)));
+  return {
+    items: entries.filter((_, i) => {
+      const check = checks[i];
+      return check.status === 'fulfilled' && check.value !== undefined;
+    }),
+    unavailable: checks.some(check => check.status === 'rejected'),
+  };
 }
 
 // Arc's event has no attempt ID. Once two attempts might overlap, only the
@@ -124,7 +143,7 @@ export function archives(key: string) {
 export function canDiscoverArc(key: string, transfer: FundingRecord) {
   return !localStorage.getItem(resumedKey(key)) && archiveIds(key).every(id => {
     const item = readArchive(id);
-    return item && (item.route !== transfer.route || item.amount !== transfer.amount);
+    return item && !item.unreadable && (item.route !== transfer.route || item.amount !== transfer.amount);
   });
 }
 
@@ -139,7 +158,7 @@ export function archiveFunding(key: string, record: TransferSnapshot | Unreadabl
   }));
 }
 
-export async function restoreFunding(sender: string, recipient: string, archive: ReturnType<typeof archives>[number], signal: AbortSignal) {
+export async function restoreFunding(sender: string, recipient: string, archive: ArchivedTransfer, signal: AbortSignal) {
   const key = fundingKey(sender, recipient);
   if (!archive.id.startsWith(archivePrefix(key))) throw new PilotError('Choose this account’s archived deposit.');
   const { saved, delivery } = JSON.parse(archive.raw);
