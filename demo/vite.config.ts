@@ -1,6 +1,15 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { reportClientWarnings } from '../scripts/client-build';
+import project from '../tsconfig.json';
+
+// Exact matches keep the root alias from swallowing private package subpaths.
+const bridgeAliases = Object.entries(project.compilerOptions.paths)
+  .filter(([name]) => name === '@gotty/bridge' || name.startsWith('@gotty/bridge/'))
+  .map(([name, [source]]) => ({
+    find: new RegExp('^' + name + '$'),
+    replacement: fileURLToPath(new URL('../' + source, import.meta.url)),
+  }));
 
 export default defineConfig(({ command }) => ({
   plugins: [reportClientWarnings()],
@@ -14,16 +23,12 @@ export default defineConfig(({ command }) => ({
   },
   resolve: {
     alias: command === 'serve'
-      ? {
-          '@gotty/miden': fileURLToPath(new URL('../sdk/src', import.meta.url)),
-          '@gotty/bridge/near/server': fileURLToPath(new URL('../bridge/src/providers/near/server.ts', import.meta.url)),
-          ...Object.fromEntries(['agglayer', 'cctp', 'epoch', 'near'].map(provider => [
-            '@gotty/bridge/' + provider, fileURLToPath(new URL('../bridge/src/providers/' + provider + '/provider.ts', import.meta.url)),
-          ])),
-          '@gotty/bridge': fileURLToPath(new URL('../bridge/src/index.ts', import.meta.url)),
+      ? [
+          { find: '@gotty/miden', replacement: fileURLToPath(new URL('../sdk/src', import.meta.url)) },
+          ...bridgeAliases,
           // The packaged import map points at dist, which doesn't exist on a fresh checkout.
-          '#session-store': fileURLToPath(new URL('../sdk/src/miden/account/store-browser.ts', import.meta.url)),
-        }
+          { find: '#session-store', replacement: fileURLToPath(new URL('../sdk/src/miden/account/store-browser.ts', import.meta.url)) },
+        ]
       : undefined,
     dedupe: ['react', 'react-dom', '@gotty/miden', '@miden-sdk/miden-sdk'],
   },

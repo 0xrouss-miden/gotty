@@ -22,3 +22,8 @@ test('legacy Arc refusal errors retain their identity across providers', () => {
   assert.equal(bridge.ArcRequestDeclined, bridge.WalletRequestDeclinedError);
   assert.ok(new bridge.ArcRequestDeclined() instanceof bridge.BridgeError);
 });
+
+test('Arc is available at the package root and has no separate subpath', async () => {
+  assert.equal(typeof bridge.createArcProvider, 'function');
+  await assert.rejects(import('@gotty/bridge/arc'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+});
