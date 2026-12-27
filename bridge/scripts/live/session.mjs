@@ -44,9 +44,8 @@ export async function checkDeposit({ route, amount, fee, output }, call, input, 
   }
 }
 
-// These callbacks sign only the active step, once. Signed bytes and keys stay
-// in the Node process. Never forward a provider error that might contain them.
-async function signSource(account, action, call, input, recipient) {
+// Both the local and embedded fixtures check the exact call before prompting.
+export async function checkSource(account, action, call, input, recipient) {
   const { route, amount, fee, step } = action;
   const { chain } = route;
   assert.ok(testnetRoutes.includes(route) && chain.testnet && chain.id === call.chainId);
@@ -62,6 +61,10 @@ async function signSource(account, action, call, input, recipient) {
     assert.equal(step, 'deposit');
     await checkDeposit(action, call, input, { sender: account.address, recipient });
   }
+}
+
+async function signSource(account, route, call) {
+  const { chain } = route;
   const evm = createWalletClient({ account, chain, transport: http(undefined, { retryCount: 0 }) });
   assert.equal(await evm.getChainId(), chain.id);
   const request = await evm.prepareTransactionRequest({
@@ -92,117 +95,136 @@ export async function launch(account) {
     const origin = app.resolvedUrls.local[0];
     context = await chromium.launchPersistentContext('', { channel: 'chrome', headless: true, serviceWorkers: 'block' });
     const page = await context.newPage();
-    const counts = { sourceSigns: 0, broadcasts: 0, claims: 0, submissions: 0, reloads: 0 };
-    let active, signed, claim, owner, lastHash;
-    const local = frame => frame === page.mainFrame() && frame.url() === origin;
-    const bind = (name, fn) => page.exposeBinding(name, async ({ frame }, ...args) => {
-      assert.ok(local(frame));
-      try { return await fn(...args); }
-      catch { throw new Error('Rejected test action ' + name); }
-    });
-    await page.route('**/*', async route => {
-      const request = route.request();
-      const url = new URL(request.url());
-      if (url.origin === new URL(origin).origin) return route.continue();
-      if (!allowed.has(url.origin)) return route.abort();
-      if (url.origin === miden && request.method() === 'POST' && url.pathname.includes('/Submit')) {
-        if (!claim?.signed || !claim.tx || claim.sent) return route.abort();
-        claim.sent = true;
-        counts.submissions++;
-        // Relay the original once and intentionally lose just the answer.
-        try {
-          const reply = await route.fetch({ maxRetries: 0, maxRedirects: 0, timeout: 90000 });
-          claim.submitted = reply.ok();
-        } finally { await route.abort('failed'); }
-        return;
-      }
-      return route.continue();
-    });
-    await bind('testReview', (proposal, fee) => {
-      assert.ok(active?.step === 'claim' && !claim && fee >= 0n && fee <= 100_000n);
-      claim = { proposal, fee };
-    });
-    await bind('testCheckpoint', (proposal, tx) => {
-      assert.ok(active?.step === 'claim' && claim?.proposal === proposal);
-      if (tx) {
-        assert.ok(claim.signed && (!claim.tx || claim.tx === tx));
-        claim.tx = tx;
-      } else claim.saved = true;
-    });
-    await bind('testSignature', data => {
-      if (data.primaryType === 'MidenTransaction') {
-        assert.ok(active?.step === 'claim' && claim?.saved && !claim.signed);
-        assert.equal(data.message.txSummaryHash.toLowerCase(), claim.proposal.toLowerCase());
-        claim.signed = true;
-        counts.claims++;
-      } else assert.ok(identity.includes(data.primaryType));
-      return account.signTypedData(data);
-    });
-    await bind('testSignSource', async (call, input) => {
-      assert.ok(active && !signed && !active.requested);
-      active.requested = true;
-      signed = await signSource(account, active, call, input, owner);
-      counts.sourceSigns++;
-      return signed.hash;
-    });
-    await bind('testBroadcast', async hash => {
-      assert.ok(active && signed?.hash === hash);
-      const send = signed.send;
-      signed = undefined;
-      counts.broadcasts++;
-      const result = await send();
-      assert.equal(result.toLowerCase(), hash);
-      lastHash = hash;
-      return result;
-    });
-
-    const call = (name, input) => page.evaluate(([name, value]) => window.testnet[name](value), [name, input]);
-    const connect = async () => {
-      if (owner) { await page.reload(); counts.reloads++; }
-      else await page.goto(origin);
-      await page.waitForFunction(() => window.testnet !== undefined);
-      const state = await call('connect', account.address);
-      if (owner) assert.ok(state.id === owner && state.restored);
-      owner = state.id;
-      return state;
-    };
-    async function perform(action) {
-      assert.ok(!active);
-      active = { ...action };
-      lastHash = undefined;
-      try {
-        if (action.step === 'claim') {
-          await call('claim', { amount: action.output, faucet: action.route.faucetId, note: action.note, settlement: action.settlement });
-          assert.ok(claim?.submitted && claim.tx);
-          return { txId: claim.tx, fee: claim.fee };
-        }
-        await call('submit', { ...action, route: action.route.id });
-        if (action.step !== 'allocate') assert.ok(lastHash);
-        return lastHash;
-      } finally { active = undefined; }
-    }
-    function complete(txId) {
-      assert.ok(!active && claim?.submitted && claim.tx === txId);
-      claim = undefined;
-    }
-    async function verifyPanel({ source, included, txId, settlement }) {
-      await call('showPanel');
-      try {
-        const deposit = page.getByRole('link', { name: 'View deposit' });
-        await deposit.waitFor({ timeout: 45_000 });
-        assert.ok((await deposit.getAttribute('href')).endsWith('/tx/' + source));
-        if (included || settlement) {
-          const name = settlement ? 'View Miden transaction' : 'Block ' + included;
-          const link = page.getByRole('link', { name });
-          await link.waitFor({ timeout: 45_000 });
-          assert.ok((await link.getAttribute('href')).endsWith('/tx/' + (settlement ?? txId)));
-          assert.equal(await page.getByRole('button', { name: 'Review claim' }).count(), 0);
-        }
-      } finally { await call('hidePanel'); }
-    }
-    return { close, connect, perform, counts, call, complete, verifyPanel };
+    return await attachSession({ page, origin, account, close });
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+export async function attachSession({ page, origin, account, close, embedded }) {
+  const counts = { sourceSigns: 0, broadcasts: 0, claims: 0, submissions: 0, reloads: 0 };
+  let active, signed, claim, owner, lastHash;
+  const local = frame => frame === page.mainFrame() && frame.url() === origin;
+  const bind = (name, fn) => page.exposeBinding(name, async ({ frame }, ...args) => {
+    assert.ok(local(frame));
+    try { return await fn(...args); }
+    catch { throw new Error('Rejected test action ' + name); }
+  });
+  // The sandbox runner already serves an isolated bundle and needs Dynamic's
+  // own authentication endpoints. Intercept only Miden submissions there.
+  await page.route(embedded ? miden + '/**' : '**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === new URL(origin).origin) return route.continue();
+    if (!allowed.has(url.origin)) return route.abort();
+    if (url.origin === miden && request.method() === 'POST' && url.pathname.includes('/Submit')) {
+      if (!claim?.signed || !claim.tx || claim.sent) return route.abort();
+      claim.sent = true;
+      counts.submissions++;
+      // Relay the original once and intentionally lose just the answer.
+      try {
+        const reply = await route.fetch({ maxRetries: 0, maxRedirects: 0, timeout: 90000 });
+        claim.submitted = reply.ok();
+      } finally { await route.abort('failed'); }
+      return;
+    }
+    return route.continue();
+  });
+  await bind('testReview', (proposal, fee) => {
+    assert.ok(active?.step === 'claim' && !claim && fee >= 0n && fee <= (embedded?.claimFeeLimit ?? 100_000n));
+    claim = { proposal, fee };
+  });
+  await bind('testCheckpoint', (proposal, tx) => {
+    assert.ok(active?.step === 'claim' && claim?.proposal === proposal);
+    if (tx) {
+      assert.ok(claim.signed && (!claim.tx || claim.tx === tx));
+      claim.tx = tx;
+    } else claim.saved = true;
+  });
+  await bind('testSignature', data => {
+    if (data.primaryType === 'MidenTransaction') {
+      assert.ok(active?.step === 'claim' && claim?.saved && !claim.signed);
+      assert.equal(data.message.txSummaryHash.toLowerCase(), claim.proposal.toLowerCase());
+      claim.signed = true;
+      counts.claims++;
+    } else assert.ok(identity.includes(data.primaryType));
+    if (!embedded) return account.signTypedData(data);
+  });
+  await bind('testSignSource', async (call, input) => {
+    assert.ok(active && !signed && !active.requested);
+    active.requested = true;
+    await checkSource(account, active, call, input, owner);
+    if (embedded) return embedded.checkTerms(active);
+    signed = await signSource(account, active.route, call);
+    counts.sourceSigns++;
+    return signed.hash;
+  });
+  await bind('testBroadcast', async hash => {
+    if (embedded) {
+      assert.ok(active?.requested && !lastHash && !signed);
+      embedded.checkHash(active.step, hash);
+      counts.sourceSigns++;
+      lastHash = hash;
+      return;
+    }
+    assert.ok(active && signed?.hash === hash);
+    const send = signed.send;
+    signed = undefined;
+    counts.broadcasts++;
+    const result = await send();
+    assert.equal(result.toLowerCase(), hash);
+    lastHash = hash;
+    return result;
+  });
+
+  const call = (name, input) => page.evaluate(([name, value]) => window.testnet[name](value), [name, input]);
+  const connect = async () => {
+    if (owner) { await page.reload(); counts.reloads++; }
+    else if (!embedded) await page.goto(origin);
+    await page.waitForFunction(() => window.testnet !== undefined);
+    if (owner && embedded) await embedded.restore();
+    const state = await call('connect', account.address);
+    if (owner) assert.ok(state.id === owner && state.restored);
+    owner = state.id;
+    return state;
+  };
+  async function perform(action) {
+    assert.ok(!active);
+    embedded?.begin(action);
+    active = { ...action };
+    lastHash = undefined;
+    try {
+      if (action.step === 'claim') {
+        await call('claim', { amount: action.output, faucet: action.route.faucetId, note: action.note, settlement: action.settlement });
+        assert.ok(claim?.submitted && claim.tx);
+        return { txId: claim.tx, fee: claim.fee };
+      }
+      await call('submit', { ...action, route: action.route.id });
+      if (action.step !== 'allocate') assert.ok(lastHash);
+      if (embedded) counts.broadcasts++;
+      return lastHash;
+    } finally { active = undefined; embedded?.end(); }
+  }
+  function complete(txId) {
+    assert.ok(!active && claim?.submitted && claim.tx === txId);
+    if (embedded) console.log('Verified the recovered Miden transaction', txId);
+    claim = undefined;
+  }
+  async function verifyPanel({ source, included, txId, settlement }) {
+    await call('showPanel');
+    try {
+      const deposit = page.getByRole('link', { name: 'View deposit' });
+      await deposit.waitFor({ timeout: 45_000 });
+      assert.ok((await deposit.getAttribute('href')).endsWith('/tx/' + source));
+      if (included || settlement) {
+        const name = settlement ? 'View Miden transaction' : 'Block ' + included;
+        const link = page.getByRole('link', { name });
+        await link.waitFor({ timeout: 45_000 });
+        assert.ok((await link.getAttribute('href')).endsWith('/tx/' + (settlement ?? txId)));
+        assert.equal(await page.getByRole('button', { name: 'Review claim' }).count(), 0);
+      }
+    } finally { await call('hidePanel'); }
+  }
+  return { close, connect, perform, counts, call, complete, verifyPanel };
 }

@@ -1,5 +1,5 @@
-// The same journal, receipt matching and claim recovery as the demo. Only the
-// disposable signer lives outside Chrome. No source or Miden RPC is mocked.
+// The same journal, receipt matching and claim recovery as the demo. No
+// source or Miden RPC is mocked. The Dynamic fixture supplies its own wallet.
 import { connectMiden, fromTypedDataSigner } from '@gotty/miden';
 import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
 import { directArc, fundingRoute } from '@gotty/bridge';
@@ -9,7 +9,11 @@ import {
 import { loadFunding, providerFor, trackFunding } from '../../../demo/src/funding/track.ts';
 import { savedExecution, saveOperation } from '../../../demo/src/ui/operation-journal.tsx';
 
-let wallet, sender, key, panel;
+let wallet, sender, key, panel, embedded;
+export function useEmbeddedWallet(binding) {
+  check(!wallet && !embedded);
+  embedded = binding;
+}
 const checkpoint = 'testnet-run/';
 const load = () => loadFunding(sender, wallet.id);
 
@@ -29,12 +33,13 @@ window.testnet = {
     sender = address;
     const owner = checkpoint + address;
     const previous = localStorage.getItem(owner);
-    const signer = fromTypedDataSigner({ address, async signTypedData(data, signal, beforePrompt) {
+    const signer = embedded?.signer ?? fromTypedDataSigner({ address, async signTypedData(data, signal, beforePrompt) {
       signal.throwIfAborted();
       await beforePrompt?.();
       signal.throwIfAborted();
       return window.testSignature(data);
     } });
+    check(signer.address.toLowerCase() === address.toLowerCase());
     wallet = await connectMiden({
       wallet: signer, signal: new AbortController().signal, accountId: previous ?? undefined, noteFaucets: 'all',
       reconnect: { profile: 'bridge-test-' + address, session: 'testnet' },
@@ -73,8 +78,7 @@ window.testnet = {
     const current = await load();
     check(current?.route === route && BigInt(current.amount) === amount && ['approve', 'deposit', 'allocate'].includes(step));
     const provider = await providerFor(route);
-    await withFundingPrompt(key, () => provider.submit(current, step, {
-      signal: wallet.signal, save: (next, previous) => saveFunding(key, next, previous),
+    const source = embedded?.source(current, step, key) ?? {
       async prepareWallet(from, signal, call) {
         signal.throwIfAborted();
         check(from.toLowerCase() === sender.toLowerCase() && call.chainId === fundingRoute(route).chain.id);
@@ -87,6 +91,9 @@ window.testnet = {
         check(localStorage.getItem(key).includes(hash));
         return window.testBroadcast(hash);
       },
+    };
+    await withFundingPrompt(key, () => provider.submit(current, step, {
+      signal: wallet.signal, save: (next, previous) => saveFunding(key, next, previous), ...source,
     }));
   },
   async claim({ note, faucet, amount, settlement }) {

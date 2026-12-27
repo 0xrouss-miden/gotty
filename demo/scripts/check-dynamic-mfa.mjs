@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 import { build, loadEnv } from 'vite';
 
-const { values } = parseArgs({ options: { live: { type: 'boolean' } } });
+const { values } = parseArgs({ options: { live: { type: 'boolean' }, arc: { type: 'boolean' } } });
 const origin = 'http://localhost:5173/';
 const environmentId = loadEnv('production', 'demo', 'VITE_DYNAMIC_ENVIRONMENT_ID').VITE_DYNAMIC_ENVIRONMENT_ID;
 const otp = values.live && loadEnv('production', 'demo', 'GOTTY_DYNAMIC_TEST_OTP').GOTTY_DYNAMIC_TEST_OTP;
@@ -19,28 +19,41 @@ if (!environmentId) {
   try {
     // Serve only the test bundle to this fresh browser. No server, demo build
     // output, real profile, screenshots, traces, or credentials in the bundle.
-    const input = fileURLToPath(new URL('./mfa-browser.mjs', import.meta.url));
+    const input = fileURLToPath(new URL(values.arc ? './mfa-arc-browser.mjs' : './mfa-browser.mjs', import.meta.url));
     const { output } = await build({ configFile: false, envDir: false, publicDir: false, logLevel: 'error',
-      worker: { format: 'es' }, build: { write: false, target: 'esnext',
+      worker: { format: 'es' }, resolve: { dedupe: ['@miden-sdk/miden-sdk', '@gotty/miden'] },
+      build: { write: false, target: 'esnext',
         rollupOptions: { input, output: { entryFileNames: 'check.js' } } } });
     const files = new Map(output.map(file => [file.fileName, file.type === 'chunk' ? file.code : file.source]));
     stage = 'starting Chrome';
     browser = await chromium.launch({ channel: 'chrome', headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    await page.route(origin + '**', async route => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    await context.route(origin + '**', async route => {
       const file = new URL(route.request().url()).pathname.slice(1);
       if (!file) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><script type="module" src="/check.js"></script>' });
       const body = files.get(file);
       if (!body) return route.abort();
       return route.fulfill({ contentType: file.endsWith('.wasm') ? 'application/wasm' : 'text/javascript', body });
     });
-    timeout = setTimeout(() => void browser.close(), 210000);
-    await page.goto(origin);
+    timeout = setTimeout(() => void browser.close(), values.arc && values.live ? 45 * 60_000 : 210000);
+    const root = await context.newPage();
+    await root.goto(origin);
+    let page = root;
+    if (values.arc) {
+      await root.waitForFunction(() => !!window.pair);
+      const popup = root.waitForEvent('popup');
+      await root.evaluate(() => { window.open('/', '_blank'); });
+      page = await popup;
+    }
     await page.waitForFunction(() => !!window.checkSandbox);
     stage = 'checking sandbox, TOTP and Wallet Sign settings';
     await page.evaluate(id => window.checkSandbox(id), environmentId);
     console.log('Confirmed a signed-out Dynamic sandbox with TOTP and Wallet Sign protection.');
-    if (values.live) {
+    if (values.arc && values.live) {
+      stage = 'the funded Arc Testnet transfer';
+      const { testArc } = await import('./mfa-arc.mjs');
+      await testArc({ page, origin, environmentId, otp });
+    } else if (values.live) {
       stage = 'sandbox test account login';
       const result = await page.evaluate(async code => {
         try { return await window.runTest(code); }

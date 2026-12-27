@@ -26,13 +26,14 @@ export async function testAuthenticator(uri, now = Date.now, wait = ms => new Pr
   };
 }
 
-export function assertSandbox(client) {
+export function assertSandbox(client, expectedUserId) {
   const settings = client.projectSettings;
   const mfa = settings?.security?.mfa;
-  if (settings?.environmentName !== 'sandbox' || client.user || !mfa?.enabled ||
+  const unexpectedUser = expectedUserId ? client.user?.id !== expectedUserId : !!client.user;
+  if (settings?.environmentName !== 'sandbox' || unexpectedUser || !mfa?.enabled ||
       !mfa.methods?.some(method => method.type === 'totp' && method.enabled) ||
       !mfa.actions?.some(item => item.action === 'wallet.waas.sign' && item.required)) {
-    throw new Error('Expected a signed-out Dynamic sandbox with TOTP and Wallet Sign protection.');
+    throw new Error('Expected the original sandbox session with TOTP and Wallet Sign protection.');
   }
 }
 

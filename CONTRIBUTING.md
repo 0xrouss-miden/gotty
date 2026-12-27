@@ -78,6 +78,10 @@ They leave out wallet app screens, a physical phone, live MFA and accounts creat
 
 Run `npm run check:dynamic-mfa -- --live` for one new sandbox test identity. It pairs a fresh test authenticator, signs in again and counts login and signing challenges separately. It cancels the first signing challenge, then checks one Gotty identity signature with the embedded wallet. The runner signs out and closes the temporary browser. The sandbox may retain a test user and wallet. The check makes no payment. A missing factor or a signature without the required challenge fails the check.
 
+For a funded run, first use `npm run check:dynamic-mfa -- --arc` to check the sandbox without signing in. With explicit authorization for the transfer, run `npm run check:dynamic-mfa -- --arc --live`. After the first reload, fund the printed disposable address with at least 0.55 USDC on [Arc Testnet](https://faucet.circle.com/) within 20 minutes. The test approves exactly 0.5 USDC and deposits it to the same wallet's Miden account through Circle xReserve. It caps total Arc gas at 0.05 test USDC and the Miden claim fee at 0.001 test USDCx.
+
+The test uses the demo's Dynamic embedded wallet and requires authenticator verification for the approval, deposit and claim. It reloads after each Arc transaction, forwards the claim once, discards the reply and checks the same claim after two more reloads. A separate page keeps the disposable authenticator in memory. Ending the run discards access to the wallet and any remaining test funds. If Test Accounts was enabled for this run, restore its previous setting and remove the temporary code.
+
 ### Check live bridge transfers
 
 Use only disposable Testnet assets. Run the preflight above to list route IDs. For a funded check, specify the routes in order, starting with a Circle route to cover Miden fees. For example, to check Arc and then Agglayer ETH, run
