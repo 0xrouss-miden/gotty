@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { keccak256, toBytes, zeroAddress, zeroHash } from 'viem';
+import { encodeFunctionData, erc20Abi, keccak256, toBytes, zeroAddress, zeroHash } from 'viem';
 import { getClaimHash, getCompactTypehash } from '@epoch-protocol/epoch-commons-sdk';
 import { epochRoutes } from '../src/providers/epoch/provider.ts';
 import { BridgeError } from '../src/core/errors.ts';
@@ -146,6 +146,23 @@ test('Epoch guards the source chain, partial approvals, deployment drift and wit
   state.health.compactExpirySeconds++;
   await assert.rejects(f.submit('approve'), /timing/);
   assert.equal(state.calls.length, 1);
+});
+
+test('Epoch keeps a wallet-adjusted reset as the approval after depositing and reloading', async () => {
+  const f = fixture();
+  const { state } = f;
+  state.allowance = 1n;
+  await f.begin();
+  await f.submit('reset');
+  state.txs[0].call.data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [compact, amount] });
+  state.block++;
+  state.allowance = amount;
+  const ready = await f.check();
+  assert.equal(ready.step, 'deposit');
+  assert.equal(ready.approvalHash, word(1));
+  await f.submit('deposit');
+  assert.deepEqual(f.connect().evidence(f.load()), { depositAttempted: true, sourceHash: word(2), approvalHash: word(1) });
+  assert.equal((await f.check()).approvalHash, word(1));
 });
 
 test('Epoch rechecks quote expiry after wallet preparation', async t => {
