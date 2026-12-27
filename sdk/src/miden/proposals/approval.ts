@@ -7,7 +7,7 @@ import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/clien
 import {
   AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError,
 } from '../errors.ts';
-import { approvalReadError, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
+import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { checkClaimUnspent } from '../notes/private.ts';
@@ -172,7 +172,8 @@ export class ReviewApproval {
       const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
       if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
       if (this.#current === current) this.#current = undefined;
-      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired');
+      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired',
+        isFreshProposal(draft) ? proposal.id : undefined);
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);

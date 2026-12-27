@@ -32,6 +32,11 @@ export interface ReviewedProposal {
   noteFile?: { id: string; bytes: Uint8Array };
 }
 
+/** Only this state rules out an earlier approval or publication by this review. */
+export function isFreshProposal(draft: ReviewedProposal) {
+  return !draft.published && !draft.publicationUnknown && !draft.signed && !draft.proposal.signatures.length;
+}
+
 /** Export the specific private output committed by the summary without a note lookup. */
 function expectedPrivateP2id(request: TransactionRequest, summary: TransactionSummary, boundBlockNum: number) {
   return withNativeHandles(own => {
@@ -248,8 +253,7 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
       check();
       // Only a refusal of this fresh, offline approval rules out an earlier Guardian write.
       // Session authentication and retries may be refused after the spending signature reached Guardian.
-      if (!draft.published && !draft.publicationUnknown && !proposal.signatures.length &&
-          error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
+      if (isFreshProposal(draft) && error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
         throw new SpendingSignatureRejectedError(proposal.id, error);
       }
       throw error;

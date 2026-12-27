@@ -2,13 +2,16 @@ export class PilotError extends Error {}
 
 export class ReviewExpiredError extends PilotError {
   readonly code: 'review_expired' | 'recovery_block_reached';
+  /** Present only for a fresh proposal that expired before signing or publication. */
+  readonly unsignedProposalId?: string;
 
-  constructor(code: ReviewExpiredError['code']) {
+  constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string) {
     super(code === 'recovery_block_reached'
       ? 'The payment has reached its recovery block. Choose a later block and review it again.'
       : 'The review expired. Prepare the transaction again.');
     this.name = 'ReviewExpiredError';
     this.code = code;
+    if (unsignedProposalId !== undefined) this.unsignedProposalId = unsignedProposalId;
   }
 }
 

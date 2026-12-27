@@ -32,7 +32,8 @@ declare module '@gotty/previous/miden/errors' {
   }
   export class ReviewExpiredError extends PilotError {
       readonly code: 'review_expired' | 'recovery_block_reached';
-      constructor(code: ReviewExpiredError['code']);
+      readonly unsignedProposalId?: string;
+      constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string);
   }
   export class LocalProverUnavailableError extends PilotError {
       readonly code = "local_prover_unavailable";

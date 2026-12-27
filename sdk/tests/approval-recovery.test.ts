@@ -6,6 +6,7 @@ import {
   GuardianHttpClient, GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta,
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import { ReviewExpiredError } from '@gotty/miden/miden/errors';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
@@ -25,6 +26,38 @@ test('a spending prompt still needs its reservation after the final height check
     checked = true;
     if (lost) throw failure;
   }), error => error === failure);
+  assert.equal(approvals.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+test('expiry after reservation identifies only a fresh, unpublished claim', async t => {
+  const { session, controls, chain, device, secondId, receive, header, drafts, otherDraft, approvals, post } =
+    await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  let tip = header.blockNum();
+  const writes = post.mock.callCount();
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) =>
+    block === undefined && tip !== header.blockNum() ? { blockNum: () => tip } : header);
+  for (const published of [true, false]) {
+    // The fixture starts with a proposal for this input already on Guardian.
+    if (!published) drafts.delete(otherDraft.id);
+    tip = header.blockNum();
+    const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+    assert.equal(review.id === otherDraft.id, published);
+    const expiry = review.expiresAt;
+    assert.ok(expiry !== undefined);
+    await assert.rejects(session.authorize(review.id, undefined, undefined, operation => {
+      assert.equal(operation.proposalId, review.id);
+      tip = expiry;
+    }), error => {
+      assert.ok(error instanceof ReviewExpiredError);
+      assert.equal(error.code, 'review_expired');
+      assert.equal(error.unsignedProposalId, published ? undefined : review.id);
+      return true;
+    });
+    assert.equal(tip, expiry);
+  }
   assert.equal(approvals.mock.callCount(), 0);
   assert.equal(post.mock.callCount(), writes);
 });
@@ -199,6 +232,8 @@ test('approval recovery rechecks the account on the issuing device', async t => 
         assert.equal(post.mock.callCount(), createsBefore);
         assert.match(result.message, /review expired/i);
         assert.equal(result.code, 'review_expired');
+        assert.equal(result.unsignedProposalId, undefined);
+        assert.equal(approvals.mock.callCount(), signedBefore + 1);
       } else if (boundary !== 'concurrent unsigned proposal') {
         const send = t.mock.method(guardianApi, 'pushDeltaProposal');
         send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });
