@@ -72,6 +72,12 @@ These checks need no phone, funded wallet or manual step. Set `GOTTY_SDK_TARBALL
 
 They leave out wallet app screens, a physical phone, live MFA and accounts created by an earlier version.
 
+### Test Dynamic signing MFA
+
+`npm run check:dynamic-mfa` checks the demo's public sandbox settings in a fresh Chrome profile. It stops before login. To automate a specifically authorized live MFA test, provide the sandbox's static [Dynamic Test Accounts](https://dynamic-docs.mintlify.app/docs/platform/console/test-accounts) code as `GOTTY_DYNAMIC_TEST_OTP` in the test environment or the ignored `demo/.env.local`. Keep it out of `VITE_` variables, command arguments, chat and logs. Never supply a personal code.
+
+Run `npm run check:dynamic-mfa -- --live` for one new sandbox test identity. It pairs a fresh test authenticator, signs in again and counts login and signing challenges separately. It cancels the first signing challenge, then checks one Gotty identity signature with the embedded wallet. The runner signs out and closes the temporary browser. The sandbox may retain a test user and wallet. The check makes no payment. A missing factor or a signature without the required challenge fails the check.
+
 ### Check live bridge transfers
 
 Use only disposable Testnet assets. Run the preflight above to list route IDs. For a funded check, specify the routes in order, starting with a Circle route to cover Miden fees. For example, to check Arc and then Agglayer ETH, run
