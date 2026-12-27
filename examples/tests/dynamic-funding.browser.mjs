@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { keccak256 } from 'viem';
+import { issuer } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 
 test('Fund account recovers an approval, a lost Arc reply and a Miden claim after reload without another signature', async t => {
@@ -23,6 +24,8 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await dialog.getByLabel('Amount (USDC)').fill('1');
   await button('Review deposit').click();
   await button('Approve USDC').waitFor();
+  await dialog.getByText('Miden issuer', { exact: true }).waitFor();
+  await dialog.getByText(issuer, { exact: true }).waitFor();
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
   await button('Approve USDC').click();
   await dialog.getByText(/Waiting for the original USDC approval/).waitFor();

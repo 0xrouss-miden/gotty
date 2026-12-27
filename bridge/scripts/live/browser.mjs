@@ -66,7 +66,7 @@ window.testnet = {
     if (save) {
       check(current.settled && ['approve', 'deposit'].includes(status.step));
       check(fundingRoute(route).faucetId === wallet.tokenId || current.feeBalance > 0n);
-      await saveFunding(key, status.transfer, null);
+      await saveFunding(key, status.transfer, null, wallet.signal);
     }
     const fee = BigInt(provider.evidence(draft).forwardingFee ?? 0);
     return { step: status.step, output: BigInt(draft.output), fee, ...current };
@@ -171,6 +171,6 @@ window.testnet = {
     const current = await load();
     const status = await trackFunding(wallet, current, wallet.signal);
     check(status.step === 'claimed');
-    await finishFunding(key, status);
+    await finishFunding(key, status, wallet.signal);
   },
 };

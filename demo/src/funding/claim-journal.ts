@@ -1,11 +1,14 @@
-import { PilotError, type OperationHandle, type Review } from '@gotty/miden';
-import { parseOperationHandle } from '@gotty/miden/operations';
+import { PilotError, type MidenSession, type OperationHandle, type ProvingMode, type Review } from '@gotty/miden';
+import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
+import { savedExecution } from '../operation-store.ts';
 import { archives, fundingKey, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer } from './transfer-journal.ts';
 import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type TransferSnapshot } from './transfer-record.ts';
 
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
 
 type Reservation = { raw: string; operation: OperationHandle };
+type Retry = Reservation & { execution: OperationHandle };
 
 export function savedClaim(key: string, noteId: string, accountId: string): Reservation | undefined {
   const raw = localStorage.getItem(claimKey(key, noteId));
@@ -42,24 +45,28 @@ async function matchingArchive(items: ArchivedTransfer[], evmAddress: string, re
   for (const item of items) {
     signal.throwIfAborted();
     if (item.output !== String(review.amount)) continue;
-    const record = await decodeTransfer(item.saved, evmAddress, review.operation.accountId);
+    const record = await decodeTransfer(item.saved, evmAddress, review.operation.accountId, review);
     if (record && matches(review, sender, record, decodeDelivery(item.delivery, record.transfer))) return item;
   }
 }
 
-export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
+const savedAttempt = () => new PilotError('This claim already has a saved attempt. Check its status in Fund account.');
+
+export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string, retry?: Retry) {
   if (review.kind !== 'claim' || review.visibility !== 'public') return;
   const { accountId } = review.operation;
   const key = fundingKey(evmAddress, accountId);
   const id = claimKey(key, review.noteId);
   const checkAvailable = () => {
     signal.throwIfAborted();
-    if (localStorage.getItem(id) !== null) {
-      throw new PilotError('This claim already has a saved attempt. Check its status in Fund account.');
+    if (localStorage.getItem(id) !== (retry?.raw ?? null)) throw savedAttempt();
+    if (retry) {
+      const current = savedExecution(retry.operation);
+      if (current.txId !== retry.execution.txId || current.txExpiresAt !== retry.execution.txExpiresAt) throw savedAttempt();
     }
   };
   checkAvailable();
-  const active = await readFunding(evmAddress, accountId);
+  const active = await readFunding(evmAddress, accountId, review);
   const activeMatches = () => active?.transfer && matches(review, sender, active, savedDelivery(key, active.transfer));
   const associated = activeMatches();
   const archived = associated ? [] : archives(key);
@@ -68,7 +75,8 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
   const reserve = () => {
     checkAvailable();
     requireCurrent(key, active ?? null);
-    if (!activeMatches()) {
+    const currentMatch = activeMatches();
+    if (!currentMatch) {
       // An archive can appear and the active slot become empty again while
       // decoding a previous snapshot. Don't approve from a stale decision.
       const current = archives(key);
@@ -76,15 +84,56 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
           current.some((item, i) => item.id !== archived[i].id || item.raw !== archived[i].raw)) {
         throw new PilotError('The deposit changed. Check its status and review again.');
       }
-      if (!match) return;
+      if (!match && !retry) return;
     }
+    // Linked deposits must reopen through the live provider check in Fund account.
+    if (retry && (currentMatch || match)) throw savedAttempt();
     if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
     const operation = parseOperationHandle(review.operation, accountId);
     const raw = JSON.stringify(operation);
     localStorage.setItem(id, raw);
-    return () => releaseClaim(key, review.noteId, { raw, operation });
+    return { raw, operation };
   };
 
   // A dashboard without funding must still work in browsers without Web Locks.
   return navigator.locks ? withFundingLock(key, reserve) : reserve();
+}
+
+/** Check an earlier attempt outside the SDK's exclusive approval. A same-value
+ * mint can turn out to be unrelated once the actual delivery is indexed. */
+export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'id' | 'getOperationStatus'>,
+  evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
+  if (review.kind !== 'claim' || review.visibility !== 'public') return;
+  signal.throwIfAborted();
+  let operation = parseOperationHandle(review.operation, wallet.id);
+  const key = fundingKey(evmAddress, wallet.id);
+  const id = claimKey(key, review.noteId);
+  const prior = savedClaim(key, review.noteId, wallet.id);
+  let retry: Retry | undefined;
+  if (prior) {
+    const execution = savedExecution(prior.operation);
+    const { status } = await wallet.getOperationStatus(execution);
+    signal.throwIfAborted();
+    if (status !== 'expired' && status !== 'replaced') throw savedAttempt();
+    retry = { ...prior, execution };
+  }
+  let reserved: Reservation | null | undefined;
+  return {
+    async verify(next: OperationHandle, active: AbortSignal) {
+      active.throwIfAborted();
+      operation = mergeOperationHandle(operation, next);
+      // The first checkpoint follows the durable review and account checks.
+      // Recheck the same reservation through signing, proving and broadcast.
+      if (reserved === undefined) {
+        reserved = await reserveClaim(evmAddress, review, active, sender, retry) ?? null;
+      }
+      active.throwIfAborted();
+      if (localStorage.getItem(id) !== (reserved?.raw ?? null)) throw savedAttempt();
+    },
+    async reject(error: unknown) {
+      if (reserved && !operation.txId && error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId) {
+        await releaseClaim(key, review.noteId, reserved);
+      }
+    },
+  };
 }

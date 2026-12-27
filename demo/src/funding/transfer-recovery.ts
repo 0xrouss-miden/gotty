@@ -98,12 +98,12 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, reviewed: 
     : await provider.check(transfer, signal, recoveredHash);
   signal.throwIfAborted();
   const snapshot = sameTransfer(checked.transfer, transfer) ? reviewed
-    : await withFundingPrompt(key, () => saveFunding(key, checked.transfer, reviewed));
+    : await withFundingPrompt(key, () => saveFunding(key, checked.transfer, reviewed, signal));
   const status = { ...checked, raw: snapshot.raw };
   signal.throwIfAborted();
   if (status.step !== 'delivered') return status;
   if (!delivered(status)) throw new BridgeError('Missing Miden inclusion evidence.');
-  if (!existing) await indexDelivery(key, status);
+  if (!existing) await indexDelivery(key, status, signal);
   const reservation = existing ?? savedClaim(key, status.noteId, wallet.id);
   if (!reservation) return status;
   signal.throwIfAborted();

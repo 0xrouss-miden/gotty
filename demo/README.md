@@ -47,7 +47,9 @@ If another app claimed the exact note, the demo hides the claim action when it f
 
 If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
 
-If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
+If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. Closing Dynamic verification before signing lets you review the claim again. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
+
+If funding fails to load, the rest of the wallet stays available. Finish any open wallet prompts before reloading. Reconnect with the same account to check your saved transfer.
 
 If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. After an upgrade, **Fund account** checks those archives again. **Resume** appears only for records this version can read for the selected wallet and Miden account. Unrelated public notes remain available to claim.
 

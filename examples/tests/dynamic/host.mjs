@@ -1,6 +1,9 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
-import { ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+import {
+  ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
+  SpendingSignatureRejectedError, WalletRequestError,
+} from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
 export * from './authenticator.mjs';
@@ -279,10 +282,24 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       return { kind: 'claim', id: operation.proposalId, operation, noteId, amount: note.amount,
         visibility: 'public', faucetId: note.faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
-    async authorize(proposalId, lifetime, progress) {
+    async authorize(proposalId, lifetime, progress, verifyCheckpoint) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
       if (funding) {
+        progress('signing');
+        await verifyCheckpoint?.(operation, lifetime);
+        if (scenario.claimMfa) {
+          try {
+            await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
+          } catch (error) {
+            lifetime.throwIfAborted();
+            if (error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
+              throw new SpendingSignatureRejectedError(proposalId, error);
+            }
+            throw error;
+          }
+          await verifyCheckpoint?.(operation, lifetime);
+        }
         countPrompt('claim');
         await submit(lifetime, progress);
         throw new Error('Lost Miden reply');

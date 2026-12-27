@@ -1,13 +1,13 @@
 import type { FundingEvidence, FundingRecord, FundingRoute, ProviderStatus } from '@gotty/bridge';
 import { PilotError } from '@gotty/miden';
-import type { Hex } from 'viem';
 
 // The provider reads a validated record. Storage compares the exact bytes
 // reviewed in this tab, including any whitespace and original key ordering.
 export type TransferSnapshot = { readonly raw: string; readonly transfer: FundingRecord };
 export type SavedTransfer = TransferSnapshot & { route: FundingRoute; evidence: FundingEvidence };
 export type UnreadableTransfer = { readonly raw: string; readonly transfer?: undefined };
-export type Delivery = ProviderStatus & { step: 'delivered'; block: number; noteId: Hex };
+export type Delivery = Extract<ProviderStatus, { step: 'delivered' }>;
+export type ExpectedMint = { faucetId: string; amount: bigint };
 
 // Older tabs still expect the flat Arc record. Other routes use the
 // versioned provider record directly.
@@ -40,13 +40,17 @@ function matchesRecord(input: unknown, transfer: FundingRecord) {
 }
 
 // A failed module download must leave the normal recovery path available.
-export async function decodeTransfer(raw: string, sender: string, recipient: string): Promise<SavedTransfer | undefined> {
+export async function decodeTransfer(raw: string, sender: string, recipient: string, mint?: ExpectedMint): Promise<SavedTransfer | undefined> {
   let input: unknown;
   try { input = JSON.parse(raw); } catch { return; }
   if (!input || typeof input !== 'object' || !('route' in input)) return;
+  if (mint) {
+    const output = 'output' in input ? input.output : 'amount' in input && input.amount;
+    if (output !== String(mint.amount)) return;
+  }
   const { fundingProvider, testnetRoutes } = await import('@gotty/bridge');
   const route = testnetRoutes.find(item => item.id === input.route);
-  if (!route) return;
+  if (!route || (mint && (route.provider === 'epoch' || route.faucetId !== mint.faucetId))) return;
   const provider = await fundingProvider(route.id);
   try {
     const transfer = provider.parse(input, { sender, recipient });

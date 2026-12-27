@@ -20,12 +20,17 @@ import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
-import { reserveClaim } from '../funding/claim-journal.ts';
+import { claimCheckpoint } from '../funding/claim-journal.ts';
 import { fundingKey, hasFunding } from '../funding/transfer-journal.ts';
 import type { FundingWallet } from '../funding/dynamic-wallet.ts';
-import { SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+import { WalletRequestError } from '@gotty/miden/miden/errors';
 
-const FundAccount = lazy(() => import('../funding/fund-account.tsx'));
+function FundingUnavailable({ open, close }: { open: boolean; close: () => void }) {
+  const notice = <ErrorMessage>Could not load funding. Your saved transfers are unchanged. Reload the page when ready to try again.</ErrorMessage>;
+  return open ? <Modal title="Fund account" onClose={close}>{notice}</Modal> : notice;
+}
+
+const FundAccount = lazy(() => import('../funding/fund-account.tsx').catch(() => ({ default: FundingUnavailable })));
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
@@ -229,17 +234,19 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
   }, [metrics]);
 
-  function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {
+  function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt,
+    canceled?: () => Error): Promise<T> {
     const signal = operation.current ? AbortSignal.any([lifetime, operation.current.signal]) : lifetime;
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const clear = () => {
-        signal.removeEventListener('abort', cancel);
+        signal.removeEventListener('abort', abort);
         setPrompt(current => current === next ? undefined : current);
       };
-      const cancel = () => { clear(); reject(new DOMException('Action canceled', 'AbortError')); };
+      const abort = () => { clear(); reject(signal.reason); };
+      const cancel = () => { clear(); reject(canceled?.() ?? new DOMException('Action canceled', 'AbortError')); };
       const next = makePrompt(value => { clear(); resolve(value); }, cancel);
-      signal.addEventListener('abort', cancel, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
       setPrompt(next);
     });
   }
@@ -357,12 +364,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     return requestInput<EvmIdentity>(signal, (choose, cancel) => ({ kind: 'wallets', wallets, choose, cancel }));
   }
 
-  async function verify(challenge: StepUpChallenge, signal: AbortSignal, purpose: 'signIn' | 'signature') {
+  async function verify(challenge: StepUpChallenge, signal: AbortSignal, purpose: 'signIn' | 'signature' | 'spending') {
     const submittedAt = await requestInput<number>(signal, (finish, cancel) => {
-      if (purpose === 'signature') metrics.verificationPrompts += 1;
+      if (purpose !== 'signIn') metrics.verificationPrompts += 1;
       return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel,
         previousTotpAt: challenge.method === 'totp' ? lastTotpAt.current : undefined };
-    });
+    }, purpose === 'spending' ? () => new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL', undefined) : undefined);
     // Keep only the time of a completed check, including the one just used to sign in.
     if (challenge.method === 'totp') lastTotpAt.current = submittedAt;
   }
@@ -406,7 +413,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       changeStage('identity');
       const evmWallet = fromDynamicWallet({
         client, wallet: selected,
-        onStepUp: (challenge, lifetime) => verify(challenge, AbortSignal.any([signal, lifetime]), 'signature'),
+        onStepUp: (challenge, lifetime) => verify(challenge, AbortSignal.any([signal, lifetime]),
+          activeStage.current === 'signing' ? 'spending' : 'signature'),
         onSignature: () => {
           if (binding.current !== current || operation.current?.signal.aborted) return;
           metrics.signatures += 1;
@@ -533,7 +541,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
     changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
-    let releaseClaim: (() => Promise<void>) | undefined;
+    let checkpoint: Awaited<ReturnType<typeof claimCheckpoint>>;
     try {
       if (action.kind === 'retry-submission') {
         setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
@@ -545,20 +553,18 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       } else {
         const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
         const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
-        releaseClaim = await reserveClaim(evmAddress, action, controller.signal, sender);
+        checkpoint = await claimCheckpoint(wallet, evmAddress, action, controller.signal, sender);
         controller.signal.throwIfAborted();
         setAuthorization({ id: action.id });
         metrics.authorizations += 1;
-        await wallet.authorize(action.id, controller.signal, progress);
+        await wallet.authorize(action.id, controller.signal, progress, checkpoint?.verify);
       }
       if (privateSend && binding.current === current) {
         setNoteNotice(deliver ? 'Private payment sent. Keep this page open. Gotty delivers the note when the payment confirms.'
           : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
-      if (releaseClaim && failure instanceof SpendingSignatureRejectedError && failure.proposalId === approvedReview?.id) {
-        await releaseClaim().catch(() => undefined);
-      }
+      await checkpoint?.reject(failure).catch(() => undefined);
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
         setAuthorization({ id: approvedReview.id, publicationUnknown: true });

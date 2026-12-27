@@ -23,7 +23,8 @@ export async function browserFixture(t, entry, alias = [], define = {}) {
     // Exercise the same entry points, lazy alias and tree shaking as the merchant build.
     await build({ root, configFile: join(root, 'vite.checkout.config.ts'), logLevel: 'silent', define, build: { outDir } });
   } else {
-    await build({ root, configFile: false, logLevel: 'silent', define, resolve: { alias, dedupe: ['react', 'react-dom'] }, worker: { format: 'es' }, build: { outDir, target: 'esnext',
+    // Match the demo build so wallet errors share their SDK class across the host and fixture.
+    await build({ root, configFile: false, logLevel: 'silent', define, resolve: { alias, dedupe: ['react', 'react-dom', '@gotty/miden'] }, worker: { format: 'es' }, build: { outDir, target: 'esnext',
       rollupOptions: { input: join(root, 'tests', entry), output: { entryFileNames: 'fixture.js' } } } });
     await writeFile(join(outDir, 'index.html'), '<main id="root"></main><script type="module" src="/fixture.js"></script>');
   }

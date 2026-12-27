@@ -63,7 +63,7 @@ export function DepositTerms({ route, status, address, gas }: {
         <dt>Network fees</dt><dd>Additional L1 data fees may apply.</dd></div>}
       <div className="long-detail"><dt>From {network}</dt><dd><code>{sender}</code></dd></div>
       <div className="long-detail"><dt>To Miden</dt><dd><code>{address}</code></dd></div>
-      {route.provider !== 'xreserve' && <div className="long-detail"><dt>Miden issuer</dt><dd><code>{route.faucetId}</code></dd></div>}
+      <div className="long-detail"><dt>Miden issuer</dt><dd><code>{route.faucetId}</code></dd></div>
       {status.noteId && <div className="long-detail"><dt>Note ID</dt><dd><code>{status.noteId}</code></dd></div>}
       {status.block !== undefined && <div><dt>Note delivered</dt><dd>Block {status.block}</dd></div>}
       {status.receipt && <div><dt>Claim confirmed</dt><dd>

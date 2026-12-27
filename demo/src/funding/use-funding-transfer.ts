@@ -110,7 +110,8 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const next = await provider.check(draft, signal);
       signal.throwIfAborted();
       if (!['approve', 'reset', 'disable', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
-      const saved = await saveFunding(key, next.transfer, null);
+      const saved = await saveFunding(key, next.transfer, null, signal);
+      signal.throwIfAborted();
       setView({ status: { ...next, raw: saved.raw } });
     });
   }
@@ -136,6 +137,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const saved = await submitFunding(key, status, provider, action, {
         ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
       });
+      signal.throwIfAborted();
       setView({ status: { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
     });
   }
@@ -144,7 +146,9 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     if (!status) return;
     void run('Checking transaction…', async signal => {
       if (!isHex(hash)) throw new BridgeError('Enter the confirmed transaction hash.');
-      setView({ status: await trackFunding(wallet, status, signal, hash) });
+      const checked = await trackFunding(wallet, status, signal, hash);
+      signal.throwIfAborted();
+      setView({ status: checked });
     });
   }
 
@@ -163,8 +167,9 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
 
   function finish() {
     if (!status) return;
-    void run('Updating…', async () => {
-      await finishFunding(key, status);
+    void run('Updating…', async signal => {
+      await finishFunding(key, status, signal);
+      signal.throwIfAborted();
       setView({});
       select(route.id);
       if (!editable) close();
@@ -175,6 +180,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     if (archiveTarget === undefined) return;
     void run('Archiving…', async signal => {
       await archiveFunding(key, archiveTarget, signal);
+      signal.throwIfAborted();
       setView({});
     });
   }

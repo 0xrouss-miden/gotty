@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
+import { before } from 'node:test';
 import { dynamicSessionFixture } from '../browserFixture.mjs';
 
+// Build the same host once per test file. Each scenario still starts with
+// fresh storage, permissions, service workers and wallet state.
+let host;
+before(async suite => { host = await dynamicSessionFixture(suite); });
+
+export async function dynamicContext(t) {
+  const context = await host.browser.newContext();
+  t.after(() => context.close());
+  return { context, origin: host.origin };
+}
+
 export async function dynamicFixture(t) {
-  const { browser, origin } = await dynamicSessionFixture(t);
-  const page = await browser.newPage();
+  const { context, origin } = await dynamicContext(t);
+  const page = await context.newPage();
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
   page.on('console', message => { if (message.type() === 'error') faults.push(message.text()); });

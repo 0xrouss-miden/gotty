@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { prepareArcDeposit } from '../../bridge/src/index.ts';
 import { depositHash, issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
@@ -6,7 +7,12 @@ import {
   archiveFunding, archives, finishFunding, fundingKey, indexDelivery, readFunding, restoreFunding, resumableArchives,
   savedDelivery, saveFunding, submitFunding,
 } from '../../demo/src/funding/transfer-journal.ts';
-import { releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { claimCheckpoint, releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
+
+// Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
+const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
+const { SpendingSignatureRejectedError, WalletRequestError } = fromDemo('@gotty/miden/miden/errors');
 
 const word = n => '0x' + n.toString(16).padStart(64, '0');
 const key = fundingKey(sender, recipient);
@@ -53,13 +59,33 @@ test('reformatting after review prevents a stale prompt, update, delivery index,
   storage.setItem(key, changed);
   const provider = { submit: () => assert.fail('A stale view reached the provider') };
   await assert.rejects(submitFunding(key, reviewed, provider, 'deposit', { signal }), /changed/);
-  await assert.rejects(saveFunding(key, reviewed.transfer, reviewed), /changed/);
-  await assert.rejects(indexDelivery(key, { ...reviewed, ...delivery }), /changed/);
+  await assert.rejects(saveFunding(key, reviewed.transfer, reviewed, signal), /changed/);
+  await assert.rejects(indexDelivery(key, { ...reviewed, ...delivery }, signal), /changed/);
   await assert.rejects(archiveFunding(key, reviewed, signal), /changed/);
-  await assert.rejects(finishFunding(key, reviewed), /changed/);
+  await assert.rejects(finishFunding(key, reviewed, signal), /changed/);
   assert.deepEqual(Object.keys(storage), [key]);
   assert.equal(storage.getItem(key), changed);
-  await finishFunding(key, await readFunding(sender, recipient));
+  await finishFunding(key, await readFunding(sender, recipient), signal);
+  assert.equal(storage.getItem(key), null);
+});
+
+test('a session ending in the storage queue cannot create a draft, index delivery or finish tracking', async t => {
+  const { storage, locks } = journal(t);
+  const reviewed = await readFunding(sender, recipient);
+  for (const action of [
+    signal => indexDelivery(key, { ...reviewed, ...delivery }, signal),
+    signal => finishFunding(key, reviewed, signal),
+  ]) {
+    const controller = new AbortController();
+    locks.beforeWrite = () => controller.abort();
+    await assert.rejects(action(controller.signal), { name: 'AbortError' });
+    assert.equal(storage.getItem(key), reviewed.raw);
+    assert.equal(savedDelivery(key, reviewed.transfer), undefined);
+  }
+  storage.removeItem(key);
+  const controller = new AbortController();
+  locks.beforeWrite = () => controller.abort();
+  await assert.rejects(saveFunding(key, reviewed.transfer, null, controller.signal), { name: 'AbortError' });
   assert.equal(storage.getItem(key), null);
 });
 
@@ -85,14 +111,14 @@ test('each provider write follows the previous checkpoint, even when the initial
 test('an archived delivery reserves only its note even while another deposit is active', async t => {
   const { storage, signal } = journal(t);
   const current = await readFunding(sender, recipient);
-  await indexDelivery(key, { ...current, ...delivery });
+  await indexDelivery(key, { ...current, ...delivery }, signal);
   await archiveFunding(key, current, signal);
   storage.setItem(key, JSON.stringify({ ...draft, amount: '2000000' }));
   assert.equal(await reserveClaim(sender, { ...review, noteId: word(4) }, signal, issuer), undefined);
   assert.equal(await reserveClaim(sender, { ...review, amount: 2n }, signal, issuer), undefined);
   assert.equal(await reserveClaim(sender, { ...review, visibility: 'private' }, signal, issuer), undefined);
   assert.equal(await reserveClaim(sender, { ...review, faucetId: recipient }, signal, issuer), undefined);
-  assert.equal(typeof await reserveClaim(sender, review, signal), 'function');
+  assert.ok(await reserveClaim(sender, review, signal));
   assert.deepEqual(savedClaim(key, noteId, recipient).operation, review.operation);
   await assert.rejects(reserveClaim(sender, review, signal), /already has a saved attempt/);
 });
@@ -101,12 +127,84 @@ test('a dashboard mint before attestation stays reserved after restoring an arch
   const { storage, signal } = journal(t);
   await archiveFunding(key, await readFunding(sender, recipient), signal);
   assert.equal(await reserveClaim(sender, review, signal, recipient), undefined);
-  const release = await reserveClaim(sender, review, signal, issuer);
+  const held = await reserveClaim(sender, review, signal, issuer);
   await restoreFunding(sender, recipient, archives(key)[0], signal);
   await assert.rejects(reserveClaim(sender, review, signal, issuer), /already has a saved attempt/);
-  await release();
+  await releaseClaim(key, noteId, held);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
   assert.equal(storage.getItem(key), JSON.stringify(deposit));
+});
+
+test('only an SDK refusal for the original unsigned proposal can release its checkpoint', async t => {
+  const { signal, storage } = journal(t);
+  const wallet = { id: recipient, getOperationStatus: () => assert.fail('No previous claim') };
+  const checkpoint = await claimCheckpoint(wallet, sender, review, signal, issuer);
+  const { operation } = review;
+  assert.equal(savedClaim(key, noteId, recipient), undefined);
+  await checkpoint.verify(operation, signal);
+  const claimed = savedClaim(key, noteId, recipient);
+  assert.deepEqual(claimed.operation, operation);
+  const refusal = new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL');
+  for (const failure of [refusal, new DOMException('Session ended', 'AbortError'), new Error('timeout'),
+    new SpendingSignatureRejectedError(word(46), refusal)]) {
+    await checkpoint.reject(failure);
+    assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
+  }
+  await checkpoint.verify(operation, signal);
+  await checkpoint.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
+  assert.equal(savedClaim(key, noteId, recipient), undefined);
+  await assert.rejects(checkpoint.verify(operation, signal), /saved attempt/);
+
+  const another = await claimCheckpoint(wallet, sender, review, signal, issuer);
+  await another.verify(operation, signal);
+  await another.verify({ ...operation, txId: word(45), txExpiresAt: 128 }, signal);
+  await another.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
+  assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
+  storage.setItem(key + '/claim/' + noteId, claimed.raw + ' ');
+  await assert.rejects(another.verify(operation, signal), /saved attempt/);
+});
+
+for (const outcome of ['expired', 'replaced']) {
+  test('a same-value dashboard mint can be reviewed again after a different delivery and an ' + outcome + ' attempt', async t => {
+    const { signal, storage, locks } = journal(t);
+    const other = { ...review, noteId: word(33) };
+    const first = await reserveClaim(sender, other, signal, issuer);
+    const execution = { ...other.operation, txId: word(44), txExpiresAt: 125 };
+    saveOperation(execution, signal);
+    await indexDelivery(key, { ...await readFunding(sender, recipient), ...delivery }, signal);
+    const next = { ...other, operation: { ...other.operation, proposalId: word(35) } };
+    const prepare = status => claimCheckpoint({
+      id: recipient,
+      async getOperationStatus(handle) { assert.deepEqual(handle, execution); return { status }; },
+    }, sender, next, signal, issuer);
+    for (const status of ['pending', 'unknown', 'confirmed']) await assert.rejects(prepare(status), /saved attempt/);
+    assert.deepEqual(savedClaim(key, other.noteId, recipient), first);
+    const stale = await prepare(outcome);
+    locks.beforeWrite = () => storage.removeItem(operationKey(execution));
+    await assert.rejects(stale.verify(next.operation, signal), /saved attempt/);
+    saveOperation(execution, signal);
+    const id = key + '/claim/' + other.noteId;
+    const changed = await prepare(outcome);
+    locks.beforeWrite = () => storage.setItem(id, first.raw + ' ');
+    await assert.rejects(changed.verify(next.operation, signal), /saved attempt/);
+    assert.equal(storage.getItem(id), first.raw + ' ');
+    delete locks.beforeWrite;
+    const [fresh, competing] = await Promise.all([prepare(outcome), prepare(outcome)]);
+    await fresh.verify(next.operation, signal);
+    await assert.rejects(competing.verify(next.operation, signal), /saved attempt/);
+    assert.deepEqual(savedClaim(key, other.noteId, recipient).operation, next.operation);
+    assert.equal(savedClaim(key, noteId, recipient), undefined);
+  });
+}
+
+test('a linked deposit still requires the live provider check before retrying an expired claim', async t => {
+  const { signal } = journal(t);
+  await indexDelivery(key, { ...await readFunding(sender, recipient), ...delivery }, signal);
+  const original = await reserveClaim(sender, review, signal);
+  const retry = await claimCheckpoint({ id: recipient, getOperationStatus: async () => ({ status: 'expired' }) },
+    sender, review, signal, issuer);
+  await assert.rejects(retry.verify(review.operation, signal), /saved attempt/);
+  assert.deepEqual(savedClaim(key, noteId, recipient), original);
 });
 
 test('a changed archive or aborted session cannot reserve a claim while waiting on the storage lock', async t => {
@@ -123,14 +221,14 @@ test('a changed archive or aborted session cannot reserve a claim while waiting 
 test('an old retry or signature rejection cannot release another claim', async t => {
   const { storage, signal } = journal(t);
   const reviewed = await readFunding(sender, recipient);
-  const release = await reserveClaim(sender, review, signal, issuer);
+  const held = await reserveClaim(sender, review, signal, issuer);
   storage.setItem(key, JSON.stringify(draft));
   await assert.rejects(releaseClaim(key, noteId, savedClaim(key, noteId, recipient), { reviewed, signal }), /deposit changed/);
   storage.setItem(key, reviewed.raw);
-  await release();
+  await releaseClaim(key, noteId, held);
   const other = { ...review.operation, proposalId: word(44) };
   await reserveClaim(sender, { ...review, operation: other }, signal, issuer);
-  await assert.rejects(release(), /current claim/);
+  await assert.rejects(releaseClaim(key, noteId, held), /current claim/);
   assert.deepEqual(savedClaim(key, noteId, recipient).operation, other);
 });
 
@@ -160,7 +258,7 @@ test('a lowercase EVM sender reopens under its checksum address without changing
   await archiveFunding(key, reviewed, signal);
   await restoreFunding(sender, recipient, archives(key)[0], signal);
   assert.equal(storage.getItem(key), raw);
-  assert.equal(typeof await reserveClaim(sender, review, signal), 'function');
+  assert.ok(await reserveClaim(sender, review, signal));
 });
 
 test('releasing a formatted claim compares the saved bytes from the status check', async t => {
@@ -188,7 +286,7 @@ test('a deposit archived while an empty dashboard waits for a lock requires a fr
   await assert.rejects(reserveClaim(sender, review, signal, issuer), /deposit changed/);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
   delete locks.beforeWrite;
-  assert.equal(typeof await reserveClaim(sender, review, signal, issuer), 'function');
+  assert.ok(await reserveClaim(sender, review, signal, issuer));
 });
 
 test('a browser without Web Locks can claim unrelated notes and cannot dispatch a funding claim', async t => {
@@ -212,7 +310,7 @@ test('older archives marked unreadable are reconsidered only if the current prov
   const formatted = archive(1, deposit);
   const future = archive(2, { ...deposit, action: 'v2' });
   const unrelated = archive(3, { ...deposit, recipient: issuer });
-  assert.equal(typeof await reserveClaim(sender, review, signal, issuer), 'function');
+  assert.ok(await reserveClaim(sender, review, signal, issuer));
   const { items, unavailable } = await resumableArchives(sender, recipient);
   assert.equal(unavailable, false);
   assert.deepEqual(items.map(item => item.id), [formatted.id]);

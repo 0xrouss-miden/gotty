@@ -2,7 +2,7 @@ import type { FundingAction, FundingProvider, FundingRecord, FundingSubmission }
 import { PilotError } from '@gotty/miden';
 import {
   decodeDelivery, decodeTransfer, sameTransfer, stored,
-  type Delivery, type TransferSnapshot, type UnreadableTransfer,
+  type Delivery, type ExpectedMint, type TransferSnapshot, type UnreadableTransfer,
 } from './transfer-record.ts';
 
 // Keep the original Arc storage key and lock name across upgrades.
@@ -11,10 +11,10 @@ export const fundingKey = (sender: string, accountId: string) =>
 const deliveryKey = (key: string) => key + '/delivery';
 const resumedKey = (key: string) => key + '/resumed';
 
-export async function readFunding(sender: string, recipient: string) {
+export async function readFunding(sender: string, recipient: string, mint?: ExpectedMint) {
   const raw = localStorage.getItem(fundingKey(sender, recipient));
   if (raw === null) return;
-  return await decodeTransfer(raw, sender, recipient) ?? { raw, transfer: undefined };
+  return await decodeTransfer(raw, sender, recipient, mint) ?? { raw, transfer: undefined };
 }
 
 export function hasFunding(key: string) {
@@ -43,8 +43,9 @@ export function requireCurrent(key: string, expected: TransferSnapshot | Unreada
   }
 }
 
-export function saveFunding(key: string, next: FundingRecord, previous: TransferSnapshot | null) {
+export function saveFunding(key: string, next: FundingRecord, previous: TransferSnapshot | null, signal?: AbortSignal) {
   return withFundingLock(key, () => {
+    signal?.throwIfAborted();
     requireCurrent(key, previous);
     const raw = JSON.stringify(stored(next));
     if (!previous) localStorage.removeItem(resumedKey(key));
@@ -59,8 +60,9 @@ function clearActive(key: string) {
   localStorage.removeItem(resumedKey(key));
 }
 
-export function finishFunding(key: string, previous: TransferSnapshot) {
+export function finishFunding(key: string, previous: TransferSnapshot, signal: AbortSignal) {
   return withFundingPrompt(key, () => withFundingLock(key, () => {
+    signal.throwIfAborted();
     requireCurrent(key, previous);
     clearActive(key);
   }));
@@ -77,6 +79,7 @@ export function submitFunding(key: string, reviewed: TransferSnapshot, provider:
       ...options,
       async save(next, previous) {
         if (!sameTransfer(current.transfer, previous)) throw new PilotError('Check the current deposit again.');
+        // A late hash or rollback still belongs to the original wallet after logout.
         current = await saveFunding(key, next, current);
       },
     });
@@ -88,8 +91,9 @@ export function savedDelivery(key: string, transfer: FundingRecord) {
   return decodeDelivery(localStorage.getItem(deliveryKey(key)), transfer);
 }
 
-export function indexDelivery(key: string, delivery: Delivery & TransferSnapshot) {
+export function indexDelivery(key: string, delivery: Delivery & TransferSnapshot, signal: AbortSignal) {
   return withFundingLock(key, () => {
+    signal.throwIfAborted();
     requireCurrent(key, delivery);
     const { step, transfer, noteId, block } = delivery;
     localStorage.setItem(deliveryKey(key), JSON.stringify({ step, transfer: stored(transfer), noteId, block }));
