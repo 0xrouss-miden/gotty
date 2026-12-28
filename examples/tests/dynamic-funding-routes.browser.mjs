@@ -237,7 +237,7 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
 async function epochDeposit(t) {
   const f = epochFixture();
   const { state } = f;
-  const { button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
   await dialog.getByText('0.991855 USDC', { exact: true }).waitFor();
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
@@ -248,7 +248,56 @@ async function epochDeposit(t) {
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
   state.block++;
   state.lock = amount;
-  return { button, dialog, reload, state };
+  return { page, button, dialog, reload, state };
+}
+
+async function holdAction(page, button, gesture) {
+  if (gesture === 'keyboard') {
+    await button.focus();
+    await page.keyboard.down('Space');
+    return () => page.keyboard.up('Space');
+  }
+  if (gesture === 'mouse') {
+    await button.hover({ position: { x: 10, y: 10 } });
+    await page.mouse.down();
+    return () => page.mouse.up();
+  }
+  // Playwright's tap cannot pause between touchstart and touchend.
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await button.scrollIntoViewIfNeeded();
+  const { x, y } = await button.boundingBox();
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 10, y: y + 10 }] });
+  return async () => {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+  };
+}
+
+for (const gesture of ['mouse', 'keyboard', 'touch']) {
+  test('a ' + gesture + ' press on Submit to Epoch cannot start the withdrawal delay after expiry', async t => {
+    const { page, button, dialog, reload, state } = await epochDeposit(t);
+    await page.clock.install();
+    await reload();
+    const submit = button('Submit to Epoch');
+    const recover = button('Start withdrawal delay');
+    await submit.waitFor();
+    const release = await holdAction(page, submit, gesture);
+    state.timestamp += 1_300;
+    await page.clock.fastForward(6_100);
+    await recover.waitFor();
+    await release();
+    // Allow the browser to dispatch any click generated on release.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.equal(await recover.isEnabled(), true);
+    assert.equal(state.calls.length, 2);
+
+    const confirm = await holdAction(page, recover, gesture);
+    await confirm();
+    await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
+    assert.equal(state.calls.length, 3);
+    assert.equal(state.requests.filter(r => r.endpoint === '/compact').length, 0);
+  });
 }
 
 test('Fund account keeps the Epoch recovery and refund hashes through an offline reload', async t => {

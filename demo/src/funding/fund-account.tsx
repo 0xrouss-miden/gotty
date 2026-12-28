@@ -76,7 +76,9 @@ export default function FundAccount(props: FundAccountProps) {
         <DepositTerms route={route} status={status} address={wallet.address} gas={gas?.fee} />
         <p role="status" className={done ? 'notice success' : 'notice info'}>{status.message}</p>
         {status.recoverHash && <HashRecovery route={route} disabled={disabled} recover={funding.recover} />}
-        <DepositActions route={route} status={status} editable={editable} disabled={disabled} feeMissing={feeMissing}
+        {/* A press begun before a status change must not confirm the next action or its gas fee. */}
+        <DepositActions key={gas ? `gas-${step}` : step} route={route} status={status}
+          editable={editable} disabled={disabled} feeMissing={feeMissing}
           gas={gas} finish={funding.finish} submit={funding.submit} requestAccess={funding.requestAccess} />
         {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
         {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
