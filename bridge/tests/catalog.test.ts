@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { custom, toHex, type Chain } from 'viem';
+import { custom, toHex } from 'viem';
 import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
-import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, testnetRoutes } from '../src/index.ts';
+import {
+  agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, testnetRoutes, type FundingChain,
+} from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
 import { arcFixture, recipient, sender } from './arc-fixture.ts';
 
@@ -88,7 +90,7 @@ test('the route catalog owns its immutable network settings without freezing vie
 
 test('a retained transport chain cannot change the network between review and dispatch', async () => {
   const { services, state } = arcFixture();
-  let retained: Chain | undefined;
+  let retained: FundingChain | undefined;
   const provider = await fundingProvider(directArc.id, {
     transport(chain) {
       retained = chain;

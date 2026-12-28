@@ -7,7 +7,7 @@ import { createArcProvider } from './providers/arc/provider.ts';
 export { testnetRoutes, fundingRoute, directArc, agglayerRoutes, cctpRoutes, epochRoutes } from './catalog.ts';
 export { BridgeError, WalletRequestDeclinedError, WalletRequestDeclinedError as ArcRequestDeclined } from './core/errors.ts';
 export type {
-  FundingAction, FundingCall, FundingEvidence, FundingOwner, FundingProvider, FundingRecord,
+  FundingAction, FundingCall, FundingChain, FundingEvidence, FundingOwner, FundingProvider, FundingRecord,
   FundingRequest, FundingRoute, FundingServices, FundingSubmission, ProviderStatus,
 } from './core/types.ts';
 export { createArcProvider };
