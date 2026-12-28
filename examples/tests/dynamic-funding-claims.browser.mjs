@@ -237,8 +237,11 @@ test('a claim without a transaction ID can reopen after verified owner abandonme
   await button('Connect to Miden').click();
   await button('View deposit').click();
   const review = button('Review new claim');
-  await review.waitFor();
-  await page.evaluate(() => { window.signing.candidateStatus = 'retained'; });
+  // Change the answer as the click reaches React. An earlier change can be
+  // picked up by the background status read and remove the action entirely.
+  await review.evaluate(node => node.addEventListener('click', () => {
+    window.signing.candidateStatus = 'retained';
+  }, { once: true }));
   await review.click();
   await dialog.getByText(/Check the original claim before continuing/).waitFor();
   await dialog.getByText(/Checking the original claim/).waitFor();
@@ -271,8 +274,9 @@ test('Review new claim rechecks the original execution and deposit before releas
   await button('Connect to Miden').click();
   await button('View deposit').click();
   const review = button('Review new claim');
-  await review.waitFor();
-  await page.evaluate(() => { window.signing.previousClaim.status = 'pending'; });
+  await review.evaluate(node => node.addEventListener('click', () => {
+    window.signing.previousClaim.status = 'pending';
+  }, { once: true }));
   await review.click();
   await dialog.getByText(/Check the original claim before continuing/).waitFor();
   await dialog.getByText(/Checking the original claim/).waitFor();
