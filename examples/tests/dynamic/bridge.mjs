@@ -28,6 +28,7 @@ export async function fundingProvider(id, options) {
   state.approved = Boolean(sessionStorage.approved);
   state.deposited = Boolean(sessionStorage.deposited);
   state.input = sessionStorage.depositData;
+  if (window.circlePending) state.attestations = [];
   return createArcProvider({
     discoverArcDeposits: options?.discoverArcDeposits,
     transport: () => services.transport, getNoteBlock: services.getNoteBlock,

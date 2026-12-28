@@ -154,7 +154,8 @@ test('an unavailable funding module leaves the dashboard and the original receip
   const { page, key, button, dialog, prompts } = await savedArcFixture(t);
   const record = JSON.stringify(delivered);
   const chunk = '**/fund-account-*.js';
-  await page.route(chunk, route => route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("Offline")' }));
+  // A failed download can be retried on reload. A throwing script can stay cached.
+  await page.route(chunk, route => route.abort('aborted'));
   await button('Connect to Miden').click();
   await button('Fund account').click();
   await dialog.getByText(/Could not load funding/).waitFor();

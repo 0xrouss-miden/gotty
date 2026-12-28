@@ -165,8 +165,11 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   // A later matching event alone is ambiguous after archiving. Require the
   // wallet's actual hash, even if the transfer has since been restored.
   await dialog.getByLabel('Original Arc transaction hash').fill(depositHash.toUpperCase());
+  // Keep the attestation pending through the immediate status poll until reload.
+  await page.evaluate(() => { window.circlePending = true; });
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for Circle’s attestation/).waitFor();
+  assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).deposit.hash, arcKey), depositHash);
   await page.evaluate(() => { sessionStorage.circleOffline = 'yes'; });
   await connect(true);
   await dialog.getByText(/Could not verify the saved transfer/).waitFor();
