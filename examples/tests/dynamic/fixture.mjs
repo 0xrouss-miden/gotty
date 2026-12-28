@@ -7,14 +7,18 @@ import { dynamicSessionFixture } from '../browserFixture.mjs';
 let host;
 before(async suite => { host = await dynamicSessionFixture(suite); });
 
-export async function dynamicContext(t) {
-  const context = await host.browser.newContext();
+export async function dynamicContext(t, { phone } = {}) {
+  const context = await host.browser.newContext(phone ? {
+    viewport: phone, hasTouch: true,
+    // Playwright's Firefox runner supports touch without mobile viewport emulation.
+    isMobile: host.browser.browserType().name() !== 'firefox',
+  } : {});
   t.after(() => context.close());
   return { context, origin: host.origin };
 }
 
-export async function dynamicFixture(t) {
-  const { context, origin } = await dynamicContext(t);
+export async function dynamicFixture(t, options) {
+  const { context, origin } = await dynamicContext(t, options);
   const page = await context.newPage();
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));

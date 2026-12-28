@@ -52,8 +52,8 @@ export async function savedArcFixture(t, embedded = false) {
 
 // Keep the real browser adapters and storage across reloads. The Node fixtures
 // own just the simulated chain, provider API and wallet responses.
-export async function sepoliaFunding(t, fixture, { embedded = false, send = () => assert.fail('Unexpected wallet request') } = {}) {
-  const { page, origin, button, challenge } = await dynamicFixture(t);
+export async function sepoliaFunding(t, fixture, { embedded = false, phone, send = () => assert.fail('Unexpected wallet request') } = {}) {
+  const { page, origin, button, challenge } = await dynamicFixture(t, { phone });
   const { services, input } = fixture;
   const dialog = page.getByRole('dialog', { name: 'Fund account' });
   page.setDefaultTimeout(15000);

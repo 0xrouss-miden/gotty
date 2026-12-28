@@ -282,10 +282,10 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
   assert.equal(state.calls.length, 2);
 });
 
-async function epochDeposit(t) {
+async function epochDeposit(t, phone) {
   const f = epochFixture();
   const { state } = f;
-  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send });
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send, phone });
   await dialog.getByText('0.991855 USDC', { exact: true }).waitFor();
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
@@ -300,9 +300,10 @@ async function epochDeposit(t) {
 }
 
 test('View deposit stays under the pointer when the saved Epoch status arrives on a phone', async t => {
-  const { page, button, state } = await epochDeposit(t);
-  await page.setViewportSize({ width: 390, height: 800 });
+  const phone = { width: 390, height: 800 };
+  const { page, button, state } = await epochDeposit(t, phone);
   await page.reload();
+  assert.equal(await page.evaluate(() => window.innerWidth), phone.width);
   await page.evaluate(() => {
     const rpc = window.testBridgeRpc;
     const ready = new Promise(resolve => { window.signing.resumeRead = resolve; });
@@ -318,7 +319,7 @@ test('View deposit stays under the pointer when the saved Epoch status arrives o
   await summary.filter({ hasText: 'Sepolia deposit' }).waitFor();
   assert.ok(await view.evaluate((node, [x, y]) => document.elementFromPoint(x, y)?.closest('button') === node,
     [x + width / 2, y + height / 2]));
-  await view.click();
+  await view.tap();
   await button('Submit to Epoch').waitFor();
   assert.equal(state.calls.length, 2);
 });

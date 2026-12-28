@@ -5,6 +5,20 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 
+// Match the demo's standards mode and CSS viewport on touch devices.
+const fixturePage = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gotty browser tests</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/fixture.js"></script>
+  </body>
+</html>`;
+
 export function dynamicSessionFixture(t, define) {
   const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
   const mocks = [
@@ -26,7 +40,7 @@ export async function browserFixture(t, entry, alias = [], define = {}) {
     // Match the demo build so wallet errors share their SDK class across the host and fixture.
     await build({ root, configFile: false, logLevel: 'silent', define, resolve: { alias, dedupe: ['react', 'react-dom', '@gotty/miden'] }, worker: { format: 'es' }, build: { outDir, target: 'esnext',
       rollupOptions: { input: join(root, 'tests', entry), output: { entryFileNames: 'fixture.js' } } } });
-    await writeFile(join(outDir, 'index.html'), '<main id="root"></main><script type="module" src="/fixture.js"></script>');
+    await writeFile(join(outDir, 'index.html'), fixturePage);
   }
   const app = await preview({ root, configFile: false, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   t.after(() => app.close());
