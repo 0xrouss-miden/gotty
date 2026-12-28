@@ -7,13 +7,17 @@ import { isUnknownChain, walletErrorCode } from '../../demo/src/wallet-errors.ts
 
 // Funding uses the provider directly. Claims use the installed SDK.
 // Both paths must agree even when the host uses a different copy of viem.
-test('the demo and packaged signer agree on nested wallet refusals', async () => {
-  for (const code of [4001, 5000]) {
+test('the demo and packaged signer distinguish nested refusals, missing methods and disconnects', async () => {
+  for (const [code, expected] of [
+    [4001, 'wallet_request_rejected'], [5000, undefined],
+    [4200, 'wallet_method_unsupported'], [-32601, 'wallet_method_unsupported'],
+    [4900, 'AbortError'], [4901, undefined], [4100, undefined],
+  ]) {
     const raw = Object.assign(new Error('Wallet call failed'), { code });
-    // Let the installed viem version normalize both provider codes.
+    // Let the installed viem version normalize each provider code.
     const request = buildRequest(async () => { throw raw; }, { retryCount: 0 });
     const wrapped = await request({ method: 'eth_signTypedData_v4' }).catch(error => error);
-    assert.ok(wrapped instanceof UserRejectedRequestError);
+    if (code === 4001 || code === 5000) assert.ok(wrapped instanceof UserRejectedRequestError);
     for (const failure of [raw, wrapped, new UserRejectedRequestError(wrapped),
       new BaseError('Wallet request', { cause: wrapped }), new UnknownRpcError(wrapped), new InternalRpcError(wrapped)]) {
       const wallet = fromTypedDataSigner({
@@ -21,9 +25,11 @@ test('the demo and packaged signer agree on nested wallet refusals', async () =>
         async signTypedData() { throw failure; },
       });
       await assert.rejects(connectEvmSigner({ wallet, signal: new AbortController().signal }), error => {
-        if (code === 4001) {
+        if (expected === 'AbortError') assert.equal(error.name, expected);
+        else if (expected) {
           assert.ok(error instanceof WalletRequestError);
-          assert.equal(error.code, 'wallet_request_rejected');
+          assert.equal(error.code, expected);
+          assert.equal(error.providerCode, code);
           assert.equal(error.cause, failure);
         } else assert.equal(error, failure);
         return true;
