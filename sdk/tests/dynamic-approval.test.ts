@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { RpcClient } from '@miden-sdk/miden-sdk';
+import { UserRejectedRequestError } from 'viem';
 import {
   connectEvmSigner, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden';
@@ -93,10 +94,13 @@ test('only the initial Dynamic account read can identify an unsigned claim', asy
 test('only a refusal defined by the selected Dynamic provider releases an unsigned claim', async t => {
   const { session, state, provider, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();
+  const wrapped = new UserRejectedRequestError(Object.assign(new Error('Provider failed'), { code: 5000 }));
   for (const [type, name, failure, refused] of [
     ['browserExtension', 'MetaMask', { code: 4001 }, true],
     ['walletConnect', 'External wallet', { code: 5000 }, true],
+    ['walletConnect', 'External wallet', wrapped, true],
     ['browserExtension', 'External wallet', { code: 5000 }, false],
+    ['browserExtension', 'External wallet', wrapped, false],
     ['qrCode', 'MetaMask', { code: 53, rpcCode: 4001 }, true],
     ['qrCode', 'MetaMask', { code: 53, rpcCode: -32603 }, false],
     ['qrCode', 'External wallet', { code: 53, rpcCode: 4001 }, false],
@@ -105,11 +109,13 @@ test('only a refusal defined by the selected Dynamic provider releases an unsign
     provider.walletProviderType = type;
     provider.metadata.displayName = name;
     const review = await prepare();
-    state.signError = Object.assign(new Error('Wallet request failed'), failure);
+    state.signError = failure instanceof Error ? failure : Object.assign(new Error('Wallet request failed'), failure);
     await assert.rejects(session.authorize(review.id), error => {
       assert.equal(error instanceof SpendingSignatureRejectedError, refused, type + ' ' + JSON.stringify(failure));
-      if (error instanceof SpendingSignatureRejectedError) assert.equal(error.proposalId, review.id);
-      else assert.equal(error, state.signError);
+      if (error instanceof SpendingSignatureRejectedError) {
+        assert.equal(error.proposalId, review.id);
+        assert.equal(error.providerCode, type === 'walletConnect' ? 5000 : 4001);
+      } else assert.equal(error, state.signError);
       return true;
     });
     state.signError = undefined;

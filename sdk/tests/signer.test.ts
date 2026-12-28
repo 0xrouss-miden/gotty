@@ -204,12 +204,15 @@ walletTest('a refused account read is never a signature refusal, even after the 
 walletTest('apps can distinguish wallet refusal and unsupported RPCs through either connector input', async (_, { connectEvmSigner, fromEip1193, fromTypedDataSigner }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   const rejected = new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(new Error('Declined')) });
+  const wrappedRefusal = new UserRejectedRequestError(Object.assign(new Error('Declined'), { code: 4001 }));
   const unavailable = new MethodNotFoundRpcError(new Error('Unavailable'), { method: 'eth_signTypedData_v4' });
   const ethersDeclined = Object.assign(new Error('Declined'), {
     code: 'ACTION_REJECTED', reason: 'rejected', info: { error: { code: 4001 } },
   });
   const ethersPending = Object.assign(new Error('Prompt already open'), { code: 'ACTION_REJECTED', reason: 'pending' });
   const limited = Object.assign(new Error('Try later'), { code: 429 });
+  const ambiguous = Object.assign(new Error('No wallet reply'), { code: 5000 });
+  const wrapped = new UserRejectedRequestError(ambiguous);
   let failure: unknown;
   const sign: SignTypedData = data => {
     if (failure) throw failure;
@@ -223,6 +226,7 @@ walletTest('apps can distinguish wallet refusal and unsupported RPCs through eit
     const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
     for (const [cause, code, providerCode] of [
       [rejected, 'wallet_request_rejected', 4001],
+      [wrappedRefusal, 'wallet_request_rejected', 4001],
       [unavailable, 'wallet_method_unsupported', -32601],
       [ethersDeclined, 'wallet_request_rejected', 4001],
       [{ code: 4200 }, 'wallet_method_unsupported', 4200],
@@ -231,7 +235,7 @@ walletTest('apps can distinguish wallet refusal and unsupported RPCs through eit
       await assert.rejects(async () => binding.signer.signCommitment(commitment),
         { name: 'WalletRequestError', code, providerCode, cause });
     }
-    for (const unrelated of [limited, ethersPending]) {
+    for (const unrelated of [limited, ethersPending, ambiguous, wrapped, new UserRejectedRequestError(wrapped)]) {
       failure = unrelated;
       await assert.rejects(async () => binding.signer.signCommitment(commitment), error => error === unrelated);
     }

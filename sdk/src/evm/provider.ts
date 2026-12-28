@@ -16,11 +16,17 @@ export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined 
   for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
     if (cause instanceof AccountReadError || cause instanceof WalletPreparationError ||
         ('name' in cause && cause.name === 'AbortError')) return;
+    const inner = 'cause' in cause ? cause.cause : undefined;
     if ('code' in cause) {
       // Generic viem wrappers can hide the provider's more specific reason.
       if (typeof cause.code === 'number') {
-        const wrapper = 'name' in cause && ((cause.code === -1 && cause.name === 'UnknownRpcError') ||
-          (cause.code === -32603 && cause.name === 'InternalRpcError'));
+        const name = 'name' in cause ? cause.name : undefined;
+        // viem maps both 4001 and 5000 to 4001. Only a WalletConnect
+        // adapter can interpret the original 5000 as a refusal.
+        const wrapper = (cause.code === -1 && name === 'UnknownRpcError') ||
+          (cause.code === -32603 && name === 'InternalRpcError') ||
+          (cause.code === 4001 && name === 'UserRejectedRequestError' &&
+            inner && typeof inner === 'object' && 'code' in inner && typeof inner.code === 'number');
         if (!wrapper) return cause.code;
       }
       const info = 'info' in cause ? cause.info : undefined;
@@ -35,7 +41,7 @@ export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined 
         continue;
       }
     }
-    cause = 'cause' in cause ? cause.cause : undefined;
+    cause = inner;
   }
 }
 
