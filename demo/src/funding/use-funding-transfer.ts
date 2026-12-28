@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRoute } from '@gotty/bridge';
+import { BridgeError, directArc, fundingRoute, type FundingAction, type FundingRecord, type FundingRoute } from '@gotty/bridge';
 import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
 import { isHex, parseUnits } from 'viem';
 import { describeError } from '../ui/shared.tsx';
 import { FundingAccessRequired } from './external-wallet.ts';
 import { fundingWallet } from './dynamic-wallet.ts';
+import { sameTransfer } from './transfer-record.ts';
 import type { FundingWallet } from './wallet-preparation.ts';
 import {
   archiveFunding, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
@@ -23,7 +24,7 @@ export type FundingOptions = {
 };
 
 export type GasReview = { fee: bigint; finish: (approved: boolean) => void };
-type FundingFailure = { message: string; submission?: FundingAction; access?: FundingAccessRequired };
+type FundingFailure = { message: string; submission?: FundingRecord; access?: FundingAccessRequired };
 
 function sourceAmount(input: string, route: FundingRoute) {
   const decimals = route.provider === 'agglayer' ? route.destinationDecimals : route.decimals;
@@ -69,11 +70,12 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const view = await readFundingStatus(sender, wallet, signal);
       if (signal.aborted || running.current) return;
       setView(view);
-      const step = view.status?.step;
-      // Keep a lost reply visible until a successful check advances past
-      // that wallet action. Polling cannot resolve unrelated form errors.
-      if (step && step !== 'pending' && step !== 'unverified') {
-        setFailure(previous => previous?.submission && previous.submission !== step ? undefined : previous);
+      const { status } = view;
+      const step = status?.step;
+      // Only a verified change to the saved transfer resolves a lost reply.
+      // An expired quote can change the step while leaving the draft intact.
+      if (status && step !== 'pending' && step !== 'unverified') {
+        setFailure(previous => previous?.submission && !sameTransfer(previous.submission, status.transfer) ? undefined : previous);
       }
       const repeat = step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step);
       if (repeat || (view.checkError && view.unreadable === undefined)) {
@@ -97,7 +99,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>,
     { submission, fallback = 'Could not complete the request. Check the original transaction in your wallet.' }:
-      { submission?: FundingAction; fallback?: string } = {}) {
+      { submission?: FundingRecord; fallback?: string } = {}) {
     if (running.current || paused) return;
     const controller = new AbortController();
     running.current = controller;
@@ -158,7 +160,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       });
       signal.throwIfAborted();
       setView({ status: { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
-    }, { submission: action });
+    }, { submission: original });
   }
 
   function recover(hash: string) {

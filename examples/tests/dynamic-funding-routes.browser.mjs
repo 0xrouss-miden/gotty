@@ -126,6 +126,7 @@ for (const provider of ['Circle', 'Epoch']) {
       return { key, draft };
     });
     await button('Approve USDC').click();
+    if (provider === 'Epoch') await dialog.getByText('Request a fresh Epoch quote before depositing.').waitFor();
     await dialog.getByRole('alert').filter({ hasText: /quote expire/ }).waitFor();
     assert.equal(f.state.calls.length, 0);
     assert.equal(await page.evaluate(key => localStorage.getItem(key), key), draft);
