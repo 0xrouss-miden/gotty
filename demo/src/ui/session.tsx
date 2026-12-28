@@ -30,7 +30,8 @@ function FundingUnavailable({ open, close }: { open: boolean; close: () => void 
   return open ? <Modal title="Fund account" onClose={close}>{notice}</Modal> : notice;
 }
 
-const FundAccount = lazy(() => import('../funding/fund-account.tsx').catch(() => ({ default: FundingUnavailable })));
+// Let Vite drop the entire session on the setup page when Dynamic is unconfigured.
+const FundAccount = /* @__PURE__ */ lazy(() => import('../funding/fund-account.tsx').catch(() => ({ default: FundingUnavailable })));
 type ClaimCheckpoint = Awaited<ReturnType<typeof claimCheckpoint>>;
 
 const labels = {
