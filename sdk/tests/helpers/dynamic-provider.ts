@@ -22,7 +22,7 @@ export function createDynamicProvider({ withEvents, embedded }: { withEvents?: b
   });
   const events = createWalletProviderEventEmitter({ setupEventListeners() {}, removeEventListeners() {} }).getEventEmitter()!;
   const provider: EvmWalletProvider = {
-    key, chain: 'EVM', groupKey: key, metadata: { displayName: 'External wallet', icon: '' },
+    key, chain: 'EVM', groupKey: key, metadata: { displayName: embedded ? 'Embedded wallet' : 'External wallet', icon: '' },
     walletProviderType: embedded ? 'embeddedWallet' : 'browserExtension', events: withEvents ? events : undefined,
     async getActiveNetworkId() { return { networkId: '1' }; },
     async getConnectedAddresses() {

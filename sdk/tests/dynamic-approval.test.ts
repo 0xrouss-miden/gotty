@@ -168,6 +168,8 @@ for (const delegated of [false, true]) {
       requireVerification();
       await assert.rejects(session.authorize(review.id), error => {
         assert.ok(error instanceof WalletRequestError);
+        assert.equal(error.code, 'wallet_request_rejected');
+        assert.equal(error.providerCode, refusal instanceof WalletRequestError ? refusal.providerCode : refusal.code);
         assert.equal(error instanceof SpendingSignatureRejectedError, !delegated);
         return true;
       });
