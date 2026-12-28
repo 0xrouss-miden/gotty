@@ -5,7 +5,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import type { WalletConnectEvmWalletProvider } from '@dynamic-labs-sdk/evm/wallet-connect';
 import { numberToHex, type Chain, type Hex } from 'viem';
 import { BridgeError, WalletRequestDeclinedError, type FundingCall } from '@gotty/bridge';
-import { walletErrorCode } from '../wallet-errors.ts';
+import { isUnknownChain, walletErrorCode } from '../wallet-errors.ts';
 import { waitForPreparation } from './wallet-preparation.ts';
 
 // Restoring access is a separate user action. It cannot replay a transaction.
@@ -63,7 +63,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
     }
     try { await request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] }); }
     catch (error) {
-      if (walletErrorCode(error, mobileMetaMask) !== 4902) throw error;
+      if (!isUnknownChain(error)) throw error;
       check(sender, signal);
       await request({ method: 'wallet_addEthereumChain', params: [{
         chainId, chainName: chain.name, rpcUrls: chain.rpcUrls.default.http,

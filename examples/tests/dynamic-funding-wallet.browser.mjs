@@ -70,6 +70,32 @@ test('disconnecting after dispatch keeps the prompt lock and saves the original 
   assert.deepEqual(await prompts(), ['approve']);
 });
 
+for (const outcome of ['selected', 'unchanged network', 'changed account']) {
+  test('an injected wallet adds Arc and rechecks access before approving (' + outcome + ')', async t => {
+    const { page, button, prompts } = await externalFunding(t);
+    const draft = await page.evaluate(({ key, outcome }) => {
+      sessionStorage.network = '0x1';
+      Object.assign(window.signing, {
+        missingArc: true, ignoreSelection: outcome === 'unchanged network', switchDuringAccess: outcome === 'changed account',
+      });
+      return localStorage.getItem(key);
+    }, { key: arcKey, outcome });
+    await button('Approve USDC').click();
+    if (outcome === 'selected') {
+      await page.getByText(/Waiting for the original USDC approval/).waitFor();
+      assert.deepEqual(await prompts(), ['add Arc', 'approve']);
+    } else {
+      await page.getByText(/Select the original account on Arc Testnet/).waitFor();
+      assert.deepEqual(await prompts(), ['add Arc']);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+    }
+    assert.deepEqual(await page.evaluate(() => window.signing.addedChain), {
+      chainId: '0x4cef52', chainName: 'Arc Testnet', rpcUrls: ['https://rpc.testnet.arc.io'],
+      nativeCurrency: { name: 'USDC', symbol: 'USDC', decimals: 18 }, blockExplorerUrls: ['https://explorer.testnet.arc.io'],
+    });
+  });
+}
+
 test('WalletConnect switches the Dynamic routing network and verifies it before approval', async t => {
   const { page, button, prompts } = await externalFunding(t);
   await page.evaluate(() => {

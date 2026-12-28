@@ -60,8 +60,19 @@ export const getWalletProviderFromWalletAccount = () => ({
     }
     if (method === 'wallet_switchEthereumChain') {
       if (scenario.mobileMetaMask) return null; // Only Dynamic can change the active scope.
+      if (scenario.missingArc && params[0].chainId === '0x4cef52') {
+        const cause = Object.assign(new Error('Network unavailable'), { code: -32603, data: { originalError: { code: 4902 } } });
+        throw new InternalRpcError(cause);
+      }
       if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
+      return null;
+    }
+    if (method === 'wallet_addEthereumChain' && scenario.missingArc) {
+      countPrompt('add Arc');
+      scenario.addedChain = params[0];
+      if (!scenario.ignoreSelection) sessionStorage.network = params[0].chainId;
+      if (scenario.switchDuringAccess) scenario.activeAddress = '0x' + '99'.repeat(20);
       return null;
     }
     if (window.testBridgeSend && method === 'eth_sendTransaction') return window.testBridgeSend(params[0]);

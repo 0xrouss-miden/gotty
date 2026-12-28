@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connectEvmSigner, fromTypedDataSigner, WalletRequestError } from '@gotty/miden';
 import { BaseError, InternalRpcError, UnknownRpcError, UserRejectedRequestError } from 'viem';
-import { walletErrorCode } from '../../demo/src/wallet-errors.ts';
+import { isUnknownChain, walletErrorCode } from '../../demo/src/wallet-errors.ts';
 
 // Funding uses the provider directly. Claims use the installed SDK.
 // Both paths must agree even when the host uses a different copy of viem.
@@ -44,4 +44,21 @@ test('only paired MetaMask reads the wallet code inside an RPC invocation error'
     assert.equal(walletErrorCode(error, true), rpcCode);
     assert.equal(walletErrorCode(error), 53);
   }
+});
+
+test('only a network switch can use the original unknown-chain code inside a provider error', () => {
+  const missing = { code: 4902 };
+  const nested = Object.assign(new Error('Network unavailable'), { code: -32603, data: { originalError: missing } });
+  assert.ok(isUnknownChain(missing));
+  for (const error of [nested, new InternalRpcError(nested), new BaseError('Switch failed', { cause: nested })]) {
+    assert.ok(isUnknownChain(error));
+    assert.equal(walletErrorCode(error), -32603);
+  }
+  for (const originalError of [null, { code: 4001 }, { code: 4100 }, { code: 5000 }]) {
+    const error = { code: -32603, data: { originalError } };
+    assert.equal(isUnknownChain(error), false);
+    assert.equal(walletErrorCode(error), -32603);
+  }
+  assert.equal(isUnknownChain({ code: 4001, data: nested.data }), false);
+  assert.equal(isUnknownChain({ name: 'AbortError', cause: nested }), false);
 });
