@@ -81,10 +81,10 @@ export function finishFunding(key: string, previous: TransferSnapshot, signal: A
 // A single prompt may reserve the attempt, save a hash or roll back a
 // definite rejection. Each write must follow the last successful one.
 export function submitFunding(key: string, reviewed: TransferSnapshot, provider: FundingProvider,
-  action: FundingAction, options: Omit<FundingSubmission, 'save'>) {
+  action: FundingAction, options: Omit<FundingSubmission, 'save'>, onSettled?: (saved: TransferSnapshot) => void) {
+  let current = reviewed;
   return withFundingPrompt(key, async () => {
     requireCurrent(key, reviewed);
-    let current = reviewed;
     await provider.submit(reviewed.transfer, action, {
       ...options,
       async save(next, previous) {
@@ -95,6 +95,9 @@ export function submitFunding(key: string, reviewed: TransferSnapshot, provider:
       },
     });
     return current;
+  }).finally(() => {
+    // A lost reply can still leave an attempt or a signed hash on disk.
+    if (current !== reviewed) onSettled?.(current);
   });
 }
 

@@ -60,6 +60,39 @@ test('a provider replacement after the approval is saved stops the old wallet an
   assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
 });
 
+test('a lost wallet reply hides stale actions while the first status check is still pending', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  await page.evaluate(() => {
+    window.signing.lostApproval = true;
+    window.signing.onChainRead = () => {
+      window.testBridgeRpc = () => {
+        window.signing.checkingDeposit = true;
+        return new Promise(() => {});
+      };
+    };
+  });
+  await button('Approve USDC').click();
+  await page.waitForFunction(() => window.signing.checkingDeposit);
+  const warning = page.getByText(/Check the original request in your wallet/);
+  async function checkPending() {
+    assert.equal(await button('Approve USDC').count(), 0);
+    assert.equal(await button('Edit amount').count(), 0);
+    assert.equal(await warning.count(), 1);
+  }
+  await checkPending();
+  await button('Check status').click();
+  await checkPending();
+  await page.evaluate(() => {
+    delete window.signing.onChainRead;
+    delete window.testBridgeRpc;
+    sessionStorage.approved = 'yes';
+  });
+  await button('Check status').click();
+  await button('Deposit USDC').waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.deepEqual(await prompts(), ['approve']);
+});
+
 test('disconnecting after dispatch keeps the prompt lock and saves the original approval hash', async t => {
   const { page, button, prompts } = await externalFunding(t);
   await page.evaluate(() => { window.signing.delayApproval = true; });

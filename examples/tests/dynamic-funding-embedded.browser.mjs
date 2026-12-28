@@ -98,14 +98,24 @@ for (const stage of ['gas review', 'local signing']) {
 test('an embedded broadcast error preserves the signed hash and never looks like a wallet refusal', async t => {
   const { page, button, sign, broadcasts, hash, rpc } = await embeddedFunding(t);
   rpc.lostReply = true;
+  await page.evaluate(() => {
+    window.testBridgeRpc = () => {
+      window.signing.checkingDeposit = true;
+      return new Promise(() => {});
+    };
+  });
   await button('Sign approval').click();
   await sign();
+  await page.waitForFunction(() => window.signing.checkingDeposit);
   const message = await page.getByRole('alert').innerText();
   assert.match(message, /Check the saved transaction/);
   assert.doesNotMatch(message, /canceled|declined|private fixture/i);
   assert.equal((await savedApproval(page)).hash, hash);
   assert.deepEqual(broadcasts, [hash]);
   assert.equal(await button('Approve USDC').count(), 0);
+  assert.equal(await button('Edit amount').count(), 0);
+  const link = page.getByRole('link', { name: 'View approval' });
+  assert.equal(await link.getAttribute('href'), 'https://explorer.testnet.arc.io/tx/' + hash);
 });
 
 test('a failed nonce check before signing leaves the draft available', async t => {

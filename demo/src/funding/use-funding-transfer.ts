@@ -162,11 +162,15 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
         setGas({ fee, finish });
       });
       const provider = await providerFor(original.route);
-      const saved = await submitFunding(key, status, provider, action, {
+      await submitFunding(key, status, provider, action, {
         ...fundingWallet(binding, route, BigInt(original.amount), confirmGas), signal,
+      }, saved => {
+        if (signal.aborted) return;
+        // A definite refusal restores the draft. Otherwise show the saved
+        // attempt immediately, even when the next network read stalls.
+        setView({ status: sameTransfer(saved.transfer, original) ? { ...status, raw: saved.raw } :
+          { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
       });
-      signal.throwIfAborted();
-      setView({ status: { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
     }, { submission: original });
   }
 
@@ -223,7 +227,10 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     checkError, failure: failure?.message, archiveTarget, archived,
     review, submit, recover, reviewClaim, finish, archive,
     selectRoute(id: string) { select(id); clearFailure(); },
-    check() { clearFailure(); refresh(); },
+    check() {
+      if (!failure?.submission || (transfer && sameTransfer(failure.submission, transfer))) clearFailure();
+      refresh();
+    },
     restore(item: typeof archived[number]) {
       void run('Resuming deposit…', signal => restoreFunding(sender, wallet.id, item, signal));
     },

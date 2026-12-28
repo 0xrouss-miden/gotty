@@ -64,6 +64,24 @@ test('each provider write follows the previous checkpoint, even when the initial
   assert.deepEqual(JSON.parse(saved.raw), deposit);
 });
 
+test('a failed hash write reports only the last saved attempt and preserves the storage error', async t => {
+  const { storage, signal } = journal(t, draft);
+  const reviewed = await readFunding(sender, recipient);
+  const pending = { ...reviewed.transfer, state: { deposit: { afterBlock: '11' } } };
+  const full = new DOMException('Storage full', 'QuotaExceededError');
+  const snapshots = [];
+  await assert.rejects(submitFunding(key, reviewed, {
+    async submit(current, action, { save }) {
+      assert.equal(action, 'deposit');
+      await save(pending, current);
+      storage.setItem = () => { throw full; };
+      await save({ ...pending, state: { deposit: deposit.deposit } }, pending);
+    },
+  }, 'deposit', { signal }, saved => snapshots.push(saved)), error => error === full);
+  assert.deepEqual(snapshots, [{ raw: storage.getItem(key), transfer: pending }]);
+  assert.deepEqual(JSON.parse(snapshots[0].raw).deposit, pending.state.deposit);
+});
+
 test('an archived delivery reserves only its note even while another deposit is active', async t => {
   const { storage, signal } = journal(t);
   const current = await readFunding(sender, recipient);
