@@ -4,7 +4,8 @@ import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
 import { isHex, parseUnits } from 'viem';
 import { describeError } from '../ui/shared.tsx';
 import { FundingAccessRequired } from './external-wallet.ts';
-import { fundingWallet, type FundingWallet } from './dynamic-wallet.ts';
+import { fundingWallet } from './dynamic-wallet.ts';
+import type { FundingWallet } from './wallet-preparation.ts';
 import {
   archiveFunding, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
 } from './transfer-journal.ts';

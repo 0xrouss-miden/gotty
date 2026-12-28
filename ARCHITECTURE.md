@@ -28,6 +28,8 @@ The [funding panel](./demo/src/funding/fund-account.tsx) shows the [deposit term
 
 The [record reader](./demo/src/funding/transfer-record.ts) keeps the validated transfer alongside its original JSON. The [transfer journal](./demo/src/funding/transfer-journal.ts) uses two Web Locks per account pair. The prompt lock keeps another tab from moving a deposit during approval. The journal lock covers only the comparison of the original bytes and the storage update. When a write needs both, take the prompt lock first.
 
+The [embedded wallet](./demo/src/funding/embedded-wallet.ts) also locks the source network and sender across recipients while signing and broadcasting. It checks the pending nonce before signing, after signing and after the provider saves the hash and rechecks the route. A stale nonce before saving returns the transfer to review. After saving, the journal retains the hash.
+
 The [claim journal](./demo/src/funding/claim-journal.ts) matches dashboard claims to active and archived deposits. For a linked claim it takes the prompt lock before the SDK saves the review, then reserves the note at the first successful checkpoint. A second tab cannot save a competing review in between. Each reservation follows its note across reloads.
 
 After delivery, the demo uses the ordinary Miden claim review. [Transfer recovery](./demo/src/funding/transfer-recovery.ts) looks up the pre-broadcast transaction in the [operation store](./demo/src/operation-store.ts). Only a matching input note, receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.

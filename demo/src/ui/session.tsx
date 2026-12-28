@@ -22,7 +22,7 @@ import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
 import { claimCheckpoint } from '../funding/claim-journal.ts';
 import { fundingKey, hasFunding } from '../funding/transfer-journal.ts';
-import type { FundingWallet } from '../funding/dynamic-wallet.ts';
+import type { FundingWallet } from '../funding/wallet-preparation.ts';
 import { WalletRequestError } from '@gotty/miden/miden/errors';
 
 function FundingUnavailable({ open, close }: { open: boolean; close: () => void }) {

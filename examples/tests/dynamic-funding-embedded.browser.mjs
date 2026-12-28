@@ -1,25 +1,35 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keccak256 } from 'viem';
+import { sender } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
+import { arcKey } from './dynamic/funding-fixture.mjs';
+
+function savedApproval(page) {
+  return page.evaluate(key => JSON.parse(localStorage.getItem(key)).approval, arcKey);
+}
 
 async function embeddedFunding(t) {
   const fixture = await dynamicFixture(t);
   const { page, origin, button } = fixture;
   page.setDefaultTimeout(10000);
   const broadcasts = [];
+  const rpc = { nonce: 1, reads: [] };
   const hash = keccak256('0x1234');
   await page.route('https://rpc.testnet.arc.io/**', async route => {
-    const { method, id } = route.request().postDataJSON();
+    const { method, id, params } = route.request().postDataJSON();
+    if (method === 'eth_getTransactionCount') {
+      rpc.reads.push(params);
+      if (rpc.afterSave && (await savedApproval(page))?.hash) rpc.nonce = rpc.afterSave;
+      if (rpc.offline) return route.fulfill({ json: { id, jsonrpc: '2.0', error: { code: -32000, message: 'Unavailable' } } });
+    }
     const results = {
-      eth_chainId: '0x4cef52', eth_getTransactionCount: '0x1', eth_estimateGas: '0xc350', eth_getBalance: '0x1bc16d674ec80000',
+      eth_chainId: '0x4cef52', eth_getTransactionCount: '0x' + rpc.nonce.toString(16),
+      eth_estimateGas: '0xc350', eth_getBalance: '0x1bc16d674ec80000',
       eth_getBlockByNumber: { number: '0xa', baseFeePerGas: '0x3b9aca00', transactions: [] },
       eth_maxPriorityFeePerGas: '0x3b9aca00', eth_sendRawTransaction: hash,
     };
-    if (method === 'eth_sendRawTransaction') broadcasts.push(await page.evaluate(() => {
-      const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
-      return JSON.parse(localStorage.getItem(key))?.approval?.hash;
-    }));
+    if (method === 'eth_sendRawTransaction') broadcasts.push((await savedApproval(page))?.hash);
     await route.fulfill({ json: { id, jsonrpc: '2.0', result: results[method] } });
   });
   await page.goto(origin + '?bridge');
@@ -29,8 +39,79 @@ async function embeddedFunding(t) {
   await button('Review deposit').click();
   await button('Approve USDC').click();
   await page.getByText('Maximum Arc gas').waitFor();
-  return { ...fixture, broadcasts, hash };
+  return { ...fixture, broadcasts, hash, rpc };
 }
+
+for (const stage of ['gas review', 'local signing']) {
+  test('embedded funding discards a stale nonce during ' + stage + ' and allows a new review', async t => {
+    const { page, button, sign, broadcasts, rpc, hash } = await embeddedFunding(t);
+    await page.clock.setFixedTime(new Date('2026-01-01T00:00:24Z'));
+    const signing = stage === 'local signing';
+    if (signing) await page.evaluate(() => { window.signing.delayLocalSignature = true; });
+    else rpc.nonce++;
+    await button('Sign approval').click();
+    await sign();
+    if (signing) {
+      await page.waitForFunction(() => !!window.signing.returnLocalSignature);
+      rpc.nonce--;
+      await page.evaluate(() => {
+        window.signing.delayLocalSignature = false;
+        window.signing.returnLocalSignature();
+      });
+    }
+    await page.getByText(/Pending transactions changed/).waitFor();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]')), signing ? ['sign'] : []);
+    assert.deepEqual(broadcasts, []);
+    assert.equal(await savedApproval(page), undefined);
+    // A retry needs a fresh authenticator code.
+    await page.clock.setFixedTime(new Date('2026-01-01T00:00:30Z'));
+    await button('Approve USDC').click();
+    await button('Sign approval').click();
+    await sign();
+    await page.getByText(/Waiting for the original USDC approval/).waitFor();
+    assert.deepEqual(broadcasts, [hash]);
+    assert.deepEqual(await page.evaluate(() => window.signing.localNonces), signing ? [1, 0] : [2]);
+    for (const [address, block] of rpc.reads) assert.deepEqual([address.toLowerCase(), block], [sender.toLowerCase(), 'pending']);
+  });
+}
+
+test('a failed nonce check before signing leaves the draft available', async t => {
+  const { page, button, sign, broadcasts, rpc } = await embeddedFunding(t);
+  rpc.offline = true;
+  await button('Sign approval').click();
+  await sign();
+  await page.getByText(/Could not check pending transactions/).waitFor();
+  await button('Approve USDC').waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+  assert.equal(await savedApproval(page), undefined);
+  assert.deepEqual(broadcasts, []);
+});
+
+test('an embedded signer in another tab reserves the source account across recipients', async t => {
+  const { page, origin, button, sign, broadcasts } = await embeddedFunding(t);
+  const other = await page.context().newPage();
+  await other.goto(origin);
+  await other.evaluate(key => new Promise(resolve => {
+    navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
+  }), 'gotty:embedded/5042002/' + sender.toLowerCase());
+  await button('Sign approval').click();
+  await sign();
+  await page.getByText(/Another transaction is open/).waitFor();
+  await other.evaluate(() => window.release());
+  assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+  assert.equal(await savedApproval(page), undefined);
+  assert.deepEqual(broadcasts, []);
+});
+
+test('a nonce change after saving the signed hash stops broadcast and preserves the checkpoint', async t => {
+  const { page, button, sign, broadcasts, hash, rpc } = await embeddedFunding(t);
+  rpc.afterSave = 2;
+  await button('Sign approval').click();
+  await sign();
+  await page.getByText(/Check the saved transaction/).waitFor();
+  assert.equal((await savedApproval(page)).hash, hash);
+  assert.deepEqual(broadcasts, []);
+});
 
 test('switching wallet during funding MFA invalidates the late verification before signing', async t => {
   const { page, button, sign, challenge, broadcasts } = await embeddedFunding(t);
@@ -48,10 +129,7 @@ test('switching wallet during funding MFA invalidates the late verification befo
   await page.waitForFunction(() => window.setup.verifiedArc);
   assert.deepEqual(broadcasts, []);
   assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
-  assert.equal(await page.evaluate(() => {
-    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
-    return JSON.parse(localStorage.getItem(key)).approval;
-  }), undefined);
+  assert.equal(await savedApproval(page), undefined);
 });
 
 test('disconnecting during local signing releases the unsent attempt and discards the late signature', async t => {

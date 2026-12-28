@@ -43,6 +43,8 @@ If the MetaMask extension denies account access after adding a network, choose *
 
 For WalletConnect or a mobile MetaMask pairing, enable the source network in Dynamic and approve the selected account and transaction requests on that network when pairing. The demo selects the paired network through Dynamic and checks access again before each transaction. If a permission is missing, reconnect and review the pairing.
 
+For an embedded wallet, finish any pending transactions on the source network first. If another transaction changes the wallet’s next nonce during gas review or signing, the demo stops. When the original action is available again, review the new gas estimate before signing. If a hash was already saved, check that transaction first.
+
 Disconnecting stops the demo from waiting for network and account checks. If a transaction prompt has already opened, finish it in your wallet. The demo keeps the deposit in place so it can save a late reply. If the prompt closed without a reply, reload the tab that opened it and check the original transfer.
 
 After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a missing Arc or Epoch hash from a matching event. To replace a saved hash automatically, it must also verify the original sender and nonce. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.

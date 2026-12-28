@@ -10,6 +10,7 @@ export function createWalletClientForWalletAccount() {
     if (tx.to !== token || tx.chainId !== 5042002 || tx.value !== 0n || tx.gas !== 50000n ||
         !tx.data.startsWith('0x095ea7b3') || !window.setup.verifiedArc) throw new Error('Unexpected approval');
     countPrompt('sign');
+    (scenario.localNonces ??= []).push(tx.nonce);
     if (scenario.delayLocalSignature) await hold('returnLocalSignature');
     return '0x1234';
   } } };
