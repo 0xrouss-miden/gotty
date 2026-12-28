@@ -132,7 +132,6 @@ export function fixture(route = epochRoutes[0]) {
       json = JSON.stringify(next);
     },
     async send(call) {
-      assert.ok(Object.isFrozen(call));
       const hash = word(txs.length + 1);
       const logs: Log[] = [];
       state.calls.push(call);

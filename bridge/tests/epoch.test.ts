@@ -60,6 +60,7 @@ test('Epoch pins the four active receive assets and registers a payout-bound Com
     assert.deepEqual(state.requests.filter(r => r.endpoint === '/checkIfDepositNeeded').map(
       r => (r.body.compact as typeof data).mandate.minTokenOut), ['0', '991855', '991855']);
     assert.equal(state.calls.length, 2);
+    assert.ok(state.calls.every(Object.isFrozen));
     assert.equal((await f.check()).step, 'pending');
     const destination = { status: 'completed', chainId: 999999999, transactionHash: word(5) };
     state.rows = [destination];
