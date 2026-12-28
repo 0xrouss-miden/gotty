@@ -7,7 +7,6 @@ import { DepositActions, DepositForm, DepositTerms, FundingRoutes, HashRecovery,
 import { useFundingTransfer, type FundingOptions } from './use-funding-transfer.ts';
 
 export type FundAccountProps = FundingOptions & {
-  open: boolean;
   canClaim: boolean;
   error?: string;
   show: () => void;

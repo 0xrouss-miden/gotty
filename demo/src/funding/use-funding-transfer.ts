@@ -12,12 +12,15 @@ import {
   archiveFunding, finishFunding, fundingKey, fundingStorageWarning, hasFunding, requireCurrent, restoreFunding,
   saveFunding, submitFunding,
 } from './transfer-journal.ts';
-import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
+import {
+  providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingStatus, type FundingView,
+} from './transfer-recovery.ts';
 
 export type FundingOptions = {
   wallet: MidenSession<ProvingMode>;
   binding: FundingWallet;
   balance: bigint;
+  open: boolean;
   paused: boolean;
   history?: readonly HistoryEntry[];
   close: () => void;
@@ -40,7 +43,17 @@ function sourceAmount(input: string, route: FundingRoute) {
   return amount;
 }
 
-export function useFundingTransfer({ wallet, binding, balance, paused, history, close, clearError, claim }: FundingOptions) {
+function isDepositReview(step?: FundingStatus['step']) {
+  return step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset';
+}
+
+function hasExpiringQuote(status: FundingStatus) {
+  if (!isDepositReview(status.step)) return false;
+  const route = fundingRoute(status.transfer.route);
+  return route.provider === 'epoch' || (route.provider === 'xreserve' && route.id !== directArc.id);
+}
+
+export function useFundingTransfer({ wallet, binding, balance, open, paused, history, close, clearError, claim }: FundingOptions) {
   const sender = binding.selected.address;
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
@@ -60,7 +73,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const feeMissing = route.faucetId !== wallet.tokenId && balance === 0n;
 
   const step = status?.step;
-  const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
+  const editable = isDepositReview(step) || step === 'expired';
   const terminal = step === 'claimed' || step === 'reverted' || step === 'refunded' || step === 'settled';
   // An unresolved deposit can be set aside without paying for a withdrawal or clearing a missing wallet reply.
   const archiveTarget = status && !editable && !terminal ? status : unreadable;
@@ -98,14 +111,17 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
           return sameTransfer(previous.submission, status.transfer) ? previous : undefined;
         });
       }
-      const repeat = step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step);
+      // Recheck time-limited quotes while visible and on reopen. A read never
+      // prompts the wallet, and submission still checks the deadline itself.
+      const repeat = (step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step)) ||
+        (open && status && hasExpiringQuote(status));
       if (repeat || (view.checkError && view.unreadable === undefined)) {
         timer = window.setTimeout(() => void read(), 6_000);
       }
     }
     void read();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [sender, key, wallet, revision, paused, busy]);
+  }, [sender, key, wallet, revision, paused, busy, open]);
 
   function clearFailure() {
     setFailure(undefined);
@@ -147,7 +163,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const draft = await provider.quote(input, signal);
       const next = await provider.check(draft, signal);
       signal.throwIfAborted();
-      if (!['approve', 'reset', 'disable', 'deposit'].includes(next.step)) throw new BridgeError(next.message);
+      if (!isDepositReview(next.step)) throw new BridgeError(next.message);
       const saved = await saveFunding(key, next.transfer, null, signal);
       signal.throwIfAborted();
       setView({ status: { ...next, raw: saved.raw } });

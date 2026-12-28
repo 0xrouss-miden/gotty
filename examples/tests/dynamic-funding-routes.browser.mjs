@@ -217,6 +217,19 @@ async function sepoliaFunding(t, fixture, send) {
 }
 
 for (const provider of ['Circle', 'Epoch']) {
+  test(provider + ' rechecks an expired quote when reopening the deposit without a wallet request', async t => {
+    const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
+    const { button, dialog } = await sepoliaFunding(t, f, () => assert.fail('Unexpected wallet request'));
+    await button('Close').click();
+    await dialog.waitFor({ state: 'detached' });
+    if (provider === 'Circle') f.state.secondsRemaining = 0;
+    else f.state.timestamp += 61;
+    await button('View deposit').click();
+    await button('New quote').waitFor();
+    assert.equal(await button('Approve USDC').count(), 0);
+    assert.equal(f.state.calls.length, 0);
+  });
+
   test(provider + ' expiry during the final wallet access check stops the prompt and restores the draft', async t => {
     const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
     const { page, button, dialog } = await sepoliaFunding(t, f, call => {
@@ -243,6 +256,26 @@ for (const provider of ['Circle', 'Epoch']) {
     assert.equal(await page.evaluate(key => localStorage.getItem(key), key), draft);
   });
 }
+
+test('an open Epoch deposit review expires without sending or losing the confirmed approval', async t => {
+  const f = epochFixture();
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
+  await page.clock.install();
+  await button('Approve USDC').click();
+  await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
+  f.state.block++;
+  f.state.allowance = amount;
+  await reload();
+  await button('Deposit USDC').waitFor();
+  const approval = dialog.getByRole('link', { name: 'View approval' });
+  const link = await approval.getAttribute('href');
+  f.state.timestamp += 61;
+  await page.clock.fastForward(6_100);
+  await button('New quote').waitFor();
+  assert.equal(await button('Deposit USDC').count(), 0);
+  assert.equal(await approval.getAttribute('href'), link);
+  assert.equal(f.state.calls.length, 1);
+});
 
 test('Fund account restores the CCTP fee, original burn and forwarded USDCx note across reloads', async t => {
   const f = circleFixture(0);
