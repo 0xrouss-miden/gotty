@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
-import { releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { releaseClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
 import {
   archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, resumableArchives,
   savedDelivery, saveFunding, submitFunding,
 } from '../../demo/src/funding/transfer-journal.ts';
-import { delivery, deposit, draft, journal, key, review, word } from './dynamic/journal-fixture.mjs';
+import { delivery, deposit, draft, journal, key, reserveClaim, review, word } from './dynamic/journal-fixture.mjs';
 
 test('reformatting after review prevents a stale prompt, update, delivery index, archive or removal', async t => {
   const { storage, signal } = journal(t);

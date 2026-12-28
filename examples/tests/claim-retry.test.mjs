@@ -3,11 +3,11 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
-import { claimCheckpoint, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { claimCheckpoint, savedClaim } from '../../demo/src/funding/claim-journal.ts';
 import { archiveFunding, indexDelivery, readFunding } from '../../demo/src/funding/transfer-journal.ts';
 import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
 import { saveCandidateCheckpoint } from '../shared/candidateCheckpoint.ts';
-import { delivery, draft, journal, key, review, word } from './dynamic/journal-fixture.mjs';
+import { delivery, draft, journal, key, reserveClaim, review, word } from './dynamic/journal-fixture.mjs';
 
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
 const { ReviewCanceledError } = fromDemo('@gotty/miden/miden/errors');

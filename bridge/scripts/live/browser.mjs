@@ -6,7 +6,7 @@ import { directArc, fundingRoute } from '@gotty/bridge';
 import {
   archiveFunding, archives, finishFunding, fundingKey, readFunding, restoreFunding, saveFunding, submitFunding,
 } from '../../../demo/src/funding/transfer-journal.ts';
-import { reserveClaim } from '../../../demo/src/funding/claim-journal.ts';
+import { claimCheckpoint } from '../../../demo/src/funding/claim-journal.ts';
 import { providerFor, trackFunding } from '../../../demo/src/funding/transfer-recovery.ts';
 import { savedExecution, saveOperation } from '../../../demo/src/operation-store.ts';
 
@@ -118,16 +118,27 @@ window.testnet = {
     const review = await wallet.prepareClaim(note, { faucetId: faucet });
     check(review.kind === 'claim' && review.visibility === 'public' && review.faucetId === faucet &&
       review.noteId === note && review.amount === amount && review.feeFaucetId === wallet.tokenId);
+    let reservation;
     if (settlement) {
       // Epoch settlement is separate from the account's incoming note review.
       const id = checkpoint + note;
       check(!localStorage.getItem(id));
       localStorage.setItem(id, JSON.stringify(review.operation));
-    } else check(await reserveClaim(sender, review, wallet.signal));
+    } else {
+      reservation = await claimCheckpoint(wallet, sender, review, wallet.signal);
+      check(reservation?.withPrompt);
+    }
     await window.testReview(review.id, review.fee);
-    // The test drops the successful submission reply. Only check the saved
-    // operation after this point, even when authorize reports an error.
-    await wallet.authorize(review.id).catch(() => undefined);
+    const authorize = () => wallet.authorize(review.id, wallet.signal, undefined, reservation?.verify);
+    try {
+      if (reservation) await reservation.withPrompt(authorize);
+      else await authorize();
+    } catch (error) {
+      await reservation?.reject(error);
+      // The test drops the submission reply. Recovery must have a saved
+      // transaction before the test can continue without another signature.
+      check(savedExecution(review.operation).txId);
+    }
   },
   async payment(note) {
     const saved = parseOperationHandle(JSON.parse(localStorage.getItem(checkpoint + note)), wallet.id);

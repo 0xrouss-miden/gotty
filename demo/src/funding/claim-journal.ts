@@ -110,9 +110,7 @@ function discardUnreservedReview(key: string, id: string, operation: OperationHa
   });
 }
 
-async function prepareReservation(evmAddress: string, review: Review, signal: AbortSignal, sender?: string, retry?: Retry) {
-  if (review.kind !== 'claim' || review.visibility !== 'public') return;
-  signal.throwIfAborted();
+async function prepareReservation(evmAddress: string, review: Claim, signal: AbortSignal, sender?: string, retry?: Retry) {
   const { accountId } = review.operation;
   const key = fundingKey(evmAddress, accountId);
   const id = claimKey(key, review.noteId);
@@ -146,7 +144,7 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
     }) : undefined;
 
   let reserved: Reservation | null | undefined;
-  function reserve(active: AbortSignal, onWriteFailure?: (error: PilotError) => void) {
+  function reserve(active: AbortSignal, onWriteFailure: (error: PilotError) => void) {
     const write = () => {
       if (!shouldReserve(active)) {
         reserved = null;
@@ -157,23 +155,17 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
       try { localStorage.setItem(id, raw); }
       catch (cause) {
         const error = new PilotError('Unable to save the claim on this device. Check browser storage without clearing wallet data.', { cause });
-        onWriteFailure?.(error);
+        onWriteFailure(error);
         active.throwIfAborted();
         throw error;
       }
       // Cancellation can reach reject() before the lock promise resolves.
       // Capture the exact write while we still hold the lock.
       reserved = { raw, operation };
-      return reserved;
     };
     return navigator.locks ? withFundingLock(key, write) : write();
   }
   return { withPrompt, reserve, get reserved() { return reserved; } };
-}
-
-export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
-  const plan = await prepareReservation(evmAddress, review, signal, sender);
-  return plan?.reserve(signal);
 }
 
 /** Check an earlier attempt outside the SDK's exclusive approval. A same-value

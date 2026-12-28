@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
-import { claimCheckpoint, releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { claimCheckpoint, releaseClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
 import {
-  archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, saveFunding,
+  archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, saveFunding, withFundingPrompt,
 } from '../../demo/src/funding/transfer-journal.ts';
 import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
-import { delivery, deposit, draft, journal, key, review, word } from './dynamic/journal-fixture.mjs';
+import { delivery, deposit, draft, journal, key, reserveClaim, review, word } from './dynamic/journal-fixture.mjs';
 
 // Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
@@ -200,6 +200,15 @@ test('only a definite failure of the original unsigned proposal can release its 
   assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
   storage.setItem(key + '/claim/' + noteId, claimed.raw + ' ');
   await assert.rejects(another.verify(operation, signal), /saved attempt/);
+});
+
+test('a linked claim cannot reserve its note while another tab holds the funding prompt', async t => {
+  const { signal } = journal(t);
+  await withFundingPrompt(key, async () => {
+    await assert.rejects(reserveClaim(sender, review, signal, issuer), /funding request is open/);
+    assert.equal(savedClaim(key, noteId, recipient), undefined);
+  });
+  assert.ok(await reserveClaim(sender, review, signal, issuer));
 });
 
 test('a changed archive or aborted session cannot reserve a claim while waiting on the storage lock', async t => {
