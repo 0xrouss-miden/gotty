@@ -41,6 +41,22 @@ test('all Testnet routes validate the Miden account before requesting a quote', 
   }
 });
 
+test('Circle and Agglayer enforce the asset limit in Miden base units', async () => {
+  const maximum = 9_223_372_034_707_292_160n;
+  for (const route of [directArc, ...cctpRoutes, ...agglayerRoutes]) {
+    const provider = await fundingProvider(route.id);
+    const scale = 10n ** BigInt(route.decimals - route.destinationDecimals);
+    const state = route === directArc ? {} : route.provider === 'agglayer' ? null :
+      { signedQuote: '0x01', fee: '1', expiry: { mode: 'BLOCK_NUMBER', expiresAtBlock: 100 } };
+    const transfer = (output: bigint) => ({
+      route: route.id, sender, recipient, amount: String(output * scale), output: String(output), state,
+    });
+    const owner = { sender, recipient };
+    assert.equal(provider.parse(transfer(maximum), owner).output, String(maximum), route.id);
+    assert.throws(() => provider.parse(transfer(maximum + 1n), owner), /positive USDC amount|asset limit/, route.id);
+  }
+});
+
 test('the route catalog owns its immutable network settings without freezing viem exports', () => {
   for (const { chain } of testnetRoutes) {
     const shared = [arbitrumSepolia, baseSepolia, sepolia].find(item => item.id === chain.id);

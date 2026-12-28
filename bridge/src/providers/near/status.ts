@@ -1,5 +1,6 @@
 import type { Hex } from 'viem';
-import { intent, midenLimit, review, time, units, type NearTransfer } from './quote.ts';
+import { maxMidenAmount } from '../../core/validation.ts';
+import { intent, review, time, units, type NearTransfer } from './quote.ts';
 import { nearRoute, sourceHash } from './routes.ts';
 
 const states = ['PENDING_DEPOSIT', 'KNOWN_DEPOSIT_TX', 'INCOMPLETE_DEPOSIT', 'PROCESSING', 'SUCCESS', 'REFUNDED', 'FAILED'] as const;
@@ -63,7 +64,7 @@ export function readStatus(value: unknown, transfer: NearTransfer) {
     (status === 'PROCESSING' || status === 'SUCCESS' || status === 'REFUNDED'));
   if (!sourceConflict) {
     const invalidPayout = status === 'SUCCESS' && (origins.length > 1 || destinations.length > 1 ||
-      (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > midenLimit)));
+      (amountOut != null && (BigInt(amountOut) < BigInt(transfer.minimumOutput) || BigInt(amountOut) > maxMidenAmount)));
     const invalidRefund = status === 'REFUNDED' && refundedAmount != null && BigInt(refundedAmount) > BigInt(transfer.amount);
     if (invalidPayout || invalidRefund) throw new Error('NEAR settlement does not match this deposit.');
   }

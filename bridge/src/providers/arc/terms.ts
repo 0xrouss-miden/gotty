@@ -2,7 +2,7 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, typ
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import type { FundingRecord } from '../../core/types.ts';
-import { isHash } from '../../core/validation.ts';
+import { isHash, maxMidenAmount } from '../../core/validation.ts';
 
 // This version pins one deployment. Never take a URL, spender or token from a saved transfer.
 export const arcRoute = Object.freeze({
@@ -63,7 +63,7 @@ export function parseArcTransfer(value: unknown, owner: { sender: string; recipi
   const { route, sender, recipient, amount } = record;
   if (route !== arcRoute.id || typeof sender !== 'string' || !isAddress(sender) || sender.toLowerCase() !== owner.sender.toLowerCase() ||
       typeof recipient !== 'string' || !/^0x[0-9a-f]{30}$/.test(recipient) || recipient !== owner.recipient ||
-      typeof amount !== 'string' || !/^[1-9]\d{0,18}$/.test(amount) || BigInt(amount) > (1n << 63n) - (1n << 31n)) {
+      typeof amount !== 'string' || !/^[1-9]\d{0,18}$/.test(amount) || BigInt(amount) > maxMidenAmount) {
     throw new BridgeError('Check the Arc sender, Miden Testnet account and positive USDC amount.');
   }
   const { approval, deposit } = checkpoints(record);

@@ -5,7 +5,7 @@ import {
 import { agglayerRoutes } from '../../catalog.ts';
 import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isHash, maxMidenAmount } from '../../core/validation.ts';
 import { logsAt, sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
@@ -42,7 +42,7 @@ function payout(value: string) {
     throw new BridgeError('Enter a positive amount with at most eight decimal places for Agglayer.');
   }
   const output = BigInt(value) / 10n ** 10n;
-  if (output > (1n << 63n) - (1n << 31n)) throw new BridgeError('Amount exceeds the Miden asset limit.');
+  if (output > maxMidenAmount) throw new BridgeError('Amount exceeds the Miden asset limit.');
   return String(output);
 }
 

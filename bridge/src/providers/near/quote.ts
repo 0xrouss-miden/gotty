@@ -2,6 +2,7 @@ import { quoteHash, verifyQuoteSignature, type QuoteResponse } from '@defuse-pro
 import { bech32m } from '@scure/base';
 import type { Deadline } from '../../core/deadline.ts';
 import type { Frozen } from '../../core/types.ts';
+import { maxMidenAmount } from '../../core/validation.ts';
 import { nearRoute, sameSender, sourceHash, validAddress, type NearRoute } from './routes.ts';
 
 export type NearOwner = Readonly<{ sender: string; recipient: string }>;
@@ -15,8 +16,6 @@ export type NearTransfer = Intent & Frozen<{
   phase: 'review' | 'attempted';
   sourceHash?: string;
 }>;
-
-export const midenLimit = (1n << 63n) - (1n << 31n);
 
 export function units(value: unknown): value is string {
   return typeof value === 'string' && /^(0|[1-9]\d{0,77})$/.test(value);
@@ -115,7 +114,7 @@ export function review(value: unknown, input: Intent, deadline?: string): NearTr
         .every(item => typeof item === 'string' && item.length <= 100) ||
       ![quote.refundFee, quote.withdrawFee].every(item => item === undefined || units(item)) ||
       quote.amountIn !== input.amount || !units(quote.minAmountIn) || BigInt(quote.minAmountIn) > BigInt(input.amount) ||
-      !units(quote.amountOut) || BigInt(quote.amountOut) > midenLimit || !units(quote.minAmountOut) ||
+      !units(quote.amountOut) || BigInt(quote.amountOut) > maxMidenAmount || !units(quote.minAmountOut) ||
       BigInt(quote.minAmountOut) <= 0n || BigInt(quote.minAmountOut) > BigInt(quote.amountOut) ||
       BigInt(quote.minAmountOut) < BigInt(quote.amountOut) * 99n / 100n) {
     throw new Error('Invalid NEAR quote terms.');

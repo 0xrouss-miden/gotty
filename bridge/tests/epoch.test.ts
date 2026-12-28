@@ -97,6 +97,17 @@ test('Epoch disallows unreviewed output, modified mandates, wrong owners and mal
   assert.ok(Object.isFrozen(draft.state));
 });
 
+test('Epoch checks the Miden amount limit on both the initial payout and a refreshed quote', async () => {
+  const f = fixture();
+  const maximum = 9_223_372_034_707_292_160n;
+  Object.assign(f.state.quote, { tokenIn: String(amount), tokenOut: String(maximum), path: [] });
+  assert.equal((await f.begin()).output, String(maximum));
+  Object.assign(f.state.quote, { tokenOut: String(maximum + 1n) });
+  await assert.rejects(f.begin(), /minimum payout/);
+  await assert.rejects(f.submit('approve'), /minimum payout/);
+  assert.equal(f.state.calls.length, 0);
+});
+
 test('Epoch refuses unhealthy deployments, non-Compact calls and poor or mismatched quotes', async () => {
   for (const patch of [{ status: 'down' }, { compactAddresses: { 11155111: sender } }, { allocatorAddresses: {} },
     { arbiterAddresses: {} }, { compactExpirySeconds: 0 }, { compactExpiryBufferSeconds: undefined },

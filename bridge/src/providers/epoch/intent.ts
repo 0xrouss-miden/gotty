@@ -6,7 +6,7 @@ import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddre
 import { sepolia } from '../../chains.ts';
 import { Deadline, type ClockReading } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isHash, maxMidenAmount } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';
 import { epochRoutes } from '../../catalog.ts';
@@ -30,7 +30,6 @@ export const lockId = (token: Address) => (lockTag << 160n) | BigInt(token);
 const witnessTypeString = BASE_MANDATE_TYPESTRING + ',' + EVM_TO_MIDEN_EXTRA_TYPESTRING;
 export const typehash = getCompactTypehash(witnessTypeString);
 const taskType = keccak256(toBytes(TaskType.GetTokenOut)).slice(0, 10);
-const maxMiden = (1n << 63n) - (1n << 31n);
 const now = () => Math.floor(Date.now() / 1000);
 
 type Terms = Omit<FundingRecord, 'state'> & { state: { nonce: string; expires: number; quotedAt: number } };
@@ -77,7 +76,7 @@ function source(value: unknown, owner: FundingOwner) {
 export function parse(value: unknown, owner: FundingOwner): EpochRecord {
   const input = source(value, owner);
   const { output, state } = value as EpochRecord;
-  if (!uint(output) || output === '0' || BigInt(output) > maxMiden || !state || !uint(state.nonce) ||
+  if (!uint(output) || output === '0' || BigInt(output) > maxMidenAmount || !state || !uint(state.nonce) ||
       !Number.isSafeInteger(state.quotedAt) || state.quotedAt <= 0 ||
       !Number.isSafeInteger(state.expires) || state.expires <= state.quotedAt || state.expires > state.quotedAt + 86400 ||
       !Number.isFinite(new Date(state.expires * 1000).getTime()) ||
@@ -214,7 +213,7 @@ export function epochApi(fetcher: typeof fetch) {
     const output = result.tokenOut ?? path?.tokenOut;
     if (result.resourceLockRequired !== true || input !== t.amount ||
         (result.tokenInDecimals !== undefined && result.tokenInDecimals !== route.decimals) ||
-        !uint(output) || output === '0' || BigInt(output) > maxMiden || BigInt(output) < BigInt(t.output) ||
+        !uint(output) || output === '0' || BigInt(output) > maxMidenAmount || BigInt(output) < BigInt(t.output) ||
         (path && (path.tokenIn !== input || path.tokenOut !== output))) {
       throw new BridgeError('Epoch cannot confirm the amount or reviewed minimum payout. Request a new quote.');
     }

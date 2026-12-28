@@ -256,13 +256,15 @@ test('notification failure is harmless, and missing evidence never proves settle
   assert.equal((await connect().submit(draft, options)).sourceHash, hash);
   const check = () => connect().check(load(), signal);
   settle();
+  status.swapDetails.amountOut = '9223372034707292160';
+  assert.equal((await check()).step, 'settled');
   for (const change of [{ originChainTxHashes: [] }, { destinationChainTxHashes: [] }, { amountOut: undefined }]) {
     settle();
     Object.assign(status.swapDetails, change);
     assert.equal((await check()).step, 'pending');
   }
   for (const change of [{ originChainTxHashes: [{ hash: 'bad' }] }, { destinationChainTxHashes: [{ hash: 'bad' }] },
-    { originChainTxHashes: [{ hash }, { hash }] }, { amountOut: '1' }]) {
+    { originChainTxHashes: [{ hash }, { hash }] }, { amountOut: '1' }, { amountOut: '9223372034707292161' }]) {
     settle();
     Object.assign(status.swapDetails, change);
     await assert.rejects(check());
