@@ -375,31 +375,61 @@ test('only the initial Dynamic account read can identify an unsigned claim', asy
   }
 });
 
-test('a custom signer delegating to Dynamic cannot give unsigned evidence after a lost signature', async t => {
-  let delegatedAgain = false;
-  const { session, state, post, prepare } = await dynamicClaim(t, sign => async (...args) => {
-    await sign(...args);
-    // The wrapper loses the first result and delegates again. The initial
-    // account read of the second call says nothing about the first signature.
-    delegatedAgain = true;
-    return sign(...args);
-  });
-  const writes = post.mock.callCount();
+test('a single refusal from the Dynamic spending prompt identifies the fresh proposal', async t => {
+  const { SpendingSignatureRejectedError } = await import('@gotty/miden');
+  const { session, state, post, prepare } = await dynamicClaim(t);
   const review = await prepare();
-  const signed = t.mock.fn(() => {});
-  state.afterSignature = signed;
-  state.read = async () => {
-    if (delegatedAgain) throw new Error('Second account lookup unavailable');
-    return state.addresses;
-  };
+  const writes = post.mock.callCount();
+  state.signError = Object.assign(new Error('Declined'), { code: 4001 });
   await assert.rejects(session.authorize(review.id), error => {
-    assert.ok(error instanceof Error && !('unsignedProposalId' in error));
-    assert.match(error.message, /Could not read the accounts/);
+    assert.ok(error instanceof SpendingSignatureRejectedError);
+    assert.equal(error.proposalId, review.id);
     return true;
   });
-  assert.equal(signed.mock.callCount(), 1);
   assert.equal(post.mock.callCount(), writes);
 });
+
+for (const failure of ['account read', 'refusal']) {
+  test('a delegated Dynamic ' + failure + ' cannot clear a signature lost in the same authorization', async t => {
+    const { ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError } = await import('@gotty/miden');
+    const { RpcClient } = await import('@miden-sdk/miden-sdk');
+    let delegatedAgain = false;
+    const { session, state, post, prepare, header } = await dynamicClaim(t, sign => async (...args) => {
+      await sign(...args);
+      // The wrapper loses the first result and delegates again. The second
+      // request cannot establish what happened to the first signature.
+      delegatedAgain = true;
+      return sign(...args);
+    });
+    const writes = post.mock.callCount();
+    const review = await prepare();
+    const signed = t.mock.fn(() => {
+      if (failure === 'refusal') state.signError = Object.assign(new Error('Declined'), { code: 4001 });
+    });
+    state.afterSignature = signed;
+    state.read = async () => {
+      if (delegatedAgain && failure === 'account read') throw new Error('Second account lookup unavailable');
+      return state.addresses;
+    };
+    await assert.rejects(session.authorize(review.id), error => {
+      assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+      if (failure === 'refusal') {
+        assert.ok(error instanceof WalletRequestError && !(error instanceof SpendingSignatureRejectedError));
+      } else assert.match(error.message, /Could not read the accounts/);
+      return true;
+    });
+
+    assert.ok(review.expiresAt !== undefined);
+    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) =>
+      block === undefined ? { blockNum: () => review.expiresAt } : header);
+    await assert.rejects(session.authorize(review.id), error => {
+      assert.ok(error instanceof ReviewExpiredError && !('unsignedProposalId' in error));
+      return true;
+    });
+    assert.equal(signed.mock.callCount(), 1);
+    assert.equal(post.mock.callCount(), writes);
+  });
+}
 
 test('the compiled Dynamic connector distinguishes a post-sign read refusal from loss of the wallet', async t => {
   const { connectEvmSigner } = await import('@gotty/miden');

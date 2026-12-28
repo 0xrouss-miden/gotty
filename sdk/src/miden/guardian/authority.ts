@@ -53,8 +53,10 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     }
     operation.throwIfAborted();
     const sign = (recheck?: PromptCheck) => {
+      // A custom signer may pass the check to another SDK connector. Keep
+      // reporting those requests as well as the original handoff.
+      if (recheck) recheck.onPrompt = onPrompt;
       if (!recheck || signProposal || !reportsPrompt.has(commitmentSigner)) onPrompt?.();
-      else recheck.onPrompt = onPrompt;
       return signProposal ? signProposal({ ...proposal }) : signCommitment(id, operation, recheck);
     };
     if (!beforeSign) return whileActive(operation, sign);

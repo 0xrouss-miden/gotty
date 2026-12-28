@@ -47,7 +47,7 @@ For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`.
 
 When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
 
-The Dynamic and EIP-1193 connectors can still identify an unsigned cancellation during their last account or block check, including after Dynamic verification. With a custom signer, treat the request as potentially signed once the SDK calls the signer. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
+The Dynamic and EIP-1193 connectors can still identify an unsigned cancellation during their last account or block check, including after Dynamic verification. With a custom signer, treat the request as potentially signed once the SDK calls the signer. If the signer delegates to another wallet, a refusal from that wallet cannot rule out an earlier signature. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
 
 If the signer’s reply is lost, check the original operation. A later refusal, expiry or failed block check on the same review cannot establish whether the earlier request was signed.
 

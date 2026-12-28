@@ -241,7 +241,7 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('prompt', active) : undefined;
+    const beforePrompt = (active: AbortSignal) => verify('prompt', active);
     const beforePublish = async () => {
       if (verifyReservation) await verifyReservation(signal);
       await validateState(true);
@@ -310,10 +310,16 @@ export class ReviewApproval {
         approved = await publish();
       } else {
         notify(() => progress('signing'));
+        const onPrompt = () => {
+          // A refusal only describes the latest request. A custom signer
+          // may already have signed before delegating to another connector.
+          if (current.signerRequested) draft.signatureUnknown = true;
+          current.signerRequested = true;
+        };
         approved = await this.#io.authority.approve({
           commitment: review.id, accountId: review.operation.accountId,
           txSummary: proposal.txSummary, guardianEndpoint: guardian.endpoint,
-        }, signal, publish, beforePrompt, () => { current.signerRequested = true; });
+        }, signal, publish, beforePrompt, onPrompt);
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matchesIntent(approved.metadata, intent)) {
