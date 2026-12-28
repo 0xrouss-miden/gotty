@@ -21,11 +21,12 @@ export function units(value: unknown): value is string {
   return typeof value === 'string' && /^(0|[1-9]\d{0,77})$/.test(value);
 }
 
-function recipientAddress(value: unknown) {
-  if (typeof value !== 'string' || !/^mm1[0-9a-z]{32}(_qr7qqq9wr6w)?$/.test(value)) return false;
-  const decoded = bech32m.decodeUnsafe(value.split('_')[0]);
+function recipientAccount(value: unknown) {
+  if (typeof value !== 'string' || !/^mm1[0-9a-z]{32}(_qr7qqq9wr6w)?$/.test(value)) return;
+  const [account] = value.split('_');
+  const decoded = bech32m.decodeUnsafe(account);
   const bytes = decoded && bech32m.fromWordsUnsafe(decoded.words);
-  return bytes && bytes.length === 16 && bytes[0] === 232;
+  if (bytes && bytes.length === 16 && bytes[0] === 232) return account;
 }
 
 export function intent(value: unknown): Intent {
@@ -33,7 +34,7 @@ export function intent(value: unknown): Intent {
   const asset = nearRoute(route);
   const limit = asset.network === 'bitcoin' ? 2_100_000_000_000_000n :
     (1n << (asset.network === 'near' ? 128n : asset.network === 'solana' ? 64n : 256n)) - 1n;
-  if (!validAddress(asset, sender) || !recipientAddress(recipient) || !units(amount) || amount === '0' || BigInt(amount) > limit) {
+  if (!validAddress(asset, sender) || !recipientAccount(recipient) || !units(amount) || amount === '0' || BigInt(amount) > limit) {
     throw new Error('Check the mainnet sender, Miden mainnet address and positive source base units.');
   }
   return Object.freeze({ route, sender, recipient, amount });
@@ -127,7 +128,9 @@ export function review(value: unknown, input: Intent, deadline?: string): NearTr
 
 export function parseNearTransfer(value: unknown, owner: NearOwner): NearTransfer {
   const input = intent(value);
-  if (!sameSender(nearRoute(input.route), input.sender, owner.sender) || input.recipient !== owner.recipient) {
+  // Compare accounts on reconnect, but verify the exact addresses in the signed quote.
+  if (!sameSender(nearRoute(input.route), input.sender, owner.sender) ||
+      recipientAccount(input.recipient) !== recipientAccount(owner.recipient)) {
     throw new Error('This transfer belongs to another account.');
   }
   const saved = value as NearTransfer;

@@ -35,6 +35,22 @@ test('owner changes, altered terms, unsupported instructions and stale quotes st
   assert.equal(prompts(), 0);
 });
 
+test('reconnecting with the basic wallet suffix preserves the exact signed recipient and attempted receipt', async t => {
+  const { connect, draft, options, load, owner, prompts } = await fixture(t);
+  const restore = (recipient: string) => createNearBridge({ ...owner, recipient }, { fetch: neverFetch });
+  const suffixed = owner.recipient + '_qr7qqq9wr6w';
+  const wallet = restore(suffixed);
+  assert.deepEqual(wallet.parse(draft), draft);
+  assert.throws(() => wallet.parse({ ...draft, recipient: suffixed }), /does not match/);
+  const receipt = await connect().submit(draft, options);
+  assert.deepEqual(wallet.parse(load()), receipt);
+  await assert.rejects(wallet.submit(load(), options), /already attempted/);
+  for (const invalid of [owner.recipient + '_other', suffixed + '0', suffixed + '_qr7qqq9wr6w']) {
+    assert.throws(() => restore(invalid).parse(load()), /another account/);
+  }
+  assert.equal(prompts(), 1);
+});
+
 test('one tab wins the durable claim, and a lost wallet reply recovers by the original signed deposit', async t => {
   const { connect, draft, options, load, settle, hash, prompts, status } = await fixture(t);
   const attempts = await Promise.allSettled([0, 1].map(() => connect().submit(draft, {

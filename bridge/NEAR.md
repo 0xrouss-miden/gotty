@@ -56,6 +56,8 @@ Use integer source base units. This example requests an executable quote for 5 U
 
 Reload the original record after a failure, even if `submit` threw. Never repeat a spending prompt for an attempted record. Check the original status and preserve a recovered hash using the same compare-and-replace callback.
 
+On reconnect, `parse` recognizes the same Miden account with or without the basic wallet suffix. Bitcoin Bech32 and Bech32m addresses can be all lowercase or all uppercase. Base58 addresses are case-sensitive. Keep the original address strings in storage so the receipt still matches its signed quote.
+
 A device clock more than 30 seconds behind the quote prevents a new deposit. The saved receipt and its source hash remain readable. Correct the clock before checking the provider’s latest status.
 
 ```ts

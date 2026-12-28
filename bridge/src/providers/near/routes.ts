@@ -115,7 +115,10 @@ export function validAddress(route: NearRoute, address: unknown): address is str
 }
 
 export function sameSender(route: NearRoute, a: string, b: string) {
-  return 'chainId' in route ? validAddress(route, b) && a.toLowerCase() === b.toLowerCase() : a === b;
+  if (!validAddress(route, a) || !validAddress(route, b)) return false;
+  // Bech32 permits either case, but never mixed case. Base58 is case-sensitive.
+  const ignoreCase = 'chainId' in route || (route.network === 'bitcoin' && /^bc1/i.test(a));
+  return ignoreCase ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 export function sourceHash(route: NearRoute, hash: unknown): string {

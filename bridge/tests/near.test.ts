@@ -6,6 +6,7 @@ import { createNearBridge, nearRoutes, type NearTransfer } from '../src/provider
 import { createNearHandler } from '../src/providers/near/server.ts';
 import { depositPlan } from '../src/providers/near/deposit.ts';
 import { intent } from '../src/providers/near/quote.ts';
+import { sameSender } from '../src/providers/near/routes.ts';
 import { api, destination, fakeKey, fixture, neverFetch, recipient, routeFor, signal, url } from './near-fixture.ts';
 import { signed } from './near-signed-quotes.ts';
 
@@ -58,6 +59,24 @@ test('a valid mainnet checksum cannot send an invalid Miden account to the quote
     await assert.rejects(client.quote({ route: routeFor('bitcoin').id, amount: 1n }, signal), /Invalid Miden account ID/);
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('Bitcoin sender matching accepts both valid Bech32 cases and preserves Base58 case', () => {
+  const route = routeFor('bitcoin');
+  const legacy = signed.bitcoin.quoteRequest.refundTo;
+  assert.ok(sameSender(route, legacy, legacy));
+  assert.ok(!sameSender(route, legacy, legacy.toLowerCase()));
+  const taproot = bech32m.encode('bc', [1, ...bech32m.toWords(new Uint8Array(32).fill(1))]);
+  const segwit = signed.bitcoin.quote.depositAddress;
+  assert.ok(!sameSender(route, segwit, taproot));
+  for (const address of [segwit, taproot]) {
+    const upper = address.toUpperCase();
+    const mixed = 'b' + upper.slice(1);
+    assert.ok(sameSender(route, address, upper));
+    assert.ok(sameSender(route, upper, address));
+    assert.ok(!sameSender(route, mixed, address));
+    assert.ok(!sameSender(route, address, mixed));
+  }
 });
 
 test('the supported Miden wallet suffix preserves the NEAR recipient and resolves to the same account', async () => {
