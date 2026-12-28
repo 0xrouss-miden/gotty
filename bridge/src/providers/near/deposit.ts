@@ -74,13 +74,10 @@ export async function depositPlan(transfer: NearTransfer, request: typeof fetch,
     }
     default: {
       const recipient = getAddress(to);
-      const call: FundingCall = { from: getAddress(from), chainId: route.chainId, to: recipient, data: '0x', value: amount };
-      if (route.token) {
-        call.to = getAddress(route.token);
-        call.value = 0n;
-        call.data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [recipient, amount] });
-      }
-      return Object.freeze({ ...call, family: 'evm' });
+      const payment = { family: 'evm', from: getAddress(from), chainId: route.chainId } as const;
+      if (!route.token) return Object.freeze({ ...payment, to: recipient, data: '0x', value: amount });
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [recipient, amount] });
+      return Object.freeze({ ...payment, to: getAddress(route.token), data, value: 0n });
     }
   }
 }

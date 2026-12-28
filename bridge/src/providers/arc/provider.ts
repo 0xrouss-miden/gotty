@@ -1,5 +1,5 @@
 import { arcTestnet } from '../../chains.ts';
-import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from './terms.ts';
+import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcCall, type ArcTransfer } from './terms.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
@@ -7,10 +7,14 @@ import { transferHashes } from '../../core/source-receipt.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
-import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
+import type { FundingCall, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
 function wrap({ route, sender, recipient, amount, ...state }: ArcTransfer): FundingRecord {
   return Object.freeze({ route, sender, recipient, amount, output: amount, state: Object.freeze(state) });
+}
+
+function fundingCall(call: ArcCall): FundingCall {
+  return Object.freeze({ ...call, value: 0n });
 }
 
 const messages: Record<ArcStatus['step'], string> = {
@@ -62,8 +66,8 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
       return wrap(await bridge.submit(parseArcTransfer(input, input), action, {
         signal: host.signal,
         save: (next, previous) => host.save(wrap(next), wrap(previous)),
-        prepareWallet: (sender, signal, call) => host.prepareWallet(sender, signal, { ...call, value: 0n }),
-        send: (call, signal, recordHash) => host.send({ ...call, value: 0n }, signal, recordHash),
+        prepareWallet: (sender, signal, call) => host.prepareWallet(sender, signal, fundingCall(call)),
+        send: (call, signal, recordHash) => host.send(fundingCall(call), signal, recordHash),
       }));
     },
   };

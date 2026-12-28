@@ -165,6 +165,7 @@ export function fixture(index = 1) {
   const options: FundingSubmission = {
     signal,
     async prepareWallet(address, _signal, call) {
+      assert.ok(Object.isFrozen(call));
       assert.equal(address, sender);
       assert.equal(call.chainId, chain);
       assert.equal(call.value, 0n);

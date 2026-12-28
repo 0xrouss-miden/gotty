@@ -43,8 +43,11 @@ test('both Arc APIs preserve every saved checkpoint before and after the wallet 
     transfer = await provider.submit(transfer, step, {
       signal,
       async save(next) { saved.push(JSON.parse(JSON.stringify(next))); },
-      async prepareWallet() {},
-      async send() { return step === 'approve' ? approvalHash : depositHash; },
+      async prepareWallet(_, _signal, call) { assert.ok(Object.isFrozen(call)); },
+      async send(call) {
+        assert.ok(Object.isFrozen(call));
+        return step === 'approve' ? approvalHash : depositHash;
+      },
     });
     assert.equal(saved.length, 2);
     for (const checkpoint of saved) {

@@ -180,7 +180,8 @@ test('Epoch keeps a wallet-adjusted reset as the approval after depositing and r
   state.allowance = 1n;
   await f.begin();
   await f.submit('reset');
-  state.txs[0].call.data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [compact, amount] });
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [compact, amount] });
+  state.txs[0].call = { ...state.txs[0].call, data };
   state.block++;
   state.allowance = amount;
   const ready = await f.check();
@@ -240,7 +241,7 @@ test('Epoch saves the local hash before dispatch and rejects mismatched registra
   tx.success = true;
   tx.logs[0].data = word(0);
   await assert.rejects(f.check(), /registration/);
-  tx.call.data = '0x';
+  tx.call = { ...tx.call, data: '0x' };
   await assert.rejects(f.check(), /does not match/);
 });
 

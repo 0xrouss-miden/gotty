@@ -37,11 +37,11 @@ export interface FundingEvidence {
 }
 
 export interface FundingCall {
-  chainId: number;
-  from: Address;
-  to: Address;
-  data: Hex;
-  value: bigint;
+  readonly chainId: number;
+  readonly from: Address;
+  readonly to: Address;
+  readonly data: Hex;
+  readonly value: bigint;
 }
 
 export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'allocate' | 'disable' | 'resumeRecovery';

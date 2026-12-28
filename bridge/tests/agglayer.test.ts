@@ -70,12 +70,14 @@ function fixture(asset = 0, getHeight = async () => 20) {
   const bridge = createAgglayerProvider(services);
   const input = { route: route.id, sender, recipient, amount };
   const options: FundingSubmission = {
-    signal, async prepareWallet() {},
+    signal,
+    async prepareWallet(_, _signal, call) { assert.ok(Object.isFrozen(call)); },
     async save(next, previous) {
       assert.deepEqual(previous, saved);
       saved = JSON.parse(JSON.stringify(next));
     },
     async send(call) {
+      assert.ok(Object.isFrozen(call));
       assert.ok(saved.state);
       state.attempts.push(call);
       state.block++;

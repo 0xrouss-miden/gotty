@@ -24,6 +24,7 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
     if (!('chainId' in route) && route.symbol !== 'SOL') continue;
     const amount = route.symbol === 'ETH' ? '3000000000000001' : '1000001';
     const plan = await depositPlan({ route: route.id, sender, amount, quote: { quote: { depositAddress: to } } } as NearTransfer, neverFetch, signal);
+    assert.ok(Object.isFrozen(plan));
     if (route.symbol === 'SOL') {
       assert.ok(plan.family === 'solana' && plan.instruction === 'transfer');
       assert.equal(plan.lamports, BigInt(amount));

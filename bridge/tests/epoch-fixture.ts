@@ -122,6 +122,7 @@ export function fixture(route = epochRoutes[0]) {
   const options: FundingSubmission = {
     signal,
     async prepareWallet(address, _, call) {
+      assert.ok(Object.isFrozen(call));
       assert.equal(address, sender);
       assert.equal(call.chainId, 11155111);
       assert.equal(call.value, 0n);
@@ -131,6 +132,7 @@ export function fixture(route = epochRoutes[0]) {
       json = JSON.stringify(next);
     },
     async send(call) {
+      assert.ok(Object.isFrozen(call));
       const hash = word(txs.length + 1);
       const logs: Log[] = [];
       state.calls.push(call);
