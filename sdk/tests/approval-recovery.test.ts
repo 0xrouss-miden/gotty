@@ -10,6 +10,7 @@ import {
   ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
+import type { AccountSigner } from '../src/miden/guardian/authority.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
 test('a spending prompt still needs its reservation after the final height check', async t => {
@@ -106,6 +107,42 @@ test('only explicit cancellation of a fresh claim before signer handoff identifi
     onHeight = undefined;
     assert.ok(reserved);
     assert.equal(approvals.mock.callCount(), Number(boundary === 'signer'));
+    assert.equal(post.mock.callCount(), writes);
+    session.cancelReview(review.id);
+  }
+});
+
+test('a late check by a custom signer cannot label a signed claim as unsigned', async t => {
+  let signed = false, expired = false;
+  const { session, controls, chain, device, secondId, receive, header, drafts, otherDraft, post } =
+    await createGuardianFixture(t, async function (this: AccountSigner, id, _signal, check) {
+      const signature = await this.signCommitment(id);
+      signed = true;
+      assert.ok(check);
+      await check();
+      return signature;
+    });
+  controls.allowJournal = controls.walletAllowed = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  drafts.delete(otherDraft.id);
+  const writes = post.mock.callCount();
+  const offline = new Error('Height unavailable');
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (!signed || block !== undefined) return header;
+    if (!expired) throw offline;
+    return { blockNum: () => header.blockNum() + 100 };
+  });
+  for (const expiry of [false, true]) {
+    expired = expiry;
+    signed = false;
+    const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+    await assert.rejects(session.authorize(review.id), error => {
+      if (!expired) return error === offline;
+      assert.ok(error instanceof ReviewExpiredError);
+      assert.ok(!('unsignedProposalId' in error));
+      return true;
+    });
+    assert.ok(signed);
     assert.equal(post.mock.callCount(), writes);
     session.cancelReview(review.id);
   }

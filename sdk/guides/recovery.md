@@ -45,7 +45,9 @@ For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`.
 
 `ReviewPreflightError` distinguishes a failed block check (`review_height_unavailable`) from a failed wallet check (`review_wallet_unavailable`). For example, Dynamic may fail to read the selected account or load its verification requirements. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
 
-When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
+When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
+
+The Dynamic and EIP-1193 connectors can still identify an unsigned cancellation during their last account or block check, including after Dynamic verification. With a custom signer, treat the request as potentially signed once the SDK calls the signer. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
 
 If the signer’s reply is lost, check the original operation. A later refusal, expiry or failed block check on the same review cannot establish whether the earlier request was signed.
 

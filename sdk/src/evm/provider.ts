@@ -1,6 +1,6 @@
 import type { TypedDataDefinition } from 'viem';
 import { PilotError } from '../miden/errors.ts';
-import { failWalletPreparation, WalletPreparationError } from './preflight.ts';
+import { failWalletPreparation, type PromptCheck, WalletPreparationError } from './preflight.ts';
 import type { ProviderWallet, WalletRequest } from './types.ts';
 
 // A read can be refused even after signing. It says nothing about the spending decision.
@@ -83,11 +83,12 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
     checkAccounts(accounts);
     active.throwIfAborted();
   }
-  const sign = async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
+  const sign = async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: PromptCheck) => {
     await checkAuthorized(active).catch(beforePrompt && failWalletPreparation);
     if (beforePrompt) await beforePrompt();
     active.throwIfAborted();
     assertActive();
+    beforePrompt?.onPrompt?.();
     const signature = await request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(data)] }, active);
     await checkAuthorized(active);
     return signature;

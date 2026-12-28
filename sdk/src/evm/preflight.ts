@@ -1,5 +1,10 @@
 import { WalletRequestError } from '../miden/errors.ts';
 
+// Only these SDK methods report the final handoff. A custom signer may
+// already have asked for a signature by the time it calls the check again.
+export const reportsPrompt = new WeakSet<(...args: never[]) => unknown>();
+export type PromptCheck = (() => Promise<void>) & { onPrompt?: () => void };
+
 /** Only an SDK-owned connector knows whether its wallet call has started.
  * Keep an initial account read distinct from the same read after signing. */
 export class WalletPreparationError extends Error {}

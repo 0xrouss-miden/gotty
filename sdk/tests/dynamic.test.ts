@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { createDynamicClient, JwtVerifiedCredentialFormatEnum } from '@dynamic-labs-sdk/client';
 import { createWalletProviderEventEmitter, getCore, getWalletProviderRegistry, WalletProviderPriority } from '@dynamic-labs-sdk/client/core';
 import type { EvmWalletProvider } from '@dynamic-labs-sdk/evm';
@@ -284,26 +284,68 @@ test('a refused Dynamic signature leaves another connection to the same wallet u
   first.assertActive();
 });
 
-test('only the initial Dynamic account read can identify an unsigned claim', async t => {
-  const { connectEvmSigner, ReviewPreflightError } = await import('@gotty/miden');
+// Use the packaged connector for spending and the mock chain's signer for session authentication.
+async function dynamicClaim(t: TestContext) {
+  const { connectEvmSigner } = await import('@gotty/miden');
   const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
   const { NoteFile } = await import('@miden-sdk/miden-sdk');
   const { createGuardianFixture } = await import('./helpers/swap-fixture.ts');
-  const { session, controls, chain, device, secondId, receive, drafts, otherDraft, approvals, post } = await createGuardianFixture(t);
-  controls.allowJournal = controls.walletAllowed = true;
-  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
-  drafts.delete(otherDraft.id);
-  const writes = post.mock.callCount();
-  const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
   const { client, state } = dynamicWallet(false);
   const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
   const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
   t.after(() => binding.close());
-  // Exercise the packaged connector at the mock chain's spending prompt.
   const signer: AccountSigner = binding.signer;
   assert.ok(signer.signCommitmentWithSignal);
-  const sign = signer.signCommitmentWithSignal.bind(signer);
-  approvals.mock.mockImplementation(id => sign(id, binding.signal, async () => {}));
+  const { session, controls, chain, device, secondId, receive, drafts, otherDraft, header, post } =
+    await createGuardianFixture(t, signer.signCommitmentWithSignal);
+  controls.allowJournal = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  drafts.delete(otherDraft.id);
+  const prepare = () => session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+  return { session, state, header, post, prepare };
+}
+
+test('cancellation during each Dynamic wallet check identifies an unsigned claim only before signing', async t => {
+  const { ReviewCanceledError } = await import('@gotty/miden');
+  const { RpcClient } = await import('@miden-sdk/miden-sdk');
+  const { session, state, header, post, prepare } = await dynamicClaim(t);
+  const writes = post.mock.callCount();
+  let onHeight: (() => void) | undefined;
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (block === undefined) onHeight?.();
+    return header;
+  });
+  for (const boundary of [1, 2, 'accounts', 3, 'signed']) {
+    const review = await prepare();
+    const cancel = () => session.cancelReview(review.id);
+    let heights = 0, prompts = 0;
+    state.read = async () => {
+      if (boundary === 'accounts') cancel();
+      return state.addresses;
+    };
+    state.afterSignature = () => { prompts++; cancel(); };
+    await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+      onHeight = () => { if (++heights === boundary) cancel(); };
+    }), error => {
+      assert.ok(error instanceof DOMException && error.name === 'AbortError');
+      if (boundary === 'signed') assert.ok(!(error instanceof ReviewCanceledError));
+      else {
+        assert.ok(error instanceof ReviewCanceledError, 'canceled at ' + boundary);
+        assert.equal(error.unsignedProposalId, review.id);
+      }
+      return true;
+    });
+    onHeight = undefined;
+    assert.equal(prompts, Number(boundary === 'signed'));
+    assert.equal(post.mock.callCount(), writes);
+  }
+});
+
+test('only the initial Dynamic account read can identify an unsigned claim', async t => {
+  const { ReviewPreflightError } = await import('@gotty/miden');
+  const { session, state, post, prepare } = await dynamicClaim(t);
+  const writes = post.mock.callCount();
+  const review = await prepare();
   const offline = async () => { throw new Error('Account lookup unavailable'); };
   const signed = t.mock.fn(() => { state.read = offline; });
   state.afterSignature = signed;

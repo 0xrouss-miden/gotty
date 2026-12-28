@@ -10,7 +10,7 @@ import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
-import { failWalletPreparation } from './evm/preflight.ts';
+import { failWalletPreparation, type PromptCheck, reportsPrompt } from './evm/preflight.ts';
 import { AccountReadError, rpcCode } from './evm/provider.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 import { notify } from './notifications.ts';
@@ -137,7 +137,7 @@ export function fromDynamicWallet(options: {
     });
     return () => walletClient.signTypedData(data);
   }
-  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) {
+  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: PromptCheck) {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
     const sign = await prepareSignature(data, signal, check).catch((error: unknown) => {
@@ -146,6 +146,7 @@ export function fromDynamicWallet(options: {
     });
     if (beforePrompt) await beforePrompt();
     check();
+    beforePrompt?.onPrompt?.();
     const signature = await sign();
     if (!embedded) {
       check();
@@ -167,6 +168,7 @@ export function fromDynamicWallet(options: {
       }
     },
   });
+  if ('signTypedData' in selectedWallet) reportsPrompt.add(selectedWallet.signTypedData);
   if (!embedded) Object.assign(selectedWallet, { checkConnection: checkExternalAddress });
   return selectedWallet;
 }

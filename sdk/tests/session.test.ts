@@ -111,12 +111,17 @@ test('a late provider response from a canceled approval cannot close a re-used w
     const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
     const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
     const operation = new AbortController();
+    let prompts = 0;
+    const approve = (signal: AbortSignal) => authority.approve(proposal, signal,
+      () => Promise.resolve(authority.signer.signCommitment(id)), async () => {}, () => { prompts++; });
     hold = true;
-    const approval = authority.approve(proposal, operation.signal, () => Promise.resolve(authority.signer.signCommitment(id)));
+    const approval = approve(operation.signal);
     await reading;
     operation.abort();
     await assert.rejects(approval, { name: 'AbortError' });
-    assert.ok(await binding.signer.signCommitment(id));
+    assert.equal(prompts, 0, 'Reading the selected account did not request a spending signature');
+    assert.ok(await approve(binding.signal));
+    assert.equal(prompts, 1);
     release();
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(binding.signal.aborted, false, result);
@@ -270,8 +275,9 @@ test('a dedicated Guardian approval only signs the reviewed proposal under the a
     }
   });
   assert.equal(events.length, 0);
-  await assert.rejects(authority.approve(proposal, operation.signal, sign, async () => { events.push('check'); }), { name: 'AbortError' });
-  assert.deepEqual(events, ['check', 'wallet']);
+  await assert.rejects(authority.approve(proposal, operation.signal, sign, async () => { events.push('check'); },
+    () => { events.push('handoff'); }), { name: 'AbortError' });
+  assert.deepEqual(events, ['check', 'handoff', 'wallet']);
   await assert.rejects(sign(), /Review the transaction/);
 });
 
@@ -282,8 +288,12 @@ test('canceling an open transaction prompt drops the late signature and leaves t
   let release!: () => void;
   const inWallet = new Promise<AbortSignal>(resolve => { opened = resolve; });
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  const wallet = fromTypedDataSigner({ address: account.address, async signTypedData(data, signal) {
+  let handedOff = false;
+  const wallet = fromTypedDataSigner({ address: account.address, async signTypedData(data, signal, check) {
     if (data.primaryType === 'MidenTransaction') {
+      // The SDK cannot tell whether a custom connector has already opened its wallet.
+      assert.ok(handedOff);
+      await check?.();
       opened(signal);
       await waiting;
     }
@@ -295,7 +305,7 @@ test('canceling an open transaction prompt drops the late signature and leaves t
   const operation = new AbortController();
   let received = 0;
   const approve = async () => { await authority.signer.signCommitment(id); received++; };
-  const attempt = authority.approve(proposal, operation.signal, approve);
+  const attempt = authority.approve(proposal, operation.signal, approve, async () => {}, () => { handedOff = true; });
   const prompt = await inWallet;
   operation.abort();
   await assert.rejects(attempt, { name: 'AbortError' });

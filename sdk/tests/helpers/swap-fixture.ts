@@ -14,6 +14,7 @@ import {
   type SignProposalRequest,
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
+import type { AccountSigner } from '../../src/miden/guardian/authority.ts';
 
 export function useLocalProver(t: TestContext, device: MidenClient, expectedEndpoint?: string) {
   const execute = device.transactions.executeRequest.bind(device.transactions);
@@ -149,7 +150,7 @@ export function supportNativeSummary(t: TestContext) {
 }
 
 /** The local Guardian stores wire responses. The pinned clients sign and execute real proposals. */
-export async function createGuardianFixture(t: TestContext) {
+export async function createGuardianFixture(t: TestContext, signCommitmentWithSignal?: AccountSigner['signCommitmentWithSignal']) {
   const base = await createSwapChain(t);
   const {
     accountFile, accountId, chain, header, network, noteId, openDevice, otherProof, owner, rpcNote, secondId,
@@ -157,6 +158,7 @@ export async function createGuardianFixture(t: TestContext) {
   const device = await openDevice(chain, accountFile);
   const account = (await device.accounts.get(accountId))!;
   const signer = new EcdsaSigner(owner);
+  if (signCommitmentWithSignal) Object.assign(signer, { signCommitmentWithSignal });
   const now = new Date().toISOString();
   const commitment = account.to_commitment().toHex();
   const state = { accountId, commitment, stateJson: { data: Buffer.from(account.serialize()).toString('base64') },

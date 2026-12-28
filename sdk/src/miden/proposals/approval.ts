@@ -35,6 +35,12 @@ type PendingReview = Prepared & {
   signal: AbortSignal;
 };
 
+// A custom signer can repeat the check after signing. The draft alone
+// cannot tell us whether the current wallet request has already started.
+function unsignedProposalId(current: PendingReview) {
+  if (!current.signerRequested && isFreshProposal(current.draft)) return current.review.id;
+}
+
 export type ReviewPolicy = 'exclusive' | 'replace-unsigned' | 'reopen-send';
 
 type ApprovalServices = {
@@ -98,8 +104,8 @@ export class ReviewApproval {
   cancel(reviewId: string): void {
     const current = this.#current;
     if (!current || current.review.id !== reviewId) return;
-    const unsigned = !current.signerRequested && isFreshProposal(current.draft);
-    this.close(unsigned ? new ReviewCanceledError(reviewId) : undefined);
+    const unsigned = unsignedProposalId(current);
+    this.close(unsigned ? new ReviewCanceledError(unsigned) : undefined);
   }
 
   close(reason?: ReviewCanceledError): void {
@@ -177,8 +183,7 @@ export class ReviewApproval {
       const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
       if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
       if (this.#current === current) this.#current = undefined;
-      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired',
-        isFreshProposal(draft) ? proposal.id : undefined);
+      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired', unsignedProposalId(current));
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
@@ -188,11 +193,8 @@ export class ReviewApproval {
       if (kind && hasHeightLimit) {
         const tip = await rpcTip(this.#io.rpc).catch(error => {
           this.#io.check(active);
-          // A failed read during publication can follow a signature. Only
-          // the wallet's pre-prompt check can rule that out for a fresh draft.
-          if (kind === 'prompt' && isFreshProposal(draft)) {
-            throw new ReviewPreflightError('review_height_unavailable', proposal.id, error);
-          }
+          const unsigned = kind === 'prompt' && unsignedProposalId(current);
+          if (unsigned) throw new ReviewPreflightError('review_height_unavailable', unsigned, error);
           throw approvalReadError(draft, error);
         });
         this.#io.check(active);
@@ -238,12 +240,7 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? async (active: AbortSignal) => {
-      await verify('prompt', active);
-      // The connector may repeat this check during verification. Once the
-      // first check succeeds, cancellation alone cannot rule out a signature.
-      current.signerRequested = true;
-    } : undefined;
+    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('prompt', active) : undefined;
     const beforePublish = async () => {
       if (verifyReservation) await verifyReservation(signal);
       await validateState(true);
@@ -266,14 +263,10 @@ export class ReviewApproval {
       await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check, execute));
     } catch (error) {
       const id = current.review.id;
-      // The connector may repeat a pre-prompt check during MFA. A definite
-      // stop there leaves the draft unsigned. A lost signer reply stays
-      // unresolved even if a later authorize() fails before its own prompt.
+      // Only a definite refusal resolves a wallet request once it starts.
+      // An earlier lost reply stays unresolved across authorization attempts.
       if (current.signerRequested && isFreshProposal(current.draft)) {
-        const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === id;
-        const unsigned = (error instanceof ReviewExpiredError || error instanceof ReviewPreflightError) &&
-          error.unsignedProposalId === id;
-        if (refused || unsigned) current.signerRequested = false;
+        if (error instanceof SpendingSignatureRejectedError && error.proposalId === id) current.signerRequested = false;
         else current.draft.signatureUnknown = true;
       }
       if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
@@ -309,11 +302,10 @@ export class ReviewApproval {
         approved = await publish();
       } else {
         notify(() => progress('signing'));
-        if (!beforePrompt) current.signerRequested = true;
         approved = await this.#io.authority.approve({
           commitment: review.id, accountId: review.operation.accountId,
           txSummary: proposal.txSummary, guardianEndpoint: guardian.endpoint,
-        }, signal, publish, beforePrompt);
+        }, signal, publish, beforePrompt, () => { current.signerRequested = true; });
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matchesIntent(approved.metadata, intent)) {
