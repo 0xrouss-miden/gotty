@@ -36,7 +36,7 @@ export function fixture(index = 1) {
   const calls: FundingCall[] = [];
   const { token: usdc, domain } = route;
   const state = {
-    chain, arc, balance: amount + fee, fee, feeToken: usdc, allowance: 0n, paused: false, approveResult: true,
+    chain, arc, balance: amount + fee, fee, feeToken: usdc, allowance: 0n, executorPaused: false, handlerPaused: false, approveResult: true,
     expiry: index === 0 ? { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 } : { mode: 'TIMESTAMP', expiresAt: 1_792_663_946 },
     quote: {} as Record<string, unknown>, validation: {} as Record<string, unknown>, secondsRemaining: 120,
     approved: false, deposited: false, reverted: false, badCalldata: false, offline: false, indexed: false,
@@ -77,7 +77,11 @@ export function fixture(index = 1) {
           switch (data.slice(0, 10)) {
             case '0xf54a69c3': return pad(toHex(arc.registered));
             case '0xb3467549': return arc.remote;
-            case '0x5c975abb': return pad(toHex(state.paused));
+            case '0x5c975abb': {
+              const target = getAddress(to);
+              assert.ok(target === executor || target === handler);
+              return pad(toHex(target === executor ? state.executorPaused : state.handlerPaused));
+            }
           }
         } else {
           switch (data.slice(0, 10)) {

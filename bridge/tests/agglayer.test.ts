@@ -11,7 +11,7 @@ import { agglayerMint } from '../src/providers/agglayer/mint-scan.ts';
 import { littleEndianWords } from '../src/miden/mint-note.ts';
 import type { FundingCall, FundingRecord, FundingSubmission } from '../src/core/types.ts';
 import { recipient, sender } from './arc-fixture.ts';
-import { changeAllowanceOnSave } from './allowance-fixture.ts';
+import { changeDuringDispatch } from './dispatch-fixture.ts';
 
 const signal = new AbortController().signal;
 const amount = 1000000000000000000n;
@@ -165,7 +165,7 @@ test('Agglayer rechecks the allowance after saving a reset, approval or deposit'
       state.allowed = action === 'reset' ? 1n : action === 'deposit' ? amount : 0n;
       const draft = await start();
       const hash = pad('0x03');
-      const changes = changeAllowanceOnSave(options.save, stage, hash, () => {
+      const changes = changeDuringDispatch(options.save, stage, hash, () => {
         state.allowed = action === 'deposit' ? 0n : amount;
       });
       await assert.rejects(bridge.submit(draft, action, { ...options, ...changes }), /allowance changed/);

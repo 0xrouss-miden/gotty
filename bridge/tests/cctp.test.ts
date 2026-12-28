@@ -6,7 +6,7 @@ import { cctpRoutes } from '../src/providers/cctp/provider.ts';
 import { fundingProvider } from '../src/index.ts';
 import { approvalHash, depositHash, noteId, token } from './arc-fixture.ts';
 import { fixture, sender } from './cctp-fixture.ts';
-import { changeAllowanceOnSave } from './allowance-fixture.ts';
+import { changeDuringDispatch } from './dispatch-fixture.ts';
 
 const total = 1_075_000n;
 
@@ -103,7 +103,7 @@ test('saved JSON belongs to this wallet, route, amount and quote, with no config
 });
 
 test('wallet changes, paused deployments, simulations and stale saves stop before dispatch', async () => {
-  for (const patch of [{ chain: 1 }, { paused: true }, { balance: total - 1n }, { approveResult: false },
+  for (const patch of [{ chain: 1 }, { executorPaused: true }, { handlerPaused: true }, { balance: total - 1n }, { approveResult: false },
     { fee: 75_001n }, { secondsRemaining: 0 }, { validation: { claimable: false } }]) {
     const { state, quote, submit } = fixture();
     await quote();
@@ -190,6 +190,26 @@ test('a mismatched source, forwarding message, executor, deposit, attestation or
   assert.equal(state.calls.length, 1);
 });
 
+test('Circle rechecks Arc forwarding, the issuer and the reviewed cost before burning USDC', async () => {
+  for (const stage of ['prepare', 'attempt', 'signed'] as const) {
+    for (const patch of [
+      { arc: { remote: pad('0xff') } }, { arc: { registered: false } }, { arc: { chain: 1 } },
+      { executorPaused: true }, { handlerPaused: true }, { balance: total - 1n }, { fee: 75_001n },
+    ]) {
+      const { state, quote, submit, options, load, connect } = fixture();
+      const original = await quote();
+      state.allowance = total;
+      const changes = changeDuringDispatch(options.save, stage, depositHash, () => {
+        if ('arc' in patch) Object.assign(state.arc, patch.arc);
+        else Object.assign(state, patch);
+      });
+      await assert.rejects(submit('deposit', { ...options, ...changes }), BridgeError);
+      if (stage === 'signed') assert.equal(connect().evidence(load()).sourceHash, depositHash);
+      else assert.deepEqual(load(), original);
+    }
+  }
+});
+
 test('Circle rechecks the allowance including the fee after each checkpoint', async () => {
   for (const action of ['approve', 'deposit'] as const) {
     for (const stage of ['attempt', 'signed'] as const) {
@@ -197,7 +217,7 @@ test('Circle rechecks the allowance including the fee after each checkpoint', as
       const original = await quote();
       const hash = action === 'deposit' ? depositHash : approvalHash;
       state.allowance = action === 'deposit' ? total : 0n;
-      const changes = changeAllowanceOnSave(options.save, stage, hash, () => {
+      const changes = changeDuringDispatch(options.save, stage, hash, () => {
         state.allowance = action === 'deposit' ? total - 1n : total;
       });
       await assert.rejects(submit(action, { ...options, ...changes }), /allowance changed/);

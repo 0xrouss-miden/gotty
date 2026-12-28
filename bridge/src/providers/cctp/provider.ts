@@ -2,7 +2,7 @@ import {
   decodeFunctionResult, erc20Abi, formatUnits, type Hex, type PublicClient,
 } from 'viem';
 import { arcTestnet } from '../../chains.ts';
-import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
+import { verifyArcIssuer } from '../arc/issuer.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
@@ -40,19 +40,14 @@ async function approved(client: PublicClient, t: Transfer) {
   return allowance >= total(t);
 }
 
-async function preflight(services: FundingServices, client: PublicClient, t: Transfer, signal: AbortSignal) {
-  const { xReserve, midenDomain, usdc, faucetId } = arcRoute;
-  const arc = await connect(services, arcTestnet, signal);
-  const [registered, remote, executorPaused, handlerPaused, balance] = await Promise.all([
-    arc.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'isRemoteDomainRegistered', args: [midenDomain] }),
-    arc.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'getRemoteToken', args: [midenDomain, usdc] }),
+async function preflight(arc: PublicClient, client: PublicClient, t: Transfer) {
+  const [executorPaused, handlerPaused, balance] = await Promise.all([
     arc.readContract({ address: executor, abi: cctpAbi, functionName: 'paused' }),
     arc.readContract({ address: handler, abi: cctpAbi, functionName: 'paused' }),
     client.readContract({ address: sourceFor(t.route).token, abi: erc20Abi, functionName: 'balanceOf', args: [t.sender] }),
+    verifyArcIssuer(arc),
   ]);
-  if (!registered || remote !== embeddedId(faucetId) || executorPaused || handlerPaused) {
-    throw new BridgeError('Circle forwarding to the Miden Testnet USDCx issuer is unavailable.');
-  }
+  if (executorPaused || handlerPaused) throw new BridgeError('Circle forwarding through Arc is paused.');
   if (balance < total(t)) throw new BridgeError('You need enough USDC for the amount and the Circle fee.');
 }
 
@@ -108,7 +103,8 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       if (status.step !== action) throw new BridgeError('Review the current Circle transfer step and fee.');
       signal.throwIfAborted();
       await validateRecipient(t.recipient);
-      await preflight(services, client, t, signal);
+      const arc = await connect(services, arcTestnet, signal);
+      await preflight(arc, client, t);
       signal.throwIfAborted();
       const call = callFor(t, action);
       const { data } = await client.call({ account: call.from, to: call.to, data: call.data, value: call.value });
@@ -119,8 +115,10 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
       const recheck = async () => {
-        const [chain, enough] = await Promise.all([client.getChainId(), approved(client, t)]);
-        if (chain !== call.chainId) throw new BridgeError('Check the Circle Testnet network.');
+        const [chain, destination, enough] = await Promise.all([
+          client.getChainId(), arc.getChainId(), approved(client, t), preflight(arc, client, t), verifyFee(client, t),
+        ]);
+        if (chain !== call.chainId || destination !== arcTestnet.id) throw new BridgeError('Check the Circle Testnet networks.');
         if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
       };
       const [afterBlock, until] = await Promise.all([

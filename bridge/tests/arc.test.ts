@@ -5,7 +5,7 @@ import {
   WalletRequestDeclinedError, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
 } from '@gotty/bridge';
 import { approvalHash, arcFixture, depositHash, noteId, proof, recipient, reserve, sender, token } from './arc-fixture.ts';
-import { changeAllowanceOnSave } from './allowance-fixture.ts';
+import { changeDuringDispatch } from './dispatch-fixture.ts';
 
 const input = { sender, recipient, amount: 1_000_000n };
 const draft = prepareArcDeposit(input);
@@ -95,13 +95,26 @@ test('wrong network, issuer, balance or failed persistence cannot dispatch a cal
   assert.equal(prompts(), 0);
 });
 
+test('Arc rechecks the Miden issuer, domain and gas balance before dispatch and local broadcast', async () => {
+  for (const stage of ['prepare', 'attempt', 'signed'] as const) {
+    for (const patch of [{ remote: pad('0xff') }, { registered: false }, { balance: input.amount }]) {
+      const { state, connect, load, options } = fixture();
+      state.approved = true;
+      const changes = changeDuringDispatch(options.save, stage, depositHash, () => Object.assign(state, patch));
+      await assert.rejects(connect().submit(draft, 'deposit', { ...options, ...changes }), /issuer|pay gas/);
+      if (stage === 'signed') assert.equal(load().deposit?.hash, depositHash);
+      else assert.deepEqual(load(), draft);
+    }
+  }
+});
+
 test('Arc rechecks the allowance after saving the attempt and the signed hash', async () => {
   for (const action of ['approve', 'deposit'] as const) {
     for (const stage of ['attempt', 'signed'] as const) {
       const { state, connect, load, options } = fixture();
       const hash = action === 'deposit' ? depositHash : approvalHash;
       state.approved = action === 'deposit';
-      const changes = changeAllowanceOnSave(options.save, stage, hash, () => { state.approved = !state.approved; });
+      const changes = changeDuringDispatch(options.save, stage, hash, () => { state.approved = !state.approved; });
       await assert.rejects(connect().submit(draft, action, { ...options, ...changes }), /allowance changed/);
       if (stage === 'attempt') assert.deepEqual(load(), draft);
       else assert.equal(load()[action === 'deposit' ? 'deposit' : 'approval']?.hash, hash);

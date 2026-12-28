@@ -13,6 +13,7 @@ import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
 import { arcNoteId, fetchAttestation, readNonce } from './attestation.ts';
+import { verifyArcIssuer } from './issuer.ts';
 import { readNoteBlock, validateRecipient } from '../../miden/note-inclusion.ts';
 
 export type ArcStatus = { transfer: ArcTransfer } & (
@@ -64,6 +65,14 @@ export function createArcBridge(services: ArcServices = {}) {
 
   async function allowance(sender: Address) {
     return client.readContract({ address: usdc, abi: erc20Abi, functionName: 'allowance', args: [sender, xReserve] });
+  }
+
+  async function preflight(transfer: ArcTransfer) {
+    const [balance] = await Promise.all([
+      client.readContract({ address: usdc, abi: erc20Abi, functionName: 'balanceOf', args: [transfer.sender] }),
+      verifyArcIssuer(client),
+    ]);
+    if (balance <= BigInt(transfer.amount)) throw new BridgeError('Keep some USDC on Arc Testnet to pay gas. Try a smaller amount.');
   }
 
   // A browser wallet can broadcast before returning its hash. Look for an exact
@@ -134,13 +143,7 @@ export function createArcBridge(services: ArcServices = {}) {
     if ((step !== 'approve' && step !== 'deposit') || step !== required) throw new BridgeError('Check this transfer before continuing.');
     await validateRecipient(transfer.recipient);
     signal.throwIfAborted();
-    const [registered, remote, balance] = await Promise.all([
-      client.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'isRemoteDomainRegistered', args: [midenDomain] }),
-      client.readContract({ address: xReserve, abi: xReserveAbi, functionName: 'getRemoteToken', args: [midenDomain, usdc] }),
-      client.readContract({ address: usdc, abi: erc20Abi, functionName: 'balanceOf', args: [transfer.sender] }),
-    ]);
-    if (!registered || remote !== embeddedId(faucetId)) throw new BridgeError('Arc does not confirm the Miden Testnet USDCx issuer.');
-    if (balance <= BigInt(transfer.amount)) throw new BridgeError('Keep some USDC on Arc Testnet to pay gas. Try a smaller amount.');
+    await preflight(transfer);
     signal.throwIfAborted();
     const call = arcCall(transfer, step);
     await prepareWallet(transfer.sender, signal, call);
@@ -151,7 +154,7 @@ export function createArcBridge(services: ArcServices = {}) {
       throw new BridgeError('Arc refused the USDC approval.');
     }
     const recheck = async () => {
-      const [chain, available] = await Promise.all([client.getChainId(), allowance(transfer.sender)]);
+      const [chain, available] = await Promise.all([client.getChainId(), allowance(transfer.sender), preflight(transfer)]);
       if (chain !== arcTestnet.id) throw new BridgeError('Expected Arc Testnet.');
       if ((available >= BigInt(transfer.amount)) !== (step === 'deposit')) {
         throw new BridgeError('The USDC allowance changed. Check this transfer again.');
