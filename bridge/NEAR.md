@@ -43,7 +43,7 @@ Use integer source base units. This example requests an executable quote for 5 U
 - **insert** must atomically create the full JSON record under the original owner and `draft.id` (the signed quote hash). Reject an existing ID. Preserve attempted receipts across reloads.
 - **approve** receives the verified transfer, immutable wallet plan and signal. Check selected accounts, mainnet, balances, any host funding limits and simulated fees. Show the deposit address, refund address, recipient, assets, amount, output, minimum output, expiry and source costs. The provider rate includes its fee. Format amounts with the route's respective decimals. Return `true` only after explicit user consent.
 - **save(next, previous)** must compare the complete stored record with `previous` and replace it with `next` in one durable transaction across tabs. Reject a missing record or conflict. Use the original owner even for late wallet responses. A read followed by a separate write can permit duplicate spending.
-- **send(plan, signal, beforeBroadcast)** must recheck the selected account and network and request one payment. Reject on abort. A local signer must verify the signed transaction, await `beforeBroadcast(hash)`, recheck the signal and wallet, then broadcast once. For a wallet that signs and broadcasts together, return its original hash even if the session changed while waiting. The bridge saves the attempt before calling `send` and retains any late hash.
+- **send(plan, signal, beforeBroadcast, checkDeadline)** must recheck the selected account and network, then call `checkDeadline?.()` immediately before requesting payment. Reject on abort. A local signer must verify the signed transaction, await `beforeBroadcast(hash)`, recheck the signal and wallet, then broadcast once. For a wallet that signs and broadcasts together, return its original hash even if the session changed while waiting. The bridge saves the attempt before calling `send` and retains any late hash.
 
 | Plan family | Wallet operation |
 | --- | --- |
@@ -55,6 +55,8 @@ Use integer source base units. This example requests an executable quote for 5 U
 ## Recover after a lost reply
 
 Reload the original record after a failure, even if `submit` threw. Never repeat a spending prompt for an attempted record. Check the original status and preserve a recovered hash using the same compare-and-replace callback.
+
+A device clock more than 30 seconds behind the quote prevents a new deposit. The saved receipt and its source hash remain readable. Correct the clock before checking the provider’s latest status.
 
 ```ts
 const bridge = createNearBridge({ sender, recipient });

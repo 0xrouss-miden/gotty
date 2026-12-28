@@ -1,7 +1,8 @@
 import { captureFetch } from '../../core/services.ts';
+import type { WalletSend } from '../../core/types.ts';
 import { depositPlan, type NearDeposit } from './deposit.ts';
 import { boundedJson, requestOptions } from './http.ts';
-import { intent, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './quote.ts';
+import { intent, isLive, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './quote.ts';
 import { nearRoute, nearRoutes, sourceHash } from './routes.ts';
 import { settlement, type NearStatus } from './status.ts';
 
@@ -15,8 +16,8 @@ export interface NearSubmission {
   approve: (transfer: NearTransfer, deposit: NearDeposit, signal: AbortSignal) => Promise<boolean>;
   /** Atomically compare with the stored record and replace it. Throw on conflicts or missing records. */
   save: (next: NearTransfer, previous: NearTransfer) => Promise<void>;
-  /** Recheck the selected wallet. For a local signer, await beforeBroadcast before sending any signed bytes. */
-  send: (deposit: NearDeposit, signal: AbortSignal, beforeBroadcast: (hash: string) => Promise<void>) => Promise<string>;
+  /** Recheck the selected wallet and quote deadline before requesting payment. */
+  send: WalletSend<NearDeposit, string>;
 }
 
 /** One source wallet and Miden mainnet recipient per instance. Abort on a change to either. */
@@ -53,7 +54,7 @@ export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fe
   async function check(saved: NearTransfer, signal: AbortSignal): Promise<NearStatus> {
     signal.throwIfAborted();
     const transfer = parse(saved);
-    if (transfer.phase === 'review') return { transfer, step: transfer.expiresAt <= Date.now() ? 'expired' : 'deposit' };
+    if (transfer.phase === 'review') return { transfer, step: isLive(transfer) ? 'deposit' : 'expired' };
     return settlement(transfer, await post({ action: 'status', transfer }, signal));
   }
 
@@ -110,7 +111,7 @@ export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fe
       assertLive();
       await recordHash(original);
       assertLive();
-    });
+    }, assertLive);
     // Browser wallets may broadcast before they answer, including after logout.
     const receipt = await recordHash(hash);
     signal.throwIfAborted();

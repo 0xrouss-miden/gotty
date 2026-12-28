@@ -331,6 +331,41 @@ test('storage failure, abort or expiry during the claim make no spending request
   assert.equal(prompts(), 0);
 });
 
+test('a clock correction stops a new NEAR deposit without hiding a late transaction hash', async t => {
+  const { connect, draft, options, load, prompts, hash, settle } = await fixture(t);
+  const start = Date.now();
+  const behind = Date.parse(draft.quote.timestamp) - 31_000;
+  t.mock.timers.setTime(behind);
+  assert.equal((await connect().check(load(), signal)).step, 'expired');
+  await assert.rejects(connect().submit(draft, options), /expired/);
+  assert.equal(prompts(), 0);
+  t.mock.timers.setTime(start);
+  await connect().submit(draft, { ...options, async send(...args) {
+    const sent = await options.send(...args);
+    t.mock.timers.setTime(behind);
+    return sent;
+  } });
+  assert.equal(load().sourceHash, hash);
+  await assert.rejects(connect().submit(load(), options), /already attempted/);
+  t.mock.timers.setTime(start);
+  settle();
+  assert.equal((await connect().check(load(), signal)).step, 'settled');
+  assert.equal(prompts(), 1);
+});
+
+test('a NEAR host can stop an expired quote after its final account read', async t => {
+  const { connect, draft, options, load, prompts } = await fixture(t);
+  await assert.rejects(connect().submit(draft, { ...options,
+    async send(plan, signal, beforeBroadcast, checkDeadline) {
+      t.mock.timers.setTime(draft.expiresAt);
+      checkDeadline?.();
+      return options.send(plan, signal, beforeBroadcast);
+    },
+  }), /expired/);
+  assert.equal(prompts(), 0);
+  assert.equal(load().phase, 'attempted');
+});
+
 test('a late wallet reply survives logout, with no notification or retry', async t => {
   const { connect, draft, options, load, calls, hash } = await fixture(t);
   const controller = new AbortController();

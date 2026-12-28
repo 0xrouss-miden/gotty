@@ -69,8 +69,15 @@ export function freeze<T>(value: T): Readonly<T> {
   return value;
 }
 
+// Clock checks apply to new deposits. Restoring an existing receipt must
+// still work if the host clock moves behind the signed quote.
+export function isLive(transfer: NearTransfer) {
+  const now = Date.now();
+  return time(transfer.quote.timestamp) <= now + 30_000 && now < transfer.expiresAt;
+}
+
 export function requireLive(transfer: NearTransfer) {
-  if (transfer.expiresAt <= Date.now()) throw new Error('NEAR quote expired. Review a new quote.');
+  if (!isLive(transfer)) throw new Error('NEAR quote expired or the device clock is incorrect. Review a new quote.');
 }
 
 export function review(value: unknown, input: Intent, deadline?: string): NearTransfer {
@@ -100,7 +107,7 @@ export function review(value: unknown, input: Intent, deadline?: string): NearTr
   // The deposit deadline may be later than the request's refund deadline.
   const expiresAt = Math.min(issued + 600_000, cutoff, quote.deadline === undefined ? Infinity : time(quote.deadline),
     quote.timeWhenInactive === undefined ? Infinity : time(quote.timeWhenInactive));
-  if (issued > Date.now() + 30_000 || cutoff > issued + windowMs(route) + 30_000 || expiresAt <= issued ||
+  if (cutoff > issued + windowMs(route) + 30_000 || expiresAt <= issued ||
       !Number.isFinite(quote.timeEstimate) || quote.timeEstimate < 0 || quote.timeEstimate > 604_800 ||
       ![quote.amountInFormatted, quote.amountInUsd, quote.amountOutFormatted, quote.amountOutUsd]
         .every(item => typeof item === 'string' && item.length <= 100) ||
