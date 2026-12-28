@@ -521,8 +521,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   function cancelReview() {
     if (!wallet || binding.current?.wallet !== wallet || !review) return;
-    operation.current?.abort();
+    // Let the SDK identify a cancellation before the spending prompt.
     wallet.cancelReview(review.id);
+    operation.current?.abort();
     if (authorization?.publicationUnknown) setAuthorization({ id: review.id });
     setReview(undefined);
   }

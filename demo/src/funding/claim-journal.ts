@@ -1,5 +1,7 @@
 import { PilotError, type MidenSession, type OperationHandle, type ProvingMode, type Review } from '@gotty/miden';
-import { ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError } from '@gotty/miden/miden/errors';
+import {
+  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError,
+} from '@gotty/miden/miden/errors';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, savedExecution } from '../operation-store.ts';
 import {
@@ -182,7 +184,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     },
     async reject(error: unknown) {
       const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId;
-      const unsigned = (error instanceof ReviewHeightUnavailableError ||
+      const unsigned = (error instanceof ReviewCanceledError || error instanceof ReviewHeightUnavailableError ||
         (error instanceof ReviewExpiredError && error.code === 'review_expired')) && error.unsignedProposalId === operation.proposalId;
       if (!operation.txId && (refused || unsigned)) {
         // The SDK saves the review before its initial sync. Expiry there
@@ -191,6 +193,8 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
         catch { if (reserved) return savedAttempt(); }
       } else if (reserved && error instanceof ReviewExpiredError) {
         return new PilotError('The review expired. Check the original claim in Fund account.');
+      } else if (reserved && error instanceof DOMException && error.name === 'AbortError') {
+        return new PilotError('The wallet may have signed. Check the original claim in Fund account.');
       }
     },
   };

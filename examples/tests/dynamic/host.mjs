@@ -2,7 +2,7 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
-  ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
+  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
@@ -228,7 +228,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
   }
   return {
     id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
-    watchAccount: () => () => {}, async close() {}, cancelReview() { retained = undefined; },
+    watchAccount: () => () => {}, async close() {},
+    cancelReview(id) {
+      retained = undefined;
+      if (id === operation?.proposalId) scenario.cancelClaim?.();
+    },
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
       return { balance: scenario.balance ?? (eth ? 1_000_000n : 0n), notes: [note], pending, syncHeight: pending ? 131 : 105,
@@ -293,6 +297,15 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         if (scenario.expireClaim === 'sync') throw new ReviewExpiredError('review_expired', proposalId);
         progress('signing');
         await verifyCheckpoint?.(operation, lifetime);
+        if (scenario.pauseClaim) {
+          lifetime.throwIfAborted();
+          const beforeSigner = scenario.pauseClaim === 'height';
+          if (!beforeSigner) countPrompt('claim');
+          await new Promise((_, reject) => {
+            scenario.cancelClaim = () => reject(beforeSigner ? new ReviewCanceledError(proposalId) : new DOMException('Canceled', 'AbortError'));
+            lifetime.addEventListener('abort', () => reject(lifetime.reason), { once: true });
+          }).finally(() => { delete scenario.cancelClaim; });
+        }
         if (scenario.heightUnavailable) throw new ReviewHeightUnavailableError(proposalId, new Error('RPC unavailable'));
         if (scenario.claimMfa) {
           try {

@@ -209,6 +209,33 @@ test('a resumed funding claim that expires still points to the original claim', 
   assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
 });
 
+test('canceling a claim during the height read permits a new review, while canceling at the signer keeps it reserved', async t => {
+  const { page, key, button, prompts, seed } = await savedArcFixture(t);
+  await seed(JSON.stringify(delivered));
+  for (const stage of ['height', 'signer']) {
+    await page.evaluate(stage => { window.signing.pauseClaim = stage; }, stage);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    await page.waitForFunction(() => !!window.signing.cancelClaim);
+    const reserved = () => page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key);
+    assert.ok(await reserved());
+    await page.getByRole('dialog', { name: 'Claim note' }).getByRole('button', { name: 'Cancel' }).click();
+    const started = stage === 'signer';
+    if (started) await page.getByRole('alert').filter({ hasText: /Check the original claim in Fund account/ }).waitFor();
+    else await page.waitForFunction(key => !Object.keys(localStorage).some(id =>
+      id.startsWith(key + '/claim/') || id.startsWith('gotty:operations/')), key);
+    assert.equal(await reserved(), started);
+    assert.deepEqual(await prompts(), started ? ['claim'] : []);
+    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
+    await page.reload();
+    await button('Connect to Miden').click();
+    await button('View deposit').click();
+  }
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.deepEqual(await prompts(), ['claim']);
+});
+
 test('a failed pre-signing height check lets the user review the claim again after a reload', async t => {
   const { page, key, button, prompts, seed } = await savedArcFixture(t);
   await seed(JSON.stringify(delivered));

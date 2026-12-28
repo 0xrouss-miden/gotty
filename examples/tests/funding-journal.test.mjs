@@ -12,7 +12,7 @@ import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
 
 // Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
-const { ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError } =
+const { ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError } =
   fromDemo('@gotty/miden/miden/errors');
 
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -214,7 +214,7 @@ test('only a definite failure of the original unsigned proposal can release its 
   assert.deepEqual(claimed.operation, operation);
   const refusal = new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL');
   for (const failure of [refusal, new DOMException('Session ended', 'AbortError'), new Error('timeout'),
-    new ReviewHeightUnavailableError(word(46), new Error('timeout')),
+    new ReviewCanceledError(word(46)), new ReviewHeightUnavailableError(word(46), new Error('timeout')),
     new SpendingSignatureRejectedError(word(46), refusal), new ReviewExpiredError('review_expired'),
     new ReviewExpiredError('review_expired', word(46)), new ReviewExpiredError('recovery_block_reached', operation.proposalId)]) {
     await checkpoint.reject(failure);
