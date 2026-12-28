@@ -11,7 +11,7 @@ import type { AgglayerExit } from '../src/providers/agglayer/provider.ts';
 import { recipient } from './arc-fixture.ts';
 
 const exit: AgglayerExit = {
-  token: zeroAddress, destination: '0x000000004e6fb40fd2f6a55140df2c42dfb5b700', count: 0, recipient, metadata: '0x',
+  token: zeroAddress, destination: '0x000000004e6fb40fd2f6a55140df2c42dfb5b700', count: 0x8001_0001, recipient, metadata: '0x',
   amount: 10n ** 18n, output: 100_000_000n, faucetId: '0x7c6d1dc7fb7045913d524bbef017f5',
 };
 const first = 100;
@@ -25,8 +25,14 @@ function transfer(rollup: number) {
   const leaf = encodePacked(['uint8', 'uint32', 'address', 'uint32', 'address', 'uint256', 'bytes32'],
     [0, 0, exit.token, 73, exit.destination, exit.amount, keccak256(exit.metadata)]);
   let root = keccak256(leaf);
-  for (let i = 0; i < 32; i++) root = keccak256(concatHex([root, zeroHash]));
-  const proof = new ClaimProofData(path, path, pad(toHex(1n << 64n)), root, pad(toHex(rollup)));
+  // This deposit is the right child at the first, middle and highest bits
+  // of the 32-bit exit index. Keep the fixture independent of the scanner.
+  for (let i = 0; i < 32; i++) {
+    const right = i === 0 || i === 16 || i === 31;
+    root = keccak256(concatHex(right ? [zeroHash, root] : [root, zeroHash]));
+  }
+  const index = (1n << 64n) + BigInt(exit.count);
+  const proof = new ClaimProofData(path, path, pad(toHex(index)), root, pad(toHex(rollup)));
   const terms = new ClaimLeafData(0, EthAddress.fromHex(exit.token), 73, EthAddress.fromHex(exit.destination),
     String(exit.amount), keccak256(exit.metadata));
   const claim = Note.createClaimNote(proof, terms, 10, AccountId.fromHex('0x187cabbc404359d16be94954ca9879'), account);
@@ -52,7 +58,7 @@ function fetched(note: Note, block: number, body = note) {
   return new FetchedNote(note.id(), note.metadata(), NoteInclusionProof.mockAtBlock(block), body);
 }
 
-function fixture() {
+function fixture(expected = exit) {
   const windows: number[][] = [];
   const requests: string[][] = [];
   const controller = new AbortController();
@@ -81,7 +87,7 @@ function fixture() {
       return state.consumed.get(nullifier.toHex());
     },
   };
-  const scan = (from = first, to = tip) => scanAgglayerWindows(rpc, exit, from, to, controller.signal);
+  const scan = (from = first, to = tip) => scanAgglayerWindows(rpc, expected, from, to, controller.signal);
   return { scan, state, windows, controller, requests };
 }
 
@@ -90,6 +96,14 @@ test('an unconsumed match cannot hide a successful claim 1,500 blocks later', as
   assert.deepEqual(await scan(), success);
   assert.deepEqual(windows, [[100, 1099], [1100, 2099]]);
   assert.deepEqual(requests, [[early.claim.id().toString()], [later.claim.id().toString()], [success.noteId]]);
+});
+
+test('a different exit index cannot claim the same Agglayer payout', async () => {
+  for (const count of [0, exit.count - 1, exit.count - 2 ** 31]) {
+    const { scan, requests } = fixture({ ...exit, count });
+    assert.deepEqual(await scan(), { from: first + 1000 });
+    assert.deepEqual(requests, [[early.claim.id().toString()]]);
+  }
 });
 
 test('with no confirmed mint the cursor keeps the earliest pending height after scanning through the tip', async () => {
