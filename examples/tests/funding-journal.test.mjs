@@ -202,6 +202,55 @@ test('expiry during the first sync clears only an unsigned review with no compet
   assert.equal(storage.getItem(claimKey), null);
 });
 
+for (const intervening of ['no other write', 'another claim', 'an execution']) {
+  test('canceling a claim before the lock resolves handles ' + intervening, async t => {
+    const { locks, signal, storage } = journal(t);
+    const { operation } = review;
+    const checkpoint = await claimCheckpoint({ id: recipient }, sender, review, signal, issuer);
+    saveOperation(operation, signal);
+
+    // Let storage finish, then withhold the result of the browser's lock
+    // request. The SDK can report cancellation before verify() returns.
+    const written = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const request = locks.request;
+    locks.request = async (...args) => {
+      locks.request = async (...next) => { await release.promise; return request(...next); };
+      const result = await request(...args);
+      written.resolve();
+      await release.promise;
+      return result;
+    };
+    const active = new AbortController();
+    const verifying = checkpoint.verify(operation, active.signal);
+    await written.promise;
+    assert.deepEqual(savedClaim(key, noteId, recipient).operation, operation);
+    const canceled = new ReviewCanceledError(operation.proposalId);
+    active.abort(canceled);
+    const cleanup = checkpoint.reject(canceled);
+    const claimKey = key + '/claim/' + noteId;
+    const other = JSON.stringify({ ...operation, proposalId: word(45) });
+    const execution = { ...operation, txId: word(46), txExpiresAt: 125 };
+    if (intervening === 'another claim') storage.setItem(claimKey, other);
+    if (intervening === 'an execution') saveOperation(execution, signal);
+    release.resolve();
+    await assert.rejects(verifying, error => error === canceled);
+    const guidance = await cleanup;
+    if (intervening === 'no other write') {
+      assert.equal(storage.getItem(claimKey), null);
+      assert.equal(storage.getItem(operationKey(operation)), null);
+    } else {
+      assert.match(guidance.message, /Check its status in Fund account/);
+      assert.ok(storage.getItem(operationKey(operation)));
+      if (intervening === 'another claim') assert.equal(storage.getItem(claimKey), other);
+      else {
+        assert.ok(storage.getItem(operationKey(execution)));
+        assert.deepEqual(savedClaim(key, noteId, recipient).operation, operation);
+      }
+    }
+  });
+}
+
 test('only a definite failure of the original unsigned proposal can release its checkpoint', async t => {
   const { signal, storage } = journal(t);
   const wallet = { id: recipient, getOperationStatus: () => assert.fail('No previous claim') };
