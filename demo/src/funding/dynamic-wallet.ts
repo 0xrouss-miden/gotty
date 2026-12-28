@@ -122,12 +122,12 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
       check(sender, signal);
       preparedCall = reviewed;
     },
-    async send(call, signal, beforeBroadcast) {
+    async send(call, signal, beforeBroadcast, checkDeadline) {
       const { from, to, data, value, chainId: network } = call;
       if (!preparedCall || network !== chain.id || from !== preparedCall.from || to !== preparedCall.to ||
           data !== preparedCall.data || value !== preparedCall.value) throw new WalletRequestDeclinedError('The reviewed call changed.');
       preparedCall = undefined;
-      if (external) return external.send(call, signal);
+      if (external) return external.send(call, signal, checkDeadline);
       if (!embedded || !prepared) throw new WalletRequestDeclinedError('This wallet cannot send transactions on this network.');
       let signed: Hex;
       try {
@@ -139,6 +139,7 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
       }
       await beforeBroadcast(keccak256(signed));
       check(from, signal);
+      checkDeadline?.();
       return prepared.evm.sendRawTransaction({ serializedTransaction: signed });
     },
   };

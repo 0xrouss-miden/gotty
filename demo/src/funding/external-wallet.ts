@@ -72,7 +72,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
       if (!await hasAccess(sender, signal)) throw accessRequired(sender);
     },
 
-    async send({ from, to, data, value }: FundingCall, signal: AbortSignal) {
+    async send({ from, to, data, value }: FundingCall, signal: AbortSignal, checkDeadline?: () => void) {
       let authorized: boolean;
       try {
         authorized = await hasAccess(from, signal);
@@ -80,6 +80,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
         check(from, signal);
       } catch { throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.'); }
       if (!authorized) throw accessRequired(from);
+      checkDeadline?.();
       try {
         // A single provider request. Never let a transport retry a wallet prompt.
         return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });

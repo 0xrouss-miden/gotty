@@ -43,12 +43,18 @@ export interface FundingCall {
 }
 
 export type FundingAction = 'approve' | 'reset' | 'deposit' | 'recover' | 'withdraw' | 'allocate' | 'disable' | 'resumeRecovery';
+/** After any asynchronous wallet checks, call checkDeadline?.() immediately
+ * before requesting a transaction. Local signers must await beforeBroadcast
+ * with the signed transaction hash before sending the bytes. */
+export type WalletSend<Call, Hash extends string = Hex> = (call: Call, signal: AbortSignal,
+  beforeBroadcast: (hash: Hash) => Promise<void>, checkDeadline?: () => void) => Promise<Hash>;
+
 export type FundingSubmission = {
   signal: AbortSignal;
   /** Compare and replace one record under a host storage lock. */
   save: (next: FundingRecord, previous: FundingRecord) => Promise<void>;
   prepareWallet: (sender: Address, signal: AbortSignal, call: FundingCall) => Promise<void>;
-  send: (call: FundingCall, signal: AbortSignal, beforeBroadcast: (hash: Hex) => Promise<void>) => Promise<Hex>;
+  send: WalletSend<FundingCall>;
 };
 
 export type ProviderStatus = {

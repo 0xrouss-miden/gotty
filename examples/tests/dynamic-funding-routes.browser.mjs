@@ -100,7 +100,36 @@ async function sepoliaFunding(t, fixture, send) {
   await dialog.getByLabel('Amount (USDC)').fill('1');
   await button('Review deposit').click();
   await button('Approve USDC').waitFor();
-  return { dialog, button, reload: () => connect(true) };
+  return { page, dialog, button, reload: () => connect(true) };
+}
+
+for (const provider of ['Circle', 'Epoch']) {
+  test(provider + ' expiry during the final wallet access check stops the prompt and restores the draft', async t => {
+    const { approvalHash } = await import('../../bridge/tests/arc-fixture.ts');
+    const f = provider === 'Circle' ? (await import('../../bridge/tests/cctp-fixture.ts')).fixture(0)
+      : (await import('../../bridge/tests/epoch-fixture.ts')).fixture();
+    const { page, button, dialog } = await sepoliaFunding(t, f, call => {
+      f.state.calls.push(call);
+      return approvalHash;
+    });
+    const { key, draft } = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(id => id.startsWith('gotty:arc-testnet/'));
+      const draft = localStorage.getItem(key);
+      window.signing.onChainRead = () => {
+        if (localStorage.getItem(key) === draft) return;
+        delete window.signing.onChainRead;
+        // Simulate a slow eth_chainId reply after the attempt was saved.
+        const time = Date.now(), elapsed = performance.now();
+        Date.now = () => time + 121_000;
+        performance.now = () => elapsed + 121_000;
+      };
+      return { key, draft };
+    });
+    await button('Approve USDC').click();
+    await dialog.getByRole('alert').filter({ hasText: /quote expire/ }).waitFor();
+    assert.equal(f.state.calls.length, 0);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), draft);
+  });
 }
 
 test('Fund account restores the CCTP fee, original burn and forwarded USDCx note across reloads', async t => {

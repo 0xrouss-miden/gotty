@@ -1,11 +1,12 @@
 import type { Address, Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from './errors.ts';
+import type { WalletSend } from './types.ts';
 import { isHash } from './validation.ts';
 
 type Host<T, C> = {
   signal: AbortSignal;
   save: (next: T, previous: T) => Promise<void>;
-  send: (call: C, signal: AbortSignal, beforeBroadcast: (hash: Hex) => Promise<void>) => Promise<Hex>;
+  send: WalletSend<C>;
 };
 
 /** One submission belongs to one wallet lifetime, even if the host reuses its options. */
@@ -66,7 +67,7 @@ export async function dispatchPrepared<T, C extends { from: Address }>(transfer:
   }
   let result: Hex;
   try {
-    result = await send(call, signal, beforeBroadcast);
+    result = await send(call, signal, beforeBroadcast, checkDeadline);
   } catch (error) {
     if (!submitted && error instanceof WalletRequestDeclinedError) await save(transfer, pending);
     throw error;
