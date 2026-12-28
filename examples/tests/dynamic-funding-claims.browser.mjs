@@ -80,12 +80,16 @@ test('a resumed funding claim that expires still points to the original claim', 
   assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
 });
 
-test('canceling a claim during the height read permits a new review, while canceling at the signer keeps it reserved', async t => {
-  const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
-  for (const stage of ['height', 'signer']) {
-    await page.evaluate(stage => { window.signing.pauseClaim = stage; }, stage);
+test('canceling a claim before wallet handoff releases it even after MFA, while canceling at the signer keeps it reserved', async t => {
+  const { page, button, prompts, reservation, reload, sign } = await deliveredClaim(t, { embedded: true });
+  for (const stage of ['height', 'wallet', 'verified', 'signer']) {
+    await page.evaluate(stage => {
+      window.signing.pauseClaim = stage;
+      window.signing.claimMfa = stage === 'verified';
+    }, stage);
     await button('Review claim').click();
     await button('Authorize with wallet').click();
+    if (stage === 'verified') await sign();
     await page.waitForFunction(() => !!window.signing.cancelClaim);
     assert.ok(await reservation());
     await page.getByRole('dialog', { name: 'Claim note' }).getByRole('button', { name: 'Cancel' }).click();

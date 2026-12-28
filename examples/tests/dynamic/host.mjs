@@ -50,6 +50,14 @@ export const isWaasWalletAccount = () => !params.has('external');
 function countPrompt(action) {
   sessionStorage.prompts = JSON.stringify([...JSON.parse(sessionStorage.prompts ?? '[]'), action]);
 }
+async function waitForClaimCancel(stage, proposalId, signal) {
+  if (scenario.pauseClaim !== stage) return;
+  signal.throwIfAborted();
+  await new Promise((_, reject) => {
+    scenario.cancelClaim = () => reject(stage === 'signer' ? new DOMException('Canceled', 'AbortError') : new ReviewCanceledError(proposalId));
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }).finally(() => { delete scenario.cancelClaim; });
+}
 export const isEvmWalletProvider = () => true;
 export function createWalletClientForWalletAccount() {
   if (!funding || params.has('external')) throw new Error('Unexpected embedded transaction');
@@ -300,19 +308,12 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         if (scenario.expireClaim === 'sync') throw new ReviewExpiredError('review_expired', proposalId);
         progress('signing');
         await verifyCheckpoint?.(operation, lifetime);
-        if (scenario.pauseClaim) {
-          lifetime.throwIfAborted();
-          const beforeSigner = scenario.pauseClaim === 'height';
-          if (!beforeSigner) countPrompt('claim');
-          await new Promise((_, reject) => {
-            scenario.cancelClaim = () => reject(beforeSigner ? new ReviewCanceledError(proposalId) : new DOMException('Canceled', 'AbortError'));
-            lifetime.addEventListener('abort', () => reject(lifetime.reason), { once: true });
-          }).finally(() => { delete scenario.cancelClaim; });
-        }
+        await waitForClaimCancel('height', proposalId, lifetime);
         if (scenario.heightUnavailable) throw new ReviewPreflightError('review_height_unavailable', proposalId, new Error('RPC unavailable'));
         if (scenario.walletCheck === 'before') {
           throw new ReviewPreflightError('review_wallet_unavailable', proposalId, new Error('Account lookup unavailable'));
         }
+        await waitForClaimCancel('wallet', proposalId, lifetime);
         if (scenario.claimMfa) {
           try {
             await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
@@ -324,9 +325,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
             throw error;
           }
           await verifyCheckpoint?.(operation, lifetime);
+          await waitForClaimCancel('verified', proposalId, lifetime);
         }
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
+        await waitForClaimCancel('signer', proposalId, lifetime);
         if (scenario.walletCheck === 'after') throw new PilotError(
           'Could not read the accounts connected to your Dynamic wallet. Check the status of any pending request before signing again.');
         if (scenario.expireClaim === 'resume') {
