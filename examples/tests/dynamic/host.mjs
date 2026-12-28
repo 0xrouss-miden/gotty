@@ -242,7 +242,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       if (funding) {
         if (scenario.expireClaim === 'sync') throw new ReviewExpiredError('review_expired', proposalId);
         progress('signing');
-        await verifyCheckpoint?.(operation, lifetime);
+        // A failed storage checkpoint can cancel a fresh review itself.
+        const review = new AbortController();
+        scenario.cancelClaim = () => review.abort(new ReviewCanceledError(proposalId));
+        try { await verifyCheckpoint?.(operation, AbortSignal.any([lifetime, review.signal])); }
+        finally { delete scenario.cancelClaim; }
         await waitForClaimCancel('height', proposalId, lifetime);
         if (scenario.heightUnavailable) throw new ReviewPreflightError('review_height_unavailable', proposalId, new Error('RPC unavailable'));
         if (scenario.walletCheck === 'before') {

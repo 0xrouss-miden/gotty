@@ -121,6 +121,34 @@ for (const intervening of ['no other write', 'another claim', 'an execution']) {
   });
 }
 
+test('a failed reservation cancels the review but only an unsigned cancellation can remove it', async t => {
+  const { signal, storage } = journal(t);
+  const { operation } = review;
+  const claimKey = key + '/claim/' + noteId;
+  const write = storage.setItem.bind(storage);
+  storage.setItem = (id, value) => {
+    if (id === claimKey) throw new DOMException('Full', 'QuotaExceededError');
+    write(id, value);
+  };
+  for (const reason of [new DOMException('Canceled', 'AbortError'), new ReviewCanceledError(operation.proposalId)]) {
+    const active = new AbortController();
+    const wallet = {
+      id: recipient,
+      cancelReview(id) {
+        assert.equal(id, operation.proposalId);
+        active.abort(reason);
+      },
+    };
+    const checkpoint = await claimCheckpoint(wallet, sender, review, signal, issuer);
+    saveOperation(operation, signal);
+    await assert.rejects(checkpoint.verify(operation, active.signal), error => error === reason);
+    const guidance = await checkpoint.reject(reason);
+    assert.match(guidance.message, /browser storage/i);
+    assert.equal(storage.getItem(claimKey), null);
+    assert.equal(storage.getItem(operationKey(operation)) === null, reason instanceof ReviewCanceledError);
+  }
+});
+
 test('only a definite failure of the original unsigned proposal can release its checkpoint', async t => {
   const { signal, storage } = journal(t);
   const wallet = { id: recipient, getOperationStatus: () => assert.fail('No previous claim') };

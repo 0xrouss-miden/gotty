@@ -43,6 +43,19 @@ test('expiry after reservation identifies only a fresh, unpublished claim', asyn
   assert.equal(post.mock.callCount(), writes);
 });
 
+function assertCancellation(error: unknown, unsignedProposalId?: string) {
+  assert.ok(error instanceof DOMException);
+  assert.equal(error.name, 'AbortError');
+  if (unsignedProposalId === undefined) {
+    assert.ok(!(error instanceof ReviewCanceledError));
+    assert.ok(!('unsignedProposalId' in error));
+  } else {
+    assert.ok(error instanceof ReviewCanceledError);
+    assert.equal(error.unsignedProposalId, unsignedProposalId);
+  }
+  return true;
+}
+
 test('canceling an authorization queued behind history preserves the reason for that review only', async t => {
   const { session, guardianApi, prepare, drafts, otherDraft, approvals, post } = await createClaimFixture(t);
   const writes = post.mock.callCount();
@@ -68,15 +81,7 @@ test('canceling an authorization queued behind history preserves the reason for 
     session.cancelReview(review.id);
     controller.abort();
     release.resolve();
-    await assert.rejects(approval, error => {
-      assert.ok(error instanceof DOMException && error.name === 'AbortError');
-      if (boundary === 'published') assert.ok(!('unsignedProposalId' in error));
-      else {
-        assert.ok(error instanceof ReviewCanceledError);
-        assert.equal(error.unsignedProposalId, review.id);
-      }
-      return true;
-    });
+    await assert.rejects(approval, error => assertCancellation(error, boundary === 'published' ? undefined : review.id));
     await read;
     await assert.rejects(session.authorize(review.id), /Review the transaction again/);
   }
@@ -111,14 +116,8 @@ test('only explicit cancellation of a fresh claim before signer handoff identifi
       reserved = true;
       if (boundary !== 'signer') onHeight = cancel;
     }), error => {
-      assert.ok(error instanceof DOMException);
-      assert.equal(error.name, 'AbortError');
-      if (boundary === 'fresh') {
-        assert.ok(error instanceof ReviewCanceledError);
-        assert.equal(error.unsignedProposalId, review.id);
-      } else assert.ok(!(error instanceof ReviewCanceledError));
       if (boundary === 'caller') assert.equal(error, controller.signal.reason);
-      return true;
+      return assertCancellation(error, boundary === 'fresh' ? review.id : undefined);
     });
     onHeight = undefined;
     assert.ok(reserved);
@@ -126,6 +125,24 @@ test('only explicit cancellation of a fresh claim before signer handoff identifi
     assert.equal(post.mock.callCount(), writes);
     session.cancelReview(review.id);
   }
+});
+
+test('a failed storage checkpoint can cancel a fresh claim without clearing a reopened approval', async t => {
+  const { session, controls, prepare, drafts, otherDraft, approvals, post } = await createClaimFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  const writes = post.mock.callCount();
+  for (const published of [true, false]) {
+    if (!published) drafts.delete(otherDraft.id);
+    const review = await prepare();
+    assert.equal(review.id === otherDraft.id, published);
+    await assert.rejects(session.authorize(review.id, undefined, undefined, (operation, active) => {
+      session.cancelReview(operation.proposalId);
+      active.throwIfAborted();
+      assert.fail('The checkpoint should stop with the review');
+    }), error => assertCancellation(error, published ? undefined : review.id));
+  }
+  assert.equal(approvals.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
 });
 
 test('a late check by a custom signer cannot label a signed claim as unsigned', async t => {

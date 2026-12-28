@@ -232,20 +232,27 @@ test('a failed claim does not mask a new deposit error in the same dialog', asyn
   assert.deepEqual(await prompts(), []);
 });
 
-test('an unsaved operation cannot strand a funded note before signing', async t => {
-  const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
-  await button('Review claim').click();
-  await page.evaluate(() => {
-    const set = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (id, value) {
-      if (id.startsWith('gotty:operations/')) throw new DOMException('Full', 'QuotaExceededError');
-      set.call(this, id, value);
-    };
+for (const [record, prefix] of [['operation', 'gotty:operations/'], ['claim', claimKey]]) {
+  test('an unsaved ' + record + ' cannot strand a funded note before signing', async t => {
+    const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
+    await button('Review claim').click();
+    await page.evaluate(prefix => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (id, value) {
+        if (id.startsWith(prefix)) throw new DOMException('Full', 'QuotaExceededError');
+        set.call(this, id, value);
+      };
+    }, prefix);
+    await button('Authorize with wallet').click();
+    await page.getByText(new RegExp('Unable to save the ' + record + '.*browser storage')).waitFor();
+    assert.deepEqual(await prompts(), []);
+    assert.equal(await reservation(), null);
+    await reload();
+    await button('Review claim').waitFor();
+    assert.equal(await page.locator('#saved-operations .saved-operation').count(), 0);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    await page.getByText(/Checking the original claim/).waitFor();
+    assert.deepEqual(await prompts(), ['claim']);
   });
-  await button('Authorize with wallet').click();
-  await page.getByText(/Unable to save the operation/).waitFor();
-  assert.deepEqual(await prompts(), []);
-  assert.equal(await reservation(), null);
-  await reload();
-  await button('Review claim').waitFor();
-});
+}

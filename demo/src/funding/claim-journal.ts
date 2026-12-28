@@ -143,7 +143,7 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
     }) : undefined;
 
   let reserved: Reservation | null | undefined;
-  function reserve(active: AbortSignal) {
+  function reserve(active: AbortSignal, onWriteFailure?: (error: PilotError) => void) {
     const write = () => {
       if (!shouldReserve(active)) {
         reserved = null;
@@ -151,7 +151,13 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
       }
       const operation = parseOperationHandle(review.operation, accountId);
       const raw = JSON.stringify(operation);
-      localStorage.setItem(id, raw);
+      try { localStorage.setItem(id, raw); }
+      catch (cause) {
+        const error = new PilotError('Unable to save the claim on this device. Check browser storage without clearing wallet data.', { cause });
+        onWriteFailure?.(error);
+        active.throwIfAborted();
+        throw error;
+      }
       // Cancellation can reach reject() before the lock promise resolves.
       // Capture the exact write while we still hold the lock.
       reserved = { raw, operation };
@@ -169,7 +175,7 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
 
 /** Check an earlier attempt outside the SDK's exclusive approval. A same-value
  * mint can turn out to be unrelated once the actual delivery is indexed. */
-export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'id' | 'getOperationStatus'>,
+export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'id' | 'getOperationStatus' | 'cancelReview'>,
   evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
   if (review.kind !== 'claim' || review.visibility !== 'public') return;
   signal.throwIfAborted();
@@ -186,6 +192,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     retry = { ...prior, execution };
   }
   const plan = await prepareReservation(evmAddress, review, signal, sender, retry);
+  let writeFailure: PilotError | undefined;
   return {
     withPrompt: plan?.withPrompt,
     async verify(next: OperationHandle, active: AbortSignal) {
@@ -193,7 +200,14 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       operation = mergeOperationHandle(operation, next);
       // The first checkpoint follows the durable review and account checks.
       // Recheck the same reservation through signing, proving and broadcast.
-      if (plan && plan.reserved === undefined) await plan.reserve(active);
+      if (plan && plan.reserved === undefined) {
+        await plan.reserve(active, error => {
+          // Only the SDK can tell a fresh review from a reopened approval.
+          // Keep the storage guidance even when cancellation is ambiguous.
+          writeFailure = error;
+          wallet.cancelReview(operation.proposalId);
+        });
+      }
       active.throwIfAborted();
       if (localStorage.getItem(id) !== (plan?.reserved?.raw ?? null)) throw savedAttempt();
     },
@@ -212,6 +226,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       } else if (reserved && error instanceof DOMException && error.name === 'AbortError') {
         return new PilotError('The wallet may have signed. Check the original claim in Fund account.');
       }
+      return writeFailure;
     },
   };
 }
