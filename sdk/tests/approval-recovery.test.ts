@@ -6,7 +6,7 @@ import {
   GuardianHttpClient, GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta,
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { ReviewExpiredError, ReviewHeightUnavailableError } from '@gotty/miden/miden/errors';
+import { ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError } from '@gotty/miden/miden/errors';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
@@ -60,6 +60,52 @@ test('expiry after reservation identifies only a fresh, unpublished claim', asyn
   }
   assert.equal(approvals.mock.callCount(), 0);
   assert.equal(post.mock.callCount(), writes);
+});
+
+test('only explicit cancellation of a fresh claim before signer handoff identifies an unsigned proposal', async t => {
+  const { session, controls, chain, device, secondId, receive, header, drafts, otherDraft, approvals, post } =
+    await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  const writes = post.mock.callCount();
+  let onHeight: (() => void) | undefined;
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (block === undefined) onHeight?.();
+    return header;
+  });
+  for (const boundary of ['published', 'fresh', 'caller', 'signer']) {
+    if (boundary === 'fresh') drafts.delete(otherDraft.id);
+    const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+    assert.equal(review.id === otherDraft.id, boundary === 'published');
+    const controller = new AbortController();
+    const cancel = () => {
+      if (boundary !== 'caller') session.cancelReview(review.id);
+      controller.abort();
+    };
+    if (boundary === 'signer') approvals.mock.mockImplementationOnce(async () => {
+      cancel();
+      throw new Error('The wallet reply was lost');
+    });
+    let reserved = false;
+    await assert.rejects(session.authorize(review.id, controller.signal, undefined, () => {
+      reserved = true;
+      if (boundary !== 'signer') onHeight = cancel;
+    }), error => {
+      assert.ok(error instanceof DOMException);
+      assert.equal(error.name, 'AbortError');
+      if (boundary === 'fresh') {
+        assert.ok(error instanceof ReviewCanceledError);
+        assert.equal(error.unsignedProposalId, review.id);
+      } else assert.ok(!(error instanceof ReviewCanceledError));
+      if (boundary === 'caller') assert.equal(error, controller.signal.reason);
+      return true;
+    });
+    onHeight = undefined;
+    assert.ok(reserved);
+    assert.equal(approvals.mock.callCount(), Number(boundary === 'signer'));
+    assert.equal(post.mock.callCount(), writes);
+    session.cancelReview(review.id);
+  }
 });
 
 test('a failed height read can release only a fresh claim before the spending prompt', async t => {

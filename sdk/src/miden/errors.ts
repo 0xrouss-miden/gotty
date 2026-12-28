@@ -1,5 +1,15 @@
 export class PilotError extends Error {}
 
+/** An explicit cancelReview() stopped a fresh proposal before the signer was called. */
+export class ReviewCanceledError extends DOMException {
+  readonly unsignedProposalId: string;
+
+  constructor(unsignedProposalId: string) {
+    super('Review canceled before signing.', 'AbortError');
+    this.unsignedProposalId = unsignedProposalId;
+  }
+}
+
 /** A fresh proposal stopped at the chain height check before the spending prompt. */
 export class ReviewHeightUnavailableError extends PilotError {
   readonly code = 'review_height_unavailable';

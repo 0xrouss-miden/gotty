@@ -5,8 +5,8 @@ import { whileActive } from '../../lifetime.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
-  AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError,
-  ReviewHeightUnavailableError,
+  AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError,
+  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError,
 } from '../errors.ts';
 import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
@@ -30,6 +30,7 @@ type Prepared = {
 
 type PendingReview = Prepared & {
   verifyCheckpoint?: OperationUpdate;
+  signerRequested?: boolean;
   lifetime: AbortController;
   signal: AbortSignal;
 };
@@ -95,13 +96,16 @@ export class ReviewApproval {
   }
 
   cancel(reviewId: string): void {
-    if (this.#current?.review.id === reviewId) this.close();
+    const current = this.#current;
+    if (!current || current.review.id !== reviewId) return;
+    const unsigned = !current.signerRequested && isFreshProposal(current.draft);
+    this.close(unsigned ? new ReviewCanceledError(reviewId) : undefined);
   }
 
-  close(): void {
+  close(reason?: ReviewCanceledError): void {
     const current = this.#current;
     this.#current = undefined;
-    current?.lifetime.abort();
+    current?.lifetime.abort(reason);
   }
 
   async requireUnexecutedCreation(operation: OperationHandle, signal: AbortSignal) {
@@ -232,7 +236,12 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('prompt', active) : undefined;
+    const beforePrompt = needsPreflight ? async (active: AbortSignal) => {
+      await verify('prompt', active);
+      // The connector may repeat this check during verification. Once the
+      // first check succeeds, cancellation alone cannot rule out a signature.
+      current.signerRequested = true;
+    } : undefined;
     const beforePublish = async () => {
       if (verifyReservation) await verifyReservation(signal);
       await validateState(true);
@@ -288,6 +297,7 @@ export class ReviewApproval {
         approved = await publish();
       } else {
         notify(() => progress('signing'));
+        if (!beforePrompt) current.signerRequested = true;
         approved = await this.#io.authority.approve({
           commitment: review.id, accountId: review.operation.accountId,
           txSummary: proposal.txSummary, guardianEndpoint: guardian.endpoint,
