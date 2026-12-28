@@ -1,8 +1,8 @@
-import type { Address, Chain, Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 import { arbitrumSepolia, arcTestnet, baseSepolia, sepolia } from './chains.ts';
 import { arcRoute } from './providers/arc/terms.ts';
 import { BridgeError } from './core/errors.ts';
-import type { FundingRoute } from './core/types.ts';
+import type { FundingChain, FundingRoute } from './core/types.ts';
 
 // bridge-portal token-connections v6 and Testnet wallet-config 15.
 // This module is deliberately free of provider clients and signing code.
@@ -11,7 +11,7 @@ export const directArc = Object.freeze({
   faucetId: arcRoute.faucetId, destinationSymbol: 'USDCx', destinationDecimals: 6,
 } as const);
 
-function route(name: string, chain: Chain, domain: number, token: Address) {
+function route(name: string, chain: FundingChain, domain: number, token: Address) {
   return Object.freeze({
     id: 'circle:' + name + ':miden-testnet:v1', provider: 'xreserve', chain, token, domain,
     symbol: 'USDC', decimals: 6, destinationSymbol: 'USDCx', destinationDecimals: 6, faucetId: arcRoute.faucetId,

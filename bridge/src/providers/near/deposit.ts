@@ -1,8 +1,8 @@
 import { base64 } from '@scure/base';
 import { encodeFunctionData, erc20Abi, getAddress } from 'viem';
-import type { FundingCall } from '../../core/types.ts';
+import type { Frozen, FundingCall } from '../../core/types.ts';
 import { boundedJson, requestOptions } from './http.ts';
-import { freeze, units, type Frozen, type NearTransfer } from './quote.ts';
+import { freeze, units, type NearTransfer } from './quote.ts';
 import { nearRoute } from './routes.ts';
 
 const solanaMainnet = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';

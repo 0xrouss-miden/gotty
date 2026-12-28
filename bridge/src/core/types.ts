@@ -1,10 +1,16 @@
-import type { Address, Chain, Hex, Transport } from 'viem';
+import type { Address, Chain, ChainConfig, Hex, Transport } from 'viem';
+
+/** Network settings, quote terms and wallet plans contain nested records and arrays. */
+export type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+
+// Keep viem's hook signatures intact while pinning the network data.
+export type FundingChain = Frozen<Omit<Chain, keyof ChainConfig>> & Readonly<ChainConfig>;
 
 /** One immutable deployment, in the receive direction. Amounts are integer base units. */
 export interface FundingRoute {
   readonly id: string;
   readonly provider: 'xreserve' | 'agglayer' | 'epoch';
-  readonly chain: Chain;
+  readonly chain: FundingChain;
   readonly symbol: string;
   readonly decimals: number;
   readonly token?: Address;
@@ -78,7 +84,7 @@ export type ProviderStatus = {
 export interface FundingServices {
   /** Disable event discovery if an identical Arc deposit could belong to another attempt. */
   discoverArcDeposits?: boolean;
-  transport?: (chain: Chain) => Transport;
+  transport?: (chain: FundingChain) => Transport;
   midenRpcUrl?: string;
   getNoteBlock?: (noteId: Hex, signal: AbortSignal) => Promise<number | undefined>;
   fetch?: typeof fetch;

@@ -1,16 +1,16 @@
-import { createPublicClient, http, isAddressEqual, pad, type Chain, type PublicClient } from 'viem';
+import { createPublicClient, http, isAddressEqual, pad, type PublicClient } from 'viem';
 import { arbitrumSepolia } from '../../chains.ts';
 import { Deadline, readClock } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { prepareArcDeposit } from '../arc/terms.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
-import type { FundingRequest, FundingServices } from '../../core/types.ts';
+import type { FundingChain, FundingRequest, FundingServices } from '../../core/types.ts';
 import { arcDomain, burn, cctpAbi, executor, hook, object, parse, parseExpiry, sourceFor, spender, type Transfer } from './terms.ts';
 
 export const iris = 'https://iris-api-sandbox.circle.com/v2';
 const minimumSeconds = 30;
 
-export async function connect(services: FundingServices, chain: Chain, signal: AbortSignal): Promise<PublicClient> {
+export async function connect(services: FundingServices, chain: FundingChain, signal: AbortSignal): Promise<PublicClient> {
   signal.throwIfAborted();
   const client = createPublicClient({ chain, transport: services.transport?.(chain) ?? http(undefined, { retryCount: 0 }) });
   if (await client.getChainId() !== chain.id) throw new BridgeError('Check the Circle Testnet network.');

@@ -1,10 +1,8 @@
 import { quoteHash, verifyQuoteSignature, type QuoteResponse } from '@defuse-protocol/one-click-sdk-typescript';
 import { bech32m } from '@scure/base';
 import type { Deadline } from '../../core/deadline.ts';
+import type { Frozen } from '../../core/types.ts';
 import { nearRoute, sameSender, sourceHash, validAddress, type NearRoute } from './routes.ts';
-
-// The signed quote and wallet plan are frozen down to nested records and arrays.
-export type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
 
 export type NearOwner = Readonly<{ sender: string; recipient: string }>;
 export type Intent = NearOwner & Readonly<{ route: string; amount: string }>;

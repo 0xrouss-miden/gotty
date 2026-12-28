@@ -53,6 +53,10 @@ test('the route catalog owns its immutable network settings without freezing vie
     assert.ok(Object.isFrozen(chain.nativeCurrency));
     assert.ok(Object.isFrozen(chain.rpcUrls.default.http));
     assert.ok(Object.isFrozen(chain.blockExplorers?.default));
+    assert.throws(() => {
+      // @ts-expect-error A route's native currency is fixed, including its precision.
+      chain.nativeCurrency.decimals = 6;
+    }, TypeError);
   }
 });
 
@@ -60,7 +64,14 @@ test('a retained transport chain cannot change the network between review and di
   const { services, state } = arcFixture();
   let retained: Chain | undefined;
   const provider = await fundingProvider(directArc.id, {
-    transport(chain) { retained = chain; return services.transport; },
+    transport(chain) {
+      retained = chain;
+      assert.throws(() => {
+        // @ts-expect-error Transports receive the same pinned network as the catalog.
+        chain.id = 1;
+      }, TypeError);
+      return services.transport;
+    },
   });
   const signal = new AbortController().signal;
   const draft = await provider.quote({ route: directArc.id, sender, recipient, amount: 1_000_000n }, signal);
