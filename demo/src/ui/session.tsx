@@ -19,7 +19,7 @@ import { StepUp } from './auth.tsx';
 import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
-import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
+import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal, type TransactionStage } from './shared.tsx';
 import { claimCheckpoint } from '../funding/claim-journal.ts';
 import { fundingKey, hasFunding } from '../funding/transfer-journal.ts';
 import type { FundingWallet } from '../funding/wallet-preparation.ts';
@@ -226,7 +226,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (expected.some(candidate => !available.some(wallet => sameWallet(wallet, candidate)))) clearWallet();
   }, [walletAccounts, user.verifiedCredentials, verifiedWallets, reconnect, prompt, clearWallet]);
 
-  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: 'transaction') => {
+  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: TransactionStage) => {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
@@ -516,7 +516,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setReview(prepared);
       setPanel(undefined);
     } catch (failure) {
-      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'transaction');
+      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'prepare');
     } finally { if (binding.current === current) changeStage(); }
   }
 
@@ -575,12 +575,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
         setAuthorization({ id: approvedReview.id, publicationUnknown: true, checkpoint });
-        if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'transaction');
+        if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'submit');
         operation.current = null;
         changeStage();
         return;
       }
-      if (binding.current === current) report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
+      if (binding.current === current) report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', 'submit');
     }
     if (binding.current !== current) return;
     if (approvedReview) {

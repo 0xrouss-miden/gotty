@@ -269,7 +269,10 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
         await waitForClaimCancel('signer', proposalId, lifetime);
-        if (scenario.lostWalletReply) {
+        if (scenario.lostWalletReply === 'WalletConnect') {
+          throw Object.assign(new Error('Request expired. Please try again.'), { code: 6 });
+        }
+        if (scenario.lostWalletReply === 'viem') {
           const failure = Object.assign(new Error('Connection expired: private fixture'), { code: 5000 });
           throw new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(failure) });
         }

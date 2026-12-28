@@ -60,6 +60,8 @@ export function Modal({ title, onClose, children }: { title: string; onClose?: (
   </dialog>;
 }
 
+const checkWalletRequest = 'Check the original request in your wallet before trying again.';
+
 function knownError(error: unknown): string | undefined {
   if (error instanceof PilotError) return error.message;
   if (error instanceof DOMException && error.name === 'AbortError') return 'Action canceled.';
@@ -67,7 +69,7 @@ function knownError(error: unknown): string | undefined {
   if (error instanceof UserRejectedError || code === 4001) return 'Wallet request canceled.';
   // The paired adapter already handles a confirmed WalletConnect refusal.
   // A connection timeout here says nothing about the Miden review's expiry.
-  if (code === 5000) return 'Check the original request in your wallet before trying again.';
+  if (code === 5000) return checkWalletRequest;
 }
 
 // A failed sign-in or account lookup is not an expired transaction.
@@ -93,14 +95,21 @@ export function describeConnectionError(error: unknown, step: string,
   return `${where} ${guidance}`;
 }
 
-export function describeError(error: unknown, fallback: string, context?: 'transaction'): string {
+export type TransactionStage = 'prepare' | 'submit';
+
+export function describeError(error: unknown, fallback: string, stage?: TransactionStage): string {
   const known = knownError(error);
   if (known) return known;
   if (error instanceof MfaInvalidOtpError) return 'Dynamic could not verify the code. Check the current code and try again.';
   if (error instanceof MfaRateLimitedError) return 'Too many verification attempts. Wait before trying again.';
-  if (context === 'transaction' && error instanceof Error) {
+  if (stage && error instanceof Error) {
+    // WalletConnect can expire a request after handoff. Only a typed SDK
+    // error can establish that a submitted review expired.
+    if (stage === 'submit' && /expir(ed|ation)|timed out|timeout/i.test(error.message)) return checkWalletRequest;
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
-    if (/expir(ed|ation)|bound block.*(pruned|not found)/i.test(error.message)) return 'Authorization expired. Review the transaction again.';
+    if (stage === 'prepare' && /authorization expired|bound block.*(pruned|not found)/i.test(error.message)) {
+      return 'Authorization expired. Review the transaction again.';
+    }
   }
   return fallback;
 }
