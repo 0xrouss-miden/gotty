@@ -5,6 +5,7 @@ import { dynamicContext, dynamicFixture } from './dynamic/fixture.mjs';
 import { arcKey, delivered, draft, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
 const conflict = /A funding request is open in another tab/;
+const fundingChunks = /\/(?:fund-account|bridge)-[^/]+\.js$/;
 
 async function fundingTabs(t) {
   const { context, origin } = await dynamicContext(t);
@@ -30,6 +31,29 @@ async function holdJournal(page) {
     navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
   }), arcKey);
 }
+
+test('another tab can start and finish tracking while the dashboard is idle', async t => {
+  const open = await fundingTabs(t);
+  const { page, click } = await open('?external&bridge');
+  const other = await open('?external&bridge');
+  const loaded = [];
+  page.on('request', request => { if (fundingChunks.test(request.url())) loaded.push(request.url()); });
+  const otherKey = arcKey.replace(sender.toLowerCase(), '0x' + '99'.repeat(20));
+  await other.page.evaluate(key => localStorage.setItem(key, 'another wallet'), otherKey);
+  await click('Connect to Miden');
+  await page.getByRole('button', { name: 'Fund account' }).waitFor();
+  const view = page.getByRole('button', { name: 'View deposit' });
+  assert.equal(await view.count(), 0);
+  assert.deepEqual(loaded, []);
+
+  await other.page.evaluate(({ key, draft }) => localStorage.setItem(key, JSON.stringify(draft)), { key: arcKey, draft });
+  await view.waitFor();
+  await page.getByText(/Arc Testnet deposit/).waitFor();
+  assert.ok(loaded.some(url => url.includes('/fund-account-')));
+  await other.page.evaluate(key => localStorage.removeItem(key), arcKey);
+  await view.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('prompts')), null);
+});
 
 test('Fund account prevents a second tab from dispatching or archiving a live approval and saves the late hash', async t => {
   const open = await fundingTabs(t);
@@ -157,7 +181,7 @@ async function offlineClaim(t, query = '') {
   const key = arcKey;
   const record = JSON.stringify(delivered);
   const requested = [];
-  await page.route(/\/(?:fund-account|bridge)-[^/]+\.js$/, route => {
+  await page.route(fundingChunks, route => {
     requested.push(new URL(route.request().url()).pathname);
     return route.fulfill({ contentType: 'text/javascript', body: 'throw new Error("Offline")' });
   });

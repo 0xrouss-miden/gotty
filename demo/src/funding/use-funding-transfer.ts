@@ -61,6 +61,19 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'retryClaim', 'inHistory'].includes(step);
   const archiveTarget = canArchive ? status : unreadable;
 
+  // Storage can change while polling is paused for another review.
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key === null || event.key === key) {
+        setView({});
+        setFailure(undefined);
+      } else if (!event.key.startsWith(key + '/')) return;
+      refresh();
+    }
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [key]);
+
   useEffect(() => {
     if (busy || paused) return;
     const controller = new AbortController();
@@ -83,11 +96,6 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       }
     }
     void read();
-    window.addEventListener('storage', event => {
-      const activeChanged = event.key === null || event.key === key;
-      if (activeChanged) setFailure(undefined);
-      if (activeChanged || event.key?.startsWith(key + '/')) refresh();
-    }, { signal });
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [sender, key, wallet, revision, paused, busy]);
 

@@ -70,6 +70,41 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
 });
 
+test('a saved deposit never borrows a route name while its status is loading', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  const sepolia = await circleFixture(0).quote();
+  const base = await circleFixture(1).quote();
+  const key = 'gotty:arc-testnet/v1/' + sepolia.sender + '/' + sepolia.recipient;
+  const summary = page.getByRole('status').filter({ has: button('View deposit') });
+  const pauseChecks = () => page.evaluate(() => {
+    window.testBridgeRpc = window.testBridgeFetch = () => {
+      window.signing.checkingDeposit = true;
+      return new Promise(() => {});
+    };
+  });
+  async function checkSummary() {
+    await page.waitForFunction(() => window.signing.checkingDeposit);
+    assert.match(await summary.innerText(), /^Saved deposit/);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('prompts')), null);
+  }
+
+  await page.goto(origin + '?external&bridge&sepolia');
+  await page.evaluate(({ key, sepolia }) => localStorage.setItem(key, JSON.stringify(sepolia)), { key, sepolia });
+  await pauseChecks();
+  await button('Connect to Miden').click();
+  await checkSummary();
+
+  // Once Sepolia is visible, replace it from another tab during a slow read.
+  await page.reload();
+  await button('Connect to Miden').click();
+  await summary.filter({ hasText: 'Sepolia deposit' }).waitFor();
+  await pauseChecks();
+  const other = await page.context().newPage();
+  await other.goto(origin + '?external&bridge&sepolia');
+  await other.evaluate(({ key, base }) => localStorage.setItem(key, JSON.stringify(base)), { key, base });
+  await checkSummary();
+});
+
 test('archived Sepolia USDC transfers show their provider even with the same amount and timestamp', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   const circle = await circleFixture(0).quote();

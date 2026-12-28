@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDynamicClient, useGetWalletAccounts } from '@dynamic-labs-sdk/react-hooks';
 import { isUserMissingMfaAuth, refreshAuth, type User } from '@dynamic-labs-sdk/client';
 import { MonitorCheck, RefreshCw, Shield, WalletCards } from 'lucide-react';
@@ -19,19 +19,12 @@ import { StepUp } from './auth.tsx';
 import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
+import { FundingPanel } from './funding-panel.tsx';
 import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal, type TransactionStage } from './shared.tsx';
 import { claimCheckpoint } from '../funding/claim-journal.ts';
-import { fundingKey, hasFunding } from '../funding/transfer-journal.ts';
 import type { FundingWallet } from '../funding/wallet-preparation.ts';
 import { WalletRequestError } from '@gotty/miden/miden/errors';
 
-function FundingUnavailable({ open, close }: { open: boolean; close: () => void }) {
-  const notice = <ErrorMessage>Could not load funding. Your saved transfers are unchanged. Reload the page when ready to try again.</ErrorMessage>;
-  return open ? <Modal title="Fund account" onClose={close}>{notice}</Modal> : notice;
-}
-
-// Let Vite drop the entire session on the setup page when Dynamic is unconfigured.
-const FundAccount = /* @__PURE__ */ lazy(() => import('../funding/fund-account.tsx').catch(() => ({ default: FundingUnavailable })));
 type ClaimCheckpoint = Awaited<ReturnType<typeof claimCheckpoint>>;
 
 const labels = {
@@ -659,20 +652,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         fund={showFunding}
-        funding={funding && (panel?.kind === 'fund' || hasFunding(fundingKey(evmAddress, wallet.id))) &&
-          <Suspense fallback={<p role="status">Loading funding routes…</p>}>
-            <FundAccount key={evmAddress + wallet.id} binding={funding} wallet={wallet} balance={currentSnapshot?.balance ?? 0n} open={panel?.kind === 'fund'}
-              history={currentSnapshot?.history}
-              paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
-              show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)}
-              claim={(noteId, amount, faucetId) => void prepare(async connected => {
-                const next = await connected.prepareClaim(noteId, { faucetId });
-                if (next.kind === 'claim' && next.visibility === 'public' && next.amount === amount &&
-                    next.noteId === noteId && next.faucetId === faucetId) return next;
-                connected.cancelReview(next.id);
-                throw new PilotError('This claim does not match the delivered note.');
-              })} />
-          </Suspense>}
+        funding={funding && <FundingPanel key={evmAddress + wallet.id} binding={funding} wallet={wallet}
+          balance={currentSnapshot?.balance ?? 0n} history={currentSnapshot?.history} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
+          open={panel?.kind === 'fund'} paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} prepare={prepare}
+          show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)} />}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
         downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)}
         deliverNote={(nonce, noteId, recipientId) => { setError(undefined); setNoteNotice(undefined); setPanel({ kind: 'delivery', nonce, noteId, recipientId }); }}

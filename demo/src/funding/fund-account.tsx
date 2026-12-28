@@ -6,7 +6,7 @@ import { ErrorMessage, Modal } from '../ui/shared.tsx';
 import { DepositActions, DepositForm, DepositTerms, FundingRoutes, HashRecovery, providerName } from './deposit-review.tsx';
 import { useFundingTransfer, type FundingOptions } from './use-funding-transfer.ts';
 
-type Props = FundingOptions & {
+export type FundAccountProps = FundingOptions & {
   open: boolean;
   canClaim: boolean;
   error?: string;
@@ -32,7 +32,7 @@ function ArchiveTransfer({ unreadable, disabled, archive, children }: {
   </>;
 }
 
-export default function FundAccount(props: Props) {
+export default function FundAccount(props: FundAccountProps) {
   const { wallet, open, canClaim, show, close } = props;
   const funding = useFundingTransfer(props);
   const { route, status, pending, editable, disabled, feeMissing, archiveTarget, checkError, busy, gas } = funding;
@@ -50,7 +50,7 @@ export default function FundAccount(props: Props) {
   if (!open) {
     if (!pending) return null;
     const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
-    const title = done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : unreadable ? 'Saved deposit' : route.chain.name + ' deposit';
+    const title = !transfer ? 'Saved deposit' : done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
     return <div className={'notice fund-summary ' + (done ? 'success' : 'info')} role="status">
       {done ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}
       <span>{title}{summary && ' · ' + summary}{(checkError || status) && ' · ' + (checkError || status?.message)}</span>
