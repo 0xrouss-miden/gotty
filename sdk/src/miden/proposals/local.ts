@@ -28,13 +28,14 @@ export interface ReviewedProposal {
   metadata: WireMetadata;
   published: boolean;
   signed?: Proposal;
+  signatureUnknown?: boolean;
   publicationUnknown?: boolean;
   noteFile?: { id: string; bytes: Uint8Array };
 }
 
 /** Only this state rules out an earlier approval or publication by this review. */
 export function isFreshProposal(draft: ReviewedProposal) {
-  return !draft.published && !draft.publicationUnknown && !draft.signed && !draft.proposal.signatures.length;
+  return !draft.signatureUnknown && !draft.published && !draft.publicationUnknown && !draft.signed && !draft.proposal.signatures.length;
 }
 
 /** Export the specific private output committed by the summary without a note lookup. */

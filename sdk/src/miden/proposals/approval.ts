@@ -6,7 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
   AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError,
-  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError,
+  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError,
 } from '../errors.ts';
 import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
@@ -264,6 +264,16 @@ export class ReviewApproval {
       await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check, execute));
     } catch (error) {
       const id = current.review.id;
+      // The connector may repeat a pre-prompt check during MFA. A definite
+      // stop there leaves the draft unsigned. A lost signer reply stays
+      // unresolved even if a later authorize() fails before its own prompt.
+      if (current.signerRequested && isFreshProposal(current.draft)) {
+        const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === id;
+        const unsigned = (error instanceof ReviewExpiredError || error instanceof ReviewHeightUnavailableError) &&
+          error.unsignedProposalId === id;
+        if (refused || unsigned) current.signerRequested = false;
+        else current.draft.signatureUnknown = true;
+      }
       if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
       throw error;
     } finally { worker?.terminate(); }

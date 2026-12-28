@@ -45,6 +45,8 @@ The review can expire while the wallet verifies the user, or the RPC can fail du
 
 When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
 
+If the signer’s reply is lost, check the original operation. A later refusal, expiry or failed block check on the same review cannot establish whether the earlier request was signed.
+
 An `ApprovalPublicationError` can leave a signature in memory even when the account shows no pending transaction. Offer to resume that exact approval in the current session, or let the owner cancel its review. If the local worker fails to start during resume, the signature remains available for another attempt in that session. When retrying a proof for a claim or swap, the SDK rechecks the input before proving and again before the final height and reservation checks.
 
 Closing the session discards the in-memory signature. After reload, reconcile the original order with its saved handle, Guardian and the recipient's records. An unpublished proposal may remain `unknown` indefinitely. If a signed proposal has no transaction checkpoint, elapsed time alone cannot establish that no other device submitted it. Keep the reservation for manual reconciliation. Only offer a separate purchase after resolving the original outcome and obtaining fresh consent.

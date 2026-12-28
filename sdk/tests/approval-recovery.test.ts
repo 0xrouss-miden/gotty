@@ -6,7 +6,9 @@ import {
   GuardianHttpClient, GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta,
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError } from '@gotty/miden/miden/errors';
+import {
+  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
+} from '@gotty/miden/miden/errors';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
 
@@ -106,6 +108,46 @@ test('only explicit cancellation of a fresh claim before signer handoff identifi
     assert.equal(post.mock.callCount(), writes);
     session.cancelReview(review.id);
   }
+});
+
+test('a later refusal, height failure or expiry cannot clear an earlier lost signer reply', async t => {
+  const { session, controls, chain, device, secondId, receive, header, drafts, otherDraft, approvals, post } =
+    await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  drafts.delete(otherDraft.id);
+  const writes = post.mock.callCount();
+  const lost = new Error('Lost wallet reply');
+  const offline = new Error('Height unavailable');
+  let unavailable = false, tip = header.blockNum();
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (block !== undefined) return header;
+    if (unavailable) throw offline;
+    return tip === header.blockNum() ? header : { blockNum: () => tip };
+  });
+  const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+  assert.ok(review.expiresAt !== undefined);
+  approvals.mock.mockImplementationOnce(async () => { throw lost; });
+  await assert.rejects(session.authorize(review.id), error => error === lost);
+
+  const refused = new WalletRequestError('wallet_request_rejected', 4001, new Error('Declined'));
+  approvals.mock.mockImplementationOnce(async () => { throw refused; });
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof WalletRequestError);
+    assert.ok(!(error instanceof SpendingSignatureRejectedError));
+    return true;
+  });
+  unavailable = true;
+  await assert.rejects(session.authorize(review.id), error => error === offline);
+  unavailable = false;
+  tip = review.expiresAt;
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof ReviewExpiredError);
+    assert.equal(error.unsignedProposalId, undefined);
+    return true;
+  });
+  assert.equal(approvals.mock.callCount(), 2);
+  assert.equal(post.mock.callCount(), writes);
 });
 
 test('a failed height read can release only a fresh claim before the spending prompt', async t => {
