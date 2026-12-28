@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keccak256 } from 'viem';
 import { dynamicFixture } from './dynamic/fixture.mjs';
+import { arcKey } from './dynamic/funding-fixture.mjs';
 
 async function externalFunding(t) {
   const { page, origin, button } = await dynamicFixture(t);
@@ -83,6 +84,57 @@ test('WalletConnect switches the Dynamic routing network and verifies it before 
   await button('Approve USDC').click();
   await page.getByText(/Waiting for the original USDC approval/).waitFor();
   assert.deepEqual(await prompts(), ['approve']);
+});
+
+for (const missing of ['wrong network', 'wrong account', 'excluded chain', 'missing method', 'revoked after save']) {
+  test('WalletConnect checks the grant before dispatch (' + missing + ')', async t => {
+    const { page, button, prompts } = await externalFunding(t);
+    const draft = await page.evaluate(({ key, missing }) => {
+      sessionStorage.network = '0x4cef52';
+      window.signing.walletConnect = true;
+      window.signing.grant = () => {
+        if (missing !== 'revoked after save') return missing;
+        if (JSON.parse(localStorage.getItem(key)).approval) return 'missing method';
+      };
+      return localStorage.getItem(key);
+    }, { key: arcKey, missing });
+    await button('Approve USDC').click();
+    await page.getByText(/Reconnect WalletConnect/).waitFor();
+    assert.deepEqual(await prompts(), []);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+    assert.equal(await button('Review wallet access').count(), 0);
+  });
+}
+
+test('WalletConnect releases a refused approval but keeps an unanswered request', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  const draft = await page.evaluate(key => {
+    sessionStorage.network = '0x4cef52';
+    Object.assign(window.signing, { walletConnect: true, approvalError: 5000 });
+    return localStorage.getItem(key);
+  }, arcKey);
+  await button('Approve USDC').click();
+  await page.getByText('Wallet request declined.').waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+  await page.evaluate(() => { window.signing.approvalError = 4100; });
+  await button('Approve USDC').click();
+  await page.getByText(/Reconnect WalletConnect/).waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+  assert.equal(await button('Review wallet access').count(), 0);
+  await page.evaluate(() => { window.signing.approvalError = -32603; });
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  assert.deepEqual(await prompts(), ['approve', 'approve', 'approve']);
+  assert.equal(await button('Approve USDC').count(), 0);
+});
+
+test('an injected wallet error with code 5000 leaves the original approval pending', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  await page.evaluate(() => { window.signing.approvalError = 5000; });
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  assert.deepEqual(await prompts(), ['approve']);
+  assert.equal(await button('Approve USDC').count(), 0);
 });
 
 for (const request of ['transaction', 'permission']) {

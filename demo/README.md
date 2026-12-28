@@ -41,7 +41,7 @@ For an empty account start with Circle. Get test USDC from the [Circle faucet](h
 
 If MetaMask denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
 
-For WalletConnect, enable the source network in Dynamic and approve it when pairing. The demo selects that network for the session and checks the account and network again before requesting a transaction.
+For WalletConnect, enable the source network in Dynamic and approve the selected account and transaction requests on that network when pairing. The demo checks the session permissions before switching networks and again before each transaction. If a permission is missing, reconnect and review the pairing.
 
 Disconnecting stops the demo from waiting for network and account checks. If a transaction prompt has already opened, finish it in your wallet. The demo keeps the deposit in place so it can save a late reply. If the prompt closed without a reply, reload the tab that opened it and check the original transfer.
 

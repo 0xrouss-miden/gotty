@@ -71,6 +71,17 @@ export function createWalletClientForWalletAccount() {
 }
 export const getWalletProviderFromWalletAccount = () => ({
   walletProviderType: scenario.walletConnect ? 'walletConnect' : 'browserExtension',
+  getSession() {
+    if (!scenario.walletConnect) throw new Error('No WalletConnect session');
+    const grant = scenario.grant?.();
+    const chains = ['eip155:1'];
+    if (grant !== 'excluded chain') chains.push('eip155:5042002');
+    const account = grant === 'wrong account' ? '0x' + '99'.repeat(20) : sender;
+    const accounts = ['eip155:1:' + sender];
+    if (grant !== 'wrong network') accounts.push('eip155:5042002:' + account);
+    const methods = grant === 'missing method' ? ['eth_signTypedData_v4'] : ['eth_sendTransaction'];
+    return { namespaces: { eip155: { accounts, chains, methods } } };
+  },
   async getActiveNetworkId() {
     return { networkId: String(Number(sessionStorage.network)) };
   },
@@ -81,6 +92,7 @@ export const getWalletProviderFromWalletAccount = () => ({
   },
   async request({ method, params }) {
     if (method === 'wallet_requestPermissions') countPrompt('access');
+    if (scenario.walletConnect && method !== 'eth_sendTransaction') throw new Error('Unnegotiated WalletConnect method');
     if (scenario.pauseWallet?.(method)) await hold('resumeWallet');
     if (method === 'eth_accounts') {
       if (scenario.accountAccess === 'denied') throw Object.assign(new Error('Account access required'), { code: 4100 });
@@ -88,7 +100,6 @@ export const getWalletProviderFromWalletAccount = () => ({
       return [scenario.activeAddress ?? sender];
     }
     if (method === 'eth_chainId') {
-      if (scenario.walletConnect) throw new Error('The session did not negotiate eth_chainId');
       scenario.onChainRead?.();
       return sessionStorage.network ?? '0x4cef52';
     }
@@ -100,8 +111,6 @@ export const getWalletProviderFromWalletAccount = () => ({
       return [];
     }
     if (method === 'wallet_switchEthereumChain') {
-      // A raw switch leaves Dynamic's WalletConnect routing unchanged.
-      if (scenario.walletConnect) { countPrompt('raw switch'); return null; }
       if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
       return null;
@@ -120,6 +129,7 @@ export const getWalletProviderFromWalletAccount = () => ({
     if (scenario.walletConnect && sessionStorage.network !== tx.chainId) throw new Error('Wrong WalletConnect session network');
     if (tx.to === token) {
       countPrompt('approve');
+      if (scenario.approvalError) throw Object.assign(new Error('Approval unavailable'), { code: scenario.approvalError });
       if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });
       if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
       if (scenario.delayApproval) await hold('returnApproval');

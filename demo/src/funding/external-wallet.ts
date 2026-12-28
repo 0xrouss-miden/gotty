@@ -1,7 +1,8 @@
 import type { DynamicClient } from '@dynamic-labs-sdk/client';
 import { getWalletProviderFromWalletAccount } from '@dynamic-labs-sdk/client/core';
-import type { EvmWalletAccount } from '@dynamic-labs-sdk/evm';
+import type { EvmWalletAccount, EvmWalletProvider } from '@dynamic-labs-sdk/evm';
 import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
+import type { WalletConnectEvmWalletProvider } from '@dynamic-labs-sdk/evm/wallet-connect';
 import { numberToHex, type Chain, type Hex } from 'viem';
 import { BridgeError, WalletRequestDeclinedError, type FundingCall } from '@gotty/bridge';
 import { waitForPreparation } from './wallet-preparation.ts';
@@ -19,25 +20,46 @@ function rpcCode(error: unknown) {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 }
 
+function isWalletConnect(provider: EvmWalletProvider): provider is WalletConnectEvmWalletProvider {
+  return provider.walletProviderType === 'walletConnect';
+}
+
 export function externalWallet(client: DynamicClient, selected: EvmWalletAccount, chain: Chain,
-  check: (sender: string, signal: AbortSignal) => void) {
+  checkSelection: (sender: string, signal: AbortSignal) => void) {
   const provider = getWalletProviderFromWalletAccount({ walletAccount: selected }, client);
   if (!isEvmWalletProvider(provider) || !provider.request) throw new BridgeError('This wallet cannot send transactions on this network.');
   const request = provider.request.bind(provider);
   // Dynamic scopes WalletConnect requests to its selected network. A raw
   // EIP-1193 switch alone leaves that selection unchanged.
-  const walletConnect = provider.walletProviderType === 'walletConnect';
+  const walletConnect = isWalletConnect(provider) ? provider : undefined;
   const readNetwork = walletConnect
-    ? async () => (await provider.getActiveNetworkId()).networkId
+    ? async () => (await walletConnect.getActiveNetworkId()).networkId
     : () => request<string>({ method: 'eth_chainId', params: [] });
-  const selectNetwork = walletConnect && provider.switchActiveNetwork?.bind(provider);
   const chainId = numberToHex(chain.id);
+  const reselect = () => new BridgeError('Select the original account on ' + chain.name + '.');
+  const reconnect = () => new WalletRequestDeclinedError(
+    'Reconnect WalletConnect and approve transactions for the selected account on ' + chain.name + '.');
+
+  function check(sender: string, signal: AbortSignal) {
+    checkSelection(sender, signal);
+    if (!walletConnect) return;
+    // WalletConnect can grant transaction requests without eth_accounts.
+    // The session lists each approved account with its exact network.
+    const grant = walletConnect.getSession().namespaces.eip155;
+    const network = 'eip155:' + chain.id;
+    const account = network + ':' + sender.toLowerCase();
+    if (!grant?.methods.includes('eth_sendTransaction') || (grant.chains && !grant.chains.includes(network)) ||
+        !grant.accounts.some(id => id.toLowerCase() === account)) throw reconnect();
+  }
 
   async function prepareNetwork(sender: string, signal: AbortSignal) {
     const current = await readNetwork();
     check(sender, signal);
     if (Number(current) === chain.id) return;
-    if (selectNetwork) return selectNetwork({ networkId: String(chain.id) });
+    if (walletConnect) {
+      if (!walletConnect.switchActiveNetwork) throw reconnect();
+      return walletConnect.switchActiveNetwork({ networkId: String(chain.id) });
+    }
     try { await request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] }); }
     catch (error) {
       if (rpcCode(error) !== 4902) throw error;
@@ -49,22 +71,31 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
     }
   }
 
-  // The provider may hide every account until the user grants access.
-  // Never treat a different visible account as permission to switch signers.
-  async function hasAccess(sender: string, signal: AbortSignal) {
-    check(sender, signal);
-    const accounts = await waitForPreparation(signal, request<string[]>({ method: 'eth_accounts', params: [] })).catch((error: unknown) => {
+  function injectedAccounts(signal: AbortSignal) {
+    const pending = request<string[]>({ method: 'eth_accounts', params: [] });
+    return waitForPreparation(signal, pending).catch((error: unknown) => {
       if (rpcCode(error) === 4100) return [];
       throw error;
     });
+  }
+
+  // An injected provider can hide every account until the user grants
+  // access. Never switch to a different visible account.
+  async function hasAccess(sender: string, signal: AbortSignal) {
     check(sender, signal);
+    let authorized = true;
+    if (!walletConnect) {
+      const accounts = await injectedAccounts(signal);
+      check(sender, signal);
+      if (!Array.isArray(accounts) || (accounts.length && accounts[0]?.toLowerCase() !== sender.toLowerCase())) {
+        throw reselect();
+      }
+      authorized = accounts.length > 0;
+    }
     const network = await waitForPreparation(signal, readNetwork());
     check(sender, signal);
-    if (!Array.isArray(accounts) || Number(network) !== chain.id ||
-        (accounts.length && accounts[0]?.toLowerCase() !== sender.toLowerCase())) {
-      throw new BridgeError('Select the original account on ' + chain.name + '.');
-    }
-    return accounts.length > 0;
+    if (Number(network) !== chain.id) throw reselect();
+    return authorized;
   }
 
   function accessRequired(sender: string) {
@@ -91,15 +122,19 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
         authorized = await hasAccess(from, signal);
         // The session can end between the last RPC read and this continuation.
         check(from, signal);
-      } catch { throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.'); }
+      } catch (error) {
+        if (error instanceof WalletRequestDeclinedError) throw error;
+        throw new WalletRequestDeclinedError('Check the selected wallet and network before retrying.');
+      }
       if (!authorized) throw accessRequired(from);
       checkDeadline?.();
       try {
         // A single provider request. Never let a transport retry a wallet prompt.
         return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });
       } catch (error) {
-        if (rpcCode(error) === 4001) throw new WalletRequestDeclinedError('Wallet request declined.');
-        if (rpcCode(error) === 4100) throw accessRequired(from);
+        const code = rpcCode(error);
+        if (code === 4001 || (walletConnect && code === 5000)) throw new WalletRequestDeclinedError('Wallet request declined.');
+        if (code === 4100) throw walletConnect ? reconnect() : accessRequired(from);
         throw error;
       }
     },
