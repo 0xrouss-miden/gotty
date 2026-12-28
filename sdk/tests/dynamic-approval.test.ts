@@ -34,6 +34,20 @@ async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
   return { ...await claimWithWallet(t, wallet, wrap), state, provider, grant };
 }
 
+function embeddedWallet(t: TestContext) {
+  const { client, state } = createDynamicProvider({ embedded: true });
+  const core = getCore(client);
+  let required = false;
+  t.mock.method(core, 'fetch', async () => Response.json({ isRequired: required, credentials: [{ id: 'one', format: 'totp' }] }));
+  const onStepUp = t.mock.fn(async (): Promise<void> => { assert.fail('Unexpected verification request'); });
+  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0], onStepUp });
+  function setVerificationRequired(value: boolean) {
+    required = value;
+    core.state.set({ stepUpNotRequiredScopes: [] });
+  }
+  return { wallet, state, onStepUp, setVerificationRequired };
+}
+
 test('cancellation during each Dynamic wallet check identifies an unsigned claim only before signing', async t => {
   const { session, state, header, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();
@@ -70,17 +84,13 @@ test('cancellation during each Dynamic wallet check identifies an unsigned claim
 
 for (const stage of ['verification', 'signing', 'verification after a lost reply']) {
   test('ending the session during Dynamic ' + stage + ' preserves the spending decision', async t => {
-    const { client, state } = createDynamicProvider({ embedded: true });
-    const core = getCore(client);
-    let mfa = false;
-    t.mock.method(core, 'fetch', async () => Response.json({ isRequired: mfa, credentials: [{ id: 'one', format: 'totp' }] }));
+    const { wallet, state, onStepUp, setVerificationRequired } = embeddedWallet(t);
     const caller = new AbortController();
     function disconnect() {
       caller.abort();
       void session.close();
     }
-    const verification = t.mock.fn(async () => disconnect());
-    const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0], onStepUp: verification });
+    onStepUp.mock.mockImplementationOnce(async () => disconnect());
     const { session, post, prepare } = await claimWithWallet(t, wallet);
     const writes = post.mock.callCount();
     const review = await prepare();
@@ -92,8 +102,7 @@ for (const stage of ['verification', 'signing', 'verification after a lost reply
     state.afterSignature = sign;
     const authorize = () => session.authorize(review.id, caller.signal, undefined, checkpoint);
     if (stage === 'verification after a lost reply') await assert.rejects(authorize(), /Signature reply lost/);
-    mfa = stage !== 'signing';
-    core.state.set({ stepUpNotRequiredScopes: [] });
+    setVerificationRequired(stage !== 'signing');
     await assert.rejects(authorize(), error => {
       assert.ok(error instanceof DOMException && error.name === 'AbortError');
       if (stage === 'verification') {
@@ -103,11 +112,38 @@ for (const stage of ['verification', 'signing', 'verification after a lost reply
       return true;
     });
     assert.ok(session.signal.aborted && checkpoint.mock.callCount() > 0);
-    assert.equal(verification.mock.callCount(), Number(mfa));
+    assert.equal(onStepUp.mock.callCount(), Number(stage !== 'signing'));
     assert.equal(sign.mock.callCount(), Number(stage !== 'verification'));
     assert.equal(post.mock.callCount(), writes);
   });
 }
+
+test('Dynamic verification distinguishes a provider failure from caller cancellation', async t => {
+  const { wallet, state, onStepUp, setVerificationRequired } = embeddedWallet(t);
+  const { session, post, prepare } = await claimWithWallet(t, wallet);
+  const writes = post.mock.callCount();
+  const signed = t.mock.fn();
+  state.afterSignature = signed;
+  const review = await prepare();
+  setVerificationRequired(true);
+  const interrupted = new DOMException('Verification interrupted', 'AbortError');
+  for (const failure of [interrupted, new WalletRequestError('wallet_method_unsupported', 4200, undefined)]) {
+    onStepUp.mock.mockImplementationOnce(async () => { throw failure; });
+    await assert.rejects(session.authorize(review.id), error => {
+      assert.ok(error instanceof ReviewPreflightError);
+      assert.equal(error.code, 'review_wallet_unavailable');
+      assert.equal(error.unsignedProposalId, review.id);
+      assert.ok(error.cause === failure);
+      return true;
+    });
+  }
+  const caller = new AbortController();
+  onStepUp.mock.mockImplementationOnce(async () => { caller.abort(interrupted); throw interrupted; });
+  await assert.rejects(session.authorize(review.id, caller.signal), error => error === interrupted);
+  assert.equal(onStepUp.mock.callCount(), 3);
+  assert.equal(signed.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
 
 test('only the initial Dynamic account read can identify an unsigned claim', async t => {
   const { session, state, post, prepare } = await dynamicClaim(t);
@@ -263,21 +299,12 @@ test('only a refusal defined by the selected Dynamic provider releases an unsign
 
 for (const delegated of [false, true]) {
   test('canceling embedded verification ' + (delegated ? 'preserves an earlier signer handoff' : 'releases a fresh claim'), async t => {
-    const { client, state } = createDynamicProvider({ embedded: true });
-    const core = getCore(client);
-    let requireMfa = false;
-    t.mock.method(core, 'fetch', async () => Response.json({ isRequired: requireMfa, credentials: [{ id: 'one', format: 'totp' }] }));
-    const onStepUp = t.mock.fn(async () => { assert.fail('Unexpected verification request'); });
-    const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0], onStepUp });
-    function requireVerification() {
-      requireMfa = true;
-      core.state.set({ stepUpNotRequiredScopes: [] });
-    }
+    const { wallet, state, onStepUp, setVerificationRequired } = embeddedWallet(t);
     const fallback = (sign: Spend): Spend => async (id, signal, check) => {
       // The primary signature is lost before the fallback starts verification.
-      requireMfa = false;
+      setVerificationRequired(false);
       await sign(id, signal);
-      requireVerification();
+      setVerificationRequired(true);
       return sign(id, signal, check);
     };
     const { session, header, post, prepare } = await claimWithWallet(t, wallet, delegated ? fallback : undefined);
@@ -292,7 +319,7 @@ for (const delegated of [false, true]) {
       onStepUp.mock.mockImplementationOnce(async () => { throw refusal; });
       expiredAt = undefined;
       const review = await prepare();
-      requireVerification();
+      setVerificationRequired(true);
       await assert.rejects(session.authorize(review.id), error => {
         assert.ok(error instanceof WalletRequestError);
         assert.equal(error.code, 'wallet_request_rejected');

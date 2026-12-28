@@ -141,17 +141,22 @@ async function localInvoice(t: TestContext) {
   return { ...fixture, signer, create, order, signal, receiver, payer, onFreshDevice };
 }
 
-for (const timing of ['before', 'after']) {
-  test('a refused account lookup ' + timing + ' signing cannot mark a saved order as declined', async t => {
+const accountFailures = {
+  refused: new WalletRequestError('wallet_request_rejected', 4001, { code: 4001 }),
+  unsupported: new WalletRequestError('wallet_method_unsupported', 4200, { code: 4200 }),
+  interrupted: new DOMException('Provider canceled the lookup', 'AbortError'),
+};
+
+for (const [reason, failure] of Object.entries(accountFailures)) for (const timing of ['before', 'after']) {
+  test('a failed account lookup ' + timing + ' signing keeps the order pending (' + reason + ')', async t => {
     const { db } = await database(t);
     const { signer, order, signal, post } = await localInvoice(t);
     const store = sqliteOrders(db, 'customer');
-    const refused = new WalletRequestError('wallet_request_rejected', 4001, { code: 4001 });
     let approved: Review | undefined, signatures = 0;
     const wallet = fromEip1193({ address: signer.address, provider: {
       async request(request) {
         if (request.method === 'eth_accounts') {
-          if (approved && (timing === 'before' || signatures)) throw refused;
+          if (approved && (timing === 'before' || signatures)) throw failure;
           return [signer.address];
         }
         const data = JSON.parse(request.params[1]);
@@ -170,7 +175,7 @@ for (const timing of ['before', 'after']) {
         assert.equal(error.unsignedProposalId, approved?.id);
       } else {
         assert.ok(error instanceof Error && !('unsignedProposalId' in error));
-        assert.equal(error.cause, refused);
+        assert.ok((reason === 'refused' ? error.cause : error) === failure);
       }
       return true;
     });

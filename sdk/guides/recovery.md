@@ -43,7 +43,7 @@ Only `SpendingSignatureRejectedError` for this proposal confirms refusal of a fr
 
 For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`. A matching ID means the SDK stopped before signing or publishing that fresh proposal. A claim UI can release the exact reservation and offer a new review if the saved operation still has no transaction ID. If the ID is absent or different, keep the reservation and check the original operation.
 
-`ReviewPreflightError` distinguishes a failed block check (`review_height_unavailable`) from a failed wallet check (`review_wallet_unavailable`). For example, Dynamic may fail to read the selected account or load its verification requirements. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
+`ReviewPreflightError` distinguishes a failed block check (`review_height_unavailable`) from a failed wallet check (`review_wallet_unavailable`). For example, a provider can interrupt its own account lookup or Dynamic can fail to load its verification requirements. Check `cause` for the original failure. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
 
 When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
 

@@ -294,9 +294,8 @@ export class ReviewApproval {
         const unsigned = unsignedProposalId(current);
         const { cause } = error;
         if (!unsigned) throw cause;
-        if (cause instanceof WalletRequestError) {
-          if (cause.code === 'wallet_request_rejected') throw new SpendingSignatureRejectedError(unsigned, cause);
-          throw cause;
+        if (cause instanceof WalletRequestError && cause.code === 'wallet_request_rejected') {
+          throw new SpendingSignatureRejectedError(unsigned, cause);
         }
         throw new ReviewPreflightError('review_wallet_unavailable', unsigned, cause);
       }

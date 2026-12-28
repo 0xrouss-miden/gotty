@@ -19,6 +19,7 @@ export class WalletPromptRefusedError extends Error {
 export class WalletPreparationError extends Error {}
 
 export function failWalletPreparation(cause: unknown): never {
-  if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+  // A provider can abort its own read. The outer signer checks the actual
+  // operation signal separately, including when both errors are AbortErrors.
   throw new WalletPreparationError('Could not verify the wallet before signing.', { cause });
 }
