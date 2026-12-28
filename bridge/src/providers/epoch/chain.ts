@@ -68,6 +68,10 @@ export function epochChain(services: FundingServices) {
     if (await client.getChainId() !== sepolia.id) throw new BridgeError('Expected Ethereum Sepolia for Epoch.');
   }
 
+  async function timestamp() {
+    return (await client.getBlock()).timestamp;
+  }
+
   async function lock(t: EpochRecord) {
     const id = lockId(routeFor(t.route).token);
     const started = readClock();
@@ -137,5 +141,5 @@ export function epochChain(services: FundingServices) {
     }
   }
 
-  return { network, lock, allowance, registered, receipt, requireBalance, simulate, missing };
+  return { network, timestamp, lock, allowance, registered, receipt, requireBalance, simulate, missing };
 }

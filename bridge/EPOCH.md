@@ -24,6 +24,8 @@ After reconnecting, call `parse(saved, { sender, recipient: session.id })` and r
 
 If the Sepolia RPC is offline, `provider.evidence(record).details` still lists the saved recovery and refund hashes. Use `check` to confirm the outcome once the RPC is available.
 
+The Compact lifetime starts at the earlier of the device time and the latest Sepolia block time. If they differ by 60 seconds or more, check the device clock and Sepolia connection before requesting another quote. A saved quote cannot fund a deposit before its start time on either clock.
+
 If the device clock moves behind the original quote time, the provider pauses new funding and allocation. It can still save a returned transaction hash, track the deposit and check withdrawal eligibility using Sepolia time.
 
 - A missing deposit hash can be recovered from a unique matching Compact registration in the first 1,000 blocks after the checkpoint. When `recoverHash` is set, the host may also pass the original or sped-up confirmed transaction hash to `check(record, signal, hash)`. The adapter verifies its sender, destination, input, value, receipt and block.

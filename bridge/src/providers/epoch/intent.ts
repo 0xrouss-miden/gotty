@@ -108,7 +108,8 @@ export function update(t: EpochRecord, patch: Partial<EpochRecord['state']>) {
   return parse({ ...t, state: { ...t.state, ...patch } }, t);
 }
 
-export const quoteDeadline = (t: Terms) => Math.min(t.state.quotedAt + 60, t.state.expires);
+const quoteWindowSeconds = 60;
+export const quoteDeadline = (t: Terms) => Math.min(t.state.quotedAt + quoteWindowSeconds, t.state.expires);
 
 // A clock correction can close the funding window. It must never prevent
 // parsing a saved deposit or recording a late wallet reply.
@@ -124,7 +125,10 @@ export function reviewWindow(t: EpochRecord) {
   const deadline = new Deadline(end * 1_000 - Date.now());
   return {
     observe({ started, timestamp }: { started: ClockReading; timestamp: bigint }) {
-      deadline.limit(started, Number(BigInt(end) - timestamp) * 1_000);
+      // Older drafts may have used only the device clock. A future start
+      // cannot authorize funding, but must never hide an existing deposit.
+      const future = !t.state.deposit && timestamp < BigInt(t.state.quotedAt);
+      deadline.limit(started, future ? 0 : Number(BigInt(end) - timestamp) * 1_000);
     },
     active: () => withinWindow(t, end) && !deadline.expired,
   };
@@ -218,7 +222,7 @@ export function epochApi(fetcher: typeof fetch) {
     return output;
   }
 
-  async function quote(input: FundingRequest, signal: AbortSignal) {
+  async function quote(input: FundingRequest, signal: AbortSignal, sourceTime: () => Promise<bigint>) {
     if (typeof input.amount !== 'bigint') throw new BridgeError('Use Epoch token base units.');
     const transfer = source({ ...input, amount: String(input.amount) }, input);
     await validateRecipient(transfer.recipient);
@@ -227,7 +231,15 @@ export function epochApi(fetcher: typeof fetch) {
     if (!uint(nonce) && !(typeof nonce === 'string' && /^0x[\da-f]{1,64}$/i.test(nonce))) {
       throw new BridgeError('Epoch did not provide a valid nonce.');
     }
-    const quotedAt = now();
+    // The expiry is committed on Sepolia. Neither clock may extend the
+    // configured lock lifetime, even when the device is corrected later.
+    const blockTime = Number(await sourceTime());
+    signal.throwIfAborted();
+    const deviceTime = now();
+    if (!Number.isSafeInteger(blockTime) || Math.abs(deviceTime - blockTime) >= quoteWindowSeconds) {
+      throw new BridgeError('Check the device clock and Sepolia connection before requesting a new Epoch quote.');
+    }
+    const quotedAt = Math.min(deviceTime, blockTime);
     const state = { nonce: String(BigInt(nonce)), quotedAt, expires: quotedAt + seconds };
     const output = await estimate({ ...transfer, state, output: '0' }, signal);
     const terms = { ...transfer, output, state };

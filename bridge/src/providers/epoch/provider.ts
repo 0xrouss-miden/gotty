@@ -168,7 +168,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       const request = { ...input };
       await chain.network();
       signal.throwIfAborted();
-      const quote = await api.quote(request, signal);
+      const quote = await api.quote(request, signal, chain.timestamp);
       signal.throwIfAborted();
       return quote;
     },
