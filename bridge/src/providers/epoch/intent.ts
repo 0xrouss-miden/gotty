@@ -6,6 +6,7 @@ import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddre
 import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';
 import { epochRoutes } from '../../catalog.ts';
 
@@ -206,6 +207,7 @@ export function epochApi(fetcher: typeof fetch) {
   async function quote(input: FundingRequest, signal: AbortSignal) {
     if (typeof input.amount !== 'bigint') throw new BridgeError('Use Epoch token base units.');
     const transfer = source({ ...input, amount: String(input.amount) }, input);
+    await validateRecipient(transfer.recipient);
     const seconds = await lifetime(signal);
     const { nonce } = await request<{ nonce: string }>(`/suggested-nonce/${sepolia.id}/${transfer.sender}`, signal);
     if (!uint(nonce) && !(typeof nonce === 'string' && /^0x[\da-f]{1,64}$/i.test(nonce))) {

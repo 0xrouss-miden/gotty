@@ -3,6 +3,7 @@ import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from 
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
+import { validateRecipient } from '../../miden/note-inclusion.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
 import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -44,7 +45,10 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
     async quote(input, signal) {
       signal.throwIfAborted();
       if (input.route !== directArc.id) throw new BridgeError('Select Arc Testnet.');
-      return wrap(prepareArcDeposit(input));
+      const transfer = prepareArcDeposit(input);
+      await validateRecipient(transfer.recipient);
+      signal.throwIfAborted();
+      return wrap(transfer);
     },
     async check(input, signal, recoveredHash): Promise<ProviderStatus> {
       const status = await bridge.check(unwrap(input, input), signal, recoveredHash);

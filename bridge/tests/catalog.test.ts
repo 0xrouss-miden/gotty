@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Chain } from 'viem';
+import { custom, toHex, type Chain } from 'viem';
 import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
 import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
@@ -24,6 +24,22 @@ test('only enabled Testnet receive routes resolve through the demo entry point',
   }
   for (const route of nearRoutes) await assert.rejects(fundingProvider(route.id));
   await assert.rejects(fundingProvider('https://invalid.example'));
+});
+
+test('all Testnet routes validate the Miden account before requesting a quote', async () => {
+  const signal = new AbortController().signal;
+  const invalid = '0x' + 'f'.repeat(30);
+  for (const route of testnetRoutes) {
+    const provider = await fundingProvider(route.id, {
+      transport: chain => custom({ async request({ method }) {
+        assert.equal(method, 'eth_chainId');
+        return toHex(chain.id);
+      } }, { retryCount: 0 }),
+      async fetch() { return assert.fail('Unexpected quote request'); },
+    });
+    const request = { route: route.id, sender, recipient: invalid, amount: 10n ** BigInt(route.decimals) };
+    await assert.rejects(provider.quote(request, signal), /Invalid Miden account ID/, route.id);
+  }
 });
 
 test('the route catalog owns its immutable network settings without freezing viem exports', () => {
