@@ -156,6 +156,23 @@ for (const wallet of ['WalletConnect', 'MetaMask']) {
   });
 }
 
+test('a viem wrapper preserves the difference between a refusal and a lost approval reply', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  const draft = await page.evaluate(key => localStorage.getItem(key), arcKey);
+  await page.evaluate(() => { window.signing.wrappedApprovalError = 4001; });
+  await button('Approve USDC').click();
+  await page.getByText('Wallet request declined.').waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+
+  await page.evaluate(() => { window.signing.wrappedApprovalError = 5000; });
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  await page.getByText(/Check the original request in your wallet/).waitFor();
+  assert.equal(await page.getByText(/Wallet request (canceled|declined)/).count(), 0);
+  assert.deepEqual(await prompts(), ['approve', 'approve']);
+  assert.equal(await button('Approve USDC').count(), 0);
+});
+
 for (const code of [5000, 53]) {
   test('an injected wallet error with code ' + code + ' leaves the original approval pending', async t => {
     const { page, button, prompts } = await externalFunding(t);

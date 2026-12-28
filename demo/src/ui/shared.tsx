@@ -5,6 +5,7 @@ import {
 } from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
 import { PilotError } from '@gotty/miden';
+import { walletErrorCode } from '../wallet-errors.ts';
 
 export function Header({ identity, onLogout }: { identity?: string; onLogout?: () => void }) {
   return <header className="masthead">
@@ -62,9 +63,11 @@ export function Modal({ title, onClose, children }: { title: string; onClose?: (
 function knownError(error: unknown): string | undefined {
   if (error instanceof PilotError) return error.message;
   if (error instanceof DOMException && error.name === 'AbortError') return 'Action canceled.';
-  if (error instanceof UserRejectedError || (typeof error === 'object' && error !== null && 'code' in error && error.code === 4001)) {
-    return 'Wallet request canceled.';
-  }
+  const code = walletErrorCode(error);
+  if (error instanceof UserRejectedError || code === 4001) return 'Wallet request canceled.';
+  // The paired adapter already handles a confirmed WalletConnect refusal.
+  // A connection timeout here says nothing about the Miden review's expiry.
+  if (code === 5000) return 'Check the original request in your wallet before trying again.';
 }
 
 // A failed sign-in or account lookup is not an expired transaction.
@@ -98,7 +101,6 @@ export function describeError(error: unknown, fallback: string, context?: 'trans
   if (context === 'transaction' && error instanceof Error) {
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
     if (/expir(ed|ation)|bound block.*(pruned|not found)/i.test(error.message)) return 'Authorization expired. Review the transaction again.';
-    if (import.meta.env.DEV) console.debug('Gotty:', error);
   }
   return fallback;
 }

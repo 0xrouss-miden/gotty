@@ -5,6 +5,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import type { WalletConnectEvmWalletProvider } from '@dynamic-labs-sdk/evm/wallet-connect';
 import { numberToHex, type Chain, type Hex } from 'viem';
 import { BridgeError, WalletRequestDeclinedError, type FundingCall } from '@gotty/bridge';
+import { walletErrorCode } from '../wallet-errors.ts';
 import { waitForPreparation } from './wallet-preparation.ts';
 
 // Restoring access is a separate user action. It cannot replay a transaction.
@@ -39,10 +40,10 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
     'Reconnect ' + paired + ' and approve transactions for the selected account on ' + chain.name + '.');
 
   function rpcCode(error: unknown) {
-    if (!error || typeof error !== 'object' || !('code' in error)) return;
     // MetaMask Connect wraps the original wallet code in RPCInvokeMethodErr.
-    if (mobileMetaMask && error.code === 53 && 'rpcCode' in error) return error.rpcCode;
-    return error.code;
+    if (mobileMetaMask && error && typeof error === 'object' && 'code' in error && error.code === 53 &&
+        'rpcCode' in error) return error.rpcCode;
+    return walletErrorCode(error);
   }
 
   function check(sender: string, signal: AbortSignal) {

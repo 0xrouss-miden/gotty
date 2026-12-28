@@ -107,6 +107,23 @@ test('canceling a claim before wallet handoff releases it even after MFA, while 
   assert.deepEqual(await prompts(), ['claim']);
 });
 
+test('a lost wallet connection never reads as an expired claim or a refusal', async t => {
+  const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
+  await page.evaluate(() => { window.signing.lostWalletReply = true; });
+  await button('Review claim').click();
+  await button('Authorize with wallet').click();
+  const message = await page.getByRole('alert').innerText();
+  assert.match(message, /Check the original request in your wallet/);
+  assert.doesNotMatch(message, /expired|canceled|private fixture/i);
+  const saved = await reservation();
+  assert.ok(saved);
+  await reload();
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await reservation(), saved);
+  assert.equal(await button('Review claim').count(), 0);
+  assert.deepEqual(await prompts(), ['claim']);
+});
+
 test('a failed pre-signing height check lets the user review the claim again after a reload', async t => {
   const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
   await page.evaluate(() => { window.signing.heightUnavailable = true; });

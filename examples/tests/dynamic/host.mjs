@@ -4,6 +4,7 @@ import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
   ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
+import { UserRejectedRequestError } from 'viem';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
 export * from './authenticator.mjs';
@@ -132,6 +133,9 @@ export const getWalletProviderFromWalletAccount = () => ({
     if ((scenario.walletConnect || scenario.mobileMetaMask) && sessionStorage.network !== tx.chainId) throw new Error('Wrong session network');
     if (tx.to === token) {
       countPrompt('approve');
+      if (scenario.wrappedApprovalError) {
+        throw new UserRejectedRequestError(Object.assign(new Error('Approval unavailable'), { code: scenario.wrappedApprovalError }));
+      }
       if (scenario.approvalError) throw Object.assign(new Error('Approval unavailable'), {
         code: scenario.approvalError, rpcCode: scenario.rpcCode,
       });
@@ -360,6 +364,9 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
         await waitForClaimCancel('signer', proposalId, lifetime);
+        if (scenario.lostWalletReply) {
+          throw new UserRejectedRequestError(Object.assign(new Error('Connection expired: private fixture'), { code: 5000 }));
+        }
         if (scenario.walletCheck === 'after') throw new PilotError(
           'Could not read the accounts connected to your Dynamic wallet. Check the status of any pending request before signing again.');
         if (scenario.expireClaim === 'resume') {
