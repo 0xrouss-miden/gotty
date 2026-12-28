@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepareArcDeposit } from '../../bridge/src/index.ts';
-import { arcFixture, depositHash, sender, recipient } from '../../bridge/tests/arc-fixture.ts';
+import { arcFixture, depositHash, sender } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicContext, dynamicFixture } from './dynamic/fixture.mjs';
+import { arcKey, delivered, draft, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
-const arcKey = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + recipient;
 const conflict = /A funding request is open in another tab/;
 
 async function fundingTabs(t) {
@@ -71,41 +70,6 @@ test('Fund account prevents a second tab from dispatching or archiving a live ap
   assert.deepEqual(prompts.flat(), ['approve']);
 });
 
-async function savedArcFixture(t, embedded = false) {
-  const { page, origin, button, challenge, sign } = await dynamicFixture(t);
-  page.setDefaultTimeout(10_000);
-  const key = arcKey;
-  await page.goto(origin + (embedded ? '?bridge' : '?external&bridge'));
-  const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
-  async function claimFromDashboard(expected) {
-    await button('Claim').click();
-    await button('Authorize with wallet').click();
-    await page.getByRole('alert').filter({ hasText: expected }).waitFor();
-  }
-  const dialog = page.getByRole('dialog', { name: 'Fund account' });
-  async function seed(record) {
-    await page.evaluate(({ key, record, input }) => {
-      localStorage.setItem(key, record);
-      if (JSON.parse(record).deposit.hash) sessionStorage.deposited = 'yes';
-      sessionStorage.depositData = input;
-    }, { key, record, input: arcFixture().state.input });
-    await button('Connect to Miden').click();
-    await button('View deposit').click();
-  }
-  async function archive() {
-    await button('Archive transfer').click();
-    await button('Confirm archive').click();
-    await button('Review deposit').waitFor();
-  }
-  async function resume() {
-    await dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ }).click();
-  }
-  return { page, key, button, dialog, prompts, claimFromDashboard, seed, archive, resume, challenge, sign };
-}
-
-const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
-const delivered = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
-
 test('a second tab cannot save a competing claim before the first reservation is written', async t => {
   const open = await fundingTabs(t);
   async function prepare(offset) {
@@ -140,244 +104,6 @@ test('a second tab cannot save a competing claim before the first reservation is
   for (const { page } of [first, second]) assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
 });
 
-test('closing Dynamic verification frees only the unsigned claim and a lost reply stays reserved', async t => {
-  const { page, key, button, prompts, seed, challenge, claimFromDashboard } = await savedArcFixture(t, true);
-  await seed(JSON.stringify(delivered));
-  await page.evaluate(() => { window.signing.claimMfa = true; });
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await challenge.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('alert').filter({ hasText: /Wallet request canceled/ }).waitFor();
-  assert.deepEqual(await prompts(), []);
-  assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), false);
-  await page.reload();
-  await button('Connect to Miden').click();
-  await button('View deposit').click();
-  assert.equal(await page.locator('#saved-operations .saved-operation').count(), 0);
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await page.getByText(/Checking the original claim/).waitFor();
-  await claimFromDashboard(/already has a saved attempt/);
-  assert.deepEqual(await prompts(), ['claim']);
-});
-
-test('expiry during sync or Dynamic verification frees a fresh claim, while expiry after signing keeps it reserved', async t => {
-  const { page, key, button, prompts, seed, sign } = await savedArcFixture(t, true);
-  const saved = page.locator('#saved-operations .saved-operation');
-  await seed(JSON.stringify(delivered));
-  for (const boundary of ['sync', 'before', 'after']) {
-    await page.evaluate(boundary => {
-      window.signing.claimMfa = true;
-      window.signing.expireClaim = boundary;
-    }, boundary);
-    await button('Review claim').click();
-    await button('Authorize with wallet').click();
-    if (boundary !== 'sync') await sign();
-    const signed = boundary === 'after';
-    const error = page.getByRole('alert').filter({ hasText: /review expired/i });
-    await error.waitFor();
-    assert.match(await error.innerText(), signed ? /Check the original claim in Fund account/ : /Prepare the transaction again/);
-    if (signed) assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
-    assert.deepEqual(await prompts(), signed ? ['claim'] : []);
-    assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), signed);
-    assert.equal(await page.evaluate(() => Object.keys(localStorage).some(id => id.startsWith('gotty:operations/'))), signed);
-    await page.reload();
-    await button('Connect to Miden').click();
-    await button('View deposit').click();
-    if (signed) await saved.waitFor();
-    assert.equal(await saved.count(), signed ? 1 : 0);
-  }
-  await page.getByText(/Checking the original claim/).waitFor();
-  assert.equal(await button('Review claim').count(), 0);
-  assert.deepEqual(await prompts(), ['claim']);
-});
-
-test('a resumed funding claim that expires still points to the original claim', async t => {
-  const { page, key, button, prompts, seed } = await savedArcFixture(t);
-  await page.getByLabel('Transaction proving').selectOption('local');
-  await seed(JSON.stringify(delivered));
-  await page.evaluate(() => { window.signing.expireClaim = 'resume'; });
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await button('Resume signed approval').click();
-  const error = page.getByRole('alert').filter({ hasText: /review expired/i });
-  await error.waitFor();
-  assert.deepEqual(await prompts(), ['claim']);
-  assert.equal(await page.evaluate(() => window.signing.submissions), 0);
-  assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), true);
-  assert.match(await error.innerText(), /Check the original claim in Fund account/);
-  assert.doesNotMatch(await error.innerText(), /Prepare the transaction again/);
-});
-
-test('canceling a claim during the height read permits a new review, while canceling at the signer keeps it reserved', async t => {
-  const { page, key, button, prompts, seed } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
-  for (const stage of ['height', 'signer']) {
-    await page.evaluate(stage => { window.signing.pauseClaim = stage; }, stage);
-    await button('Review claim').click();
-    await button('Authorize with wallet').click();
-    await page.waitForFunction(() => !!window.signing.cancelClaim);
-    const reserved = () => page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key);
-    assert.ok(await reserved());
-    await page.getByRole('dialog', { name: 'Claim note' }).getByRole('button', { name: 'Cancel' }).click();
-    const started = stage === 'signer';
-    if (started) await page.getByRole('alert').filter({ hasText: /Check the original claim in Fund account/ }).waitFor();
-    else await page.waitForFunction(key => !Object.keys(localStorage).some(id =>
-      id.startsWith(key + '/claim/') || id.startsWith('gotty:operations/')), key);
-    assert.equal(await reserved(), started);
-    assert.deepEqual(await prompts(), started ? ['claim'] : []);
-    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
-    await page.reload();
-    await button('Connect to Miden').click();
-    await button('View deposit').click();
-  }
-  await page.getByText(/Checking the original claim/).waitFor();
-  assert.equal(await button('Review claim').count(), 0);
-  assert.deepEqual(await prompts(), ['claim']);
-});
-
-test('a failed pre-signing height check lets the user review the claim again after a reload', async t => {
-  const { page, key, button, prompts, seed } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
-  await page.evaluate(() => { window.signing.heightUnavailable = true; });
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await page.getByRole('alert').filter({ hasText: /current Miden block before signing/ }).waitFor();
-  assert.deepEqual(await prompts(), []);
-  assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), false);
-  await page.reload();
-  await button('Connect to Miden').click();
-  await button('View deposit').click();
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await page.getByText(/Checking the original claim/).waitFor();
-  assert.deepEqual(await prompts(), ['claim']);
-});
-
-test('only an account read failure before signing lets the user review a funded claim again', async t => {
-  const { page, key, button, prompts, seed } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
-  for (const stage of ['before', 'after']) {
-    await page.evaluate(stage => { window.signing.walletCheck = stage; }, stage);
-    await button('Review claim').click();
-    await button('Authorize with wallet').click();
-    const message = stage === 'before' ? /verify the wallet before signing/ : /Check the status of any pending request before signing again/;
-    await page.getByRole('alert').filter({ hasText: message }).waitFor();
-    const reserved = await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key);
-    assert.equal(reserved, stage === 'after');
-    assert.deepEqual(await prompts(), stage === 'before' ? [] : ['claim']);
-    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
-    await page.reload();
-    await button('Connect to Miden').click();
-    await button('View deposit').click();
-  }
-  await page.getByText(/Checking the original claim/).waitFor();
-  assert.equal(await button('Review claim').count(), 0);
-  assert.deepEqual(await prompts(), ['claim']);
-});
-
-test('Review new claim rechecks the original execution and deposit before releasing a saved claim', async t => {
-  const { page, key, button, dialog, prompts, seed } = await savedArcFixture(t);
-  const reservation = () => page.evaluate(key => Object.entries(localStorage)
-    .find(([id]) => id.startsWith(key + '/claim/'))?.[1], key);
-  await seed(JSON.stringify(delivered));
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await page.getByText(/Checking the original claim/).waitFor();
-  const original = await reservation();
-  await page.reload();
-  await page.evaluate(proposalId => {
-    window.signing.previousClaim = { proposalId, status: 'expired' };
-    window.signing.attempts = 1; // Give the next review a distinct proposal ID.
-  }, JSON.parse(original).proposalId);
-  await button('Connect to Miden').click();
-  await button('View deposit').click();
-  const review = button('Review new claim');
-  await review.waitFor();
-  await page.evaluate(() => { window.signing.previousClaim.status = 'pending'; });
-  await review.click();
-  await dialog.getByText(/Check the original claim before continuing/).waitFor();
-  await dialog.getByText(/Checking the original claim/).waitFor();
-  assert.equal(await review.count(), 0);
-  assert.equal(await reservation(), original);
-
-  await page.evaluate(() => {
-    window.signing.previousClaim.status = 'replaced';
-    sessionStorage.circleOffline = 'yes';
-  });
-  await button('Check status').click();
-  await review.click();
-  await dialog.getByRole('alert').filter({ hasText: /Could not verify the previous claim and deposit/ }).waitFor();
-  assert.equal(await reservation(), original);
-  assert.deepEqual(await prompts(), ['claim']);
-  assert.equal(await page.evaluate(() => window.signing.attempts), 1);
-
-  await page.evaluate(() => { delete sessionStorage.circleOffline; });
-  await review.click();
-  await button('Authorize with wallet').waitFor();
-  assert.equal(await reservation(), undefined);
-  assert.deepEqual(await prompts(), ['claim']);
-  await button('Authorize with wallet').click();
-  await page.getByText(/Checking the original claim/).waitFor();
-  assert.notEqual(JSON.parse(await reservation()).proposalId, JSON.parse(original).proposalId);
-  assert.deepEqual(await prompts(), ['claim', 'claim']);
-  assert.equal(await page.evaluate(() => window.signing.submissions), 1);
-});
-
-test('a different claim reservation during Dynamic verification stops the spending signature', async t => {
-  const { page, key, button, prompts, seed, challenge, sign } = await savedArcFixture(t, true);
-  await seed(JSON.stringify(delivered));
-  await page.evaluate(() => { window.signing.claimMfa = true; });
-  await button('Review claim').click();
-  await button('Authorize with wallet').click();
-  await challenge.waitFor();
-  const other = await page.evaluate(key => {
-    const id = Object.keys(localStorage).find(id => id.startsWith(key + '/claim/'));
-    const raw = JSON.stringify({ ...JSON.parse(localStorage.getItem(id)), proposalId: '0x' + '1'.repeat(64) });
-    localStorage.setItem(id, raw);
-    return { id, raw };
-  }, key);
-  await sign();
-  await page.getByRole('alert').filter({ hasText: /saved attempt/ }).waitFor();
-  assert.equal(await page.evaluate(id => localStorage.getItem(id), other.id), other.raw);
-  assert.deepEqual(await prompts(), []);
-});
-
-test('a failed claim does not mask a new deposit error in the same dialog', async t => {
-  const { page, button, dialog, prompts, seed, archive } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
-  await page.evaluate(() => { window.signing.consumed = true; });
-  await button('Review claim').click();
-  await dialog.getByText(/This note has already been claimed/).waitFor();
-  await archive();
-  assert.equal(await dialog.getByRole('alert').count(), 0);
-  await dialog.getByLabel('Amount (USDC)').fill('1.0000001');
-  await button('Review deposit').click();
-  await dialog.getByRole('alert').filter({ hasText: /at most 6 decimal places/ }).waitFor();
-  assert.deepEqual(await prompts(), []);
-});
-
-test('an unsaved operation cannot strand a funded note before signing', async t => {
-  const { page, key, button, prompts, seed } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
-  await button('Review claim').click();
-  await page.evaluate(() => {
-    const set = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (id, value) {
-      if (id.startsWith('gotty:operations/')) throw new DOMException('Full', 'QuotaExceededError');
-      set.call(this, id, value);
-    };
-  });
-  await button('Authorize with wallet').click();
-  await page.getByText(/Unable to save the operation/).waitFor();
-  assert.deepEqual(await prompts(), []);
-  assert.equal(await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key), false);
-  await page.reload();
-  await button('Connect to Miden').click();
-  await button('View deposit').click();
-  await button('Review claim').waitFor();
-});
-
 test('an unavailable funding module leaves the dashboard and the original receipt usable', async t => {
   const { page, key, button, dialog, prompts } = await savedArcFixture(t);
   const record = JSON.stringify(delivered);
@@ -406,7 +132,7 @@ test('an unavailable funding module leaves the dashboard and the original receip
 
 async function offlineClaim(t, query = '') {
   const { page, origin, button } = await dynamicFixture(t);
-  const key = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + recipient;
+  const key = arcKey;
   const record = JSON.stringify(delivered);
   const requested = [];
   await page.route(/\/(?:fund-account|bridge)-[^/]+\.js$/, route => {
@@ -441,7 +167,7 @@ test('an offline bridge stops a matching mint before saving a review or promptin
 
 test('a dashboard claim made after archive is still reserved when the transfer resumes', async t => {
   const { page, button, dialog, prompts, claimFromDashboard, seed, archive, resume } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
+  await seed();
   await button('Review claim').waitFor();
   await archive();
   await button('Close').click();
@@ -505,7 +231,7 @@ test('a previously unreadable archive reopens only for the exact account and a s
 
 test('the dashboard honors a lost claim across archive, reload and a different active transfer', async t => {
   const { page, key, button, prompts, claimFromDashboard, seed, archive } = await savedArcFixture(t);
-  await seed(JSON.stringify(delivered));
+  await seed();
   await button('Review claim').click();
   await button('Authorize with wallet').click();
   await page.getByText(/Checking the original claim/).waitFor();
