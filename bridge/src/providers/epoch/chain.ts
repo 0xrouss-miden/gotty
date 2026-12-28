@@ -69,6 +69,7 @@ export function epochChain(services: FundingServices) {
 
   async function lock(t: EpochRecord) {
     const id = lockId(routeFor(t.route).token);
+    const started = performance.now();
     const { timestamp, number: blockNumber } = await client.getBlock();
     const contract = { address: compact, abi, blockNumber } as const;
     const args = [t.sender, id] as const;
@@ -77,7 +78,7 @@ export function epochChain(services: FundingServices) {
       client.readContract({ ...contract, functionName: 'getForcedWithdrawalStatus', args }),
     ]);
     if (status > 2) throw new BridgeError('Unknown Epoch withdrawal state.');
-    return { balance, status, readyAt, timestamp, blockNumber };
+    return { balance, status, readyAt, timestamp, blockNumber, started };
   }
 
   async function allowance(t: EpochRecord) {

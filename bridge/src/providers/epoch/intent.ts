@@ -4,6 +4,7 @@ import {
 } from '@epoch-protocol/epoch-commons-sdk';
 import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { sepolia } from '../../chains.ts';
+import { Deadline } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
@@ -111,9 +112,22 @@ export const quoteDeadline = (t: Terms) => Math.min(t.state.quotedAt + 60, t.sta
 
 // A clock correction can close the funding window. It must never prevent
 // parsing a saved deposit or recording a late wallet reply.
-export function withinWindow(t: Terms, until = quoteDeadline(t)) {
+function withinWindow(t: Terms, until = quoteDeadline(t)) {
   const time = now();
   return t.state.quotedAt <= time && time < until;
+}
+
+// The shorter quote only limits funding. Registered deposits keep the
+// full intent lifetime for allocation, and can still recover after expiry.
+export function reviewWindow(t: EpochRecord) {
+  const end = t.state.deposit ? t.state.expires : quoteDeadline(t);
+  const deadline = new Deadline(end * 1_000 - Date.now());
+  return {
+    observe({ started, timestamp }: { started: number; timestamp: bigint }) {
+      deadline.limit(started, Number(BigInt(end) - timestamp) * 1_000);
+    },
+    active: () => withinWindow(t, end) && !deadline.expired,
+  };
 }
 
 function quotePath(path: Path, route: ReturnType<typeof routeFor>) {

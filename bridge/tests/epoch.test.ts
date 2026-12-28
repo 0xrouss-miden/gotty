@@ -178,6 +178,69 @@ test('Epoch treats the Compact as expired when Sepolia reaches its deadline befo
   assert.equal(state.calls.length, 0);
 });
 
+test('Epoch checks the shorter quote window on Sepolia before dispatch without shortening the registered intent', async () => {
+  const { begin, state, check, submit, options, load } = fixture();
+  const draft = await begin();
+  const { quotedAt } = draft.state as { quotedAt: number };
+  state.allowance = amount;
+  state.timestamp = quotedAt + 59;
+  const changes = changeDuringDispatch(options.save, 'attempt', word(1), () => { state.timestamp++; });
+  await assert.rejects(submit('deposit', changes), BridgeError);
+  assert.deepEqual(load(), draft);
+  assert.equal((await check()).step, 'expired');
+  assert.equal(state.calls.length, 0);
+
+  const included = fixture();
+  included.state.allowance = amount;
+  await included.begin();
+  await included.submit('deposit');
+  included.state.block++;
+  included.state.lock = amount;
+  included.state.timestamp += 61;
+  assert.equal((await included.check()).step, 'allocate');
+});
+
+test('reading the same Sepolia block cannot extend the Epoch wallet deadline', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { begin, state, submit, load } = fixture();
+  state.allowance = amount;
+  const draft = await begin();
+  const { quotedAt } = draft.state as { quotedAt: number };
+  state.timestamp = quotedAt + 59;
+  await assert.rejects(submit('deposit', {
+    async send(_call, _signal, _beforeBroadcast, checkDeadline) {
+      elapsed += 1_000;
+      checkDeadline?.();
+      return assert.fail('Unexpected deposit prompt');
+    },
+  }), /quote expired/);
+  assert.deepEqual(load(), draft);
+});
+
+test('Epoch skips solver allocation if the Sepolia deadline passes during a save', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { begin, state, submit, options, load, check } = fixture();
+  state.allowance = amount;
+  const draft = await begin();
+  const { expires } = draft.state as { expires: number };
+  await submit('deposit');
+  state.block++;
+  state.lock = amount;
+  state.timestamp = expires - 1;
+  const deposit = load();
+  assert.equal((await check()).step, 'allocate');
+  await assert.rejects(submit('allocate', { async save(...args) {
+    await options.save(...args);
+    elapsed += 1_000;
+  } }), /intent expired/);
+  assert.deepEqual(load(), deposit);
+  assert.ok(!state.requests.some(request => request.endpoint === '/compact'));
+  state.timestamp = expires;
+  assert.equal((await check()).step, 'recover');
+});
+
 test('Epoch stops if the Compact expires on Sepolia or the source balance falls before broadcast', async () => {
   for (const stage of ['prepare', 'attempt', 'signed'] as const) {
     for (const reason of ['expiry', 'balance']) {
