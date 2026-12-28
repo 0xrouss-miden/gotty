@@ -17,7 +17,7 @@ const actions: Record<FundingAction, [string, string]> = {
   withdraw: ['Withdraw to wallet', 'Sign withdrawal'],
 };
 
-function providerName(route: FundingRoute) {
+export function providerName(route: FundingRoute) {
   if (route.provider === 'agglayer') return 'Agglayer';
   if (route.provider === 'epoch') return 'Epoch';
   return route.id === directArc.id ? 'Circle xReserve' : 'Circle CCTP';

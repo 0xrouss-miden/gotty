@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { approvalHash, depositHash } from '../../bridge/tests/arc-fixture.ts';
+import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
+import { amount, fixture as epochFixture, word } from '../../bridge/tests/epoch-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 
 test('Fund account lists only Testnet routes and recovers the original Agglayer ETH deposit and claim', async t => {
@@ -67,6 +70,35 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
 });
 
+test('archived Sepolia USDC transfers show their provider even with the same amount and timestamp', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  const circle = await circleFixture(0).quote();
+  const epoch = await epochFixture().begin();
+  const attempts = [circle, epoch].map(record => ({ ...record, state: { ...record.state, deposit: { afterBlock: '10' } } }));
+  attempts.push({ ...epoch, route: 'agglayer:sepolia:usdc:miden-testnet:v1', output: '100000000',
+    state: { action: 'deposit', after: '10', from: 20 } });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(origin + '?external&bridge&sepolia');
+  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
+  await page.evaluate(records => {
+    const time = Date.now();
+    records.forEach((record, i) => {
+      const key = 'gotty:arc-testnet/v1/' + record.sender + '/' + record.recipient;
+      localStorage.setItem(key + '/archive/' + time + '/' + i, JSON.stringify({ time, saved: JSON.stringify(record) }));
+    });
+  }, attempts);
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  const dialog = page.getByRole('dialog', { name: 'Fund account' });
+  const resume = dialog.getByRole('button', { name: /^Resume .*USDC/ });
+  await resume.nth(2).waitFor();
+  const labels = await resume.allTextContents();
+  for (const provider of ['Circle CCTP', 'Epoch', 'Agglayer']) {
+    assert.equal(labels.filter(label => label.includes(provider)).length, 1, provider);
+  }
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+});
+
 // Keep the real browser adapters and storage across reloads. The Node fixtures
 // own just the simulated chain, provider API and wallet responses.
 async function sepoliaFunding(t, fixture, send) {
@@ -105,9 +137,7 @@ async function sepoliaFunding(t, fixture, send) {
 
 for (const provider of ['Circle', 'Epoch']) {
   test(provider + ' expiry during the final wallet access check stops the prompt and restores the draft', async t => {
-    const { approvalHash } = await import('../../bridge/tests/arc-fixture.ts');
-    const f = provider === 'Circle' ? (await import('../../bridge/tests/cctp-fixture.ts')).fixture(0)
-      : (await import('../../bridge/tests/epoch-fixture.ts')).fixture();
+    const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
     const { page, button, dialog } = await sepoliaFunding(t, f, call => {
       f.state.calls.push(call);
       return approvalHash;
@@ -134,9 +164,7 @@ for (const provider of ['Circle', 'Epoch']) {
 }
 
 test('Fund account restores the CCTP fee, original burn and forwarded USDCx note across reloads', async t => {
-  const { fixture } = await import('../../bridge/tests/cctp-fixture.ts');
-  const { approvalHash, depositHash } = await import('../../bridge/tests/arc-fixture.ts');
-  const f = fixture(0);
+  const f = circleFixture(0);
   const { state } = f;
   const { button, dialog, reload } = await sepoliaFunding(t, f, call => {
     state.calls.push(call);
@@ -172,8 +200,7 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
 });
 
 async function epochDeposit(t) {
-  const { fixture, amount, word } = await import('../../bridge/tests/epoch-fixture.ts');
-  const f = fixture();
+  const f = epochFixture();
   const { state } = f;
   const { button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
   await dialog.getByText('0.991855 USDC', { exact: true }).waitFor();
@@ -186,11 +213,11 @@ async function epochDeposit(t) {
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
   state.block++;
   state.lock = amount;
-  return { button, dialog, reload, state, word };
+  return { button, dialog, reload, state };
 }
 
 test('Fund account keeps the Epoch recovery and refund hashes through an offline reload', async t => {
-  const { button, dialog, reload, state, word } = await epochDeposit(t);
+  const { button, dialog, reload, state } = await epochDeposit(t);
   state.timestamp += 1_300;
   await reload();
   await button('Start withdrawal delay').click();
@@ -211,7 +238,7 @@ test('Fund account keeps the Epoch recovery and refund hashes through an offline
 });
 
 test('Fund account preserves the Epoch lock after losing the solver response and separates settlement from credit', async t => {
-  const { button, dialog, reload, state, word } = await epochDeposit(t);
+  const { button, dialog, reload, state } = await epochDeposit(t);
   state.loseAllocation = true;
   await reload();
   await button('Submit to Epoch').click();

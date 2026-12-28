@@ -3,7 +3,7 @@ import { CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
 import { testnetRoutes } from '@gotty/bridge';
 import { formatUnits } from 'viem';
 import { ErrorMessage, Modal } from '../ui/shared.tsx';
-import { DepositActions, DepositForm, DepositTerms, FundingRoutes, HashRecovery } from './deposit-review.tsx';
+import { DepositActions, DepositForm, DepositTerms, FundingRoutes, HashRecovery, providerName } from './deposit-review.tsx';
 import { useFundingTransfer, type FundingOptions } from './use-funding-transfer.ts';
 
 type Props = FundingOptions & {
@@ -64,8 +64,10 @@ export default function FundAccount(props: Props) {
       {!status && !pending && <DepositForm key={route.id} route={route} disabled={disabled} feeMissing={feeMissing} review={funding.review} />}
       {!pending && !status && funding.archived.map(item => {
         const previous = testnetRoutes.find(r => r.id === item.route);
-        return previous && <button className="button secondary" key={item.id} disabled={disabled} onClick={() => funding.restore(item)}>
-          Resume {previous.chain.name} {previous.symbol} · {formatUnits(BigInt(item.amount), previous.decimals)} · {new Date(item.time).toLocaleString()}
+        if (!previous) return null;
+        const amount = formatUnits(BigInt(item.amount), previous.decimals);
+        return <button className="button secondary" key={item.id} disabled={disabled} onClick={() => funding.restore(item)}>
+          Resume {previous.chain.name} {previous.symbol} · {amount} · {providerName(previous)} · {new Date(item.time).toLocaleString()}
         </button>;
       })}
       {feeMissing && (!pending || editable) && <p className="notice info">Fund USDCx through Circle first to cover Miden claim fees.</p>}

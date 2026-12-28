@@ -70,6 +70,28 @@ test('Fund account prevents a second tab from dispatching or archiving a live ap
   assert.deepEqual(prompts.flat(), ['approve']);
 });
 
+test('a different claim in another tab cannot dismiss wallet access for the current approval', async t => {
+  const open = await fundingTabs(t);
+  const { page, click } = await open('?external&bridge');
+  const other = await open('?external&bridge');
+  await click('Connect to Miden');
+  await click('Fund account');
+  await page.getByLabel('Amount (USDC)').fill('1');
+  await click('Review deposit');
+  await page.evaluate(() => { window.signing.unauthorized = true; });
+  await click('Approve USDC');
+  await page.getByText(/did not authorize this account/).waitFor();
+  const claim = arcKey + '/claim/0x' + '99'.repeat(32);
+  await page.evaluate(key => {
+    window.addEventListener('storage', event => { if (event.key === key) window.signing.sawClaim = true; });
+  }, claim);
+  await other.page.evaluate(key => localStorage.setItem(key, 'unrelated attempt'), claim);
+  await page.waitForFunction(() => window.signing.sawClaim);
+  await click('Review wallet access');
+  await page.waitForFunction(() => JSON.parse(sessionStorage.prompts).includes('access'));
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['approve', 'access']);
+});
+
 test('a second tab cannot save a competing claim before the first reservation is written', async t => {
   const open = await fundingTabs(t);
   async function prepare(offset) {

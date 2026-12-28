@@ -84,10 +84,9 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     }
     void read();
     window.addEventListener('storage', event => {
-      if (!event.key || event.key.startsWith(key)) {
-        setFailure(undefined);
-        refresh();
-      }
+      const activeChanged = event.key === null || event.key === key;
+      if (activeChanged) setFailure(undefined);
+      if (activeChanged || event.key?.startsWith(key + '/')) refresh();
     }, { signal });
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [sender, key, wallet, revision, paused, busy]);
