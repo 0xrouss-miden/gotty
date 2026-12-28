@@ -15,7 +15,8 @@ import { notify } from './notifications.ts';
 
 export type { StepUpChallenge } from './evm/dynamic-step-up.ts';
 
-function walletFailure(error: unknown) {
+function walletFailure(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
   return error instanceof UserRejectedError ? new WalletRequestError('wallet_request_rejected', error.code, error) : error;
 }
 
@@ -89,13 +90,15 @@ export function fromDynamicWallet(options: {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
     const sign = await prepareSignature(data, signal, check).catch((error: unknown) => {
-      if (!beforePrompt) throw error;
-      return failWalletPreparation(walletFailure(error));
+      const failure = walletFailure(error, signal);
+      if (!beforePrompt) throw failure;
+      return failWalletPreparation(failure);
     });
+    // A checkpoint can reject a different request. Preserve its own error.
     if (beforePrompt) await beforePrompt();
     check();
     beforePrompt?.onPrompt?.();
-    const signature = await sign();
+    const signature = await sign().catch((error: unknown) => { throw walletFailure(error, signal); });
     if (external) {
       check();
       await external.checkConnection(signal);
@@ -105,14 +108,7 @@ export function fromDynamicWallet(options: {
     return signature;
   }
   const selectedWallet = fromTypedDataSigner({
-    address, assertActive, subscribeDisconnect: external?.subscribeDisconnect,
-    async signTypedData(data, signal, beforePrompt) {
-      try { return await signTypedData(data, signal, beforePrompt); }
-      catch (error) {
-        signal.throwIfAborted();
-        throw walletFailure(error);
-      }
-    },
+    address, assertActive, subscribeDisconnect: external?.subscribeDisconnect, signTypedData,
   });
   if ('signTypedData' in selectedWallet) reportsPrompt.add(selectedWallet.signTypedData);
   if (external) Object.assign(selectedWallet, { checkConnection: external.checkConnection });

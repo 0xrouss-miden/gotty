@@ -175,28 +175,32 @@ walletTest('provider disconnection and loss of account access invalidate the bin
   }
 });
 
-walletTest('a refused account read is never a signature refusal, even after the signing prompt', async (_, { connectEvmSigner, fromEip1193 }) => {
+walletTest('a refused account read is never a signature refusal, even after the signing prompt', async (_, api) => {
+  const { connectEvmSigner, fromEip1193, WalletRequestError } = api;
   const account = privateKeyToAccount(generatePrivateKey());
   for (const stage of ['before', 'after'] as const) {
-    let active = false, prompts = 0;
-    const refused = Object.assign(new Error('Account request canceled'), { code: 4001 });
+    let refused: Error | undefined, prompts = 0;
     const provider: Eip1193Provider = { async request(request) {
       if (request.method === 'eth_accounts') {
-        if (active && (stage === 'before' || prompts)) throw refused;
+        if (refused && (stage === 'before' || prompts)) throw refused;
         return [account.address];
       }
-      if (active) prompts++;
+      if (refused) prompts++;
       return account.signTypedData(JSON.parse(request.params[1]));
     } };
     const binding = await connectEvmSigner({
       wallet: fromEip1193({ address: account.address, provider }), signal: new AbortController().signal,
     });
-    active = true;
-    await assert.rejects(async () => binding.signer.signCommitment(commitment), {
-      message: /Could not read.*Check the status of any pending request before signing again/, cause: refused,
-    });
-    assert.equal(prompts, Number(stage === 'after'));
-    binding.assertActive();
+    const raw = Object.assign(new Error('Account request canceled'), { code: 4001 });
+    for (const failure of [raw, new WalletRequestError('wallet_request_rejected', 4001, raw)]) {
+      refused = failure;
+      prompts = 0;
+      await assert.rejects(async () => binding.signer.signCommitment(commitment), {
+        message: /Could not read.*Check the status of any pending request before signing again/, cause: failure,
+      });
+      assert.equal(prompts, Number(stage === 'after'));
+      binding.assertActive();
+    }
     binding.close();
   }
 });

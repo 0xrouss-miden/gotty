@@ -84,7 +84,9 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
       const code = rpcCode(error);
       if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
       signal.throwIfAborted();
-      if (args.method === 'eth_accounts' && (code === 4001 || code === 'ACTION_REJECTED')) {
+      // Some hosts have already normalized the provider's refusal.
+      if (args.method === 'eth_accounts' && (code === 4001 || code === 'ACTION_REJECTED' ||
+          (error instanceof WalletRequestError && error.code === 'wallet_request_rejected'))) {
         throw new AccountReadError('wallet', error);
       }
       throw error;

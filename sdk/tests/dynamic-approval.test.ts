@@ -119,15 +119,18 @@ test('a missing Dynamic signing method stops a fresh review before the wallet pr
 test('a wallet refusal from a host checkpoint is not a spending decision', async t => {
   const { session, state, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();
-  const review = await prepare();
-  let connectionChecked = false;
-  state.read = async () => { connectionChecked = true; return state.addresses; };
   const signed = t.mock.fn();
   state.afterSignature = signed;
-  const refusal = new WalletRequestError('wallet_request_rejected', 4001, new Error('Other request'));
-  await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
-    if (connectionChecked) throw refusal;
-  }), error => error === refusal);
+  for (const refusal of [new WalletRequestError('wallet_request_rejected', 4001, new Error('Other request')),
+    new UserRejectedError({ action: 'verify unrelated request' })]) {
+    const review = await prepare();
+    let connectionChecked = false;
+    state.read = async () => { connectionChecked = true; return state.addresses; };
+    await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+      if (connectionChecked) throw refusal;
+    }), error => error === refusal);
+    session.cancelReview(review.id);
+  }
   assert.equal(signed.mock.callCount(), 0);
   assert.equal(post.mock.callCount(), writes);
 });
