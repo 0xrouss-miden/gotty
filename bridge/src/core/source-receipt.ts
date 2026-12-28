@@ -3,7 +3,7 @@ import {
   type Address, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
 import { BridgeError } from './errors.ts';
-import { isHash } from './validation.ts';
+import { isHash, isTransactionHash } from './validation.ts';
 import type { FundingCall } from './types.ts';
 
 type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
@@ -41,7 +41,7 @@ function sameInput(expected: Hex, actual: Hex) {
  * identical calls. Automatic replacement also needs the original nonce. */
 export async function sourceReceipt(client: Source, provider: string, call: FundingCall, after: bigint,
   original?: Hex, supplied?: Hex, discover?: () => Promise<Hex | undefined>) {
-  if (supplied !== undefined && (!isHash(supplied) || supplied.toLowerCase() === original?.toLowerCase())) {
+  if (supplied !== undefined && (!isTransactionHash(supplied) || supplied.toLowerCase() === original?.toLowerCase())) {
     throw new BridgeError('Enter the missing transaction hash or its confirmed replacement.');
   }
   let hash = original;
@@ -50,7 +50,7 @@ export async function sourceReceipt(client: Source, provider: string, call: Fund
   if (!receipt) {
     hash = supplied ?? await discover?.().catch(() => undefined);
     if (!hash || hash.toLowerCase() === original?.toLowerCase()) return;
-    if (!isHash(hash)) throw new BridgeError('Invalid source transaction hash.');
+    if (!isTransactionHash(hash)) throw new BridgeError('Invalid source transaction hash.');
     receipt = await read(client, hash);
     if (!receipt) {
       if (supplied) throw new BridgeError('No confirmed receipt was found for this hash yet.');

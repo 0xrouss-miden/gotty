@@ -1,7 +1,7 @@
 import type { Address, Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from './errors.ts';
 import type { WalletSend } from './types.ts';
-import { isHash } from './validation.ts';
+import { isTransactionHash } from './validation.ts';
 
 type Host<T, C> = {
   signal: AbortSignal;
@@ -49,7 +49,7 @@ export async function dispatchPrepared<T, C extends { from: Address }>(transfer:
   }
   let submitted: { hash: Hex; record: T; saving: Promise<void> } | undefined;
   async function recordHash(hash: Hex) {
-    if (!isHash(hash)) throw new BridgeError('The wallet did not return a valid transaction hash.');
+    if (!isTransactionHash(hash)) throw new BridgeError('The wallet did not return a valid transaction hash.');
     if (!submitted) {
       const record = checkpoint(hash);
       submitted = { hash, record, saving: save(record, pending) };

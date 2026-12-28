@@ -8,7 +8,7 @@ import {
 } from './terms.ts';
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isTransactionHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
@@ -95,7 +95,7 @@ export function createArcBridge(services: ArcServices = {}) {
     const amount = BigInt(transfer.amount);
     const attempt = transfer.deposit ?? transfer.approval;
     const action = transfer.deposit ? 'deposit' : 'approve';
-    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt)) throw new BridgeError('Enter the missing Arc transaction hash.');
+    if (recoveredHash !== undefined && (!isTransactionHash(recoveredHash) || !attempt)) throw new BridgeError('Enter the missing Arc transaction hash.');
     if (!attempt) return { transfer, step: await allowance(transfer.sender) >= amount ? 'deposit' : 'approve' };
     const after = BigInt(attempt.afterBlock);
     const receipt = await sourceReceipt(client, 'Arc', { ...arcCall(transfer, action), value: 0n },

@@ -5,7 +5,7 @@ import { arcTestnet } from '../../chains.ts';
 import { Deadline } from '../../core/deadline.ts';
 import { verifyArcIssuer } from '../arc/issuer.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isTransactionHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
@@ -65,7 +65,7 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
     const { approval, deposit } = t.state;
     const pending = { transfer: t, ...transferHashes(deposit?.hash, approval?.hash), step: 'pending' as const };
     const attempt = deposit ?? approval;
-    if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt)) {
+    if (recoveredHash !== undefined && (!isTransactionHash(recoveredHash) || !attempt)) {
       throw new BridgeError('Enter the missing transaction hash from the original wallet.');
     }
     if (attempt) {

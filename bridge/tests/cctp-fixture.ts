@@ -42,7 +42,7 @@ export function fixture(index = 1) {
     expiry: index === 0 ? { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 } : { mode: 'TIMESTAMP', expiresAt: 1_792_663_946 },
     quote: {} as Record<string, unknown>, validation: {} as Record<string, unknown>, secondsRemaining: 120,
     approved: false, deposited: false, reverted: false, badCalldata: false, offline: false, indexed: false,
-    executed: false, attested: false, matches: 1, sourceAmount: amount, attestedAmount: amount, arcBlock: pad('0x08'),
+    executed: false, attested: false, matches: 1, forwardHash, sourceAmount: amount, attestedAmount: amount, arcBlock: pad('0x08'),
     transport: '0x00000001' as Hex, executorNonce: nonce, depositor: handler as Address, output: amount,
     payload: proof.payload.replace(directSender.slice(2), handler.slice(2).toLowerCase()),
     hook: '0x' as Hex, calls, validationCount: 0,
@@ -146,7 +146,7 @@ export function fixture(index = 1) {
       }
       if (url === iris + '/messages/' + domain + '?transactionHash=' + depositHash) {
         if (!state.indexed) return new Response(null, { status: 404 });
-        return Response.json({ messages: Array(state.matches).fill({ message: message(true), forwardTxHash: forwardHash }) });
+        return Response.json({ messages: Array(state.matches).fill({ message: message(true), forwardTxHash: state.forwardHash }) });
       }
       assert.equal(url, 'https://xreserve-api-testnet.circle.com/v1/attestations?txHash=' + forwardHash);
       return Response.json({ attestations: state.attested ? [{ ...proof, payload: state.payload }] : [] });

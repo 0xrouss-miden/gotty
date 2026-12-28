@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Hex } from 'viem';
+import { zeroHash, type Hex } from 'viem';
 import { dispatchPrepared } from '../src/core/dispatch.ts';
 import { WalletRequestDeclinedError } from '../src/core/errors.ts';
 import { approvalHash, depositHash, sender } from './arc-fixture.ts';
@@ -47,6 +47,15 @@ test('a session ending during the final provider check cannot open a wallet requ
     async send() { return assert.fail('Unexpected wallet request'); },
   }, checkpoint), { name: 'AbortError' });
   assert.deepEqual(saved, original);
+});
+
+test('a placeholder hash never reaches local broadcast or replaces an attempt', async () => {
+  const { writes, submit } = fixture();
+  await assert.rejects(submit(async beforeBroadcast => {
+    await beforeBroadcast(zeroHash);
+    return assert.fail('Unexpected broadcast');
+  }), /valid transaction hash/);
+  assert.deepEqual(writes, [checkpoint()]);
 });
 
 test('a session ending while the local hash is saved stops broadcast and preserves the hash', async () => {

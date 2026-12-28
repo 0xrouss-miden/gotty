@@ -1,6 +1,6 @@
 import type { Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isTransactionHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
@@ -44,7 +44,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     recoveredHash?: Hex): Promise<ProviderStatus> {
     signal.throwIfAborted();
     const latest = actions.filter(action => t.state[action]).at(-1);
-    if (recoveredHash !== undefined && (!latest || !isHash(recoveredHash))) {
+    if (recoveredHash !== undefined && (!latest || !isTransactionHash(recoveredHash))) {
       throw new BridgeError('Enter the missing Sepolia transaction hash.');
     }
     await chain.network();

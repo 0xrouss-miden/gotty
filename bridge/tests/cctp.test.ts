@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pad } from 'viem';
+import { pad, zeroHash } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from '../src/core/errors.ts';
 import { cctpRoutes } from '../src/providers/cctp/provider.ts';
 import { fundingProvider } from '../src/index.ts';
@@ -179,6 +179,10 @@ test('a mismatched source, forwarding message, executor, deposit, attestation or
   state.allowance = total;
   await submit('deposit');
   state.deposited = state.indexed = state.executed = state.attested = true;
+  const forward = state.forwardHash;
+  state.forwardHash = zeroHash;
+  assert.match((await check()).message, /Circle is forwarding/);
+  state.forwardHash = forward;
   state.attestedAmount = 1n;
   assert.equal((await check()).step, 'pending');
   state.attestedAmount = 1_000_000n;

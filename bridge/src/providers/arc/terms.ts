@@ -2,7 +2,7 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, typ
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import type { FundingRecord } from '../../core/types.ts';
-import { isHash, maxMidenAmount } from '../../core/validation.ts';
+import { isHash, isTransactionHash, maxMidenAmount } from '../../core/validation.ts';
 
 // This version pins one deployment. Never take a URL, spender or token from a saved transfer.
 export const arcRoute = Object.freeze({
@@ -38,8 +38,10 @@ export const embeddedId = (id: Hex) => pad(`${id}00`, { size: 32 });
 function attempt(value: unknown): ArcAttempt {
   if (value && typeof value === 'object' && 'afterBlock' in value && typeof value.afterBlock === 'string' &&
     /^(0|[1-9]\d{0,18})$/.test(value.afterBlock)) {
-    if (!('hash' in value) || value.hash === undefined) return Object.freeze({ afterBlock: value.afterBlock });
-    if (isHash(value.hash)) return Object.freeze({ afterBlock: value.afterBlock, hash: value.hash });
+    const hash = 'hash' in value ? value.hash : undefined;
+    if (hash === undefined || isHash(hash)) {
+      return Object.freeze({ afterBlock: value.afterBlock, ...(isTransactionHash(hash) && { hash }) });
+    }
   }
   throw new BridgeError('Invalid Arc transaction checkpoint.');
 }

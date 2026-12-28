@@ -6,7 +6,7 @@ import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddre
 import { sepolia } from '../../chains.ts';
 import { Deadline, type ClockReading } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash, maxMidenAmount, midenTransactionId } from '../../core/validation.ts';
+import { isHash, isTransactionHash, maxMidenAmount, midenTransactionId } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';
 import { epochRoutes } from '../../catalog.ts';
@@ -81,7 +81,7 @@ export function parse(value: unknown, owner: FundingOwner): EpochRecord {
       !Number.isSafeInteger(state.expires) || state.expires <= state.quotedAt || state.expires > state.quotedAt + 86400 ||
       !Number.isFinite(new Date(state.expires * 1000).getTime()) ||
       (state.allocation !== undefined && state.allocation !== true) ||
-      ((state.allocation || state.recover || state.withdraw) && !state.deposit?.hash)) {
+      ((state.allocation || state.recover || state.withdraw) && !isTransactionHash(state.deposit?.hash))) {
     throw new BridgeError('Invalid Epoch quote or deposit checkpoint.');
   }
   const { nonce, expires, quotedAt, claimHash, allocation } = state;
@@ -97,7 +97,7 @@ export function parse(value: unknown, owner: FundingOwner): EpochRecord {
         (last && (!last.hash || BigInt(last.afterBlock) >= BigInt(attempt.afterBlock)))) {
       throw new BridgeError('Invalid Epoch transaction checkpoint.');
     }
-    last = attempts[action] = Object.freeze({ afterBlock: attempt.afterBlock, ...(attempt.hash && { hash: attempt.hash }) });
+    last = attempts[action] = Object.freeze({ afterBlock: attempt.afterBlock, ...(isTransactionHash(attempt.hash) && { hash: attempt.hash }) });
   }
   return Object.freeze({ ...input, output, state: Object.freeze({ ...terms.state, claimHash, ...attempts,
     ...(allocation && { allocation }) }) });

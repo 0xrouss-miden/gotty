@@ -228,6 +228,12 @@ test('Epoch keeps a single spend checkpoint through concurrency, logout, and mis
   assert.equal(original.sourceHash, word(1));
   f.state.scan = true;
   assert.deepEqual(await f.check(), original);
+  const pending = f.load();
+  const legacy = f.connect().parse({ ...pending, state: {
+    ...pending.state as object, deposit: { afterBlock: '100', hash: zeroHash },
+  } }, pending);
+  assert.deepEqual(legacy, pending);
+  assert.deepEqual(await f.connect().check(legacy, f.options.signal), original);
   await f.options.save(original.transfer, f.load());
   assert.equal((await f.check()).step, 'allocate');
   assert.equal(f.state.calls.length, 1);

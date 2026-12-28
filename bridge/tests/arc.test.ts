@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodeFunctionData, erc20Abi, getAddress, pad, parseAbi, type Hex } from 'viem';
+import { decodeFunctionData, erc20Abi, getAddress, pad, parseAbi, zeroHash, type Hex } from 'viem';
 import {
   WalletRequestDeclinedError, BridgeError, createArcBridge, parseArcTransfer, prepareArcDeposit, type ArcSubmission, type ArcTransfer,
 } from '@gotty/bridge';
@@ -164,6 +164,25 @@ test('a session ended while saving before dispatch can release the unsent attemp
   }), { name: 'AbortError' });
   assert.deepEqual(load(), draft);
   assert.equal(prompts(), 0);
+});
+
+test('a wallet placeholder leaves one pending Arc deposit recoverable by its matching event', async () => {
+  const { state, connect, options, load, prompts } = fixture();
+  state.approved = true;
+  await assert.rejects(connect().submit(draft, 'deposit', {
+    ...options, async send(...args) { await options.send(...args); return zeroHash; },
+  }), /valid transaction hash/);
+  const pending = load();
+  assert.deepEqual(pending.deposit, { afterBlock: '11' });
+  const legacy = parseArcTransfer({ ...pending, deposit: { afterBlock: '11', hash: zeroHash.toUpperCase() } }, input);
+  assert.deepEqual(legacy, pending);
+  await assert.rejects(connect().check(legacy, signal, zeroHash), /transaction hash/);
+  await assert.rejects(connect().submit(legacy, 'deposit', options), BridgeError);
+  state.deposited = true;
+  const recovered = await connect().check(legacy, signal);
+  assert.equal(recovered.step, 'attesting');
+  assert.equal(recovered.transfer.deposit?.hash, depositHash);
+  assert.equal(prompts(), 1);
 });
 
 test('recover a missing deposit hash only from one matching event or a checked transaction', async () => {

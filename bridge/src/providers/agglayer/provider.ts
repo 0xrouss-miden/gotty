@@ -5,7 +5,7 @@ import {
 import { agglayerRoutes } from '../../catalog.ts';
 import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash, maxMidenAmount } from '../../core/validation.ts';
+import { isHash, isTransactionHash, maxMidenAmount } from '../../core/validation.ts';
 import { logsAt, sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
@@ -51,11 +51,11 @@ function readAttempt(value: unknown, token?: Address): Attempt | null {
   const { action, after, hash, from, approvalHash } = (value ?? {}) as Partial<Attempt>;
   const invalid = () => new BridgeError('Invalid Agglayer checkpoint.');
   if (typeof after !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(after) || (hash !== undefined && !isHash(hash))) throw invalid();
-  const checkpoint = { after, ...(hash && { hash }) };
+  const checkpoint = { after, ...(isTransactionHash(hash) && { hash }) };
   if (action === 'deposit') {
     if (typeof from !== 'number' || !Number.isInteger(from) || from < 0 || from > 0xffffffff ||
         (approvalHash !== undefined && (!token || !isHash(approvalHash)))) throw invalid();
-    return Object.freeze({ action, ...checkpoint, from, ...(approvalHash && { approvalHash }) });
+    return Object.freeze({ action, ...checkpoint, from, ...(isTransactionHash(approvalHash) && { approvalHash }) });
   }
   if (!token || (action !== 'approve' && action !== 'reset') || from !== undefined || approvalHash !== undefined) throw invalid();
   return Object.freeze({ action, ...checkpoint });
@@ -116,7 +116,7 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     const { token, faucetId } = routeFor(record.route);
     await network(false);
     signal.throwIfAborted();
-    if (recoveredHash !== undefined && (!state || !isHash(recoveredHash))) throw new BridgeError('Enter the missing Sepolia transaction hash.');
+    if (recoveredHash !== undefined && (!state || !isTransactionHash(recoveredHash))) throw new BridgeError('Enter the missing Sepolia transaction hash.');
     const hash = state?.hash ?? recoveredHash;
     const deposit = state?.action === 'deposit';
     const waiting: ProviderStatus = { transfer: record, step: 'pending', recoverHash: !hash,

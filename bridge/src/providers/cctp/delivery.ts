@@ -5,7 +5,7 @@ import {
 import { arcTestnet } from '../../chains.ts';
 import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { isHash, isTransactionHash } from '../../core/validation.ts';
 import { logsAt, transferHashes } from '../../core/source-receipt.ts';
 import { arcNoteId, readNonce } from '../arc/attestation.ts';
 import { readNoteBlock } from '../../miden/note-inclusion.ts';
@@ -56,7 +56,7 @@ function forwarding(response: unknown, source: Hex) {
   const expected = immutable(source);
   for (const entry of messages) {
     const { message, forwardTxHash } = object(entry);
-    if (!isHash(forwardTxHash) || typeof message !== 'string' || message.length !== source.length ||
+    if (!isTransactionHash(forwardTxHash) || typeof message !== 'string' || message.length !== source.length ||
         !/^0x[\da-f]+$/i.test(message)) continue;
     const attested = message.toLowerCase() as Hex;
     const nonce = sliceHex(attested, 12, 44);

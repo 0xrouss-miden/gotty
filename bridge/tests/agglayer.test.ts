@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   concatHex, custom, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, encodePacked,
-  erc20Abi, getAddress, keccak256, pad, parseAbi, toHex, zeroAddress, type Hex,
+  erc20Abi, getAddress, keccak256, pad, parseAbi, toHex, zeroAddress, zeroHash, type Hex,
 } from 'viem';
 import {
   agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerServices,
@@ -168,6 +168,9 @@ test('older Agglayer deposits reopen without an approval hash and only token dep
   const legacy = { ...draft, state: { action: 'deposit', after: '1', from: 20, hash: pad('0x02') } };
   assert.deepEqual(bridge.parse(legacy, input), legacy);
   assert.deepEqual(bridge.evidence(legacy), { depositAttempted: true, sourceHash: legacy.state.hash });
+  const missing = bridge.parse({ ...legacy, state: { ...legacy.state, hash: zeroHash, approvalHash: zeroHash } }, input);
+  assert.deepEqual(bridge.evidence(missing), { depositAttempted: true });
+  assert.equal((await bridge.check(missing, new AbortController().signal)).recoverHash, true);
   const approvalHash = pad('0x01');
   const saved = { ...legacy, state: { ...legacy.state, approvalHash } };
   assert.deepEqual(bridge.parse(saved, input), saved);
