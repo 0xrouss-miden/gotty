@@ -15,6 +15,10 @@ import { notify } from './notifications.ts';
 
 export type { StepUpChallenge } from './evm/dynamic-step-up.ts';
 
+function walletFailure(error: unknown) {
+  return error instanceof UserRejectedError ? new WalletRequestError('wallet_request_rejected', error.code, error) : error;
+}
+
 export function verifiedEvmWallets(client: DynamicClient) {
   const credentialIds = new Set(client.user?.verifiedCredentials.map(credential => credential.id));
   return getWalletAccounts(client)
@@ -85,8 +89,8 @@ export function fromDynamicWallet(options: {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
     const sign = await prepareSignature(data, signal, check).catch((error: unknown) => {
-      if (!beforePrompt || error instanceof UserRejectedError) throw error;
-      return failWalletPreparation(error);
+      if (!beforePrompt) throw error;
+      return failWalletPreparation(walletFailure(error));
     });
     if (beforePrompt) await beforePrompt();
     check();
@@ -106,8 +110,7 @@ export function fromDynamicWallet(options: {
       try { return await signTypedData(data, signal, beforePrompt); }
       catch (error) {
         signal.throwIfAborted();
-        if (error instanceof UserRejectedError) throw new WalletRequestError('wallet_request_rejected', error.code, error);
-        throw error;
+        throw walletFailure(error);
       }
     },
   });

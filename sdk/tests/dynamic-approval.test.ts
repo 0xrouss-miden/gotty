@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { UserRejectedError } from '@dynamic-labs-sdk/client';
+import { getCore } from '@dynamic-labs-sdk/client/core';
 import { RpcClient } from '@miden-sdk/miden-sdk';
 import { UnknownRpcError, UserRejectedRequestError } from 'viem';
 import {
   connectEvmSigner, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
+  type EvmWallet,
 } from '@gotty/miden';
 import { fromDynamicWallet, verifiedEvmWallets } from '@gotty/miden/dynamic';
 import type { AccountSigner } from '../src/miden/guardian/authority.ts';
@@ -13,9 +16,7 @@ import { createDynamicProvider } from './helpers/dynamic-provider.ts';
 type Spend = NonNullable<AccountSigner['signCommitmentWithSignal']>;
 
 // Use the packaged connector for spending and the mock chain's signer for session authentication.
-async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
-  const { client, state, provider } = createDynamicProvider();
-  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
+async function claimWithWallet(t: TestContext, wallet: EvmWallet, wrap?: (sign: Spend) => Spend) {
   const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
   t.after(() => binding.close());
   const signer: AccountSigner = binding.signer;
@@ -24,7 +25,13 @@ async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
   const { session, controls, prepare, drafts, otherDraft, header, post } = await createClaimFixture(t, wrap ? wrap(spend) : spend);
   controls.allowJournal = true;
   drafts.delete(otherDraft.id);
-  return { session, state, provider, header, post, prepare };
+  return { session, header, post, prepare };
+}
+
+async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
+  const { client, state, provider } = createDynamicProvider();
+  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
+  return { ...await claimWithWallet(t, wallet, wrap), state, provider };
 }
 
 test('cancellation during each Dynamic wallet check identifies an unsigned claim only before signing', async t => {
@@ -126,6 +133,57 @@ test('only a refusal defined by the selected Dynamic provider releases an unsign
   }
   assert.equal(post.mock.callCount(), writes);
 });
+
+for (const delegated of [false, true]) {
+  test('canceling embedded verification ' + (delegated ? 'preserves an earlier signer handoff' : 'releases a fresh claim'), async t => {
+    const { client, state } = createDynamicProvider({ embedded: true });
+    const core = getCore(client);
+    let requireMfa = false;
+    t.mock.method(core, 'fetch', async () => Response.json({ isRequired: requireMfa, credentials: [{ id: 'one', format: 'totp' }] }));
+    const onStepUp = t.mock.fn(async () => { assert.fail('Unexpected verification request'); });
+    const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0], onStepUp });
+    function requireVerification() {
+      requireMfa = true;
+      core.state.set({ stepUpNotRequiredScopes: [] });
+    }
+    const fallback = (sign: Spend): Spend => async (id, signal, check) => {
+      // The primary signature is lost before the fallback starts verification.
+      requireMfa = false;
+      await sign(id, signal);
+      requireVerification();
+      return sign(id, signal, check);
+    };
+    const { session, header, post, prepare } = await claimWithWallet(t, wallet, delegated ? fallback : undefined);
+    const writes = post.mock.callCount();
+    const signed = t.mock.fn();
+    state.afterSignature = signed;
+    let expiredAt: number | undefined;
+    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) =>
+      block === undefined && expiredAt !== undefined ? { blockNum: () => expiredAt } : header);
+    for (const refusal of [new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL', undefined),
+      new UserRejectedError({ action: 'verify MFA' })]) {
+      onStepUp.mock.mockImplementationOnce(async () => { throw refusal; });
+      expiredAt = undefined;
+      const review = await prepare();
+      requireVerification();
+      await assert.rejects(session.authorize(review.id), error => {
+        assert.ok(error instanceof WalletRequestError);
+        assert.equal(error instanceof SpendingSignatureRejectedError, !delegated);
+        return true;
+      });
+      expiredAt = review.expiresAt;
+      await assert.rejects(session.authorize(review.id), error => {
+        assert.ok(error instanceof ReviewExpiredError);
+        assert.equal(error.unsignedProposalId, delegated ? undefined : review.id);
+        return true;
+      });
+      session.cancelReview(review.id);
+    }
+    assert.equal(onStepUp.mock.callCount(), 2);
+    assert.equal(signed.mock.callCount(), delegated ? 2 : 0);
+    assert.equal(post.mock.callCount(), writes);
+  });
+}
 
 for (const failure of ['account read', 'refusal']) {
   test('a delegated Dynamic ' + failure + ' cannot clear a signature lost in the same authorization', async t => {

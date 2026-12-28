@@ -7,7 +7,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
   AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError,
-  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '../errors.ts';
 import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
@@ -277,11 +277,16 @@ export class ReviewApproval {
       }
       if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
       if (error instanceof WalletPreparationError) {
-        // A custom signer can delegate to an SDK connector after signing.
-        // The connector only knows about its own preparation.
+        // A fallback connector's verification can be canceled after an
+        // earlier signer lost its reply. Only a fresh review can be released.
         const unsigned = unsignedProposalId(current);
-        if (unsigned) throw new ReviewPreflightError('review_wallet_unavailable', unsigned, error.cause);
-        throw error.cause;
+        const { cause } = error;
+        if (!unsigned) throw cause;
+        if (cause instanceof WalletRequestError) {
+          if (cause.code === 'wallet_request_rejected') throw new SpendingSignatureRejectedError(unsigned, cause);
+          throw cause;
+        }
+        throw new ReviewPreflightError('review_wallet_unavailable', unsigned, cause);
       }
       throw error;
     } finally { worker?.terminate(); }

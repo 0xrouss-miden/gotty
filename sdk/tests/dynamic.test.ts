@@ -11,7 +11,7 @@ import { captureReports } from './helpers/notification-reports.ts';
 const commitment = `0x01${'00'.repeat(31)}`;
 
 function dynamicWallet(withEvents: boolean, onSignature?: () => void) {
-  const fixture = createDynamicProvider(withEvents);
+  const fixture = createDynamicProvider({ withEvents });
   const { client } = fixture;
   const [selected] = verifiedEvmWallets(client);
   assert.ok(selected);
