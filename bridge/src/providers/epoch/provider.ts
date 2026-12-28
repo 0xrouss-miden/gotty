@@ -6,7 +6,7 @@ import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
 import { epochChain, walletCall } from './chain.ts';
 import {
-  actions, compact, epochApi, epochRoutes, now, parse, quoteDeadline, update, type EpochRecord,
+  actions, compact, epochApi, epochRoutes, parse, quoteDeadline, update, withinWindow, type EpochRecord,
 } from './intent.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
@@ -85,7 +85,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     const { deposit, allocation, recover, expires } = t.state;
     const amount = BigInt(t.amount);
     if (!deposit) {
-      if (now() >= quoteDeadline(t)) return status(t, 'expired', 'Request a fresh Epoch quote before depositing.');
+      if (!withinWindow(t)) return status(t, 'expired', 'Request a fresh Epoch quote before depositing.');
       const [lock, allowance] = await Promise.all([chain.lock(t), chain.allowance(t)]);
       // The Compact expires on Sepolia even if the device clock is behind.
       if (lock.timestamp >= BigInt(expires)) return status(t, 'expired', 'The Epoch intent expired. Request a new quote.');
@@ -128,7 +128,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     }
     if (!await chain.registered(t, lock.blockNumber)) throw new BridgeError('The Epoch commitment is not registered.');
     if (lock.timestamp < BigInt(expires)) {
-      if (allocation || recover || lock.status !== 0 || now() >= expires) {
+      if (allocation || recover || lock.status !== 0 || !withinWindow(t, expires)) {
         return status(t, 'pending', 'Awaiting the original Epoch intent. Recovery depends on expiry and the remaining locked balance.');
       }
       return status(t, 'allocate', 'Submit this registered deposit to the Epoch solver. No new wallet signature is required.');
@@ -185,7 +185,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
           // or a changed lock before the first allocation request.
           const current = await check(t, signal);
           signal.throwIfAborted();
-          if (action === 'allocate' && now() >= t.state.expires) throw new BridgeError('The Epoch intent expired.');
+          if (action === 'allocate' && !withinWindow(t, t.state.expires)) throw new BridgeError('The Epoch intent expired.');
           if (current.step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
         } catch (error) {
           await save(t, next);
@@ -218,7 +218,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
           if (current.step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
         },
         checkDeadline() {
-          if (funding && now() >= quoteDeadline(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');
+          if (funding && !withinWindow(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');
         },
       }, hash => update(t, { [action]: { afterBlock, ...(hash && { hash }) } }));
     },

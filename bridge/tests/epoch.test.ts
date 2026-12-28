@@ -195,6 +195,32 @@ test('Epoch stops if the Compact expires on Sepolia or the source balance falls 
   }
 });
 
+test('Epoch can save a late wallet reply and recover the deposit if the device clock moves back', async t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const { state, begin, check, submit, connect, load, options } = fixture();
+  const draft = await begin();
+  state.allowance = amount;
+  t.mock.timers.setTime(start - 1_000);
+  assert.equal((await check()).step, 'expired');
+  await assert.rejects(submit('deposit'), BridgeError);
+  assert.equal(state.calls.length, 0);
+  t.mock.timers.setTime(start);
+  await submit('deposit', { async send(...args) {
+    const hash = await options.send(...args);
+    t.mock.timers.setTime(start - 1_000);
+    return hash;
+  } });
+  assert.equal(connect().evidence(load()).sourceHash, word(1));
+  state.block++;
+  state.lock = amount;
+  assert.equal((await check()).step, 'pending');
+  await assert.rejects(submit('allocate'), BridgeError);
+  state.timestamp = (draft.state as { expires: number }).expires;
+  assert.equal((await check()).step, 'recover');
+  assert.equal(state.calls.length, 1);
+});
+
 test('Epoch rechecks quote expiry after wallet preparation', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = fixture();

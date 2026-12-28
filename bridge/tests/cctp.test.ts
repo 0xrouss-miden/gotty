@@ -263,6 +263,47 @@ test('Arbitrum uses Circle validation for block deadlines independent of the L2 
   assert.equal((await check()).step, 'expired');
 });
 
+test('Circle refreshes the remaining window after each save, including Arbitrum block deadlines', async t => {
+  t.mock.method(performance, 'now', () => 0);
+  for (const index of [0, 1, 2]) {
+    for (const stage of ['attempt', 'signed'] as const) {
+      const { state, quote, submit, options, load, connect } = fixture(index);
+      if (index === 2) state.expiry = { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 };
+      state.block = index === 2 ? 9000 : 797;
+      state.secondsRemaining = 31;
+      state.allowance = total;
+      const draft = await quote();
+      const changes = changeDuringDispatch(options.save, stage, depositHash, () => {
+        state.block++;
+        state.secondsRemaining = 19;
+      });
+      await assert.rejects(submit('deposit', { ...options, ...changes }), /expires/);
+      if (stage === 'signed') assert.equal(connect().evidence(load()).sourceHash, depositHash);
+      else assert.deepEqual(load(), draft);
+    }
+  }
+});
+
+test('a later Circle estimate cannot extend the window offered before signing', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { state, quote, submit, options, load } = fixture();
+  state.secondsRemaining = 31;
+  const draft = await quote();
+  await assert.rejects(submit('approve', { ...options,
+    async save(...args) {
+      await options.save(...args);
+      state.secondsRemaining = 120;
+    },
+    async send(_, _signal, beforeBroadcast) {
+      elapsed = 1_000;
+      await beforeBroadcast(approvalHash);
+      return assert.fail('Unexpected broadcast');
+    },
+  }), /expires/);
+  assert.deepEqual(load(), draft);
+});
+
 test('quote headroom includes the last validation and storage round trip', async context => {
   let elapsed = 0;
   context.mock.method(performance, 'now', () => elapsed);

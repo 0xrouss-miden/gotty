@@ -29,7 +29,7 @@ const witnessTypeString = BASE_MANDATE_TYPESTRING + ',' + EVM_TO_MIDEN_EXTRA_TYP
 export const typehash = getCompactTypehash(witnessTypeString);
 const taskType = keccak256(toBytes(TaskType.GetTokenOut)).slice(0, 10);
 const maxMiden = (1n << 63n) - (1n << 31n);
-export const now = () => Math.floor(Date.now() / 1000);
+const now = () => Math.floor(Date.now() / 1000);
 
 type Terms = Omit<FundingRecord, 'state'> & { state: { nonce: string; expires: number; quotedAt: number } };
 type Attempt = Readonly<{ afterBlock: string; hash?: Hex }>;
@@ -76,8 +76,9 @@ export function parse(value: unknown, owner: FundingOwner): EpochRecord {
   const input = source(value, owner);
   const { output, state } = value as EpochRecord;
   if (!uint(output) || output === '0' || BigInt(output) > maxMiden || !state || !uint(state.nonce) ||
-      !Number.isSafeInteger(state.quotedAt) || state.quotedAt <= 0 || state.quotedAt > now() ||
+      !Number.isSafeInteger(state.quotedAt) || state.quotedAt <= 0 ||
       !Number.isSafeInteger(state.expires) || state.expires <= state.quotedAt || state.expires > state.quotedAt + 86400 ||
+      !Number.isFinite(new Date(state.expires * 1000).getTime()) ||
       (state.allocation !== undefined && state.allocation !== true) ||
       ((state.allocation || state.recover || state.withdraw) && !state.deposit?.hash)) {
     throw new BridgeError('Invalid Epoch quote or deposit checkpoint.');
@@ -106,6 +107,13 @@ export function update(t: EpochRecord, patch: Partial<EpochRecord['state']>) {
 }
 
 export const quoteDeadline = (t: Terms) => Math.min(t.state.quotedAt + 60, t.state.expires);
+
+// A clock correction can close the funding window. It must never prevent
+// parsing a saved deposit or recording a late wallet reply.
+export function withinWindow(t: Terms, until = quoteDeadline(t)) {
+  const time = now();
+  return t.state.quotedAt <= time && time < until;
+}
 
 function quotePath(path: Path, route: ReturnType<typeof routeFor>) {
   try {
@@ -191,7 +199,7 @@ export function epochApi(fetcher: typeof fetch) {
         (path && (path.tokenIn !== input || path.tokenOut !== output))) {
       throw new BridgeError('Epoch cannot confirm the amount or reviewed minimum payout. Request a new quote.');
     }
-    if (now() >= quoteDeadline(t)) throw new BridgeError('The Epoch quote expired. Request a new quote.');
+    if (!withinWindow(t)) throw new BridgeError('The Epoch quote expired. Request a new quote.');
     return output;
   }
 
