@@ -7,7 +7,7 @@ import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
 import { isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
 import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
-import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
+import { getTypesForEIP712Domain, isAddress, serializeTypedData, validateTypedData, type Hex, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
 import { failWalletPreparation, type PromptCheck, reportsPrompt } from './evm/preflight.ts';
@@ -130,12 +130,26 @@ export function fromDynamicWallet(options: {
     if (!isEvmWalletProvider(provider) || !provider.request) {
       throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
     }
-    // Guardian signs Miden requests off-chain, independent of the wallet's active EVM network.
-    const walletClient = createWalletClient({
-      account: address,
-      transport: custom({ request: provider.request.bind(provider) }),
-    });
-    return () => walletClient.signTypedData(data);
+    // Keep viem's typed-data validation and encoding. Use the provider's raw
+    // response because viem treats code 5000 as a refusal for every wallet.
+    const types = { EIP712Domain: getTypesForEIP712Domain({ domain: data.domain }), ...data.types };
+    validateTypedData({ ...data, types });
+    const payload = serializeTypedData({ ...data, types });
+    const request = provider.request.bind(provider);
+    const walletConnect = provider.walletProviderType === 'walletConnect';
+    const mobileMetaMask = provider.walletProviderType === 'qrCode' && provider.metadata.displayName === 'MetaMask';
+    return async () => {
+      try { return await request<Hex>({ method: 'eth_signTypedData_v4', params: [address, payload] }); }
+      catch (error) {
+        const code = rpcCode(error);
+        if (walletConnect && code === 5000) throw new WalletRequestError('wallet_request_rejected', code, error);
+        // MetaMask Connect wraps the wallet's response in RPCInvokeMethodErr.
+        if (mobileMetaMask && code === 53 && error && typeof error === 'object' && 'rpcCode' in error && error.rpcCode === 4001) {
+          throw new WalletRequestError('wallet_request_rejected', 4001, error);
+        }
+        throw error;
+      }
+    };
   }
   async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: PromptCheck) {
     const check = () => { signal.throwIfAborted(); assertActive(); };

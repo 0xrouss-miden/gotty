@@ -1,57 +1,23 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
-import { createDynamicClient, JwtVerifiedCredentialFormatEnum } from '@dynamic-labs-sdk/client';
-import { createWalletProviderEventEmitter, getCore, getWalletProviderRegistry, WalletProviderPriority } from '@dynamic-labs-sdk/client/core';
-import type { EvmWalletProvider } from '@dynamic-labs-sdk/evm';
+import { test } from 'node:test';
+import { getCore } from '@dynamic-labs-sdk/client/core';
 import { BaseError, InternalRpcError, UnknownRpcError } from 'viem';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { fromDynamicWallet, verifiedEvmWallets, type StepUpChallenge } from '../src/dynamic.ts';
 import { verifyEmbeddedSignature } from '../src/evm/dynamic-step-up.ts';
 import { bindEvmWallet } from '../src/evm.ts';
 import { connectEvmSigner } from '../src/index.ts';
-import type { AccountSigner } from '../src/miden/guardian/authority.ts';
+import { createDynamicProvider } from './helpers/dynamic-provider.ts';
 import { captureReports } from './helpers/notification-reports.ts';
 
 const commitment = `0x01${'00'.repeat(31)}`;
 
 function dynamicWallet(withEvents: boolean, onSignature?: () => void) {
-  const account = privateKeyToAccount(generatePrivateKey());
-  const environmentId = 'offline-test';
-  const client = createDynamicClient({ environmentId, autoInitialize: false, instrumentation: { enabled: false } });
-  const state: { addresses: string[]; read?: () => Promise<string[]>; signError?: Error; afterSignature?: () => void } = {
-    addresses: [account.address],
-  };
-  const key = 'externalevm:browserExtension';
-  getCore(client).state.set({
-    token: 'offline-fixture', walletProviderKeyMap: { credential: key },
-    user: { id: 'user', projectEnvironmentId: environmentId, verifiedCredentials: [{
-      id: 'credential', chain: 'eip155', address: account.address,
-      format: JwtVerifiedCredentialFormatEnum.Blockchain, signInEnabled: true,
-    }] },
-  });
-  const events = createWalletProviderEventEmitter({ setupEventListeners() {}, removeEventListeners() {} }).getEventEmitter()!;
-  const provider: EvmWalletProvider = {
-    key, chain: 'EVM', groupKey: key, metadata: { displayName: 'External wallet', icon: '' },
-    walletProviderType: 'browserExtension', events: withEvents ? events : undefined,
-    async getActiveNetworkId() { return { networkId: '1' }; },
-    async getConnectedAddresses() {
-      return { addresses: state.read ? await state.read() : state.addresses };
-    },
-    async request<T>({ method, params }: { method: string; params: unknown[] }) {
-      assert.equal(method, 'eth_signTypedData_v4');
-      assert.equal(params[0], account.address);
-      assert.equal(typeof params[1], 'string');
-      if (state.signError) throw state.signError;
-      const signature = await account.signTypedData(JSON.parse(String(params[1])));
-      state.afterSignature?.();
-      return signature as T;
-    },
-  };
-  getWalletProviderRegistry(client).register({ walletProvider: provider, priority: WalletProviderPriority.WINDOW_INJECT });
+  const fixture = createDynamicProvider(withEvents);
+  const { client } = fixture;
   const [selected] = verifiedEvmWallets(client);
   assert.ok(selected);
   const wallet = fromDynamicWallet({ client, wallet: selected, onSignature });
-  return { client, events, state, wallet, address: account.address, connect: () => connectEvmSigner({ wallet, signal: new AbortController().signal }) };
+  return { ...fixture, wallet, connect: () => connectEvmSigner({ wallet, signal: new AbortController().signal }) };
 }
 
 test('a Dynamic notification failure cannot discard the wallet response or reject in the background', async t => {
@@ -284,157 +250,10 @@ test('a refused Dynamic signature leaves another connection to the same wallet u
   first.assertActive();
 });
 
-type Spend = NonNullable<AccountSigner['signCommitmentWithSignal']>;
-
-// Use the packaged connector for spending and the mock chain's signer for session authentication.
-async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
-  const { connectEvmSigner } = await import('@gotty/miden');
-  const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
-  const { NoteFile } = await import('@miden-sdk/miden-sdk');
-  const { createGuardianFixture } = await import('./helpers/swap-fixture.ts');
-  const { client, state } = dynamicWallet(false);
-  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
-  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
-  t.after(() => binding.close());
-  const signer: AccountSigner = binding.signer;
-  assert.ok(signer.signCommitmentWithSignal);
-  const spend = signer.signCommitmentWithSignal;
-  const { session, controls, chain, device, secondId, receive, drafts, otherDraft, header, post } =
-    await createGuardianFixture(t, wrap ? wrap(spend) : spend);
-  controls.allowJournal = true;
-  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
-  drafts.delete(otherDraft.id);
-  const prepare = () => session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
-  return { session, state, header, post, prepare };
-}
-
-test('cancellation during each Dynamic wallet check identifies an unsigned claim only before signing', async t => {
-  const { ReviewCanceledError } = await import('@gotty/miden');
-  const { RpcClient } = await import('@miden-sdk/miden-sdk');
-  const { session, state, header, post, prepare } = await dynamicClaim(t);
-  const writes = post.mock.callCount();
-  let onHeight: (() => void) | undefined;
-  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
-    if (block === undefined) onHeight?.();
-    return header;
-  });
-  for (const boundary of [1, 2, 'accounts', 3, 'signed']) {
-    const review = await prepare();
-    const cancel = () => session.cancelReview(review.id);
-    let heights = 0, prompts = 0;
-    state.read = async () => {
-      if (boundary === 'accounts') cancel();
-      return state.addresses;
-    };
-    state.afterSignature = () => { prompts++; cancel(); };
-    await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
-      onHeight = () => { if (++heights === boundary) cancel(); };
-    }), error => {
-      assert.ok(error instanceof DOMException && error.name === 'AbortError');
-      if (boundary === 'signed') assert.ok(!(error instanceof ReviewCanceledError));
-      else {
-        assert.ok(error instanceof ReviewCanceledError, 'canceled at ' + boundary);
-        assert.equal(error.unsignedProposalId, review.id);
-      }
-      return true;
-    });
-    onHeight = undefined;
-    assert.equal(prompts, Number(boundary === 'signed'));
-    assert.equal(post.mock.callCount(), writes);
-  }
-});
-
-test('only the initial Dynamic account read can identify an unsigned claim', async t => {
-  const { ReviewPreflightError } = await import('@gotty/miden');
-  const { session, state, post, prepare } = await dynamicClaim(t);
-  const writes = post.mock.callCount();
-  const review = await prepare();
-  const offline = async () => { throw new Error('Account lookup unavailable'); };
-  const signed = t.mock.fn(() => { state.read = offline; });
-  state.afterSignature = signed;
-  state.read = offline;
-  await assert.rejects(session.authorize(review.id), error => {
-    assert.ok(error instanceof ReviewPreflightError);
-    assert.equal(error.code, 'review_wallet_unavailable');
-    assert.equal(error.unsignedProposalId, review.id);
-    return true;
-  });
-  assert.equal(signed.mock.callCount(), 0);
-
-  state.read = undefined;
-  // The same lookup now fails after signing, then before the next request.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await assert.rejects(session.authorize(review.id), error => {
-      assert.ok(error instanceof Error && !(error instanceof ReviewPreflightError));
-      assert.match(error.message, /Could not read the accounts/);
-      assert.match(error.message, /Check the status of any pending request before signing again/);
-      return true;
-    });
-    assert.equal(signed.mock.callCount(), 1);
-    assert.equal(post.mock.callCount(), writes);
-  }
-});
-
-test('a single refusal from the Dynamic spending prompt identifies the fresh proposal', async t => {
-  const { SpendingSignatureRejectedError } = await import('@gotty/miden');
-  const { session, state, post, prepare } = await dynamicClaim(t);
-  const review = await prepare();
-  const writes = post.mock.callCount();
-  state.signError = Object.assign(new Error('Declined'), { code: 4001 });
-  await assert.rejects(session.authorize(review.id), error => {
-    assert.ok(error instanceof SpendingSignatureRejectedError);
-    assert.equal(error.proposalId, review.id);
-    return true;
-  });
-  assert.equal(post.mock.callCount(), writes);
-});
-
-for (const failure of ['account read', 'refusal']) {
-  test('a delegated Dynamic ' + failure + ' cannot clear a signature lost in the same authorization', async t => {
-    const { ReviewExpiredError, SpendingSignatureRejectedError, WalletRequestError } = await import('@gotty/miden');
-    const { RpcClient } = await import('@miden-sdk/miden-sdk');
-    let delegatedAgain = false;
-    const { session, state, post, prepare, header } = await dynamicClaim(t, sign => async (...args) => {
-      await sign(...args);
-      // The wrapper loses the first result and delegates again. The second
-      // request cannot establish what happened to the first signature.
-      delegatedAgain = true;
-      return sign(...args);
-    });
-    const writes = post.mock.callCount();
-    const review = await prepare();
-    const signed = t.mock.fn(() => {
-      if (failure === 'refusal') state.signError = Object.assign(new Error('Declined'), { code: 4001 });
-    });
-    state.afterSignature = signed;
-    state.read = async () => {
-      if (delegatedAgain && failure === 'account read') throw new Error('Second account lookup unavailable');
-      return state.addresses;
-    };
-    await assert.rejects(session.authorize(review.id), error => {
-      assert.ok(error instanceof Error && !('unsignedProposalId' in error));
-      if (failure === 'refusal') {
-        assert.ok(error instanceof WalletRequestError && !(error instanceof SpendingSignatureRejectedError));
-      } else assert.match(error.message, /Could not read the accounts/);
-      return true;
-    });
-
-    assert.ok(review.expiresAt !== undefined);
-    t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) =>
-      block === undefined ? { blockNum: () => review.expiresAt } : header);
-    await assert.rejects(session.authorize(review.id), error => {
-      assert.ok(error instanceof ReviewExpiredError && !('unsignedProposalId' in error));
-      return true;
-    });
-    assert.equal(signed.mock.callCount(), 1);
-    assert.equal(post.mock.callCount(), writes);
-  });
-}
-
 test('the compiled Dynamic connector distinguishes a post-sign read refusal from loss of the wallet', async t => {
   const { connectEvmSigner } = await import('@gotty/miden');
   const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
-  const { client, state } = dynamicWallet(false);
+  const { client, state } = createDynamicProvider();
   const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
   const signal = new AbortController().signal;
   const first = await connectEvmSigner({ wallet, signal });
