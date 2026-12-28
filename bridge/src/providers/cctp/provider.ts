@@ -10,7 +10,7 @@ import { sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
-import { connect, deadline, quote, verifyFee } from './circle.ts';
+import { activeSourceBlock, connect, deadline, quote, verifyFee } from './circle.ts';
 import { delivery, readBurn } from './delivery.ts';
 import { callFor, cctpAbi, cctpRoutes, executor, handler, parse, sourceFor, spender, total, type Transfer } from './terms.ts';
 
@@ -74,8 +74,12 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
         message: deposit ? 'The Circle burn reverted.' : 'The USDC approval reverted.' };
       if (source) return delivery(services, signal, t, source);
     }
-    const [enough, until] = await Promise.all([approved(client, t), deadline(services, t, signal), verifyFee(client, t)]);
-    if (performance.now() >= until) return { ...pending, step: 'expired', message: 'Review a new Circle quote before sending.' };
+    const [enough, until, block] = await Promise.all([
+      approved(client, t), deadline(services, t, signal), activeSourceBlock(client, t), verifyFee(client, t),
+    ]);
+    if (block === undefined || performance.now() >= until) {
+      return { ...pending, step: 'expired', message: 'Review a new Circle quote before sending.' };
+    }
     if (approval && !enough) return { ...pending, step: 'expired', message: 'The allowance is too low. Review the amount and fee again.' };
     return { ...pending, step: enough ? 'deposit' : 'approve', details: details(t),
       message: enough ? 'Burn USDC and forward it through Arc to Miden.' : 'Approve the amount plus Circle’s USDC fee.' };
@@ -114,21 +118,22 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       signal.throwIfAborted();
       await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
-      const recheck = async () => {
-        const [chain, destination, enough] = await Promise.all([
-          client.getChainId(), arc.getChainId(), approved(client, t), preflight(arc, client, t), verifyFee(client, t),
+      const expired = () => new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
+      const checkSource = async () => {
+        const [chain, destination, enough, block] = await Promise.all([
+          client.getChainId(), arc.getChainId(), approved(client, t), activeSourceBlock(client, t),
+          preflight(arc, client, t), verifyFee(client, t),
         ]);
         if (chain !== call.chainId || destination !== arcTestnet.id) throw new BridgeError('Check the Circle Testnet networks.');
         if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
+        if (block === undefined) throw expired();
+        return block;
       };
-      const [afterBlock, until] = await Promise.all([
-        client.getBlockNumber({ cacheTime: 0 }), deadline(services, t, signal), recheck(),
-      ]);
+      const [afterBlock, until] = await Promise.all([checkSource(), deadline(services, t, signal)]);
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
-        signal, save, send, recheck,
-        checkDeadline() {
-          if (performance.now() >= until) throw new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
-        },
+        signal, save, send,
+        async recheck() { await checkSource(); },
+        checkDeadline() { if (performance.now() >= until) throw expired(); },
       }, hash => checkpoint(t, action, String(afterBlock), hash));
     },
   };

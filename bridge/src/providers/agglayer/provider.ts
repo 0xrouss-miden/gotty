@@ -101,6 +101,12 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     return allowance >= BigInt(record.amount) ? 'deposit' : allowance === 0n ? 'approve' : 'reset';
   }
 
+  async function requireTokenBalance(record: AgglayerRecord) {
+    const { token } = routeFor(record.route);
+    if (token && await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf',
+      args: [record.sender] }) < BigInt(record.amount)) throw new BridgeError('Insufficient Sepolia USDC.');
+  }
+
   async function check(record: AgglayerRecord, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
     const { state, recipient, amount, output } = record;
     const { token, faucetId } = routeFor(record.route);
@@ -183,13 +189,9 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
       const record = parse(input, input);
       if ((action !== 'deposit' && action !== 'approve' && action !== 'reset') ||
           (await check(record, signal)).step !== action) throw new BridgeError('Review the current Agglayer step.');
-      const { token } = routeFor(record.route);
       await validateRecipient(record.recipient);
       await network(true);
-      const amount = BigInt(record.amount);
-      if (token && await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [record.sender] }) < amount) {
-        throw new BridgeError('Insufficient Sepolia USDC.');
-      }
+      await requireTokenBalance(record);
       const call = Object.freeze(build(record, action));
       signal.throwIfAborted();
       await prepareWallet(record.sender, signal, call);
@@ -198,14 +200,16 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
       const after = String(await client.getBlockNumber({ cacheTime: 0 }));
       const { data } = await client.call({ account: call.from, to: call.to, data: call.data, value: call.value });
       if (action !== 'deposit' && data && data !== '0x' && BigInt(data) !== 1n) throw new BridgeError('USDC refused the approval.');
-      const recheck = async () => {
-        const [step] = await Promise.all([nextStep(record), network(true)]);
-        if (step !== action) throw new BridgeError('The allowance changed. Check this transfer again.');
-      };
-      await recheck();
       const gas = await client.estimateGas({ account: call.from, to: call.to, data: call.data, value: call.value });
       const price = await client.getGasPrice();
-      if (await client.getBalance({ address: call.from }) < call.value + gas * price) throw new BridgeError('Leave enough Sepolia ETH for gas.');
+      const recheck = async () => {
+        const [step, balance] = await Promise.all([
+          nextStep(record), client.getBalance({ address: call.from }), network(true), requireTokenBalance(record),
+        ]);
+        if (step !== action) throw new BridgeError('The allowance changed. Check this transfer again.');
+        if (balance < call.value + gas * price) throw new BridgeError('Leave enough Sepolia ETH for gas.');
+      };
+      await recheck();
       // Both reset and approve use ERC-20 approve. A wallet can edit either cap.
       const approvalHash = action === 'deposit' ? record.state?.hash : undefined;
       return dispatchPrepared<FundingRecord, FundingCall>(record, call, { ...submission, recheck }, hash =>

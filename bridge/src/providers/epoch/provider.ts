@@ -87,6 +87,8 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
     if (!deposit) {
       if (now() >= quoteDeadline(t)) return status(t, 'expired', 'Request a fresh Epoch quote before depositing.');
       const [lock, allowance] = await Promise.all([chain.lock(t), chain.allowance(t)]);
+      // The Compact expires on Sepolia even if the device clock is behind.
+      if (lock.timestamp >= BigInt(expires)) return status(t, 'expired', 'The Epoch intent expired. Request a new quote.');
       if (lock.balance !== 0n) {
         return status(t, 'pending', 'This token already has a Compact balance. Check the original lock first.');
       }
@@ -205,13 +207,15 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       const call = Object.freeze(walletCall(t, action));
       await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
+      if (funding) await chain.requireBalance(t);
       const afterBlock = await chain.simulate(t, action, call);
       if ((await check(t, signal)).step !== action) throw new BridgeError('The Epoch action changed. Review it again.');
       return dispatchPrepared(t, call, {
         signal, save, send,
         async recheck() {
           // Other intents can change the shared Compact lock while we wait for storage.
-          if ((await check(t, signal)).step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
+          const [current] = await Promise.all([check(t, signal), funding && chain.requireBalance(t)]);
+          if (current.step !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
         },
         checkDeadline() {
           if (funding && now() >= quoteDeadline(t)) throw new WalletRequestDeclinedError('The Epoch quote expired.');

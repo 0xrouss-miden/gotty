@@ -4,6 +4,7 @@ import { encodeFunctionData, erc20Abi, keccak256, toBytes, zeroAddress, zeroHash
 import { getClaimHash, getCompactTypehash } from '@epoch-protocol/epoch-commons-sdk';
 import { epochRoutes } from '../src/providers/epoch/provider.ts';
 import { BridgeError } from '../src/core/errors.ts';
+import { changeDuringDispatch } from './dispatch-fixture.ts';
 import { amount, arbiter, compact, fixture, recipient, sender, tag, word } from './epoch-fixture.ts';
 
 const witness = 'address tokenIn,uint256 tokenInAmount,address tokenOut,uint256 minTokenOut,uint256 destinationChainId,' +
@@ -163,6 +164,35 @@ test('Epoch keeps a wallet-adjusted reset as the approval after depositing and r
   await f.submit('deposit');
   assert.deepEqual(f.connect().evidence(f.load()), { depositAttempted: true, sourceHash: word(2), approvalHash: word(1) });
   assert.equal((await f.check()).approvalHash, word(1));
+});
+
+test('Epoch treats the Compact as expired when Sepolia reaches its deadline before the local clock', async () => {
+  const { begin, state, check, submit } = fixture();
+  const draft = await begin();
+  state.timestamp = (draft.state as { expires: number }).expires;
+  for (const action of ['approve', 'deposit'] as const) {
+    state.allowance = action === 'deposit' ? amount : 0n;
+    assert.equal((await check()).step, 'expired');
+    await assert.rejects(submit(action), BridgeError);
+  }
+  assert.equal(state.calls.length, 0);
+});
+
+test('Epoch stops if the Compact expires on Sepolia or the source balance falls before broadcast', async () => {
+  for (const stage of ['prepare', 'attempt', 'signed'] as const) {
+    for (const reason of ['expiry', 'balance']) {
+      const { begin, state, submit, options, load, connect } = fixture();
+      const draft = await begin();
+      state.allowance = amount;
+      const changes = changeDuringDispatch(options.save, stage, word(1), () => {
+        if (reason === 'expiry') state.timestamp = (draft.state as { expires: number }).expires;
+        else state.balance = amount - 1n;
+      });
+      await assert.rejects(submit('deposit', changes), BridgeError);
+      if (stage === 'signed') assert.equal(connect().evidence(load()).sourceHash, word(1));
+      else assert.deepEqual(load(), draft);
+    }
+  }
 });
 
 test('Epoch rechecks quote expiry after wallet preparation', async t => {

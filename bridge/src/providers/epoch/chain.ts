@@ -109,12 +109,14 @@ export function epochChain(services: FundingServices) {
     return result;
   }
 
+  async function requireBalance(t: EpochRecord) {
+    const balance = await client.readContract({ address: routeFor(t.route).token, abi: erc20Abi,
+      functionName: 'balanceOf', args: [t.sender] });
+    if (balance < BigInt(t.amount)) throw new BridgeError('Insufficient Sepolia token balance for this Epoch transfer.');
+  }
+
   async function simulate(t: EpochRecord, action: WalletAction, call: FundingCall) {
     const { token } = routeFor(t.route);
-    if (action !== 'recover' && action !== 'withdraw') {
-      const balance = await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [t.sender] });
-      if (balance < BigInt(t.amount)) throw new BridgeError('Insufficient Sepolia token balance for this Epoch transfer.');
-    }
     const afterBlock = String(await client.getBlockNumber({ cacheTime: 0 }));
     const { data } = await client.call({ account: call.from, to: call.to, data: call.data, value: call.value });
     if (!data || !isHash(data) || (action === 'recover' ? BigInt(data) === 0n :
@@ -133,5 +135,5 @@ export function epochChain(services: FundingServices) {
     }
   }
 
-  return { network, lock, allowance, registered, receipt, simulate, missing };
+  return { network, lock, allowance, registered, receipt, requireBalance, simulate, missing };
 }

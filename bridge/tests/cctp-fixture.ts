@@ -37,6 +37,7 @@ export function fixture(index = 1) {
   const { token: usdc, domain } = route;
   const state = {
     chain, arc, balance: amount + fee, fee, feeToken: usdc, allowance: 0n, executorPaused: false, handlerPaused: false, approveResult: true,
+    block: 10, timestamp: 1_792_663_826,
     expiry: index === 0 ? { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 } : { mode: 'TIMESTAMP', expiresAt: 1_792_663_946 },
     quote: {} as Record<string, unknown>, validation: {} as Record<string, unknown>, secondsRemaining: 120,
     approved: false, deposited: false, reverted: false, badCalldata: false, offline: false, indexed: false,
@@ -70,7 +71,9 @@ export function fixture(index = 1) {
       const [arg] = params;
       const isArc = network.id === 5042002;
       if (method === 'eth_chainId') return toHex(isArc ? arc.chain : state.chain);
-      if (method === 'eth_blockNumber') return state.approved ? '0xb' : '0xa';
+      const number = toHex(state.block + Number(state.approved));
+      if (method === 'eth_blockNumber') return number;
+      if (method === 'eth_getBlockByNumber') return { number, timestamp: toHex(state.timestamp), transactions: [] };
       if (method === 'eth_call') {
         const { data, to } = arg as { data: Hex; to: Address };
         if (isArc) {

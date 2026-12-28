@@ -24,7 +24,8 @@ function fixture(asset = 0, getHeight = async () => 20) {
   const route = agglayerRoutes[asset];
   const token = getAddress(route.token ?? zeroAddress);
   let saved: FundingRecord;
-  const state = { allowed: 0n, paused: false, block: 1n, wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
+  const state = { allowed: 0n, balance: amount, native: amount * 2n, paused: false, block: 1n,
+    wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
   const id = pad('0x51');
   const services: AgglayerServices = {
     getHeight() { assert.equal(this, services); return getHeight(); },
@@ -39,7 +40,7 @@ function fixture(asset = 0, getHeight = async () => 20) {
       switch (method) {
         case 'eth_chainId': return toHex(11155111);
         case 'eth_blockNumber': return toHex(state.block);
-        case 'eth_getBalance': return toHex(amount * 2n);
+        case 'eth_getBalance': return toHex(state.native);
         case 'eth_estimateGas': return '0x40000';
         case 'eth_gasPrice': return '0x100';
         case 'eth_call': {
@@ -47,7 +48,7 @@ function fixture(asset = 0, getHeight = async () => 20) {
           switch (data.slice(0, 10)) {
             case '0x15064c96': return pad(toHex(state.paused));
             case '0xdd62ed3e': return pad(toHex(state.allowed));
-            case '0x70a08231': return pad(toHex(amount));
+            case '0x70a08231': return pad(toHex(state.balance));
             case '0x095ea7b3': return pad('0x01');
             default: return '0x';
           }
@@ -156,6 +157,24 @@ test('older Agglayer deposits reopen without an approval hash and only token dep
     { ...saved, state: { ...saved.state, approvalHash: 'invalid' } },
     { ...saved, state: { action: 'approve', after: '1', approvalHash } },
   ]) assert.throws(() => bridge.parse(invalid, input), /checkpoint/);
+});
+
+test('Agglayer rechecks Sepolia gas and token balances before dispatch and local broadcast', async () => {
+  for (const asset of [0, 1]) {
+    for (const stage of ['prepare', 'attempt', 'signed'] as const) {
+      const { bridge, options, start, resume, state } = fixture(asset);
+      state.allowed = amount;
+      const draft = await start();
+      const hash = pad('0x03');
+      const changes = changeDuringDispatch(options.save, stage, hash, () => {
+        if (asset === 0) state.native = amount;
+        else state.balance = amount - 1n;
+      });
+      await assert.rejects(bridge.submit(draft, 'deposit', { ...options, ...changes }), /Sepolia ETH|Sepolia USDC/);
+      if (stage === 'signed') assert.equal(bridge.evidence(resume()).sourceHash, hash);
+      else assert.deepEqual(resume(), draft);
+    }
+  }
 });
 
 test('Agglayer rechecks the allowance after saving a reset, approval or deposit', async () => {

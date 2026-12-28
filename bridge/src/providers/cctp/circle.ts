@@ -1,4 +1,5 @@
 import { createPublicClient, http, isAddressEqual, pad, type Chain, type PublicClient } from 'viem';
+import { arbitrumSepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { prepareArcDeposit } from '../arc/terms.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
@@ -6,6 +7,7 @@ import type { FundingRequest, FundingServices } from '../../core/types.ts';
 import { arcDomain, burn, cctpAbi, executor, hook, object, parse, parseExpiry, sourceFor, spender, type Transfer } from './terms.ts';
 
 export const iris = 'https://iris-api-sandbox.circle.com/v2';
+const minimumSeconds = 30;
 
 export async function connect(services: FundingServices, chain: Chain, signal: AbortSignal): Promise<PublicClient> {
   signal.throwIfAborted();
@@ -36,6 +38,19 @@ export async function verifyFee(client: PublicClient, t: Transfer) {
   }
 }
 
+// A newer source block can invalidate a previously successful Iris check.
+// On Arbitrum the RPC's L2 height and the contract's block clock differ.
+export async function activeSourceBlock(client: PublicClient, t: Transfer) {
+  const { expiry } = t.state;
+  if (expiry.mode === 'TIMESTAMP') {
+    const block = await client.getBlock();
+    return block.timestamp + BigInt(minimumSeconds) < BigInt(expiry.expiresAt) ? block.number : undefined;
+  }
+  const height = await client.getBlockNumber({ cacheTime: 0 });
+  if (sourceFor(t.route).chain.id !== arbitrumSepolia.id && height >= BigInt(expiry.expiresAtBlock)) return;
+  return height;
+}
+
 // Circle checks the source-chain tip. A block time estimate and the host clock
 // cannot establish claimability. Charge validation and storage latency to the window.
 export async function deadline(services: FundingServices, t: Transfer, signal: AbortSignal) {
@@ -60,7 +75,7 @@ export async function deadline(services: FundingServices, t: Transfer, signal: A
   if (claimable === false && expired === true && secondsRemaining === 0 &&
       failedChecks.length === 1 && failedChecks[0] === 'QUOTE_EXPIRED') return -Infinity;
   if (claimable !== true || expired !== false || failedChecks.length) throw new BridgeError('Circle rejected this quote.');
-  return started + (secondsRemaining - 30) * 1000;
+  return started + (secondsRemaining - minimumSeconds) * 1000;
 }
 
 export async function quote(services: FundingServices, request: FundingRequest, signal: AbortSignal) {
@@ -79,9 +94,10 @@ export async function quote(services: FundingServices, request: FundingRequest, 
       typeof issuedAt !== 'number' || !Number.isSafeInteger(issuedAt) || issuedAt <= 0 ||
       (expiry.mode === 'TIMESTAMP' && expiry.expiresAt <= issuedAt)) throw new BridgeError('Invalid Circle quote terms.');
   const t = parse({ route, sender, recipient, amount, output: amount, state: { signedQuote, fee, expiry } }, { sender, recipient });
-  await verifyFee(await connect(services, chain, signal), t);
-  const until = await deadline(services, t, signal);
+  const client = await connect(services, chain, signal);
+  await verifyFee(client, t);
+  const [until, block] = await Promise.all([deadline(services, t, signal), activeSourceBlock(client, t)]);
   signal.throwIfAborted();
-  if (performance.now() >= until) throw new BridgeError('Circle’s quote expires too soon. Request a new quote.');
+  if (block === undefined || performance.now() >= until) throw new BridgeError('Circle’s quote expires too soon. Request a new quote.');
   return t;
 }

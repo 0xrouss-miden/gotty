@@ -227,6 +227,42 @@ test('Circle rechecks the allowance including the fee after each checkpoint', as
   }
 });
 
+test('a stale Circle validation cannot override an expired source block or timestamp', async () => {
+  for (const index of [0, 1]) {
+    const { state, quote, check, submit } = fixture(index);
+    await quote();
+    if (index === 0) state.block = 801;
+    else state.timestamp = 1_792_663_946 - 30;
+    assert.equal((await check()).step, 'expired');
+    await assert.rejects(submit('approve'), BridgeError);
+    await assert.rejects(quote(), /expires/);
+    assert.equal(state.calls.length, 0);
+
+    for (const stage of ['prepare', 'attempt', 'signed'] as const) {
+      const f = fixture(index);
+      const draft = await f.quote();
+      f.state.allowance = total;
+      const changes = changeDuringDispatch(f.options.save, stage, depositHash, () => {
+        if (index === 0) f.state.block = 800;
+        else f.state.timestamp = 1_792_663_946;
+      });
+      await assert.rejects(f.submit('deposit', { ...f.options, ...changes }), /expires/);
+      if (stage === 'signed') assert.equal(f.connect().evidence(f.load()).sourceHash, depositHash);
+      else assert.deepEqual(f.load(), draft);
+    }
+  }
+});
+
+test('Arbitrum uses Circle validation for block deadlines independent of the L2 block number', async () => {
+  const { state, quote, check } = fixture(2);
+  state.expiry = { mode: 'BLOCK_NUMBER', expiresAtBlock: 800 };
+  state.block = 9000;
+  await quote();
+  assert.equal((await check()).step, 'approve');
+  state.secondsRemaining = 0;
+  assert.equal((await check()).step, 'expired');
+});
+
 test('quote headroom includes the last validation and storage round trip', async context => {
   let elapsed = 0;
   context.mock.method(performance, 'now', () => elapsed);
