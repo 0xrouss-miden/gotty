@@ -208,7 +208,11 @@ test('a cached or partial Agglayer scan cannot move the checkpoint across a relo
   // Saving the first cached reply must never make that same mint eligible.
   const staleOrIncomplete: AgglayerScan[] = [
     cached, cached, { from: 24 }, { from: 24, noteId: id, block: 25 },
-    { from: 27, noteId: id, block: 24 }, { from: 27, noteId: id }, { from: 27, block: 26 },
+    { from: 27, noteId: id, block: 24 },
+    // @ts-expect-error A mint needs its inclusion block, even if a JavaScript callback omits it.
+    { from: 27, noteId: id },
+    // @ts-expect-error An inclusion block alone cannot identify the mint.
+    { from: 27, block: 26 },
     { from: 27, noteId: id, block: 0x100000000 }, { from: 27, noteId: '0x42', block: 26 },
   ];
   for (const result of staleOrIncomplete) {

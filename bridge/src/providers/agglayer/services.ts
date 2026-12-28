@@ -14,7 +14,9 @@ export interface AgglayerExit {
 }
 
 /** Keep the first block still to check in `from`. Report a mint with both its note ID and inclusion block. */
-export type AgglayerScan = { from: number; noteId?: Hex; block?: number };
+export type AgglayerScan =
+  | { from: number; noteId?: never; block?: never }
+  | { from: number; noteId: Hex; block: number };
 
 export interface AgglayerServices extends FundingServices {
   getHeight?: () => Promise<number>;
