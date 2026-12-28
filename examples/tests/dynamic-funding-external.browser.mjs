@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { arcKey, newArcFixture } from './dynamic/funding-fixture.mjs';
 
-async function externalFunding(t) {
-  const fixture = await newArcFixture(t);
+async function externalFunding(t, options) {
+  const fixture = await newArcFixture(t, options);
   await fixture.button('Review deposit').click();
   await fixture.button('Approve USDC').waitFor();
   return fixture;
@@ -222,8 +222,7 @@ for (const wallet of ['WalletConnect', 'MetaMask']) {
 }
 
 test('hash guidance disappears when polling verifies the original approval or deposit', async t => {
-  const { page, button, prompts } = await externalFunding(t);
-  await page.clock.install();
+  const { page, button, prompts } = await externalFunding(t, { mockClock: true });
   const input = page.getByLabel('Original Arc transaction hash');
   async function invalidHash(value, message) {
     await input.fill(value);
@@ -261,8 +260,7 @@ test('hash guidance disappears when polling verifies the original approval or de
 });
 
 test('polling clears a lost wallet reply only after the deposit is recovered', async t => {
-  const { page, button, prompts } = await externalFunding(t);
-  await page.clock.install();
+  const { page, button, prompts } = await externalFunding(t, { mockClock: true });
   await button('Approve USDC').click();
   await page.getByText(/Waiting for the original USDC approval/).waitFor();
   await page.evaluate(() => { sessionStorage.approved = 'yes'; });

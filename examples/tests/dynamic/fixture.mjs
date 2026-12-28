@@ -17,9 +17,12 @@ export async function dynamicContext(t, { phone } = {}) {
   return { context, origin: host.origin };
 }
 
-export async function dynamicFixture(t, options) {
-  const { context, origin } = await dynamicContext(t, options);
+export async function dynamicFixture(t, { phone, mockClock = false } = {}) {
+  const { context, origin } = await dynamicContext(t, { phone });
   const page = await context.newPage();
+  // Installing the clock can briefly expose time zero. Do it before the app
+  // starts so a concurrent status read cannot expire a valid quote.
+  if (mockClock) await page.clock.install();
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
   page.on('console', message => { if (message.type() === 'error') faults.push(message.text()); });

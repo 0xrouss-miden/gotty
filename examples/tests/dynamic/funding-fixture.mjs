@@ -7,8 +7,8 @@ export const arcKey = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + rec
 export const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
 export const delivered = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
 
-export async function newArcFixture(t) {
-  const { page, origin, button } = await dynamicFixture(t);
+export async function newArcFixture(t, options) {
+  const { page, origin, button } = await dynamicFixture(t, options);
   page.setDefaultTimeout(7500);
   const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
   await page.goto(origin + '?external&bridge');
@@ -52,8 +52,10 @@ export async function savedArcFixture(t, embedded = false) {
 
 // Keep the real browser adapters and storage across reloads. The Node fixtures
 // own just the simulated chain, provider API and wallet responses.
-export async function sepoliaFunding(t, fixture, { embedded = false, phone, send = () => assert.fail('Unexpected wallet request') } = {}) {
-  const { page, origin, button, challenge } = await dynamicFixture(t, { phone });
+export async function sepoliaFunding(t, fixture, {
+  embedded = false, send = () => assert.fail('Unexpected wallet request'), ...options
+} = {}) {
+  const { page, origin, button, challenge } = await dynamicFixture(t, options);
   const { services, input } = fixture;
   const dialog = page.getByRole('dialog', { name: 'Fund account' });
   page.setDefaultTimeout(15000);

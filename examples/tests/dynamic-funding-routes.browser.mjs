@@ -226,8 +226,7 @@ for (const provider of ['Circle', 'Epoch']) {
 
 test('an open Epoch deposit review expires without sending or losing the confirmed approval', async t => {
   const f = epochFixture();
-  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send });
-  await page.clock.install();
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send, mockClock: true });
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
   f.state.block++;
@@ -282,10 +281,10 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
   assert.equal(state.calls.length, 2);
 });
 
-async function epochDeposit(t, phone) {
+async function epochDeposit(t, options) {
   const f = epochFixture();
   const { state } = f;
-  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send, phone });
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { ...options, send: f.options.send });
   await dialog.getByText('0.991855 USDC', { exact: true }).waitFor();
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
@@ -301,7 +300,7 @@ async function epochDeposit(t, phone) {
 
 test('View deposit stays under the pointer when the saved Epoch status arrives on a phone', async t => {
   const phone = { width: 390, height: 800 };
-  const { page, button, state } = await epochDeposit(t, phone);
+  const { page, button, state } = await epochDeposit(t, { phone });
   await page.reload();
   assert.equal(await page.evaluate(() => window.innerWidth), phone.width);
   await page.evaluate(() => {
@@ -349,8 +348,7 @@ async function holdAction(page, button, gesture) {
 
 for (const gesture of ['mouse', 'keyboard', 'touch']) {
   test('a ' + gesture + ' press on Submit to Epoch cannot start the withdrawal delay after expiry', async t => {
-    const { page, button, dialog, reload, state } = await epochDeposit(t);
-    await page.clock.install();
+    const { page, button, dialog, reload, state } = await epochDeposit(t, { mockClock: true });
     await reload();
     const submit = button('Submit to Epoch');
     const recover = button('Start withdrawal delay');

@@ -56,7 +56,7 @@ for (const provider of ['Circle', 'Epoch']) {
   for (const stage of ['gas review', 'verification']) {
     test(provider + ' expiry during embedded ' + stage + ' stops before requesting a code or signature', async t => {
       const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
-      const { page, button, challenge } = await sepoliaFunding(t, f, { embedded: true });
+      const { page, button, challenge } = await sepoliaFunding(t, f, { embedded: true, mockClock: true });
       const requests = [];
       await page.route(sepolia.rpcUrls.default.http[0] + '/**', async route => {
         const { method, id } = route.request().postDataJSON();
@@ -64,7 +64,6 @@ for (const provider of ['Circle', 'Epoch']) {
         const results = { ...gasEstimate, eth_chainId: '0xaa36a7', eth_getTransactionCount: '0x1' };
         await route.fulfill({ json: { id, jsonrpc: '2.0', result: results[method] } });
       });
-      await page.clock.install();
       await page.evaluate(() => { window.setup.signingMethod = 'email'; });
       await button('Approve USDC').click();
       await button('Sign approval').waitFor();

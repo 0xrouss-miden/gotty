@@ -101,8 +101,7 @@ test('a failed delivery write keeps the deposit and lets a status read retry wit
 
 for (const stage of ['deposit', 'delivery']) {
   test('a lost wallet reply and a failed ' + stage + ' write stay visible until each is resolved', async t => {
-    const { page, button, prompts } = await newArcFixture(t);
-    await page.clock.install();
+    const { page, button, prompts } = await newArcFixture(t, { mockClock: true });
     await page.evaluate(() => { sessionStorage.approved = 'yes'; });
     await button('Review deposit').click();
     await button('Deposit USDC').click();
