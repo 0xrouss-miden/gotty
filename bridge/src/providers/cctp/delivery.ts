@@ -5,7 +5,7 @@ import {
 import { arcTestnet } from '../../chains.ts';
 import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { canonicalHash, isHash, isTransactionHash } from '../../core/validation.ts';
+import { canonicalHash, isHash, isMidenBlock, isTransactionHash } from '../../core/validation.ts';
 import { logsAt, transferHashes } from '../../core/source-receipt.ts';
 import { arcNoteId, readNonce } from '../arc/attestation.ts';
 import { readNoteBlock } from '../../miden/note-inclusion.ts';
@@ -100,6 +100,6 @@ export async function delivery(services: FundingServices, signal: AbortSignal, t
   signal.throwIfAborted();
   const block = await (services.getNoteBlock?.(noteId, signal) ?? readNoteBlock(noteId, services.midenRpcUrl ?? 'https://rpc.testnet.miden.io', signal));
   if (block === undefined) return { ...pending, message: 'Waiting for Miden to include the USDCx note.' };
-  if (!Number.isSafeInteger(block) || block < 0 || block > 0xffffffff) throw new BridgeError('Invalid Miden inclusion block.');
+  if (!isMidenBlock(block)) throw new BridgeError('Invalid Miden inclusion block.');
   return { ...pending, step: 'delivered', noteId, block, message: 'Your public USDCx note is ready to claim.' };
 }

@@ -8,7 +8,7 @@ import {
 } from './terms.ts';
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { canonicalHash, isTransactionHash } from '../../core/validation.ts';
+import { canonicalHash, isMidenBlock, isTransactionHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
@@ -127,7 +127,7 @@ export function createArcBridge(services: ArcServices = {}) {
     signal.throwIfAborted();
     const block = await noteBlock(noteId, signal);
     if (block === undefined) return { step: 'delivering', transfer, noteId };
-    if (!Number.isSafeInteger(block) || block < 0 || block > 0xffffffff) throw new BridgeError('Invalid Miden inclusion block.');
+    if (!isMidenBlock(block)) throw new BridgeError('Invalid Miden inclusion block.');
     return { step: 'delivered', transfer, noteId, block };
   }
 

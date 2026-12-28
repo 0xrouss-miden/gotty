@@ -13,6 +13,7 @@ export interface AgglayerExit {
   output: bigint;
 }
 
+/** Keep the first block still to check in `from`. Report a mint with both its note ID and inclusion block. */
 export type AgglayerScan = { from: number; noteId?: Hex; block?: number };
 
 export interface AgglayerServices extends FundingServices {

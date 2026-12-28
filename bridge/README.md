@@ -83,6 +83,8 @@ When two identical deposits could share a search window, pass `{ discoverArcDepo
 
 The Sepolia bridge accepts native ETH and an 18-decimal test USDC. Miden uses eight decimals for both. Amounts with more than eight fractional digits are rejected. The adapter verifies the source call and exit event, scans Miden from a checkpoint taken before deposit, matches the claim’s index, path and leaf, and checks consumption and inclusion of the exact resulting mint note. A missing hash needs the original Sepolia transaction from your wallet.
 
+If you supply a custom `scan` callback, start at `from` inclusive. Return the first block still to check in `from`, keeping the earliest unresolved claim in range. For a confirmed mint, return both `noteId` and its inclusion `block`. A stale cursor or incomplete mint leaves the saved checkpoint unchanged.
+
 Public services receive addresses, transfer details, hashes or note IDs as required for the selected route. You can inject a per-chain viem transport, Miden RPC URL and read callbacks through `FundingServices`. The transport callback receives the read-only `FundingChain` from the route catalog. Import both types from `@gotty/bridge`.
 
 The provider captures these options when you create it. Create a new provider to change the network or deposit discovery policy. A network reset or contract change requires reviewing the pinned routes and fixtures.

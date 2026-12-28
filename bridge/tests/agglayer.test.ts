@@ -5,7 +5,7 @@ import {
   erc20Abi, getAddress, keccak256, pad, parseAbi, toHex, zeroAddress, zeroHash, type Hex,
 } from 'viem';
 import {
-  agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerServices,
+  agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerScan, type AgglayerServices,
 } from '../src/providers/agglayer/provider.ts';
 import { agglayerMint } from '../src/providers/agglayer/mint-scan.ts';
 import { fundingProvider } from '../src/index.ts';
@@ -188,6 +188,43 @@ test('a late Agglayer mint must be at or beyond the saved scan cursor', async ()
 
   state.mintBlock = 25;
   const delivered = await bridge.check(resume(), signal);
+  assert.equal(delivered.step, 'delivered');
+  assert.equal(delivered.noteId, id);
+  assert.equal(delivered.block, 25);
+  assert.equal(state.attempts.length, 1);
+});
+
+test('a cached or partial Agglayer scan cannot move the checkpoint across a reload', async () => {
+  const { input, options, start, resume, services, id, state } = fixture();
+  const cached = { from: 24, noteId: id, block: 24 };
+  let reply: AgglayerScan = cached;
+  const provider = await fundingProvider(input.route, {
+    transport: services.transport,
+    async getHeight() { return 25; },
+    async scan() { return reply; },
+  });
+  await provider.submit(await start(), 'deposit', options);
+  const original = resume();
+  // Saving the first cached reply must never make that same mint eligible.
+  const staleOrIncomplete: AgglayerScan[] = [
+    cached, cached, { from: 24 }, { from: 24, noteId: id, block: 25 },
+    { from: 27, noteId: id, block: 24 }, { from: 27, noteId: id }, { from: 27, block: 26 },
+    { from: 27, noteId: id, block: 0x100000000 }, { from: 27, noteId: '0x42', block: 26 },
+  ];
+  for (const result of staleOrIncomplete) {
+    reply = result;
+    const saved = resume();
+    const status = await provider.check(saved, signal);
+    assert.equal(status.step, 'pending');
+    await options.save(status.transfer, saved);
+    assert.deepEqual(resume(), original);
+  }
+  for (const from of [-1, 25.5, NaN, 0x100000000]) {
+    reply = { from };
+    await assert.rejects(provider.check(resume(), signal), /Invalid Agglayer scan cursor/);
+  }
+  reply = { from: 25, noteId: id, block: 25 };
+  const delivered = await provider.check(resume(), signal);
   assert.equal(delivered.step, 'delivered');
   assert.equal(delivered.noteId, id);
   assert.equal(delivered.block, 25);

@@ -5,7 +5,7 @@ import {
 import { agglayerRoutes } from '../../catalog.ts';
 import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash, isTransactionHash, maxMidenAmount } from '../../core/validation.ts';
+import { isHash, isMidenBlock, isTransactionHash, maxMidenAmount } from '../../core/validation.ts';
 import { logsAt, sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
@@ -53,8 +53,7 @@ function readAttempt(value: unknown, token?: Address): Attempt | null {
   if (typeof after !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(after) || (hash !== undefined && !isHash(hash))) throw invalid();
   const checkpoint = { after, ...(isTransactionHash(hash) && { hash }) };
   if (action === 'deposit') {
-    if (typeof from !== 'number' || !Number.isInteger(from) || from < 0 || from > 0xffffffff ||
-        (approvalHash !== undefined && (!token || !isHash(approvalHash)))) throw invalid();
+    if (!isMidenBlock(from) || (approvalHash !== undefined && (!token || !isHash(approvalHash)))) throw invalid();
     return Object.freeze({ action, ...checkpoint, from, ...(isTransactionHash(approvalHash) && { approvalHash }) });
   }
   if (!token || (action !== 'approve' && action !== 'reset') || from !== undefined || approvalHash !== undefined) throw invalid();
@@ -144,13 +143,17 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
         const pending = { ...waiting, message: 'Waiting for the exact Agglayer mint note on Miden.' };
         if (recoveredHash) return pending;
         signal.throwIfAborted();
-        const result = await scan({ amount: event.amount, destination: event.destinationAddress, token: event.originAddress,
+        const { from, noteId, block } = await scan({ amount: event.amount, destination: event.destinationAddress, token: event.originAddress,
           metadata: event.metadata, count: event.depositCount, recipient, faucetId, output: BigInt(output) }, state.from, signal);
-        if (isHash(result.noteId) && result.block !== undefined && Number.isInteger(result.block) &&
-            result.block >= state.from && result.block <= 0xffffffff) {
-          return { ...pending, step: 'delivered', noteId: result.noteId, block: result.block, message: 'Your Agglayer note arrived.' };
+        // A cached reply must not rewind the next scan. Incomplete mint
+        // evidence cannot establish that the intervening blocks were empty.
+        if (!isMidenBlock(from)) throw new BridgeError('Invalid Agglayer scan cursor.');
+        if (from < state.from) return pending;
+        if (noteId !== undefined || block !== undefined) {
+          if (!isHash(noteId) || !isMidenBlock(block) || block < state.from) return pending;
+          return { ...pending, step: 'delivered', noteId, block, message: 'Your Agglayer note arrived.' };
         }
-        return { ...pending, transfer: parse({ ...record, state: { ...state, from: result.from } }, record) };
+        return { ...pending, transfer: parse({ ...record, state: { ...state, from } }, record) };
       } else if (recoveredHash) {
         // Check the allowance on the next read, after the host saves the hash.
         return { ...waiting, message: 'Sepolia confirmed the transaction. Checking the token allowance.' };
