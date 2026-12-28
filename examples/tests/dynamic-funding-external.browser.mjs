@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dynamicFixture } from './dynamic/fixture.mjs';
-import { arcKey } from './dynamic/funding-fixture.mjs';
+import { arcKey, newArcFixture } from './dynamic/funding-fixture.mjs';
 
 async function externalFunding(t) {
-  const { page, origin, button } = await dynamicFixture(t);
-  page.setDefaultTimeout(7500);
-  const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
-  await page.goto(origin + '?external&bridge');
-  await button('Connect to Miden').click();
-  await button('Fund account').click();
-  await page.getByLabel('Amount (USDC)').fill('1');
-  await button('Review deposit').click();
-  await button('Approve USDC').waitFor();
-  return { page, button, prompts };
+  const fixture = await newArcFixture(t);
+  await fixture.button('Review deposit').click();
+  await fixture.button('Approve USDC').waitFor();
+  return fixture;
 }
 
 for (const stage of ['preparation', 'final access', 'permission']) {
@@ -227,6 +220,45 @@ for (const wallet of ['WalletConnect', 'MetaMask']) {
     assert.equal(await button('Approve USDC').count(), 0);
   });
 }
+
+test('hash guidance disappears when polling verifies the original approval or deposit', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  await page.clock.install();
+  const input = page.getByLabel('Original Arc transaction hash');
+  async function invalidHash(value, message) {
+    await input.fill(value);
+    await button('Recover from hash').click();
+    await message.waitFor();
+    await page.clock.fastForward(6_100);
+    assert.equal(await message.isVisible(), true);
+  }
+
+  await button('Approve USDC').click();
+  const invalid = page.getByText('Enter the confirmed transaction hash.');
+  await invalidHash('invalid', invalid);
+  await page.evaluate(() => { window.testBridgeRpc = async () => { throw new Error('RPC offline'); }; });
+  await page.clock.fastForward(6_100);
+  await page.getByText(/Could not verify the saved transfer/).waitFor();
+  assert.equal(await input.count(), 0);
+  assert.equal(await invalid.count(), 0);
+  await page.evaluate(() => { delete window.testBridgeRpc; sessionStorage.approved = 'yes'; });
+  await page.clock.fastForward(6_100);
+  await button('Deposit USDC').waitFor();
+  assert.equal(await input.count(), 0);
+  assert.equal(await invalid.count(), 0);
+
+  await button('Deposit USDC').click();
+  const incomplete = page.getByText('Enter the missing Arc transaction hash.');
+  await invalidHash('0x1234', incomplete);
+  await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
+  await page.clock.fastForward(6_100);
+  await page.getByText(/Waiting for Circle’s attestation/).waitFor();
+  assert.equal(await input.count(), 0);
+  assert.equal(await incomplete.count(), 0);
+  await page.clock.fastForward(6_100);
+  await button('Review claim').waitFor();
+  assert.deepEqual(await prompts(), ['approve', 'deposit']);
+});
 
 test('polling clears a lost wallet reply only after the deposit is recovered', async t => {
   const { page, button, prompts } = await externalFunding(t);

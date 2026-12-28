@@ -81,7 +81,7 @@ export default function FundAccount(props: FundAccountProps) {
           editable={editable} disabled={disabled} feeMissing={feeMissing}
           gas={gas} finish={funding.finish} submit={funding.submit} requestAccess={funding.requestAccess} />
         {step === 'settled' && <p>Check the issuer and amount in Notes to claim. Closing tracking clears this deposit from this browser.</p>}
-        {(done || step === 'reverted' || step === 'refunded' || step === 'settled') &&
+        {funding.terminal &&
           <button className="button primary" disabled={disabled} onClick={funding.finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
       </>}
       {archiveTarget !== undefined && <ArchiveTransfer key={archiveId} unreadable={unreadable} disabled={disabled} archive={funding.archive}>

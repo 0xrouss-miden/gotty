@@ -8,7 +8,8 @@ import { fundingWallet } from './dynamic-wallet.ts';
 import { sameTransfer } from './transfer-record.ts';
 import type { FundingWallet } from './wallet-preparation.ts';
 import {
-  archiveFunding, finishFunding, fundingKey, hasFunding, requireCurrent, restoreFunding, saveFunding, submitFunding, withFundingPrompt,
+  archiveFunding, finishFunding, fundingKey, fundingStorageWarning, hasFunding, requireCurrent, restoreFunding,
+  saveFunding, submitFunding, withFundingPrompt,
 } from './transfer-journal.ts';
 import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
 
@@ -24,7 +25,8 @@ export type FundingOptions = {
 };
 
 export type GasReview = { fee: bigint; finish: (approved: boolean) => void };
-type FundingFailure = { message: string; submission?: FundingRecord; access?: FundingAccessRequired };
+type FailureContext = { submission?: FundingRecord; hashRecovery?: boolean };
+type FundingFailure = FailureContext & { message: string; access?: FundingAccessRequired };
 
 function sourceAmount(input: string, route: FundingRoute) {
   const decimals = route.provider === 'agglayer' ? route.destinationDecimals : route.decimals;
@@ -58,8 +60,9 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
 
   const step = status?.step;
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
-  const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'retryClaim', 'inHistory'].includes(step);
-  const archiveTarget = canArchive ? status : unreadable;
+  const terminal = step === 'claimed' || step === 'reverted' || step === 'refunded' || step === 'settled';
+  // An unresolved deposit can be set aside without paying for a withdrawal or clearing a missing wallet reply.
+  const archiveTarget = status && !editable && !terminal ? status : unreadable;
 
   // Storage can change while polling is paused for another review.
   useEffect(() => {
@@ -85,10 +88,14 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       setView(view);
       const { status } = view;
       const step = status?.step;
-      // Only a verified change to the saved transfer resolves a lost reply.
-      // An expired quote can change the step while leaving the draft intact.
-      if (status && step !== 'pending' && step !== 'unverified') {
-        setFailure(previous => previous?.submission && !sameTransfer(previous.submission, status.transfer) ? undefined : previous);
+      if (status) {
+        setFailure(previous => {
+          // A hash error only applies while the provider offers the recovery form.
+          if (previous?.hashRecovery && !status.recoverHash) return undefined;
+          if (!previous?.submission || step === 'pending' || step === 'unverified') return previous;
+          // An expired quote can change the step without resolving a lost wallet reply.
+          return sameTransfer(previous.submission, status.transfer) ? previous : undefined;
+        });
       }
       const repeat = step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step);
       if (repeat || (view.checkError && view.unreadable === undefined)) {
@@ -105,8 +112,8 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   }
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>,
-    { submission, fallback = 'Could not complete the request. Check the original transaction in your wallet.' }:
-      { submission?: FundingRecord; fallback?: string } = {}) {
+    { fallback = 'Could not complete the request. Check the original transaction in your wallet.', ...context }:
+      FailureContext & { fallback?: string } = {}) {
     if (running.current || paused) return;
     const controller = new AbortController();
     running.current = controller;
@@ -117,10 +124,13 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       signal.throwIfAborted();
       await action(signal);
     } catch (reason) {
-      if (!signal.aborted) setFailure({
-        message: reason instanceof BridgeError ? reason.message : describeError(reason, fallback),
+      if (signal.aborted) return;
+      let message = fundingStorageWarning(reason);
+      if (message && context.submission) message += ' If your wallet opened, check the original request before continuing.';
+      setFailure({
+        message: message ?? (reason instanceof BridgeError ? reason.message : describeError(reason, fallback)),
         access: reason instanceof FundingAccessRequired ? reason : undefined,
-        submission,
+        ...context,
       });
     } finally {
       running.current = null;
@@ -140,7 +150,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const saved = await saveFunding(key, next.transfer, null, signal);
       signal.throwIfAborted();
       setView({ status: { ...next, raw: saved.raw } });
-    });
+    }, { fallback: 'Could not check the funding route. Check your connection and review the deposit again.' });
   }
 
   function submit(action: FundingAction) {
@@ -182,7 +192,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       const checked = await trackFunding(wallet, status, signal, normalized);
       signal.throwIfAborted();
       setView({ status: checked });
-    });
+    }, { hashRecovery: true });
   }
 
   function reviewClaim() {
@@ -223,7 +233,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
 
   const access = failure?.access;
   return {
-    route, status, pending, feeMissing, editable, gas, busy, disabled: Boolean(busy || paused),
+    route, status, pending, feeMissing, editable, terminal, gas, busy, disabled: Boolean(busy || paused),
     checkError, failure: failure?.message, archiveTarget, archived,
     review, submit, recover, reviewClaim, finish, archive,
     selectRoute(id: string) { select(id); clearFailure(); },

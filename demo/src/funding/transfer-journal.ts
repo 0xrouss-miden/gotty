@@ -11,6 +11,12 @@ export const fundingKey = (sender: string, accountId: string) =>
 const deliveryKey = (key: string) => key + '/delivery';
 const resumedKey = (key: string) => key + '/resumed';
 
+export function fundingStorageWarning(reason: unknown) {
+  if (reason instanceof DOMException && reason.name === 'QuotaExceededError') {
+    return 'Browser storage is full. Free space without clearing your wallet data.';
+  }
+}
+
 export async function readFunding(sender: string, recipient: string, mint?: ExpectedMint) {
   const raw = localStorage.getItem(fundingKey(sender, recipient));
   if (raw === null) return;

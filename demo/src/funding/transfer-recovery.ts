@@ -5,7 +5,7 @@ import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
 import { savedExecution } from '../operation-store.ts';
 import {
-  canDiscoverArc, fundingKey, indexDelivery, readFunding, resumableArchives, savedDelivery,
+  canDiscoverArc, fundingKey, fundingStorageWarning, indexDelivery, readFunding, resumableArchives, savedDelivery,
   saveFunding, type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { releaseClaim, savedClaim } from './claim-journal.ts';
@@ -60,12 +60,12 @@ export async function readFundingStatus(sender: string, wallet: MidenSession<Pro
       checkError: 'This version cannot read this saved transfer. Keep the original transaction and check your wallet before funding again.',
     };
     return { status: await trackFunding(wallet, checkpoint, signal) };
-  } catch {
+  } catch (reason) {
     if (signal.aborted) return {};
     return {
       status: checkpoint?.transfer && { step: 'unverified', raw: checkpoint.raw, transfer: checkpoint.transfer,
         ...checkpoint.evidence, message: 'Showing your saved transfer.' },
-      checkError: 'Could not verify the saved transfer. Keep the original transaction and check again.',
+      checkError: fundingStorageWarning(reason) ?? 'Could not verify the saved transfer. Keep the original transaction and check again.',
     };
   }
 }

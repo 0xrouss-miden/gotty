@@ -300,6 +300,49 @@ for (const gesture of ['mouse', 'keyboard', 'touch']) {
   });
 }
 
+test('archiving an Epoch deposit preserves the lock and withdrawal steps without a wallet request', async t => {
+  const { page, button, dialog, reload, state } = await epochDeposit(t);
+  const key = await page.evaluate(() => Object.keys(localStorage).find(id => id.startsWith('gotty:arc-testnet/')));
+  const saved = () => page.evaluate(key => localStorage.getItem(key), key);
+  async function archiveAndResume(action) {
+    await button(action).waitFor();
+    const before = await saved();
+    const prompts = state.calls.length;
+    const { deposit, recover } = JSON.parse(before).state;
+    assert.equal(deposit.hash, word(2));
+    if (prompts === 3) assert.equal(recover.hash, word(3));
+    await button('Archive transfer').click();
+    await button('Confirm archive').click();
+    const resume = dialog.getByRole('button', { name: /^Resume .*Epoch/ });
+    await resume.waitFor();
+    assert.equal(await saved(), null);
+    await resume.click();
+    await button(action).waitFor();
+    assert.equal(await saved(), before);
+    assert.equal(state.calls.length, prompts);
+  }
+
+  await reload();
+  await archiveAndResume('Submit to Epoch');
+  state.timestamp += 1_300;
+  await reload();
+  await archiveAndResume('Start withdrawal delay');
+  await button('Start withdrawal delay').click();
+  await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
+  state.block++;
+  // The pending request disappears and then confirms on Sepolia.
+  const delayed = state.txs.pop();
+  await reload();
+  await archiveAndResume('I confirmed cancellation');
+  state.txs.push(delayed);
+  state.timestamp += 3_900;
+  state.withdrawal = 2;
+  await reload();
+  await archiveAndResume('Withdraw to wallet');
+  assert.equal(state.calls.length, 3);
+  assert.equal(state.requests.filter(r => r.endpoint === '/compact').length, 0);
+});
+
 test('Fund account keeps the Epoch recovery and refund hashes through an offline reload', async t => {
   const { button, dialog, reload, state } = await epochDeposit(t);
   state.timestamp += 1_300;

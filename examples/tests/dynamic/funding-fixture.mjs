@@ -6,6 +6,17 @@ export const arcKey = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + rec
 export const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
 export const delivered = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
 
+export async function newArcFixture(t) {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(7500);
+  const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
+  await page.goto(origin + '?external&bridge');
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await page.getByLabel('Amount (USDC)').fill('1');
+  return { page, button, prompts };
+}
+
 export async function savedArcFixture(t, embedded = false) {
   const { page, origin, button, challenge, sign } = await dynamicFixture(t);
   page.setDefaultTimeout(10_000);

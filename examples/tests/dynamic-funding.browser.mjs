@@ -3,6 +3,72 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
+import { arcKey, newArcFixture, savedArcFixture } from './dynamic/funding-fixture.mjs';
+
+test('an offline route review offers a retry without implying a wallet transaction exists', async t => {
+  const { page, button, prompts } = await newArcFixture(t);
+  await page.evaluate(() => {
+    window.testBridgeRpc = async () => { throw new Error('RPC offline'); };
+  });
+  await button('Review deposit').click();
+  assert.match(await page.getByRole('alert').innerText(), /Could not check the funding route.+review the deposit again/);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), null);
+  await page.evaluate(() => { delete window.testBridgeRpc; });
+  await button('Review deposit').click();
+  await button('Approve USDC').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(await prompts(), []);
+});
+
+test('full storage stops a new draft and preserves a pending approval if its hash cannot be saved', async t => {
+  const { page, button, prompts } = await newArcFixture(t);
+  const saved = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), arcKey);
+  await page.evaluate(key => {
+    const write = Storage.prototype.setItem;
+    let first = true;
+    Storage.prototype.setItem = function (id, value) {
+      if (this === localStorage && id === key && (first || JSON.parse(value).approval?.hash)) {
+        first = false;
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return write.call(this, id, value);
+    };
+  }, arcKey);
+  const warning = page.getByRole('alert').filter({ hasText: /Browser storage is full/ });
+  await button('Review deposit').click();
+  assert.doesNotMatch(await warning.innerText(), /original request/);
+  assert.equal(await saved(), null);
+  assert.deepEqual(await prompts(), []);
+
+  await button('Review deposit').click();
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  assert.match(await warning.innerText(), /check the original request/);
+  assert.equal((await saved()).approval.hash, undefined);
+  assert.equal(await button('Approve USDC').count(), 0);
+  assert.deepEqual(await prompts(), ['approve']);
+});
+
+test('a failed delivery write keeps the deposit and lets a status read retry without a signature', async t => {
+  const { page, button, prompts, seed } = await savedArcFixture(t);
+  await page.evaluate(key => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (id, value) {
+      if (this === localStorage && id === key + '/delivery') throw new DOMException('Full', 'QuotaExceededError');
+      return write.call(this, id, value);
+    };
+    window.restoreStorage = () => { Storage.prototype.setItem = write; };
+  }, arcKey);
+  await seed();
+  await page.getByText(/Browser storage is full/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).deposit.hash, arcKey), depositHash);
+  await page.evaluate(() => window.restoreStorage());
+  await button('Check status').click();
+  await button('Review claim').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(await prompts(), []);
+});
 
 test('Fund account recovers an approval, a lost Arc reply and a Miden claim after reload without another signature', async t => {
   const { page, origin, button } = await dynamicFixture(t);

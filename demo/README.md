@@ -55,6 +55,8 @@ If another app claimed the exact note, the demo hides the claim action when it f
 
 If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
 
+You can also archive an Epoch deposit before submitting it to the solver or during withdrawal. Archiving preserves the transaction hashes and leaves the Sepolia lock and its deadlines unchanged. If a withdrawal request is missing, resume the deposit to check it again. Choose **I confirmed cancellation** only after you confirm that the wallet canceled the request.
+
 If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. Closing Dynamic verification before signing lets you review the claim again. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
 
 If proving stopped before a transaction ID was saved, [check the interrupted claim](#checking-an-interrupted-claim). After an owner-approved abandonment, reconnect in the browser that saved the candidate checkpoint. **Check status** asks Guardian and Miden about the original candidate. **Review new claim** checks again and verifies the deposit before opening a new review. You still choose whether to authorize it.
