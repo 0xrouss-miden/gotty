@@ -8,6 +8,7 @@ import {
   agglayerBridge, agglayerRoutes, createAgglayerProvider, type AgglayerExit, type AgglayerServices,
 } from '../src/providers/agglayer/provider.ts';
 import { agglayerMint } from '../src/providers/agglayer/mint-scan.ts';
+import { fundingProvider } from '../src/index.ts';
 import { littleEndianWords } from '../src/miden/mint-note.ts';
 import type { FundingCall, FundingRecord, FundingSubmission } from '../src/core/types.ts';
 import { recipient, sender } from './arc-fixture.ts';
@@ -82,9 +83,25 @@ function fixture(asset = 0, getHeight = async () => 20) {
       return pad(toHex(state.attempts.length));
     },
   };
-  return { bridge, input, state, options, start: async () => saved = await bridge.quote(input, signal),
+  return { bridge, input, state, options, services, start: async () => saved = await bridge.quote(input, signal),
     resume: () => bridge.parse(saved, input), id };
 }
+
+test('the lazy provider accepts typed inline Agglayer height and scan callbacks', async () => {
+  const { input, options, services, start, resume, id } = fixture();
+  const provider = await fundingProvider(input.route, {
+    transport: services.transport,
+    async getHeight() { return 23; },
+    async scan(exit, from, active) {
+      assert.equal(exit.amount, amount);
+      assert.equal(from, 23);
+      assert.equal(active, signal);
+      return { from, noteId: id, block: 24 };
+    },
+  });
+  await provider.submit(await start(), 'deposit', options);
+  assert.equal((await provider.check(resume(), signal)).noteId, id);
+});
 
 test('switching wallet sessions during Agglayer preflight cannot replace the original lifetime', async () => {
   const controller = new AbortController();

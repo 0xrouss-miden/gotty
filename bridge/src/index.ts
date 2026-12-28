@@ -1,7 +1,7 @@
 import { directArc, fundingRoute } from './catalog.ts';
 import { captureServices } from './core/services.ts';
 import type { FundingProvider, FundingServices } from './core/types.ts';
-import { captureAgglayerServices } from './providers/agglayer/services.ts';
+import { captureAgglayerServices, type AgglayerServices } from './providers/agglayer/services.ts';
 import { createArcProvider } from './providers/arc/provider.ts';
 
 export { testnetRoutes, fundingRoute, directArc, agglayerRoutes, cctpRoutes, epochRoutes } from './catalog.ts';
@@ -18,7 +18,7 @@ export {
 } from './providers/arc/terms.ts';
 
 /** Resolve from the pinned catalog. Never take a provider or URL from a receipt. */
-export async function fundingProvider(id: string, host: FundingServices = {}): Promise<FundingProvider> {
+export async function fundingProvider(id: string, host: FundingServices | AgglayerServices = {}): Promise<FundingProvider> {
   const route = fundingRoute(id);
   if (route.id === directArc.id) return createArcProvider(host);
   const services = route.provider === 'agglayer' ? captureAgglayerServices(host) : captureServices(host);
