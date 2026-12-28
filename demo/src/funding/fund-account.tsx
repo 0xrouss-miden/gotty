@@ -55,11 +55,13 @@ export default function FundAccount(props: FundAccountProps) {
 
   if (!open) {
     if (!pending) return null;
-    const summary = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
+    const amount = transfer && formatUnits(BigInt(transfer.amount), route.decimals) + ' ' + route.symbol;
+    const details = [amount, checkError || status?.message].filter(Boolean).join(' · ');
     const title = !transfer ? 'Saved deposit' : done ? 'Account funded' : step === 'delivered' ? 'Ready to claim' : route.chain.name + ' deposit';
     return <div className={'notice fund-summary ' + (done ? 'success' : 'info')} role="status">
       {done ? <CheckCircle2 size={18} /> : <Clock3 size={18} />}
-      <span>{title}{summary && ' · ' + summary}{(checkError || status) && ' · ' + (checkError || status?.message)}</span>
+      <strong>{title}</strong>
+      {details && <span>{details}</span>}
       <button className="button secondary small notice-link" disabled={disabled} onClick={show}>View deposit</button>
     </div>;
   }

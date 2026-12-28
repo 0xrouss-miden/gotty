@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { approvalHash, depositHash } from '../../bridge/tests/arc-fixture.ts';
 import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
 import { amount, fixture as epochFixture, word } from '../../bridge/tests/epoch-fixture.ts';
@@ -24,7 +23,6 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   async function connect(reload = false) {
     if (reload) await page.reload();
     else await page.goto(origin + '?external&bridge&eth');
-    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
     await button('Connect to Miden').click();
     await button(reload ? 'View deposit' : 'Fund account').click();
   }
@@ -160,7 +158,6 @@ test('archived Sepolia USDC transfers show their provider even with the same amo
     state: { action: 'deposit', after: '10', from: 20 } });
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto(origin + '?external&bridge&sepolia');
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await page.evaluate(records => {
     const time = Date.now();
     records.forEach((record, i) => {
@@ -301,6 +298,30 @@ async function epochDeposit(t) {
   state.lock = amount;
   return { page, button, dialog, reload, state };
 }
+
+test('View deposit stays under the pointer when the saved Epoch status arrives on a phone', async t => {
+  const { page, button, state } = await epochDeposit(t);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.reload();
+  await page.evaluate(() => {
+    const rpc = window.testBridgeRpc;
+    const ready = new Promise(resolve => { window.signing.resumeRead = resolve; });
+    window.testBridgeRpc = async (...args) => { await ready; return rpc(...args); };
+  });
+  await button('Connect to Miden').click();
+  const view = button('View deposit');
+  const summary = page.getByRole('status').filter({ has: view });
+  await summary.filter({ hasText: 'Saved deposit' }).waitFor();
+  await view.scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await view.boundingBox();
+  await page.evaluate(() => window.signing.resumeRead());
+  await summary.filter({ hasText: 'Sepolia deposit' }).waitFor();
+  assert.ok(await view.evaluate((node, [x, y]) => document.elementFromPoint(x, y)?.closest('button') === node,
+    [x + width / 2, y + height / 2]));
+  await view.click();
+  await button('Submit to Epoch').waitFor();
+  assert.equal(state.calls.length, 2);
+});
 
 async function holdAction(page, button, gesture) {
   if (gesture === 'keyboard') {

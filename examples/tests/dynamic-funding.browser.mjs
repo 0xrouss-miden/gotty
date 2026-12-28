@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { approvalHash, depositHash, issuer, noteId } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 import { arcKey, newArcFixture, savedArcFixture } from './dynamic/funding-fixture.mjs';
@@ -148,7 +147,6 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   async function connect(reload = false) {
     if (reload) await page.reload();
     else await page.goto(origin + '?external&bridge');
-    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
     await button('Connect to Miden').click();
     await button('Fund account').waitFor();
     assert.ok(await page.locator('.balance-actions button').evaluateAll(buttons =>

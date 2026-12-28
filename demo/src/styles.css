@@ -95,6 +95,10 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .notice.info { border-color: #d5e4d4; background: #edf6ed; color: #2c563e; }
 .notice.success { border-color: #caddc8; background: #e6f6e3; color: #204d31; }
 .notice-link { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-weight: 700; }
+/* Keep View deposit in place as the saved details load or change. */
+.notice.fund-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
+.fund-summary > span { grid-column: 2 / -1; grid-row: 2; }
+.fund-summary .notice-link { grid-column: 3; grid-row: 1; align-self: start; }
 
 .dashboard, .wallet-tools { max-width: 1176px; padding-inline: var(--gutter); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .dashboard { padding-top: 36px; }
@@ -221,8 +225,6 @@ dialog .text-button + form { margin-top: 20px; padding-top: 20px; border-top: 1p
   .saved-operation { flex-wrap: wrap; }
   .saved-operation .activity-text { flex-basis: 100%; }
   .notice { flex-wrap: wrap; }
-  .notice.fund-summary { display: grid; grid-template-columns: auto 1fr; align-items: start; }
-  .fund-summary .notice-link { grid-column: 2; justify-self: start; margin: 0; }
   .notice-link { margin-left: 0; }
 }
 

@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 
 test('the demo keeps recovery controls aligned with the wallet at narrow and wide widths', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   await page.goto(origin);
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await button('Connect to Miden').click();
   for (const name of ['Recallable USDCx payments', 'Recover an expired Guardian candidate', 'Pilot diagnostics']) {
     await page.getByText(name, { exact: true }).click();
@@ -34,7 +32,6 @@ test('recovered activity identifies equal payments by note without a transaction
   const ids = ['a', 'b', 'c'].map(value => '0x' + value.repeat(64));
   async function open(ids) {
     await page.goto(origin);
-    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
     await page.evaluate(ids => {
       window.signing.history = ids.map((noteId, index) => {
         const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];

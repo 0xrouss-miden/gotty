@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { dynamicSessionFixture } from './browserFixture.mjs';
 
 async function setupFixture(t) {
@@ -153,7 +152,6 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
 
   await page.goto(origin);
   await page.setViewportSize({ width: 320, height: 568 });
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await open.click();
   await create.waitFor();
   const email = page.getByRole('dialog').getByText('w'.repeat(48) + '@example.invalid', { exact: true });
