@@ -24,6 +24,7 @@ const signature = 'depositForBurnWithHookAndFees(uint256,uint32,bytes32,address,
 const burn = parseAbi(['function depositForBurnWithHookAndFees(uint256,uint32,bytes32,address,bytes32,bytes,(bytes,address)) payable']);
 const amount = 1_000_000n;
 const fee = 75_000n;
+export const total = amount + fee;
 const iris = 'https://iris-api-sandbox.circle.com/v2';
 
 export function fixture(index = 1) {

@@ -1,5 +1,5 @@
 import { createNearBridge, nearRoutes } from '../../bridge/src/providers/near/provider.ts';
-import { signed } from '../../bridge/tests/near-fixtures.ts';
+import { signed } from '../../bridge/tests/near-signed-quotes.ts';
 
 // Replay a public historical fixture against a simulated same-origin 1Click relay.
 const { recipient, refundTo: sender, amount, originAsset } = signed.bitcoin.quoteRequest;
