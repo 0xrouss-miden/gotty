@@ -36,9 +36,17 @@ function journal(t, initial = deposit) {
   }
   const storage = new Storage();
   const controller = new AbortController();
+  let prompting = false;
   const locks = {
     async request(name, options, run) {
-      if (run) return run({ name });
+      if (run) {
+        assert.equal(name, key + '/prompt');
+        assert.equal(options.ifAvailable, true);
+        if (prompting) return run(null);
+        prompting = true;
+        try { return await run({ name }); }
+        finally { prompting = false; }
+      }
       assert.equal(name, key);
       locks.beforeWrite?.();
       return options();
@@ -134,6 +142,34 @@ test('a dashboard mint before attestation stays reserved after restoring an arch
   await releaseClaim(key, noteId, held);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
   assert.equal(storage.getItem(key), JSON.stringify(deposit));
+});
+
+test('active and archived deposits cannot move between saving a claim review and reserving the note', async t => {
+  const { signal, storage } = journal(t);
+  const active = await readFunding(sender, recipient);
+  const conflict = /open in another tab/;
+  for (const archived of [false, true]) {
+    if (archived) await archiveFunding(key, active, signal);
+    const checkpoint = await claimCheckpoint({ id: recipient }, sender, review, signal, issuer);
+    await checkpoint.withPrompt(async () => {
+      saveOperation(review.operation, signal);
+      if (archived) {
+        await assert.rejects(restoreFunding(sender, recipient, archives(key)[0], signal), conflict);
+        await assert.rejects(saveFunding(key, active.transfer, null, signal), conflict);
+      } else {
+        await assert.rejects(archiveFunding(key, active, signal), conflict);
+        await assert.rejects(finishFunding(key, active, signal), conflict);
+        await assert.rejects(indexDelivery(key, { ...active, ...delivery, noteId: word(77) }, signal), conflict);
+      }
+      await checkpoint.verify(review.operation, signal);
+    });
+    const held = savedClaim(key, noteId, recipient);
+    assert.deepEqual(held.operation, review.operation);
+    await releaseClaim(key, noteId, held);
+    assert.equal(storage.getItem(operationKey(review.operation)), null);
+  }
+  await restoreFunding(sender, recipient, archives(key)[0], signal);
+  assert.equal(storage.getItem(key), active.raw);
 });
 
 test('expiry during the first sync clears only an unsigned review with no competing claim or transaction', async t => {
@@ -282,6 +318,7 @@ test('a delivery linked after retry preparation still blocks the new reservation
   const wallet = { id: recipient, getOperationStatus: async () => ({ status: 'expired' }) };
   const retry = await claimCheckpoint(wallet, sender, next, signal, issuer);
   await indexDelivery(key, { ...active, ...delivery }, signal);
+  await assert.rejects(retry.withPrompt(async () => assert.fail('Unexpected authorization')), /saved attempt/);
   await assert.rejects(retry.verify(next.operation, signal), /saved attempt/);
   assert.deepEqual(savedClaim(key, noteId, recipient), original);
 });

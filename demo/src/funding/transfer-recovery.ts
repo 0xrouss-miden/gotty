@@ -6,7 +6,7 @@ import { midenConfig } from '../config.ts';
 import { savedExecution } from '../operation-store.ts';
 import {
   canDiscoverArc, fundingKey, indexDelivery, readFunding, resumableArchives, savedDelivery,
-  saveFunding, withFundingPrompt, type ArchivedTransfer,
+  saveFunding, type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { releaseClaim, savedClaim } from './claim-journal.ts';
 import { delivered, sameTransfer, type Delivery, type TransferSnapshot, type UnreadableTransfer } from './transfer-record.ts';
@@ -98,7 +98,7 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, reviewed: 
     : await provider.check(transfer, signal, recoveredHash);
   signal.throwIfAborted();
   const snapshot = sameTransfer(checked.transfer, transfer) ? reviewed
-    : await withFundingPrompt(key, () => saveFunding(key, checked.transfer, reviewed, signal));
+    : await saveFunding(key, checked.transfer, reviewed, signal);
   const status = { ...checked, raw: snapshot.raw };
   signal.throwIfAborted();
   if (status.step !== 'delivered') return status;

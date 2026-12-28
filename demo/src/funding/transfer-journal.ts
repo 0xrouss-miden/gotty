@@ -28,7 +28,7 @@ export function withFundingLock<T>(key: string, action: () => T) {
 }
 
 // Hold this lock through the wallet reply. Another tab may keep polling but
-// cannot move or replace a checkpoint before its hash is durably attached.
+// cannot move the deposit while a hash or claim reservation is being saved.
 export async function withFundingPrompt<T>(key: string, action: () => Promise<T>): Promise<T> {
   if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
   return await navigator.locks.request(key + '/prompt', { ifAvailable: true }, lock => {
@@ -43,14 +43,24 @@ export function requireCurrent(key: string, expected: TransferSnapshot | Unreada
   }
 }
 
-export function saveFunding(key: string, next: FundingRecord, previous: TransferSnapshot | null, signal?: AbortSignal) {
-  return withFundingLock(key, () => {
-    signal?.throwIfAborted();
-    requireCurrent(key, previous);
-    const raw = JSON.stringify(stored(next));
-    if (!previous) localStorage.removeItem(resumedKey(key));
-    localStorage.setItem(key, raw);
-    return { raw, transfer: next };
+// Outside a prompt, always acquire locks in the same order. Only the
+// synchronous storage update needs to hold the journal lock.
+function updateFunding<T>(key: string, action: () => T) {
+  return withFundingPrompt(key, () => withFundingLock(key, action));
+}
+
+function writeTransfer(key: string, next: FundingRecord, previous: TransferSnapshot | null) {
+  requireCurrent(key, previous);
+  const raw = JSON.stringify(stored(next));
+  if (!previous) localStorage.removeItem(resumedKey(key));
+  localStorage.setItem(key, raw);
+  return { raw, transfer: next };
+}
+
+export function saveFunding(key: string, next: FundingRecord, previous: TransferSnapshot | null, signal: AbortSignal) {
+  return updateFunding(key, () => {
+    signal.throwIfAborted();
+    return writeTransfer(key, next, previous);
   });
 }
 
@@ -61,11 +71,11 @@ function clearActive(key: string) {
 }
 
 export function finishFunding(key: string, previous: TransferSnapshot, signal: AbortSignal) {
-  return withFundingPrompt(key, () => withFundingLock(key, () => {
+  return updateFunding(key, () => {
     signal.throwIfAborted();
     requireCurrent(key, previous);
     clearActive(key);
-  }));
+  });
 }
 
 // A single prompt may reserve the attempt, save a hash or roll back a
@@ -78,9 +88,10 @@ export function submitFunding(key: string, reviewed: TransferSnapshot, provider:
     await provider.submit(reviewed.transfer, action, {
       ...options,
       async save(next, previous) {
-        if (!sameTransfer(current.transfer, previous)) throw new PilotError('Check the current deposit again.');
+        const expected = current;
+        if (!sameTransfer(expected.transfer, previous)) throw new PilotError('Check the current deposit again.');
         // A late hash or rollback still belongs to the original wallet after logout.
-        current = await saveFunding(key, next, current);
+        current = await withFundingLock(key, () => writeTransfer(key, next, expected));
       },
     });
     return current;
@@ -92,7 +103,7 @@ export function savedDelivery(key: string, transfer: FundingRecord) {
 }
 
 export function indexDelivery(key: string, delivery: Delivery & TransferSnapshot, signal: AbortSignal) {
-  return withFundingLock(key, () => {
+  return updateFunding(key, () => {
     signal.throwIfAborted();
     requireCurrent(key, delivery);
     const { step, transfer, noteId, block } = delivery;
@@ -162,14 +173,14 @@ export function canDiscoverArc(key: string, transfer: FundingRecord) {
 }
 
 export function archiveFunding(key: string, record: TransferSnapshot | UnreadableTransfer, signal: AbortSignal) {
-  return withFundingPrompt(key, () => withFundingLock(key, () => {
+  return updateFunding(key, () => {
     signal.throwIfAborted();
     requireCurrent(key, record);
     const time = Date.now();
     const snapshot = { saved: record.raw, time, ...(!record.transfer && { unreadable: true }), delivery: localStorage.getItem(deliveryKey(key)) };
     localStorage.setItem(archivePrefix(key) + time + '/' + crypto.randomUUID(), JSON.stringify(snapshot));
     clearActive(key);
-  }));
+  });
 }
 
 export async function restoreFunding(sender: string, recipient: string, archive: ArchivedTransfer, signal: AbortSignal) {
@@ -178,7 +189,7 @@ export async function restoreFunding(sender: string, recipient: string, archive:
   const { saved, delivery } = JSON.parse(archive.raw);
   const record = await decodeTransfer(saved, sender, recipient);
   if (!record) throw new PilotError('Unable to verify the archived deposit.');
-  return withFundingLock(key, () => {
+  return updateFunding(key, () => {
     signal.throwIfAborted();
     if (localStorage.getItem(key) !== null || localStorage.getItem(archive.id) !== archive.raw) {
       throw new PilotError('This deposit changed in another tab. Check its status again.');

@@ -4,20 +4,38 @@ import { prepareArcDeposit } from '../../bridge/src/index.ts';
 import { arcFixture, depositHash, sender, recipient } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicContext, dynamicFixture } from './dynamic/fixture.mjs';
 
-test('Fund account prevents a second tab from dispatching or archiving a live approval and saves the late hash', async t => {
+const arcKey = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + recipient;
+const conflict = /A funding request is open in another tab/;
+
+async function fundingTabs(t) {
   const { context, origin } = await dynamicContext(t);
   context.setDefaultTimeout(15000);
   const unexpected = [];
+  t.after(() => assert.deepEqual(unexpected, []));
   await context.route('**/*', route => {
     if (new URL(route.request().url()).origin === new URL(origin).origin) return route.continue();
     unexpected.push('Unexpected external request');
     return route.abort();
   });
-  async function connect(reconnect = false) {
+  return async query => {
     const page = await context.newPage();
     page.on('pageerror', error => unexpected.push(error.message));
-    await page.goto(origin + '?external&bridge');
+    await page.goto(origin + query);
     const click = name => page.getByRole('button', { name, exact: true }).click();
+    return { page, click };
+  };
+}
+
+async function holdJournal(page) {
+  await page.evaluate(key => new Promise(resolve => {
+    navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
+  }), arcKey);
+}
+
+test('Fund account prevents a second tab from dispatching or archiving a live approval and saves the late hash', async t => {
+  const open = await fundingTabs(t);
+  async function connect(reconnect = false) {
+    const { page, click } = await open('?external&bridge');
     await click('Connect to Miden');
     await click(reconnect ? 'View deposit' : 'Fund account');
     if (!reconnect) {
@@ -31,12 +49,8 @@ test('Fund account prevents a second tab from dispatching or archiving a live ap
   const first = await connect();
   const second = await connect(true);
   // Hold the journal lock until both tabs have competed for the prompt.
-  await first.page.evaluate(() => new Promise(resolve => {
-    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
-    navigator.locks.request(key, () => new Promise(release => { window.release = release; resolve(); }));
-  }));
+  await holdJournal(first.page);
   await Promise.all([first.click('Approve USDC'), second.click('Approve USDC')]);
-  const conflict = /A funding request is open in another tab/;
   const other = await Promise.any([first, second].map(async tab => {
     await tab.page.getByText(conflict).waitFor();
     return tab;
@@ -55,13 +69,12 @@ test('Fund account prevents a second tab from dispatching or archiving a live ap
     return page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
   }));
   assert.deepEqual(prompts.flat(), ['approve']);
-  assert.deepEqual(unexpected, []);
 });
 
 async function savedArcFixture(t, embedded = false) {
   const { page, origin, button, challenge, sign } = await dynamicFixture(t);
   page.setDefaultTimeout(10_000);
-  const key = 'gotty:arc-testnet/v1/' + sender.toLowerCase() + '/' + recipient;
+  const key = arcKey;
   await page.goto(origin + (embedded ? '?bridge' : '?external&bridge'));
   const prompts = () => page.evaluate(() => JSON.parse(sessionStorage.prompts ?? '[]'));
   async function claimFromDashboard(expected) {
@@ -92,6 +105,40 @@ async function savedArcFixture(t, embedded = false) {
 
 const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
 const delivered = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
+
+test('a second tab cannot save a competing claim before the first reservation is written', async t => {
+  const open = await fundingTabs(t);
+  async function prepare(offset) {
+    const { page, click } = await open('?bridge');
+    await page.evaluate(({ key, record, offset, input }) => {
+      if (!offset) localStorage.setItem(key, record);
+      sessionStorage.deposited = 'yes';
+      sessionStorage.depositData = input;
+      window.signing.attempts = offset; // The tabs prepare distinct proposals for the same note.
+      window.signing.claimMfa = true;
+    }, { key: arcKey, record: JSON.stringify(delivered), offset, input: arcFixture().state.input });
+    await click('Connect to Miden');
+    await click('Claim');
+    return { page, click };
+  }
+  const first = await prepare(0);
+  const second = await prepare(20);
+  // Pause between the SDK saving its review and the demo reserving the note.
+  await holdJournal(first.page);
+  await first.click('Authorize with wallet');
+  await first.page.waitForFunction(() => Object.keys(localStorage).some(id => id.startsWith('gotty:operations/')));
+  await second.click('Authorize with wallet');
+  await second.page.getByText(conflict).waitFor();
+  const reviews = () => first.page.evaluate(() => Object.keys(localStorage).filter(id => id.startsWith('gotty:operations/')));
+  assert.equal((await reviews()).length, 1);
+  await first.page.evaluate(() => window.release());
+  const challenge = first.page.getByRole('dialog', { name: 'Verify with Dynamic' });
+  await challenge.getByRole('button', { name: 'Close' }).click();
+  await first.page.getByRole('alert').filter({ hasText: /Wallet request canceled/ }).waitFor();
+  assert.deepEqual(await reviews(), []);
+  assert.equal(await first.page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), arcKey), false);
+  for (const { page } of [first, second]) assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+});
 
 test('closing Dynamic verification frees only the unsigned claim and a lost reply stays reserved', async t => {
   const { page, key, button, prompts, seed, challenge, claimFromDashboard } = await savedArcFixture(t, true);

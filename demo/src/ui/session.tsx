@@ -555,10 +555,14 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
         const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
         checkpoint = await claimCheckpoint(wallet, evmAddress, action, controller.signal, sender);
-        controller.signal.throwIfAborted();
-        setAuthorization({ id: action.id });
-        metrics.authorizations += 1;
-        await wallet.authorize(action.id, controller.signal, progress, checkpoint?.verify);
+        const authorize = () => {
+          controller.signal.throwIfAborted();
+          setAuthorization({ id: action.id });
+          metrics.authorizations += 1;
+          return wallet.authorize(action.id, controller.signal, progress, checkpoint?.verify);
+        };
+        if (checkpoint?.withPrompt) await checkpoint.withPrompt(authorize);
+        else await authorize();
       }
       if (privateSend && binding.current === current) {
         setNoteNotice(deliver ? 'Private payment sent. Keep this page open. Gotty delivers the note when the payment confirms.'

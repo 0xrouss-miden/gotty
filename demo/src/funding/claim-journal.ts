@@ -3,7 +3,8 @@ import { ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureReje
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, savedExecution } from '../operation-store.ts';
 import {
-  archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, withFundingLock, type ArchivedTransfer,
+  archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, withFundingLock, withFundingPrompt,
+  type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type TransferSnapshot } from './transfer-record.ts';
 
@@ -122,24 +123,30 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
     return true;
   };
 
-  // Stop a known conflict before the SDK saves a new review. Only write
-  // the reservation once the SDK confirms that save and the account checks.
-  shouldReserve(signal);
-  return (active: AbortSignal) => {
-    const reserve = () => {
+  // The SDK saves a review before the first checkpoint. Claim the prompt
+  // first so two tabs cannot both save a review while waiting to reserve.
+  const withPrompt = shouldReserve(signal) ? (authorize: () => Promise<void>) =>
+    withFundingPrompt(key, () => {
+      shouldReserve(signal);
+      return authorize();
+    }) : undefined;
+
+  function reserve(active: AbortSignal) {
+    const write = () => {
       if (!shouldReserve(active)) return;
       const operation = parseOperationHandle(review.operation, accountId);
       const raw = JSON.stringify(operation);
       localStorage.setItem(id, raw);
       return { raw, operation };
     };
-    return navigator.locks ? withFundingLock(key, reserve) : reserve();
-  };
+    return navigator.locks ? withFundingLock(key, write) : write();
+  }
+  return { withPrompt, reserve };
 }
 
 export async function reserveClaim(evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
-  const reserve = await prepareReservation(evmAddress, review, signal, sender);
-  return reserve?.(signal);
+  const plan = await prepareReservation(evmAddress, review, signal, sender);
+  return plan?.reserve(signal);
 }
 
 /** Check an earlier attempt outside the SDK's exclusive approval. A same-value
@@ -160,15 +167,16 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     if (status !== 'expired' && status !== 'replaced') throw savedAttempt();
     retry = { ...prior, execution };
   }
-  const reserve = await prepareReservation(evmAddress, review, signal, sender, retry);
+  const plan = await prepareReservation(evmAddress, review, signal, sender, retry);
   let reserved: Reservation | null | undefined;
   return {
+    withPrompt: plan?.withPrompt,
     async verify(next: OperationHandle, active: AbortSignal) {
       active.throwIfAborted();
       operation = mergeOperationHandle(operation, next);
       // The first checkpoint follows the durable review and account checks.
       // Recheck the same reservation through signing, proving and broadcast.
-      if (reserved === undefined) reserved = await reserve?.(active) ?? null;
+      if (reserved === undefined) reserved = await plan?.reserve(active) ?? null;
       active.throwIfAborted();
       if (localStorage.getItem(id) !== (reserved?.raw ?? null)) throw savedAttempt();
     },
