@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { connectEvmSigner, fromTypedDataSigner, WalletRequestError } from '@gotty/miden';
+import { BaseError, InternalRpcError, UnknownRpcError, UserRejectedRequestError } from 'viem';
+import { walletErrorCode } from '../../demo/src/wallet-errors.ts';
+
+// Funding uses the provider directly. Claims use the installed SDK.
+// Both paths must agree even when the host uses a different copy of viem.
+test('the demo and packaged signer agree on nested wallet refusals', async () => {
+  for (const code of [4001, 5000]) {
+    const raw = Object.assign(new Error('Wallet call failed'), { code });
+    const wrapped = new UserRejectedRequestError(raw);
+    for (const failure of [raw, wrapped, new UserRejectedRequestError(wrapped),
+      new BaseError('Wallet request', { cause: wrapped }), new UnknownRpcError(wrapped), new InternalRpcError(wrapped)]) {
+      const wallet = fromTypedDataSigner({
+        address: '0x' + '11'.repeat(20),
+        async signTypedData() { throw failure; },
+      });
+      await assert.rejects(connectEvmSigner({ wallet, signal: new AbortController().signal }), error => {
+        if (code === 4001) {
+          assert.ok(error instanceof WalletRequestError);
+          assert.equal(error.code, 'wallet_request_rejected');
+          assert.equal(error.cause, failure);
+        } else assert.equal(error, failure);
+        return true;
+      });
+      assert.equal(walletErrorCode(failure), code, failure.name);
+    }
+  }
+});
+
+test('a nested refusal cannot override cancellation or an unrelated provider error', () => {
+  const canceled = Object.assign(new Error('Canceled', { cause: { code: 4001 } }), { name: 'AbortError' });
+  assert.equal(walletErrorCode(new InternalRpcError(canceled)), undefined);
+  assert.equal(walletErrorCode({ code: 429, cause: { code: 4001 } }), 429);
+  const cycle = new Error('Pending');
+  cycle.cause = cycle;
+  assert.equal(walletErrorCode(cycle), undefined);
+});
+
+test('only paired MetaMask reads the wallet code inside an RPC invocation error', () => {
+  for (const rpcCode of [4001, 4100, -32603]) {
+    const error = new UnknownRpcError(Object.assign(new Error('Wallet call failed'), { code: 53, rpcCode }));
+    assert.equal(walletErrorCode(error, true), rpcCode);
+    assert.equal(walletErrorCode(error), 53);
+  }
+});

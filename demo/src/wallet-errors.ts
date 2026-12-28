@@ -1,11 +1,23 @@
-// viem reports both 4001 and 5000 as a refusal. Keep the provider's code
-// so only a WalletConnect session can treat 5000 as a definite refusal.
-export function walletErrorCode(error: unknown): number | undefined {
-  for (let depth = 0; depth < 8 && error && typeof error === 'object' && 'code' in error; depth++) {
-    if (typeof error.code !== 'number') return;
-    if (error.code !== 4001 || !('name' in error) || error.name !== 'UserRejectedRequestError') return error.code;
-    const inner = 'cause' in error ? error.cause : undefined;
-    if (!inner || typeof inner !== 'object' || !('code' in inner) || typeof inner.code !== 'number') return error.code;
-    error = inner;
+// Funding calls Dynamic directly. Follow viem wrappers across package copies
+// without treating a timeout or cancellation as a wallet decision.
+export function walletErrorCode(error: unknown, mobileMetaMask = false): number | undefined {
+  for (let depth = 0; depth < 8 && error && typeof error === 'object'; depth++) {
+    const name = 'name' in error ? error.name : undefined;
+    if (name === 'AbortError') return;
+    const cause = 'cause' in error ? error.cause : undefined;
+    if ('code' in error) {
+      const { code } = error;
+      if (typeof code !== 'number') return;
+      // MetaMask Connect wraps the original wallet code in RPCInvokeMethodErr.
+      if (mobileMetaMask && code === 53 && 'rpcCode' in error && typeof error.rpcCode === 'number') return error.rpcCode;
+      // viem maps both 4001 and 5000 to 4001. Only WalletConnect can
+      // treat the original 5000 as a definite refusal.
+      const wrapper = (code === -1 && name === 'UnknownRpcError') ||
+        (code === -32603 && name === 'InternalRpcError') ||
+        (code === 4001 && name === 'UserRejectedRequestError' &&
+          cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'number');
+      if (!wrapper) return code;
+    }
+    error = cause;
   }
 }

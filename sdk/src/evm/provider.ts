@@ -11,32 +11,33 @@ export class AccountReadError extends PilotError {
 }
 
 // viem and other hosts may wrap a provider error in one or more Error.cause records.
-export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined {
+export function rpcCode(error: unknown, mobileMetaMask = false): number | 'ACTION_REJECTED' | undefined {
   let cause = error;
   for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
-    if (cause instanceof AccountReadError || cause instanceof WalletPreparationError ||
-        ('name' in cause && cause.name === 'AbortError')) return;
+    const name = 'name' in cause ? cause.name : undefined;
+    if (cause instanceof AccountReadError || cause instanceof WalletPreparationError || name === 'AbortError') return;
     const inner = 'cause' in cause ? cause.cause : undefined;
     if ('code' in cause) {
-      // Generic viem wrappers can hide the provider's more specific reason.
-      if (typeof cause.code === 'number') {
-        const name = 'name' in cause ? cause.name : undefined;
+      const { code } = cause;
+      if (typeof code === 'number') {
+        // MetaMask Connect wraps the wallet's response in RPCInvokeMethodErr.
+        if (mobileMetaMask && code === 53 && 'rpcCode' in cause && typeof cause.rpcCode === 'number') return cause.rpcCode;
         // viem maps both 4001 and 5000 to 4001. Only a WalletConnect
         // adapter can interpret the original 5000 as a refusal.
-        const wrapper = (cause.code === -1 && name === 'UnknownRpcError') ||
-          (cause.code === -32603 && name === 'InternalRpcError') ||
-          (cause.code === 4001 && name === 'UserRejectedRequestError' &&
+        const wrapper = (code === -1 && name === 'UnknownRpcError') ||
+          (code === -32603 && name === 'InternalRpcError') ||
+          (code === 4001 && name === 'UserRejectedRequestError' &&
             inner && typeof inner === 'object' && 'code' in inner && typeof inner.code === 'number');
-        if (!wrapper) return cause.code;
+        if (!wrapper) return code;
       }
       const info = 'info' in cause ? cause.info : undefined;
       const detail = typeof info === 'object' && info !== null && 'error' in info ? info.error : undefined;
-      if (cause.code === 'ACTION_REJECTED') {
+      if (code === 'ACTION_REJECTED') {
         if (!('reason' in cause) || cause.reason !== 'rejected') return;
         return typeof detail === 'object' && detail !== null && 'code' in detail && detail.code === 4001
           ? 4001 : 'ACTION_REJECTED';
       }
-      if ((cause.code === 'UNKNOWN_ERROR' || cause.code === 'UNSUPPORTED_OPERATION') && detail) {
+      if ((code === 'UNKNOWN_ERROR' || code === 'UNSUPPORTED_OPERATION') && detail) {
         cause = detail;
         continue;
       }

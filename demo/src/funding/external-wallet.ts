@@ -39,13 +39,6 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
   const reconnect = () => new WalletRequestDeclinedError(
     'Reconnect ' + paired + ' and approve transactions for the selected account on ' + chain.name + '.');
 
-  function rpcCode(error: unknown) {
-    // MetaMask Connect wraps the original wallet code in RPCInvokeMethodErr.
-    if (mobileMetaMask && error && typeof error === 'object' && 'code' in error && error.code === 53 &&
-        'rpcCode' in error) return error.rpcCode;
-    return walletErrorCode(error);
-  }
-
   function check(sender: string, signal: AbortSignal) {
     checkSelection(sender, signal);
     if (!walletConnect) return;
@@ -70,7 +63,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
     }
     try { await request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] }); }
     catch (error) {
-      if (rpcCode(error) !== 4902) throw error;
+      if (walletErrorCode(error, mobileMetaMask) !== 4902) throw error;
       check(sender, signal);
       await request({ method: 'wallet_addEthereumChain', params: [{
         chainId, chainName: chain.name, rpcUrls: chain.rpcUrls.default.http,
@@ -82,7 +75,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
   function readAccounts(signal: AbortSignal) {
     const pending = request<string[]>({ method: 'eth_accounts', params: [] });
     return waitForPreparation(signal, pending).catch((error: unknown) => {
-      if (rpcCode(error) === 4100) return [];
+      if (walletErrorCode(error, mobileMetaMask) === 4100) return [];
       throw error;
     });
   }
@@ -141,7 +134,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
         // A single provider request. Never let a transport retry a wallet prompt.
         return await request<Hex>({ method: 'eth_sendTransaction', params: [{ chainId, from, to, data, value: numberToHex(value) }] });
       } catch (error) {
-        const code = rpcCode(error);
+        const code = walletErrorCode(error, mobileMetaMask);
         if (code === 4001 || (walletConnect && code === 5000)) throw new WalletRequestDeclinedError('Wallet request declined.');
         if (code === 4100) throw accessRequired(from);
         throw error;

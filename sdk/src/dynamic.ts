@@ -141,11 +141,9 @@ export function fromDynamicWallet(options: {
     return async () => {
       try { return await request<Hex>({ method: 'eth_signTypedData_v4', params: [address, payload] }); }
       catch (error) {
-        const code = rpcCode(error);
-        if (walletConnect && code === 5000) throw new WalletRequestError('wallet_request_rejected', code, error);
-        // MetaMask Connect wraps the wallet's response in RPCInvokeMethodErr.
-        if (mobileMetaMask && code === 53 && error && typeof error === 'object' && 'rpcCode' in error && error.rpcCode === 4001) {
-          throw new WalletRequestError('wallet_request_rejected', 4001, error);
+        const code = rpcCode(error, mobileMetaMask);
+        if ((walletConnect && code === 5000) || (mobileMetaMask && code === 4001)) {
+          throw new WalletRequestError('wallet_request_rejected', code, error);
         }
         throw error;
       }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { RpcClient } from '@miden-sdk/miden-sdk';
-import { UserRejectedRequestError } from 'viem';
+import { UnknownRpcError, UserRejectedRequestError } from 'viem';
 import {
   connectEvmSigner, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden';
@@ -95,6 +95,7 @@ test('only a refusal defined by the selected Dynamic provider releases an unsign
   const { session, state, provider, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();
   const wrapped = new UserRejectedRequestError(Object.assign(new Error('Provider failed'), { code: 5000 }));
+  const mobile = new UnknownRpcError(Object.assign(new Error('MetaMask declined'), { code: 53, rpcCode: 4001 }));
   for (const [type, name, failure, refused] of [
     ['browserExtension', 'MetaMask', { code: 4001 }, true],
     ['walletConnect', 'External wallet', { code: 5000 }, true],
@@ -102,6 +103,8 @@ test('only a refusal defined by the selected Dynamic provider releases an unsign
     ['browserExtension', 'External wallet', { code: 5000 }, false],
     ['browserExtension', 'External wallet', wrapped, false],
     ['qrCode', 'MetaMask', { code: 53, rpcCode: 4001 }, true],
+    ['qrCode', 'MetaMask', mobile, true],
+    ['browserExtension', 'MetaMask', mobile, false],
     ['qrCode', 'MetaMask', { code: 53, rpcCode: -32603 }, false],
     ['qrCode', 'External wallet', { code: 53, rpcCode: 4001 }, false],
     ['browserExtension', 'MetaMask', { code: 53, rpcCode: 4001 }, false],
