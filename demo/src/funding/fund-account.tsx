@@ -40,7 +40,7 @@ export default function FundAccount(props: FundAccountProps) {
   const step = status?.step;
   const done = step === 'claimed';
   const unreadable = archiveTarget !== undefined && !archiveTarget.transfer;
-  const error = funding.failure || props.error || checkError;
+  const actionError = funding.failure || props.error;
 
   // Agglayer may advance the cursor for the same exit during confirmation.
   // The write still compares the complete record under the storage lock.
@@ -90,7 +90,9 @@ export default function FundAccount(props: FundAccountProps) {
             {step === 'delivered' ? 'Review claim' : 'Review new claim'}</button>}
       </ArchiveTransfer>}
       {busy && !gas && <p role="status"><RefreshCw className="rotating" size={16} /> {busy}</p>}
-      {error && <ErrorMessage>{error}</ErrorMessage>}
+      {actionError && <ErrorMessage>{actionError}</ErrorMessage>}
+      {/* A lost wallet reply can outlive a separate error while checking the saved deposit. */}
+      {checkError && !actionError?.includes(checkError) && <ErrorMessage>{checkError}</ErrorMessage>}
       {pending && !done && <button className="text-button" disabled={disabled} onClick={funding.check}>Check status</button>}
       <p className="muted">This browser saves your progress. Reconnect the same wallet and Miden account after a reload.</p>
     </div>

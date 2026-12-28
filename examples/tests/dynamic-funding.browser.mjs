@@ -5,6 +5,30 @@ import { depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 import { arcKey, newArcFixture, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
+// Fail only the targeted write. The browser still stores earlier checkpoints normally.
+async function blockArcWrite(page, stage) {
+  const block = await page.evaluateHandle(({ key, stage }) => {
+    const write = Storage.prototype.setItem;
+    const control = { attempts: 0, restore() { Storage.prototype.setItem = write; } };
+    function matches(id, value) {
+      if (stage === 'delivery') return id === key + '/delivery';
+      return id === key && (stage === 'draft' || JSON.parse(value)[stage]?.hash);
+    }
+    Storage.prototype.setItem = function (id, value) {
+      if (this === localStorage && matches(id, value)) {
+        control.attempts++;
+        throw new DOMException('Full', 'QuotaExceededError');
+      }
+      return write.call(this, id, value);
+    };
+    return control;
+  }, { key: arcKey, stage });
+  return {
+    restore: () => block.evaluate(control => control.restore()),
+    waitForRetry: () => page.waitForFunction(control => control.attempts > 1, block),
+  };
+}
+
 test('an offline route review offers a retry without implying a wallet transaction exists', async t => {
   const { page, button, prompts } = await newArcFixture(t);
   await page.evaluate(() => {
@@ -23,24 +47,17 @@ test('an offline route review offers a retry without implying a wallet transacti
 test('full storage stops a new draft and preserves a pending approval if its hash cannot be saved', async t => {
   const { page, button, prompts } = await newArcFixture(t);
   const saved = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), arcKey);
-  await page.evaluate(key => {
-    const write = Storage.prototype.setItem;
-    let first = true;
-    Storage.prototype.setItem = function (id, value) {
-      if (this === localStorage && id === key && (first || JSON.parse(value).approval?.hash)) {
-        first = false;
-        throw new DOMException('Full', 'QuotaExceededError');
-      }
-      return write.call(this, id, value);
-    };
-  }, arcKey);
+  const draft = await blockArcWrite(page, 'draft');
   const warning = page.getByRole('alert').filter({ hasText: /Browser storage is full/ });
   await button('Review deposit').click();
   assert.doesNotMatch(await warning.innerText(), /original request/);
   assert.equal(await saved(), null);
   assert.deepEqual(await prompts(), []);
 
+  await draft.restore();
   await button('Review deposit').click();
+  await button('Approve USDC').waitFor();
+  await blockArcWrite(page, 'approval');
   await button('Approve USDC').click();
   await page.getByLabel('Original Arc transaction hash').waitFor();
   assert.match(await warning.innerText(), /check the original request/);
@@ -51,24 +68,58 @@ test('full storage stops a new draft and preserves a pending approval if its has
 
 test('a failed delivery write keeps the deposit and lets a status read retry without a signature', async t => {
   const { page, button, prompts, seed } = await savedArcFixture(t);
-  await page.evaluate(key => {
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (id, value) {
-      if (this === localStorage && id === key + '/delivery') throw new DOMException('Full', 'QuotaExceededError');
-      return write.call(this, id, value);
-    };
-    window.restoreStorage = () => { Storage.prototype.setItem = write; };
-  }, arcKey);
+  const block = await blockArcWrite(page, 'delivery');
   await seed();
   await page.getByText(/Browser storage is full/).waitFor();
   assert.equal(await button('Review claim').count(), 0);
   assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).deposit.hash, arcKey), depositHash);
-  await page.evaluate(() => window.restoreStorage());
+  await block.restore();
   await button('Check status').click();
   await button('Review claim').waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(await prompts(), []);
 });
+
+for (const stage of ['deposit', 'delivery']) {
+  test('a lost wallet reply and a failed ' + stage + ' write stay visible until each is resolved', async t => {
+    const { page, button, prompts } = await newArcFixture(t);
+    await page.clock.install();
+    await page.evaluate(() => { sessionStorage.approved = 'yes'; });
+    await button('Review deposit').click();
+    await button('Deposit USDC').click();
+    const warning = page.getByText(/Check the original request in your wallet/);
+    await warning.waitFor();
+    await page.getByLabel('Original Arc transaction hash').waitFor();
+    const block = await blockArcWrite(page, stage);
+    await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
+    await page.clock.fastForward(6_100);
+    if (stage === 'delivery') {
+      await page.getByText(/Waiting for Circle’s attestation/).waitFor();
+      await page.clock.fastForward(6_100);
+    }
+    await page.getByText('Showing your saved transfer.').waitFor();
+    const full = page.getByText(/Browser storage is full/);
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(await full.isVisible(), true);
+    assert.equal(await button('Deposit USDC').count(), 0);
+
+    await button('Check status').click();
+    await block.waitForRetry();
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(await full.isVisible(), true);
+    await block.restore();
+    await button('Check status').click();
+    if (stage === 'deposit') {
+      await page.getByText(/Waiting for Circle’s attestation/).waitFor();
+      assert.equal(await warning.isVisible(), true);
+      assert.equal(await full.count(), 0);
+      await page.clock.fastForward(6_100);
+    }
+    await button('Review claim').waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.deepEqual(await prompts(), ['deposit']);
+  });
+}
 
 test('Fund account recovers an approval, a lost Arc reply and a Miden claim after reload without another signature', async t => {
   const { page, origin, button } = await dynamicFixture(t);
