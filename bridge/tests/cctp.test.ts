@@ -173,6 +173,32 @@ test('ambiguous replies require the exact matching original transaction, and no 
   }
 });
 
+test('Circle keeps placeholder wallet replies recoverable after quote expiry on every source chain', async () => {
+  for (const index of cctpRoutes.keys()) {
+    for (const action of ['approve', 'deposit'] as const) {
+      const { state, quote, submit, options, load, check } = fixture(index);
+      await quote();
+      if (action === 'deposit') state.allowance = total;
+      await assert.rejects(submit(action, { ...options, async send(...args) {
+        await options.send(...args);
+        return zeroHash;
+      } }), /valid transaction hash/);
+      state.secondsRemaining = 0;
+      const pending = await check();
+      assert.equal(pending.step, 'pending');
+      assert.equal(pending.recoverHash, true);
+      assert.ok(!pending.approvalHash && !pending.sourceHash);
+      await assert.rejects(submit(action), BridgeError);
+      state.approved = state.deposited = state.indexed = state.executed = state.attested = true;
+      state.allowance = total;
+      const recovered = await check(action === 'approve' ? approvalHash : depositHash);
+      await options.save(recovered.transfer, load());
+      assert.equal((await check()).step, action === 'approve' ? 'expired' : 'delivered');
+      assert.equal(state.calls.length, 1);
+    }
+  }
+});
+
 test('a mismatched source, forwarding message, executor, deposit, attestation or block cannot establish delivery', async () => {
   const { state, quote, submit, check } = fixture();
   await quote();
