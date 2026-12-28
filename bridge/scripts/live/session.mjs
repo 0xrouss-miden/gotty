@@ -216,7 +216,7 @@ export async function attachSession({ page, origin, account, close, embedded }) 
     try {
       const deposit = page.getByRole('link', { name: 'View deposit' });
       await deposit.waitFor({ timeout: 45_000 });
-      assert.ok((await deposit.getAttribute('href')).endsWith('/tx/' + source));
+      assert.ok((await deposit.getAttribute('href')).endsWith('/tx/' + source.toLowerCase()));
       if (included || settlement) {
         const name = settlement ? 'View Miden transaction' : 'Block ' + included;
         const link = page.getByRole('link', { name });

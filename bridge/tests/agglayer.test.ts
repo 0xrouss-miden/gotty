@@ -216,6 +216,31 @@ test('Agglayer rechecks the allowance after saving a reset, approval or deposit'
   }
 });
 
+test('Agglayer keeps the saved hash spelling when a receipt confirms the same transaction', async () => {
+  const { bridge, options, start, resume, state } = fixture(1);
+  const send: FundingSubmission['send'] = async (...args) => (await options.send(...args)).toUpperCase() as Hex;
+  await bridge.submit(await start(), 'approve', { ...options, send });
+  state.allowed = amount;
+  const approval = resume();
+  const ready = await bridge.check(approval, signal);
+  assert.equal(ready.step, 'deposit');
+  assert.equal(ready.approvalHash, pad('0x01').toUpperCase());
+  assert.deepEqual(ready.transfer, approval);
+
+  await bridge.submit(ready.transfer, 'deposit', { ...options, send });
+  const deposit = resume();
+  const pending = await bridge.check(deposit, signal);
+  assert.equal(pending.step, 'pending');
+  assert.equal(pending.sourceHash, pad('0x02').toUpperCase());
+  assert.equal(bridge.evidence(pending.transfer).sourceHash, pending.sourceHash);
+  assert.equal(pending.approvalHash, ready.approvalHash);
+  state.delivered = true;
+  const delivered = await bridge.check(pending.transfer, signal);
+  assert.equal(delivered.step, 'delivered');
+  assert.deepEqual(delivered.transfer, pending.transfer);
+  assert.equal(state.attempts.length, 2);
+});
+
 test('a wallet that adjusts a reset to a sufficient cap keeps its approval link through deposit and reload', async () => {
   const { bridge, options, start, resume, state } = fixture(1);
   state.allowed = 1n;

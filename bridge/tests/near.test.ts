@@ -6,13 +6,27 @@ import { createNearBridge, nearRoutes, type NearTransfer } from '../src/provider
 import { createNearHandler } from '../src/providers/near/server.ts';
 import { depositPlan } from '../src/providers/near/deposit.ts';
 import { intent } from '../src/providers/near/quote.ts';
-import { sameSender } from '../src/providers/near/routes.ts';
+import { sameSender, sourceHash } from '../src/providers/near/routes.ts';
 import { api, destination, fakeKey, fixture, neverFetch, recipient, routeFor, signal, url } from './near-fixture.ts';
 import { signed } from './near-signed-quotes.ts';
 
 function request(body: unknown, init?: RequestInit) {
   return new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...init });
 }
+
+test('NEAR Intents normalizes EVM transaction hashes without accepting placeholders or changing Bitcoin format', () => {
+  const hash = '0x' + 'ab'.repeat(32);
+  for (const route of nearRoutes) {
+    if (!('chainId' in route)) continue;
+    assert.equal(sourceHash(route, hash.toUpperCase()), hash);
+    assert.throws(() => sourceHash(route, '0X' + '0'.repeat(64)), /transaction hash/);
+    assert.throws(() => sourceHash(route, hash.slice(2)), /transaction hash/);
+  }
+  const bitcoin = routeFor('bitcoin');
+  assert.equal(sourceHash(bitcoin, hash.slice(2).toUpperCase()), hash.slice(2));
+  assert.throws(() => sourceHash(bitcoin, hash), /transaction hash/);
+  assert.throws(() => sourceHash(bitcoin, '0'.repeat(64)), /transaction hash/);
+});
 
 test('all 22 routes are distinct and EVM deposits preserve the reviewed amount in base units', async () => {
   assert.equal(nearRoutes.length, 22);

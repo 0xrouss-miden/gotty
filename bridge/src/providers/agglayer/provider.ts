@@ -27,8 +27,8 @@ type Attempt = Readonly<{ after: string; hash?: Hex } & (
 )>;
 type AgglayerRecord = FundingRecord & { state: Attempt | null };
 
-function hashes(state: Attempt | null, hash = state?.hash) {
-  return state?.action === 'deposit' ? transferHashes(hash, state.approvalHash) : transferHashes(undefined, hash);
+function hashes(state: Attempt | null) {
+  return state?.action === 'deposit' ? transferHashes(state.hash, state.approvalHash) : transferHashes(undefined, state?.hash);
 }
 
 function routeFor(id: string) {
@@ -119,17 +119,19 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     if (recoveredHash !== undefined && (!state || !isTransactionHash(recoveredHash))) throw new BridgeError('Enter the missing Sepolia transaction hash.');
     const hash = state?.hash ?? recoveredHash;
     const deposit = state?.action === 'deposit';
-    const waiting: ProviderStatus = { transfer: record, step: 'pending', recoverHash: !hash,
-      ...hashes(state, hash),
+    let waiting: ProviderStatus = { transfer: record, step: 'pending', recoverHash: !hash,
+      ...hashes(state),
       message: 'Checking the original Sepolia transaction.' };
     if (state && hash) {
       const receipt = await sourceReceipt(client, 'Agglayer', build(record, state.action), BigInt(state.after), state.hash, recoveredHash);
       if (!receipt) return { ...waiting, recoverHash: true };
-      const hash = receipt.transactionHash;
-      if (deposit) waiting.sourceHash = hash;
-      else waiting.approvalHash = hash;
-      record = parse({ ...record, state: { ...state, hash } }, record);
-      if (receipt.status === 'reverted') return { ...waiting, transfer: record, step: 'reverted', message: 'Sepolia reverted this transaction.' };
+      // Only a verified recovery changes the saved hash. RPCs can return
+      // the same transaction with different casing on each read.
+      if (recoveredHash) {
+        record = parse({ ...record, state: { ...state, hash: receipt.transactionHash } }, record);
+        waiting = { ...waiting, transfer: record, ...hashes(record.state) };
+      }
+      if (receipt.status === 'reverted') return { ...waiting, step: 'reverted', message: 'Sepolia reverted this transaction.' };
       if (deposit) {
         const events = parseEventLogs({ abi, eventName: 'BridgeEvent', strict: true,
           logs: logsAt(receipt, agglayerBridge) });
@@ -139,7 +141,7 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
             !isAddressEqual(event.destinationAddress, destination(recipient)) || event.amount !== BigInt(amount)) {
           throw new BridgeError('The Agglayer exit does not match the deposit.');
         }
-        const pending = { ...waiting, transfer: record, message: 'Waiting for the exact Agglayer mint note on Miden.' };
+        const pending = { ...waiting, message: 'Waiting for the exact Agglayer mint note on Miden.' };
         if (recoveredHash) return pending;
         signal.throwIfAborted();
         const result = await scan({ amount: event.amount, destination: event.destinationAddress, token: event.originAddress,
@@ -148,13 +150,13 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
             result.block >= state.from && result.block <= 0xffffffff) {
           return { ...pending, step: 'delivered', noteId: result.noteId, block: result.block, message: 'Your Agglayer note arrived.' };
         }
-        return { ...pending, transfer: parse({ ...record, state: { ...state, hash, from: result.from } }, record) };
+        return { ...pending, transfer: parse({ ...record, state: { ...state, from: result.from } }, record) };
       }
     } else if (deposit) return waiting;
     const step = await nextStep(record);
     if (state && (step === state.action || (state.action === 'approve' && step !== 'deposit'))) {
-      if (hash) return { ...waiting, transfer: record, step: 'expired', message: 'The allowance is too low. Review the amount again.' };
-      return { ...waiting, transfer: record };
+      if (hash) return { ...waiting, step: 'expired', message: 'The allowance is too low. Review the amount again.' };
+      return waiting;
     }
     const message = step === 'reset' ? 'Reset the existing Sepolia allowance before approving the exact amount.'
       : step === 'approve' ? 'Approve only this deposit amount for Agglayer.' : 'Confirm the deposit on Ethereum Sepolia.';

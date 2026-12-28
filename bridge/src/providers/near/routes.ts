@@ -1,5 +1,6 @@
 import { base58, base58check, bech32, bech32m } from '@scure/base';
 import { isAddress, sha256, zeroAddress, type Address, type Hex } from 'viem';
+import { canonicalHash, isTransactionHash } from '../../core/validation.ts';
 
 // Receive direction only. Pins from bridge-portal src/config/near/mainnet.json.
 const miden = {
@@ -125,9 +126,9 @@ export function sourceHash(route: NearRoute, hash: unknown): string {
   if (typeof hash === 'string' && hash.length <= 88) {
     if (route.network === 'near' || route.network === 'solana') {
       if (/^[1-9A-HJ-NP-Za-km-z]+$/.test(hash) && base58Length(hash, route.network === 'near' ? 32 : 64)) return hash;
-    } else if ((route.network === 'bitcoin' ? /^[a-fA-F0-9]{64}$/ : /^0x[a-fA-F0-9]{64}$/).test(hash) && BigInt('0x' + hash.slice(-64))) {
-      return hash.toLowerCase();
-    }
+    } else if (route.network === 'bitcoin') {
+      if (/^[a-f0-9]{64}$/i.test(hash) && BigInt('0x' + hash)) return hash.toLowerCase();
+    } else if (isTransactionHash(hash)) return canonicalHash(hash);
   }
   throw new Error('Invalid source transaction hash.');
 }
