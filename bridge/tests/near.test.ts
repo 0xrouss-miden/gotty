@@ -109,6 +109,14 @@ for (const network of ['bitcoin', 'solana', 'near'] as const) {
     assert.equal(body.recipient, recipient);
     assert.equal(body.deadline, quote.quoteRequest.deadline);
     assert.equal(draft.minimumOutput, quote.quote.minAmountOut);
+    assert.throws(() => {
+      // @ts-expect-error The signed request stays immutable in the public transfer.
+      draft.quote.quoteRequest.amount = '0';
+    }, TypeError);
+    assert.throws(() => {
+      // @ts-expect-error The provider's quoted output is immutable too.
+      draft.quote.quote.amountOut = '0';
+    }, TypeError);
     const address = quote.quote.depositAddress;
     await connect().submit(draft, { ...options, async send(plan, signal, beforeBroadcast) {
       if (plan.family === 'bitcoin') {
@@ -116,6 +124,17 @@ for (const network of ['bitcoin', 'solana', 'near'] as const) {
       } else if (plan.family === 'near') {
         assert.equal(plan.receiverId, signed.near.quoteRequest.originAsset.slice(7));
         assert.equal(plan.signerId, draft.sender);
+        for (const action of plan.actions) {
+          assert.throws(() => {
+            if (action.methodName === 'ft_transfer') {
+              // @ts-expect-error The wallet cannot edit the reviewed transfer.
+              action.args.amount = '0';
+            } else {
+              // @ts-expect-error Registration must use the reviewed account.
+              action.args.account_id = draft.sender;
+            }
+          }, TypeError);
+        }
         assert.deepEqual(plan.actions, [
           { methodName: 'storage_deposit', gas: 30_000_000_000_000n, deposit: 5_000_000n, args: { account_id: address, registration_only: true } },
           { methodName: 'ft_transfer', gas: 30_000_000_000_000n, deposit: 1n, args: { receiver_id: address, amount: draft.amount } },

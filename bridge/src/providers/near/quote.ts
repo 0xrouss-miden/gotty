@@ -3,9 +3,12 @@ import { bech32m } from '@scure/base';
 import type { Deadline } from '../../core/deadline.ts';
 import { nearRoute, sameSender, sourceHash, validAddress, type NearRoute } from './routes.ts';
 
+// The signed quote and wallet plan are frozen down to nested records and arrays.
+export type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+
 export type NearOwner = Readonly<{ sender: string; recipient: string }>;
 export type Intent = NearOwner & Readonly<{ route: string; amount: string }>;
-export type NearTransfer = Intent & Readonly<{
+export type NearTransfer = Intent & Frozen<{
   id: string;
   quote: QuoteResponse;
   output: string;
@@ -62,7 +65,7 @@ export function time(value: unknown) {
 }
 
 // Do not retain references to mutable wallet, transport or host storage objects.
-export function freeze<T>(value: T): Readonly<T> {
+export function freeze<T>(value: T): Frozen<T> {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);

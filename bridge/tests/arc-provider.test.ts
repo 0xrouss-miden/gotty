@@ -46,6 +46,10 @@ test('both Arc APIs preserve every saved checkpoint before and after the wallet 
       async prepareWallet(_, _signal, call) { assert.ok(Object.isFrozen(call)); },
       async send(call) {
         assert.ok(Object.isFrozen(call));
+        assert.throws(() => {
+          // @ts-expect-error The wallet cannot change a reviewed call's native value.
+          call.value = 1n;
+        }, TypeError);
         return step === 'approve' ? approvalHash : depositHash;
       },
     });

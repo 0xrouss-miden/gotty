@@ -2,25 +2,25 @@ import { base64 } from '@scure/base';
 import { encodeFunctionData, erc20Abi, getAddress } from 'viem';
 import type { FundingCall } from '../../core/types.ts';
 import { boundedJson, requestOptions } from './http.ts';
-import { freeze, units, type NearTransfer } from './quote.ts';
+import { freeze, units, type Frozen, type NearTransfer } from './quote.ts';
 import { nearRoute } from './routes.ts';
 
 const solanaMainnet = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const gas = 30_000_000_000_000n;
 
-type TokenCall = Readonly<{ gas: bigint; deposit: bigint } & (
+type TokenCall = { gas: bigint; deposit: bigint } & (
   | { methodName: 'storage_deposit'; args: { account_id: string; registration_only: true } }
   | { methodName: 'ft_transfer'; args: { receiver_id: string; amount: string } }
-)>;
+);
 
-export type NearDeposit = Readonly<
+export type NearDeposit = Frozen<
   | ({ family: 'evm' } & FundingCall)
   | { family: 'bitcoin'; network: 'mainnet'; from: string; to: string; satoshis: bigint }
   | ({ family: 'solana'; genesisHash: typeof solanaMainnet; from: string; to: string } & (
       | { instruction: 'transfer'; lamports: bigint }
       | { instruction: 'transferChecked'; mint: string; decimals: number; amount: bigint; createAssociatedTokenAccountIdempotent: true }
     ))
-  | { family: 'near'; network: 'mainnet'; signerId: string; receiverId: string; actions: readonly TokenCall[] }
+  | { family: 'near'; network: 'mainnet'; signerId: string; receiverId: string; actions: TokenCall[] }
 >;
 
 // Read only NEP-141 storage views. Signing and broadcasting stay with the host.
