@@ -67,6 +67,32 @@ test('both Arc APIs preserve every saved checkpoint before and after the wallet 
   }
 });
 
+test('an Arc attempt with an undefined hash resumes identically before and after JSON storage', async () => {
+  const { services } = arcFixture();
+  const legacy = createArcBridge(services);
+  const provider = await fundingProvider(directArc.id, { transport: () => services.transport });
+  const signal = new AbortController().signal;
+  const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
+  for (const key of ['approval', 'deposit'] as const) {
+    const records = (hash: unknown) => {
+      const state = { [key]: { afterBlock: '11', hash } };
+      return [{ ...draft, ...state }, { ...draft, output: draft.amount, state }];
+    };
+    for (const record of records(undefined)) {
+      const stored = JSON.parse(JSON.stringify(record));
+      const parsed = parseArcTransfer(record, draft);
+      assert.deepEqual(parsed, parseArcTransfer(stored, draft));
+      assert.deepEqual(provider.parse(record, draft), provider.parse(stored, draft));
+      assert.equal((await legacy.check(parsed, signal)).step, key === 'approval' ? 'approving' : 'depositing');
+      assert.equal((await provider.check(provider.parse(record, draft), signal)).step, 'pending');
+    }
+    for (const hash of [null, '', '0x1234']) for (const record of records(hash)) {
+      assert.throws(() => parseArcTransfer(record, draft), /Invalid Arc transaction checkpoint/);
+      assert.throws(() => provider.parse(record, draft), /Invalid Arc transaction checkpoint/);
+    }
+  }
+});
+
 test('both Arc readers reject a mixture of flat and nested checkpoints', async () => {
   const provider = await fundingProvider(directArc.id);
   const input = { sender, recipient, amount: 1_000_000n, route: directArc.id };

@@ -38,7 +38,7 @@ export const embeddedId = (id: Hex) => pad(`${id}00`, { size: 32 });
 function attempt(value: unknown): ArcAttempt {
   if (value && typeof value === 'object' && 'afterBlock' in value && typeof value.afterBlock === 'string' &&
     /^(0|[1-9]\d{0,18})$/.test(value.afterBlock)) {
-    if (!('hash' in value)) return Object.freeze({ afterBlock: value.afterBlock });
+    if (!('hash' in value) || value.hash === undefined) return Object.freeze({ afterBlock: value.afterBlock });
     if (isHash(value.hash)) return Object.freeze({ afterBlock: value.afterBlock, hash: value.hash });
   }
   throw new BridgeError('Invalid Arc transaction checkpoint.');
