@@ -1,5 +1,6 @@
 import { quoteHash, verifyQuoteSignature, type QuoteResponse } from '@defuse-protocol/one-click-sdk-typescript';
 import { bech32m } from '@scure/base';
+import type { Deadline } from '../../core/deadline.ts';
 import { nearRoute, sameSender, sourceHash, validAddress, type NearRoute } from './routes.ts';
 
 export type NearOwner = Readonly<{ sender: string; recipient: string }>;
@@ -76,8 +77,8 @@ export function isLive(transfer: NearTransfer) {
   return time(transfer.quote.timestamp) <= now + 30_000 && now < transfer.expiresAt;
 }
 
-export function requireLive(transfer: NearTransfer) {
-  if (!isLive(transfer)) throw new Error('NEAR quote expired or the device clock is incorrect. Review a new quote.');
+export function requireLive(transfer: NearTransfer, deadline?: Deadline) {
+  if (deadline?.expired || !isLive(transfer)) throw new Error('NEAR quote expired or the device clock is incorrect. Review a new quote.');
 }
 
 export function review(value: unknown, input: Intent, deadline?: string): NearTransfer {

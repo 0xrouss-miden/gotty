@@ -1,3 +1,4 @@
+import { Deadline } from '../../core/deadline.ts';
 import { captureFetch } from '../../core/services.ts';
 import type { WalletSend } from '../../core/types.ts';
 import { depositPlan, type NearDeposit } from './deposit.ts';
@@ -73,9 +74,10 @@ export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fe
     signal.throwIfAborted();
     const transfer = parse(saved);
     if (transfer.phase !== 'review') throw new Error('A deposit was already attempted. Check the original receipt.');
+    const deadline = new Deadline(transfer.expiresAt - Date.now());
     function assertLive() {
       signal.throwIfAborted();
-      requireLive(transfer);
+      requireLive(transfer, deadline);
     }
     assertLive();
     const { AccountId } = await import('@miden-sdk/miden-sdk');

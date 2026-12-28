@@ -353,6 +353,21 @@ test('a clock correction stops a new NEAR deposit without hiding a late transact
   assert.equal(prompts(), 1);
 });
 
+test('a slow device clock cannot extend a NEAR quote while waiting for consent', async t => {
+  const { connect, draft, options, load, prompts } = await fixture(t);
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  await assert.rejects(connect().submit(draft, { ...options,
+    async approve() {
+      elapsed = draft.expiresAt - Date.now();
+      t.mock.timers.setTime(draft.expiresAt - 1);
+      return true;
+    },
+  }), /expired/);
+  assert.deepEqual(load(), draft);
+  assert.equal(prompts(), 0);
+});
+
 test('a NEAR host can stop an expired quote after its final account read', async t => {
   const { connect, draft, options, load, prompts } = await fixture(t);
   await assert.rejects(connect().submit(draft, { ...options,
