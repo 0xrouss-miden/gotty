@@ -3,6 +3,7 @@ import {
   type Hex, type TransactionReceipt,
 } from 'viem';
 import { sepolia } from '../../chains.ts';
+import { readClock } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import type { FundingCall, FundingServices } from '../../core/types.ts';
@@ -69,7 +70,7 @@ export function epochChain(services: FundingServices) {
 
   async function lock(t: EpochRecord) {
     const id = lockId(routeFor(t.route).token);
-    const started = performance.now();
+    const started = readClock();
     const { timestamp, number: blockNumber } = await client.getBlock();
     const contract = { address: compact, abi, blockNumber } as const;
     const args = [t.sender, id] as const;

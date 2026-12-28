@@ -1,6 +1,6 @@
 import { createPublicClient, http, isAddressEqual, pad, type Chain, type PublicClient } from 'viem';
 import { arbitrumSepolia } from '../../chains.ts';
-import { Deadline } from '../../core/deadline.ts';
+import { Deadline, readClock } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { prepareArcDeposit } from '../arc/terms.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
@@ -80,7 +80,7 @@ async function validateWithIris(services: FundingServices, t: Transfer, signal: 
 // Only Iris can estimate seconds remaining for a block-based deadline.
 export async function validateQuote(client: PublicClient, services: FundingServices, t: Transfer,
   signal: AbortSignal, deadline: Deadline) {
-  const started = performance.now();
+  const started = readClock();
   const [source, remaining] = await Promise.all([sourceWindow(client, t), validateWithIris(services, t, signal)]);
   const seconds = Math.min(source.seconds, remaining) - minimumSeconds;
   deadline.limit(started, seconds * 1_000);

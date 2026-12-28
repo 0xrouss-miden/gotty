@@ -344,6 +344,22 @@ test('the source timestamp limits wallet time when Iris reports a longer window'
   assert.deepEqual(load(), draft);
 });
 
+test('a device sleeping during the last account read cannot extend a Circle quote', async t => {
+  t.mock.method(performance, 'now', () => 0);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { quote, state, options, submit, load } = fixture(0);
+  state.secondsRemaining = 31;
+  const draft = await quote();
+  await assert.rejects(submit('approve', { ...options,
+    async send(_call, _signal, _beforeBroadcast, checkDeadline) {
+      t.mock.timers.tick(120_000);
+      checkDeadline?.();
+      return assert.fail('Unexpected approval after waking');
+    },
+  }), /expires/);
+  assert.deepEqual(load(), draft);
+});
+
 test('quote headroom includes the last validation and storage round trip', async context => {
   let elapsed = 0;
   context.mock.method(performance, 'now', () => elapsed);

@@ -4,7 +4,7 @@ import {
 } from '@epoch-protocol/epoch-commons-sdk';
 import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { sepolia } from '../../chains.ts';
-import { Deadline } from '../../core/deadline.ts';
+import { Deadline, type ClockReading } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
@@ -123,7 +123,7 @@ export function reviewWindow(t: EpochRecord) {
   const end = t.state.deposit ? t.state.expires : quoteDeadline(t);
   const deadline = new Deadline(end * 1_000 - Date.now());
   return {
-    observe({ started, timestamp }: { started: number; timestamp: bigint }) {
+    observe({ started, timestamp }: { started: ClockReading; timestamp: bigint }) {
       deadline.limit(started, Number(BigInt(end) - timestamp) * 1_000);
     },
     active: () => withinWindow(t, end) && !deadline.expired,

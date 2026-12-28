@@ -1,17 +1,25 @@
-/** Elapsed time keeps counting during wallet prompts and storage writes.
- * A later reading can shorten a submission's lifetime, never extend it. */
+export type ClockReading = { elapsed: number; wall: number };
+
+export function readClock(): ClockReading {
+  return { elapsed: performance.now(), wall: Date.now() };
+}
+
+/** Some devices pause the monotonic timer during sleep. Use the earlier
+ * limit so neither suspension nor a wall-clock rollback adds signing time. */
 export class Deadline {
-  #until: number;
+  #elapsed = Infinity;
+  #wall = Infinity;
 
   constructor(remainingMs = Infinity) {
-    this.#until = performance.now() + remainingMs;
+    this.limit(readClock(), remainingMs);
   }
 
-  limit(startedMs: number, remainingMs: number) {
-    this.#until = Math.min(this.#until, startedMs + remainingMs);
+  limit(start: ClockReading, remainingMs: number) {
+    this.#elapsed = Math.min(this.#elapsed, start.elapsed + remainingMs);
+    this.#wall = Math.min(this.#wall, start.wall + remainingMs);
   }
 
   get expired() {
-    return performance.now() >= this.#until;
+    return performance.now() >= this.#elapsed || Date.now() >= this.#wall;
   }
 }
