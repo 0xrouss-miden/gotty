@@ -1,148 +1,18 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { prepareArcDeposit } from '../../bridge/src/index.ts';
-import { depositHash, issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
-import {
-  archiveFunding, archives, finishFunding, fundingKey, indexDelivery, readFunding, restoreFunding, resumableArchives,
-  savedDelivery, saveFunding, submitFunding,
-} from '../../demo/src/funding/transfer-journal.ts';
+import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
 import { claimCheckpoint, releaseClaim, reserveClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import {
+  archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, saveFunding,
+} from '../../demo/src/funding/transfer-journal.ts';
 import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
+import { delivery, deposit, draft, journal, key, review, word } from './dynamic/journal-fixture.mjs';
 
 // Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
 const { ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError } =
   fromDemo('@gotty/miden/miden/errors');
-
-const word = n => '0x' + n.toString(16).padStart(64, '0');
-const key = fundingKey(sender, recipient);
-const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
-const deposit = { ...draft, deposit: { afterBlock: '11', hash: depositHash } };
-const review = {
-  kind: 'claim', visibility: 'public', noteId, faucetId: issuer, amount: 1_000_000n,
-  operation: { version: 1, network: 'testnet', accountId: recipient, guardianCommitment: word(30),
-    proposalId: word(31), nonce: 1, scanFrom: 98, approvalExpiresAt: 130 },
-};
-const delivery = { step: 'delivered', noteId, block: 100 };
-
-// The browser tests exercise real Web Locks. Here we can place a competing
-// write or a session abort exactly between the read and the lock callback.
-function journal(t, initial = deposit) {
-  class Storage {
-    getItem(id) { return this[id] ?? null; }
-    setItem(id, value) { this[id] = String(value); }
-    removeItem(id) { delete this[id]; }
-  }
-  const storage = new Storage();
-  const controller = new AbortController();
-  let prompting = false;
-  const locks = {
-    async request(name, options, run) {
-      if (run) {
-        assert.equal(name, key + '/prompt');
-        assert.equal(options.ifAvailable, true);
-        if (prompting) return run(null);
-        prompting = true;
-        try { return await run({ name }); }
-        finally { prompting = false; }
-      }
-      assert.equal(name, key);
-      locks.beforeWrite?.();
-      return options();
-    },
-  };
-  for (const [name, value] of Object.entries({ navigator: { locks }, localStorage: storage })) {
-    const original = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, { value, configurable: true });
-    t.after(() => original ? Object.defineProperty(globalThis, name, original) : Reflect.deleteProperty(globalThis, name));
-  }
-  storage.setItem(key, JSON.stringify(initial));
-  return { storage, locks, controller, signal: controller.signal };
-}
-
-test('reformatting after review prevents a stale prompt, update, delivery index, archive or removal', async t => {
-  const { storage, signal } = journal(t);
-  const reviewed = await readFunding(sender, recipient);
-  const changed = JSON.stringify(deposit, null, 2);
-  storage.setItem(key, changed);
-  const provider = { submit: () => assert.fail('A stale view reached the provider') };
-  await assert.rejects(submitFunding(key, reviewed, provider, 'deposit', { signal }), /changed/);
-  await assert.rejects(saveFunding(key, reviewed.transfer, reviewed, signal), /changed/);
-  await assert.rejects(indexDelivery(key, { ...reviewed, ...delivery }, signal), /changed/);
-  await assert.rejects(archiveFunding(key, reviewed, signal), /changed/);
-  await assert.rejects(finishFunding(key, reviewed, signal), /changed/);
-  assert.deepEqual(Object.keys(storage), [key]);
-  assert.equal(storage.getItem(key), changed);
-  await finishFunding(key, await readFunding(sender, recipient), signal);
-  assert.equal(storage.getItem(key), null);
-});
-
-test('a session ending in the storage queue cannot create a draft, index delivery or finish tracking', async t => {
-  const { storage, locks } = journal(t);
-  const reviewed = await readFunding(sender, recipient);
-  for (const action of [
-    signal => indexDelivery(key, { ...reviewed, ...delivery }, signal),
-    signal => finishFunding(key, reviewed, signal),
-  ]) {
-    const controller = new AbortController();
-    locks.beforeWrite = () => controller.abort();
-    await assert.rejects(action(controller.signal), { name: 'AbortError' });
-    assert.equal(storage.getItem(key), reviewed.raw);
-    assert.equal(savedDelivery(key, reviewed.transfer), undefined);
-  }
-  storage.removeItem(key);
-  const controller = new AbortController();
-  locks.beforeWrite = () => controller.abort();
-  await assert.rejects(saveFunding(key, reviewed.transfer, null, controller.signal), { name: 'AbortError' });
-  assert.equal(storage.getItem(key), null);
-});
-
-test('each provider write follows the previous checkpoint, even when the initial quote is formatted', async t => {
-  const { storage, signal } = journal(t, draft);
-  storage.setItem(key, JSON.stringify(draft, null, 2));
-  const reviewed = await readFunding(sender, recipient);
-  const pending = { ...reviewed.transfer, state: { deposit: { afterBlock: '11' } } };
-  const attached = { ...pending, state: { deposit: deposit.deposit } };
-  const saved = await submitFunding(key, reviewed, {
-    async submit(current, action, { save }) {
-      assert.equal(action, 'deposit');
-      await save(pending, current);
-      await assert.rejects(save(attached, current), /current deposit/);
-      await save(attached, pending);
-      return attached;
-    },
-  }, 'deposit', { signal });
-  assert.equal(saved.raw, storage.getItem(key));
-  assert.deepEqual(JSON.parse(saved.raw), deposit);
-});
-
-test('an archived delivery reserves only its note even while another deposit is active', async t => {
-  const { storage, signal } = journal(t);
-  const current = await readFunding(sender, recipient);
-  await indexDelivery(key, { ...current, ...delivery }, signal);
-  await archiveFunding(key, current, signal);
-  storage.setItem(key, JSON.stringify({ ...draft, amount: '2000000' }));
-  assert.equal(await reserveClaim(sender, { ...review, noteId: word(4) }, signal, issuer), undefined);
-  assert.equal(await reserveClaim(sender, { ...review, amount: 2n }, signal, issuer), undefined);
-  assert.equal(await reserveClaim(sender, { ...review, visibility: 'private' }, signal, issuer), undefined);
-  assert.equal(await reserveClaim(sender, { ...review, faucetId: recipient }, signal, issuer), undefined);
-  assert.ok(await reserveClaim(sender, review, signal));
-  assert.deepEqual(savedClaim(key, noteId, recipient).operation, review.operation);
-  await assert.rejects(reserveClaim(sender, review, signal), /already has a saved attempt/);
-});
-
-test('a dashboard mint before attestation stays reserved after restoring an archive', async t => {
-  const { storage, signal } = journal(t);
-  await archiveFunding(key, await readFunding(sender, recipient), signal);
-  assert.equal(await reserveClaim(sender, review, signal, recipient), undefined);
-  const held = await reserveClaim(sender, review, signal, issuer);
-  await restoreFunding(sender, recipient, archives(key)[0], signal);
-  await assert.rejects(reserveClaim(sender, review, signal, issuer), /already has a saved attempt/);
-  await releaseClaim(key, noteId, held);
-  assert.equal(savedClaim(key, noteId, recipient), undefined);
-  assert.equal(storage.getItem(key), JSON.stringify(deposit));
-});
 
 test('active and archived deposits cannot move between saving a claim review and reserving the note', async t => {
   const { signal, storage } = journal(t);
@@ -423,35 +293,6 @@ test('a late execution checkpoint prevents release after an earlier refusal or s
   assert.equal(savedClaim(key, noteId, recipient), undefined);
 });
 
-test('a future field or different account cannot be normalized away on reload', async t => {
-  const { storage } = journal(t);
-  for (const value of [
-    { ...deposit, deposit: { ...deposit.deposit, action: 'v2' } },
-    { ...deposit, sender: '0x' + '1'.repeat(40) },
-    { ...deposit, recipient: issuer },
-  ]) {
-    const raw = JSON.stringify(value);
-    storage.setItem(key, raw);
-    assert.deepEqual(await readFunding(sender, recipient), { raw, transfer: undefined });
-    assert.equal(storage.getItem(key), raw);
-  }
-});
-
-test('a lowercase EVM sender reopens under its checksum address without changing the saved bytes', async t => {
-  const transfer = { ...deposit, sender: sender.toLowerCase() };
-  const { storage, signal } = journal(t, transfer);
-  const raw = storage.getItem(key);
-  storage.setItem(key + '/delivery', JSON.stringify({ ...delivery, transfer }, null, 2));
-  const reviewed = await readFunding(draft.sender, recipient);
-  assert.equal(reviewed.transfer.sender, draft.sender);
-  assert.equal(reviewed.raw, raw);
-  assert.equal(savedDelivery(key, reviewed.transfer).noteId, noteId);
-  await archiveFunding(key, reviewed, signal);
-  await restoreFunding(sender, recipient, archives(key)[0], signal);
-  assert.equal(storage.getItem(key), raw);
-  assert.ok(await reserveClaim(sender, review, signal));
-});
-
 test('releasing a formatted claim compares the saved bytes from the status check', async t => {
   const { storage, signal } = journal(t);
   const reviewed = await readFunding(sender, recipient);
@@ -487,28 +328,4 @@ test('a browser without Web Locks can claim unrelated notes and cannot dispatch 
   assert.equal(await reserveClaim(sender, { ...review, amount: 1n }, signal, issuer), undefined);
   await assert.rejects(reserveClaim(sender, review, signal, issuer), /Web Locks/);
   assert.equal(savedClaim(key, noteId, recipient), undefined);
-});
-
-test('older archives marked unreadable are reconsidered only if the current provider validates them', async t => {
-  const { storage, signal } = journal(t);
-  storage.removeItem(key);
-  const archive = (index, record) => {
-    const id = key + '/archive/' + index + '/record';
-    const saved = JSON.stringify(record, null, 2);
-    const raw = JSON.stringify({ saved, time: index, delivery: null, unreadable: true });
-    storage.setItem(id, raw);
-    return { id, raw, saved };
-  };
-  const formatted = archive(1, deposit);
-  const future = archive(2, { ...deposit, action: 'v2' });
-  const unrelated = archive(3, { ...deposit, recipient: issuer });
-  assert.ok(await reserveClaim(sender, review, signal, issuer));
-  const { items, unavailable } = await resumableArchives(sender, recipient);
-  assert.equal(unavailable, false);
-  assert.deepEqual(items.map(item => item.id), [formatted.id]);
-  await restoreFunding(sender, recipient, items[0], signal);
-  assert.equal(storage.getItem(key), formatted.saved);
-  assert.equal(storage.getItem(future.id), future.raw);
-  assert.equal(storage.getItem(unrelated.id), unrelated.raw);
-  await assert.rejects(reserveClaim(sender, review, signal, issuer), /already has a saved attempt/);
 });

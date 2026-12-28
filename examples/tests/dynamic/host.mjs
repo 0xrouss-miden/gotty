@@ -4,20 +4,19 @@ import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
   ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
-import { BaseError, InternalRpcError, UserRejectedRequestError } from 'viem';
+import { BaseError, UserRejectedRequestError } from 'viem';
+import { recipient, issuer, noteId } from '../../../bridge/tests/arc-fixture.ts';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
-import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
+import { countPrompt, eth, funding, hold, params, scenario, sender } from './scenario.mjs';
+
+export * from './wallet-provider.mjs';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
-const params = new URLSearchParams(location.search);
-const funding = params.has('bridge');
 const id = funding ? recipient : '0x' + '22'.repeat(15);
 const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
 const word = number => '0x' + number.toString(16).padStart(64, '0');
-const eth = params.has('eth');
-const sender = params.has('sepolia') ? '0x' + '11'.repeat(20) : arcSender;
 const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
 const note = params.has('payment') ? { id: word(21), visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: id }
   : eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
@@ -48,9 +47,7 @@ export function verifiedEvmWallets() {
   return selection;
 }
 export const isWaasWalletAccount = () => !params.has('external');
-function countPrompt(action) {
-  sessionStorage.prompts = JSON.stringify([...JSON.parse(sessionStorage.prompts ?? '[]'), action]);
-}
+
 async function waitForClaimCancel(stage, proposalId, signal) {
   if (scenario.pauseClaim !== stage) return;
   signal.throwIfAborted();
@@ -59,98 +56,7 @@ async function waitForClaimCancel(stage, proposalId, signal) {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   }).finally(() => { delete scenario.cancelClaim; });
 }
-export const isEvmWalletProvider = () => true;
-export function createWalletClientForWalletAccount() {
-  if (!funding || params.has('external')) throw new Error('Unexpected embedded transaction');
-  return { account: { type: 'local', address: sender, async signTransaction(tx) {
-    if (tx.to !== token || tx.chainId !== 5042002 || tx.value !== 0n || tx.gas !== 50000n ||
-        !tx.data.startsWith('0x095ea7b3') || !window.setup.verifiedArc) throw new Error('Unexpected approval');
-    countPrompt('sign');
-    if (scenario.delayLocalSignature) await hold('returnLocalSignature');
-    return '0x1234';
-  } } };
-}
-export const getWalletProviderFromWalletAccount = () => ({
-  walletProviderType: scenario.walletConnect ? 'walletConnect' : scenario.mobileMetaMask ? 'qrCode' : 'browserExtension',
-  metadata: { displayName: 'MetaMask' },
-  getSession() {
-    if (!scenario.walletConnect) throw new Error('No WalletConnect session');
-    const grant = scenario.grant?.();
-    const chains = ['eip155:1'];
-    if (grant !== 'excluded chain') chains.push('eip155:5042002');
-    const account = grant === 'wrong account' ? '0x' + '99'.repeat(20) : sender;
-    const accounts = ['eip155:1:' + sender];
-    if (grant !== 'wrong network') accounts.push('eip155:5042002:' + account);
-    const methods = grant === 'missing method' ? ['eth_signTypedData_v4'] : ['eth_sendTransaction'];
-    return { namespaces: { eip155: { accounts, chains, methods } } };
-  },
-  async getActiveNetworkId() {
-    return { networkId: String(Number(sessionStorage.network)) };
-  },
-  async switchActiveNetwork({ networkId }) {
-    if (!scenario.walletConnect && !scenario.mobileMetaMask) throw new Error('Use the injected wallet switch');
-    if (scenario.unpaired) throw new Error('Network not granted');
-    scenario.networkSelection = networkId;
-    if (!scenario.ignoreSelection) sessionStorage.network = '0x' + Number(networkId).toString(16);
-  },
-  async request({ method, params }) {
-    if (method === 'wallet_requestPermissions') countPrompt('access');
-    if (scenario.walletConnect && method !== 'eth_sendTransaction') throw new Error('Unnegotiated WalletConnect method');
-    if (scenario.pauseWallet?.(method)) await hold('resumeWallet');
-    if (method === 'eth_accounts') {
-      if (scenario.accountAccess === 'denied') throw Object.assign(new Error('Account access required'), { code: 4100 });
-      if (scenario.accountAccess === 'hidden') return [];
-      return [scenario.activeAddress ?? sender];
-    }
-    if (method === 'eth_chainId') {
-      scenario.onChainRead?.();
-      return sessionStorage.network ?? '0x4cef52';
-    }
-    if (method === 'wallet_requestPermissions') {
-      if (JSON.stringify(params) !== '[{"eth_accounts":{}}]') throw new Error('Unexpected permissions');
-      if (scenario.switchDuringAccess) scenario.activeAddress = '0x' + '99'.repeat(20);
-      scenario.unauthorized = false;
-      delete scenario.accountAccess;
-      return [];
-    }
-    if (method === 'wallet_switchEthereumChain') {
-      if (scenario.mobileMetaMask) return null; // Only Dynamic can change the active scope.
-      if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
-      sessionStorage.network = params[0].chainId;
-      return null;
-    }
-    if (window.testBridgeSend && method === 'eth_sendTransaction') return window.testBridgeSend(params[0]);
-    if (eth && method === 'eth_sendTransaction') {
-      const [tx] = params;
-      if (tx.to.toLowerCase() !== '0x528e26b25a34a4a5d0dbda1d57d318153d2ed582' || tx.from.toLowerCase() !== sender ||
-          tx.chainId !== sessionStorage.network || BigInt(tx.value) !== 10n ** 18n) throw new Error('Unexpected ETH transfer');
-      countPrompt('deposit ETH');
-      sessionStorage.ethTransfer = JSON.stringify(tx);
-      throw new Error('Lost Sepolia wallet reply');
-    }
-    const [tx] = params;
-    if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
-    if ((scenario.walletConnect || scenario.mobileMetaMask) && sessionStorage.network !== tx.chainId) throw new Error('Wrong session network');
-    if (tx.to === token) {
-      countPrompt('approve');
-      if (scenario.wrappedApprovalError) {
-        const cause = Object.assign(new Error('Approval unavailable'), { code: scenario.wrappedApprovalError });
-        throw new InternalRpcError(new UserRejectedRequestError(cause));
-      }
-      if (scenario.approvalError) throw Object.assign(new Error('Approval unavailable'), {
-        code: scenario.approvalError, rpcCode: scenario.rpcCode,
-      });
-      if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });
-      if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
-      if (scenario.delayApproval) await hold('returnApproval');
-      return approvalHash;
-    }
-    if (tx.to !== reserve) throw new Error('Wrong xReserve contract');
-    countPrompt('deposit');
-    sessionStorage.depositData = tx.data;
-    throw new Error('Lost wallet reply');
-  },
-});
+
 export const refreshAuth = async () => {
   scenario.authRefreshes++;
   if (scenario.failure === 'device') {
@@ -200,12 +106,6 @@ export class UserNotAuthenticatedError extends Error {}
 export class UnauthorizedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
-
-const scenario = window.signing = {
-  authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
-  connections: 0, signatures: 0, resumes: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [], claimChecks: [],
-};
-const hold = name => new Promise(resolve => { scenario[name] = resolve; });
 
 // Count every call before checking its input, including a rejected call during the countdown.
 function checkInput(code) {
