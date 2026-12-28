@@ -39,7 +39,7 @@ For a one-off check, `isIncludedReceipt(handle, receipt)` applies the same trans
 
 ## Recover an operation after a reload
 
-Only `SpendingSignatureRejectedError` for this proposal identifies a refusal during the offline spend prompt before publication. A store can atomically close the matching unsigned reservation as declined. Keep the order ID terminal. Treat a generic provider error, even code `4001`, or an interrupted publication as unresolved. Check the original operation and never sign again automatically.
+Only `SpendingSignatureRejectedError` for this proposal confirms refusal of a fresh spend before publication. The user may have declined the spending prompt or canceled Dynamic signing verification before the wallet received the request. A store can atomically close the matching unsigned reservation as declined. Keep the order ID terminal. Treat a generic provider error, even code `4001`, or an interrupted publication as unresolved. Check the original operation and never sign again automatically.
 
 For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`. A matching ID means the SDK stopped before signing or publishing that fresh proposal. A claim UI can release the exact reservation and offer a new review if the saved operation still has no transaction ID. If the ID is absent or different, keep the reservation and check the original operation.
 

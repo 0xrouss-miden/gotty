@@ -100,7 +100,7 @@ export class ApprovalPublicationError extends PilotError {
   }
 }
 
-/** Only raised when a new, unpublished proposal's offline spending prompt was refused. */
+/** The user refused a fresh, unpublished spend at the signing prompt or during Dynamic signing verification. */
 export class SpendingSignatureRejectedError extends WalletRequestError {
   readonly proposalId: string;
 
