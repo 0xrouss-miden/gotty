@@ -22,7 +22,16 @@ async function verifyEmbedded({ client, verify }: FundingWallet, signal: AbortSi
   let latest = 0;
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
-  function assertOpen() { active.throwIfAborted(); check(); }
+  function assertOpen() {
+    active.throwIfAborted();
+    try { check(); }
+    catch (error) {
+      // Another code cannot fix an expired quote or a changed wallet.
+      // Close the challenge and return the reason to the funding review.
+      lifetime.abort(error);
+      throw error;
+    }
+  }
   await verify({
     method,
     ...(method === 'email' && { async send() {
@@ -58,28 +67,33 @@ type EmbeddedOptions = {
   amount: bigint;
   confirmGas: (fee: bigint) => Promise<void>;
   check: () => void;
+  checkDeadline?: () => void;
 };
 
 export async function prepareEmbedded(call: FundingCall, signal: AbortSignal,
-  { binding, chain, amount, confirmGas, check }: EmbeddedOptions): Promise<FundingSubmission['send']> {
+  { binding, chain, amount, confirmGas, check, checkDeadline: checkQuote }: EmbeddedOptions): Promise<FundingSubmission['send']> {
+  function checkPreparation() {
+    check();
+    checkQuote?.();
+  }
   const { from, to, data, value } = call;
   const evm = createWalletClient({ chain, transport: http(undefined, { retryCount: 0 }) });
   const { account } = await createWalletClientForWalletAccount({ walletAccount: binding.selected }, binding.client);
-  check();
+  checkPreparation();
   if (account.type !== 'local' || !isAddressEqual(account.address, from)) throw new BridgeError('Reconnect the selected embedded wallet.');
   const { nonce, gas, maxFeePerGas, maxPriorityFeePerGas } =
     await evm.prepareTransactionRequest({ account, data, to, value, type: 'eip1559' });
-  check();
+  checkPreparation();
   const fee = gas * maxFeePerGas;
   // Gas uses 18 decimals and the ERC-20 uses six. Both draw on the same Arc balance.
   const spend = chain.id === arcTestnet.id ? amount * 10n ** 12n : value;
   if (await getBalance(evm, { address: from }) < fee + spend) {
     throw new BridgeError('Leave more ' + chain.nativeCurrency.symbol + ' for gas on ' + chain.name + '.');
   }
-  check();
+  checkPreparation();
   await confirmGas(fee);
-  check();
-  await verifyEmbedded(binding, signal, check);
+  checkPreparation();
+  await verifyEmbedded(binding, signal, checkPreparation);
 
   // The pending nonce belongs to the source account on this network, even
   // when another tab is funding a different Miden account.

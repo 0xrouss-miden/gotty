@@ -27,7 +27,7 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
   }
 
   return {
-    async prepareWallet(sender, signal, call) {
+    async prepareWallet(sender, signal, call, checkDeadline) {
       check(sender, signal);
       if (call.chainId !== chain.id || !isAddressEqual(call.from, sender)) throw new BridgeError('The selected network or sender changed.');
       prepared = undefined;
@@ -36,11 +36,11 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
       let send: FundingSubmission['send'];
       if (embedded) {
         send = await waitForPreparation(signal, prepareEmbedded(reviewed, signal, {
-          binding, chain, amount, confirmGas, check: checkSelection,
+          binding, chain, amount, confirmGas, check: checkSelection, checkDeadline,
         }));
       } else {
         const external = externalWallet(client, selected, chain, check);
-        await external.prepare(sender, signal);
+        await external.prepare(sender, signal, checkDeadline);
         send = (call, signal, _beforeBroadcast, checkDeadline) => external.send(call, signal, checkDeadline);
       }
       checkSelection();

@@ -212,24 +212,26 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       if (funding) {
         await validateRecipient(t.recipient);
         await api.verify(t, signal);
-        if (!timing.active()) throw new BridgeError('The Epoch quote expired.');
+      }
+      // Refunds must remain available after the quote expires.
+      function checkDeadline() {
+        if (funding && !timing.active()) throw new WalletRequestDeclinedError('The Epoch quote expired.');
       }
       signal.throwIfAborted();
+      checkDeadline();
       const call = Object.freeze(walletCall(t, action));
-      await prepareWallet(t.sender, signal, call);
+      await prepareWallet(t.sender, signal, call, checkDeadline);
       signal.throwIfAborted();
+      checkDeadline();
       if (funding) await chain.requireBalance(t);
       const afterBlock = await chain.simulate(t, action, call);
       if (await currentStep() !== action) throw new BridgeError('The Epoch action changed. Review it again.');
       return dispatchPrepared(t, call, {
-        signal, save, send,
+        signal, save, send, checkDeadline,
         async recheck() {
           // Other intents can change the shared Compact lock while we wait for storage.
           const [current] = await Promise.all([currentStep(), funding && chain.requireBalance(t)]);
           if (current !== action) throw new BridgeError('Recheck the Epoch lock before continuing.');
-        },
-        checkDeadline() {
-          if (funding && !timing.active()) throw new WalletRequestDeclinedError('The Epoch quote expired.');
         },
       }, hash => update(t, { [action]: { afterBlock, ...(hash && { hash }) } }));
     },

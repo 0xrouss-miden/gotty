@@ -158,11 +158,18 @@ test('Epoch can save a late wallet reply and recover the deposit if the device c
   assert.equal(state.calls.length, 1);
 });
 
-test('Epoch rechecks quote expiry after wallet preparation', async t => {
+test('Epoch checks quote expiry during and after wallet preparation', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = fixture();
   await f.begin();
-  await assert.rejects(f.submit('approve', { async prepareWallet() { t.mock.timers.tick(60_000); } }), BridgeError);
+  await assert.rejects(f.submit('approve', {
+    async prepareWallet(_sender, _signal, _call, checkDeadline) {
+      assert.ok(checkDeadline);
+      checkDeadline();
+      t.mock.timers.tick(60_000);
+      assert.throws(checkDeadline, /expired/);
+    },
+  }), BridgeError);
   assert.equal((await f.check()).step, 'expired');
   assert.equal(f.state.calls.length, 0);
 });

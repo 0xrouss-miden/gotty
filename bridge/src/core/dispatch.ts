@@ -1,6 +1,6 @@
 import type { Address, Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from './errors.ts';
-import type { WalletSend } from './types.ts';
+import type { WalletPreparation, WalletSend } from './types.ts';
 import { isTransactionHash } from './validation.ts';
 
 type Host<T, C> = {
@@ -11,7 +11,7 @@ type Host<T, C> = {
 
 /** One submission belongs to one wallet lifetime, even if the host reuses its options. */
 export function captureSubmission<T, C>(host: Host<T, C> & {
-  prepareWallet: (sender: Address, signal: AbortSignal, call: C) => Promise<void>;
+  prepareWallet: WalletPreparation<C>;
 }) {
   return {
     signal: host.signal,

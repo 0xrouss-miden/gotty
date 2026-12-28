@@ -5,7 +5,7 @@ import { approvalHash, depositHash } from '../../bridge/tests/arc-fixture.ts';
 import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
 import { amount, fixture as epochFixture, word } from '../../bridge/tests/epoch-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
-import { arcKey } from './dynamic/funding-fixture.mjs';
+import { arcKey, sepoliaFunding } from './dynamic/funding-fixture.mjs';
 
 const ethRoute = 'agglayer:sepolia:eth:miden-testnet:v1';
 
@@ -180,46 +180,10 @@ test('archived Sepolia USDC transfers show their provider even with the same amo
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
 });
 
-// Keep the real browser adapters and storage across reloads. The Node fixtures
-// own just the simulated chain, provider API and wallet responses.
-async function sepoliaFunding(t, fixture, send) {
-  const { page, origin, button } = await dynamicFixture(t);
-  const { services, input } = fixture;
-  const dialog = page.getByRole('dialog', { name: 'Fund account' });
-  page.setDefaultTimeout(15000);
-  await page.exposeFunction('testBridgeRpc', (id, request) => services.transport({ id })({}).request(request));
-  await page.exposeFunction('testBridgeFetch', async (url, init) => {
-    const response = await services.fetch(url, init);
-    return { status: response.status, body: await response.text() };
-  });
-  await page.exposeFunction('testBridgeNote', id => services.getNoteBlock(id));
-  await page.exposeFunction('testBridgeSend', tx => {
-    const call = { ...tx, chainId: Number(tx.chainId), value: BigInt(tx.value) };
-    assert.equal(call.chainId, 11155111);
-    assert.equal(call.from, input.sender);
-    assert.equal(call.value, 0n);
-    return send(call);
-  });
-  async function connect(reload = false) {
-    if (reload) await page.reload();
-    else await page.goto(origin + '?external&bridge&sepolia');
-    // Non-USDCx claims require an existing balance for Miden fees.
-    await page.evaluate(() => { window.signing.balance = 1_000_000n; });
-    await button('Connect to Miden').click();
-    await button(reload ? 'View deposit' : 'Fund account').click();
-  }
-  await connect();
-  await dialog.getByLabel('Funding route').selectOption(input.route);
-  await dialog.getByLabel('Amount (USDC)').fill('1');
-  await button('Review deposit').click();
-  await button('Approve USDC').waitFor();
-  return { page, dialog, button, reload: () => connect(true) };
-}
-
 for (const provider of ['Circle', 'Epoch']) {
   test(provider + ' rechecks an expired quote when reopening the deposit without a wallet request', async t => {
     const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
-    const { button, dialog } = await sepoliaFunding(t, f, () => assert.fail('Unexpected wallet request'));
+    const { button, dialog } = await sepoliaFunding(t, f);
     await button('Close').click();
     await dialog.waitFor({ state: 'detached' });
     if (provider === 'Circle') f.state.secondsRemaining = 0;
@@ -230,36 +194,42 @@ for (const provider of ['Circle', 'Epoch']) {
     assert.equal(f.state.calls.length, 0);
   });
 
-  test(provider + ' expiry during the final wallet access check stops the prompt and restores the draft', async t => {
-    const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
-    const { page, button, dialog } = await sepoliaFunding(t, f, call => {
-      f.state.calls.push(call);
-      return approvalHash;
+  for (const stage of ['network selection', 'the final wallet access check']) {
+    test(provider + ' expiry during ' + stage + ' stops the prompt and restores the draft', async t => {
+      const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
+      const { page, button, dialog } = await sepoliaFunding(t, f, {
+        send(call) {
+          f.state.calls.push(call);
+          return approvalHash;
+        },
+      });
+      const { key, draft } = await page.evaluate(stage => {
+        const key = Object.keys(localStorage).find(id => id.startsWith('gotty:arc-testnet/'));
+        const draft = localStorage.getItem(key);
+        sessionStorage.network = '0x1';
+        window.signing.onChainRead = () => {
+          if (stage !== 'network selection' && localStorage.getItem(key) === draft) return;
+          delete window.signing.onChainRead;
+          // Simulate a slow eth_chainId reply before switching or sending.
+          const time = Date.now(), elapsed = performance.now();
+          Date.now = () => time + 121_000;
+          performance.now = () => elapsed + 121_000;
+        };
+        return { key, draft };
+      }, stage);
+      await button('Approve USDC').click();
+      if (provider === 'Epoch') await dialog.getByText('Request a fresh Epoch quote before depositing.').waitFor();
+      await dialog.getByRole('alert').filter({ hasText: /quote expire/ }).waitFor();
+      assert.equal(await page.evaluate(() => sessionStorage.network), stage === 'network selection' ? '0x1' : '0xaa36a7');
+      assert.equal(f.state.calls.length, 0);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), key), draft);
     });
-    const { key, draft } = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find(id => id.startsWith('gotty:arc-testnet/'));
-      const draft = localStorage.getItem(key);
-      window.signing.onChainRead = () => {
-        if (localStorage.getItem(key) === draft) return;
-        delete window.signing.onChainRead;
-        // Simulate a slow eth_chainId reply after the attempt was saved.
-        const time = Date.now(), elapsed = performance.now();
-        Date.now = () => time + 121_000;
-        performance.now = () => elapsed + 121_000;
-      };
-      return { key, draft };
-    });
-    await button('Approve USDC').click();
-    if (provider === 'Epoch') await dialog.getByText('Request a fresh Epoch quote before depositing.').waitFor();
-    await dialog.getByRole('alert').filter({ hasText: /quote expire/ }).waitFor();
-    assert.equal(f.state.calls.length, 0);
-    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), draft);
-  });
+  }
 }
 
 test('an open Epoch deposit review expires without sending or losing the confirmed approval', async t => {
   const f = epochFixture();
-  const { page, button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send });
   await page.clock.install();
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
@@ -280,9 +250,11 @@ test('an open Epoch deposit review expires without sending or losing the confirm
 test('Fund account restores the CCTP fee, original burn and forwarded USDCx note across reloads', async t => {
   const f = circleFixture(0);
   const { state } = f;
-  const { button, dialog, reload } = await sepoliaFunding(t, f, call => {
-    state.calls.push(call);
-    return state.calls.length === 1 ? approvalHash : depositHash;
+  const { button, dialog, reload } = await sepoliaFunding(t, f, {
+    send(call) {
+      state.calls.push(call);
+      return state.calls.length === 1 ? approvalHash : depositHash;
+    },
   });
   async function checkCosts() {
     await dialog.getByText('0.075 USDC', { exact: true }).waitFor();
@@ -316,7 +288,7 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
 async function epochDeposit(t) {
   const f = epochFixture();
   const { state } = f;
-  const { page, button, dialog, reload } = await sepoliaFunding(t, f, call => f.options.send(call));
+  const { page, button, dialog, reload } = await sepoliaFunding(t, f, { send: f.options.send });
   await dialog.getByText('0.991855 USDC', { exact: true }).waitFor();
   await button('Approve USDC').click();
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();

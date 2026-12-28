@@ -89,9 +89,12 @@ test('a later Circle estimate cannot restart the countdown after wallet preparat
   state.secondsRemaining = 31;
   const draft = await quote();
   await assert.rejects(submit('approve', { ...options,
-    async prepareWallet() {
+    async prepareWallet(_sender, _signal, _call, checkDeadline) {
+      assert.ok(checkDeadline);
+      checkDeadline();
       state.secondsRemaining = 120;
       elapsed += 1_000;
+      assert.throws(checkDeadline, /expires/);
     },
     async save() { assert.fail('Unexpected attempt'); },
   }), /expires/);

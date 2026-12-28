@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keccak256 } from 'viem';
+import { sepolia } from 'viem/chains';
 import { sender } from '../../bridge/tests/arc-fixture.ts';
+import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
+import { fixture as epochFixture } from '../../bridge/tests/epoch-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
-import { arcKey } from './dynamic/funding-fixture.mjs';
+import { arcKey, sepoliaFunding } from './dynamic/funding-fixture.mjs';
+
+const gasEstimate = {
+  eth_estimateGas: '0xc350', eth_getBalance: '0x1bc16d674ec80000',
+  eth_getBlockByNumber: { number: '0xa', baseFeePerGas: '0x3b9aca00', transactions: [] },
+  eth_maxPriorityFeePerGas: '0x3b9aca00',
+};
 
 function savedApproval(page) {
   return page.evaluate(key => JSON.parse(localStorage.getItem(key)).approval, arcKey);
@@ -25,9 +34,7 @@ async function embeddedFunding(t) {
     }
     const results = {
       eth_chainId: '0x4cef52', eth_getTransactionCount: '0x' + rpc.nonce.toString(16),
-      eth_estimateGas: '0xc350', eth_getBalance: '0x1bc16d674ec80000',
-      eth_getBlockByNumber: { number: '0xa', baseFeePerGas: '0x3b9aca00', transactions: [] },
-      eth_maxPriorityFeePerGas: '0x3b9aca00', eth_sendRawTransaction: hash,
+      ...gasEstimate, eth_sendRawTransaction: hash,
     };
     if (method === 'eth_sendRawTransaction') {
       broadcasts.push((await savedApproval(page))?.hash);
@@ -43,6 +50,42 @@ async function embeddedFunding(t) {
   await button('Approve USDC').click();
   await page.getByText('Maximum Arc gas').waitFor();
   return { ...fixture, broadcasts, hash, rpc };
+}
+
+for (const provider of ['Circle', 'Epoch']) {
+  for (const stage of ['gas review', 'verification']) {
+    test(provider + ' expiry during embedded ' + stage + ' stops before requesting a code or signature', async t => {
+      const f = provider === 'Circle' ? circleFixture(0) : epochFixture();
+      const { page, button, challenge } = await sepoliaFunding(t, f, { embedded: true });
+      const requests = [];
+      await page.route(sepolia.rpcUrls.default.http[0] + '/**', async route => {
+        const { method, id } = route.request().postDataJSON();
+        requests.push(method);
+        const results = { ...gasEstimate, eth_chainId: '0xaa36a7', eth_getTransactionCount: '0x1' };
+        await route.fulfill({ json: { id, jsonrpc: '2.0', result: results[method] } });
+      });
+      await page.clock.install();
+      await page.evaluate(() => { window.setup.signingMethod = 'email'; });
+      await button('Approve USDC').click();
+      await button('Sign approval').waitFor();
+      if (stage === 'verification') {
+        await button('Sign approval').click();
+        await button('Send code').waitFor();
+      }
+
+      await page.clock.fastForward(121_000);
+      if (provider === 'Circle') f.state.secondsRemaining = 0;
+      else f.state.timestamp += 121;
+      await button(stage === 'gas review' ? 'Sign approval' : 'Send code').click();
+      const next = button('New quote');
+      const unexpected = stage === 'gas review' ? challenge : challenge.getByLabel('Verification code');
+      await next.or(unexpected).waitFor();
+      assert.equal(await challenge.count(), 0);
+      assert.equal(await next.count(), 1);
+      assert.deepEqual(await page.evaluate(() => [window.setup.emails, sessionStorage.getItem('prompts')]), [0, null]);
+      assert.ok(!requests.includes('eth_sendRawTransaction'));
+    });
+  }
 }
 
 for (const method of ['email', 'passkey']) {

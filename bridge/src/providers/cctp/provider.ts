@@ -132,7 +132,7 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       }
       signal.throwIfAborted();
       checkDeadline();
-      await prepareWallet(t.sender, signal, call);
+      await prepareWallet(t.sender, signal, call, checkDeadline);
       signal.throwIfAborted();
       checkDeadline();
       const checkSource = async () => {

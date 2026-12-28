@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { prepareArcDeposit } from '../../../bridge/src/index.ts';
 import { arcFixture, depositHash, sender, recipient } from '../../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './fixture.mjs';
@@ -47,4 +48,40 @@ export async function savedArcFixture(t, embedded = false) {
     await dialog.getByRole('button', { name: /Resume Arc Testnet USDC/ }).click();
   }
   return { page, key, button, dialog, prompts, claimFromDashboard, seed, archive, resume, challenge, sign };
+}
+
+// Keep the real browser adapters and storage across reloads. The Node fixtures
+// own just the simulated chain, provider API and wallet responses.
+export async function sepoliaFunding(t, fixture, { embedded = false, send = () => assert.fail('Unexpected wallet request') } = {}) {
+  const { page, origin, button, challenge } = await dynamicFixture(t);
+  const { services, input } = fixture;
+  const dialog = page.getByRole('dialog', { name: 'Fund account' });
+  page.setDefaultTimeout(15000);
+  await page.exposeFunction('testBridgeRpc', (id, request) => services.transport({ id })({}).request(request));
+  await page.exposeFunction('testBridgeFetch', async (url, init) => {
+    const response = await services.fetch(url, init);
+    return { status: response.status, body: await response.text() };
+  });
+  await page.exposeFunction('testBridgeNote', id => services.getNoteBlock(id));
+  await page.exposeFunction('testBridgeSend', tx => {
+    const call = { ...tx, chainId: Number(tx.chainId), value: BigInt(tx.value) };
+    assert.equal(call.chainId, 11155111);
+    assert.equal(call.from, input.sender);
+    assert.equal(call.value, 0n);
+    return send(call);
+  });
+  async function connect(reload = false) {
+    if (reload) await page.reload();
+    else await page.goto(origin + (embedded ? '?bridge&sepolia' : '?external&bridge&sepolia'));
+    // Non-USDCx claims require an existing balance for Miden fees.
+    await page.evaluate(() => { window.signing.balance = 1_000_000n; });
+    await button('Connect to Miden').click();
+    await button(reload ? 'View deposit' : 'Fund account').click();
+  }
+  await connect();
+  await dialog.getByLabel('Funding route').selectOption(input.route);
+  await dialog.getByLabel('Amount (USDC)').fill('1');
+  await button('Review deposit').click();
+  await button('Approve USDC').waitFor();
+  return { page, dialog, button, challenge, reload: () => connect(true) };
 }

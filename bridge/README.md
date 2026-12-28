@@ -44,7 +44,7 @@ export async function resume(json: string, sender: string, recipient: string, si
 
 1. Call `review(address, session.id, session.signal)`. Show both accounts, token contract, network, spender, destination issuer, amount and all quote details. Derive display units from the selected route. Insert the returned `transfer` as JSON under the selected account pair, rejecting any existing record.
 2. On each explicit confirmation, pass the displayed action to `confirm`. An existing allowance can skip approval. For Epoch, the solver submission is a separate action after registration.
-3. Implement `prepareWallet` to check the selected identity, chain and signing requirements. Abort on account change or logout.
+3. Implement `prepareWallet(sender, signal, call, checkDeadline)` to check the selected identity, chain and signing requirements. Call `checkDeadline?.()` after gas review and before prompting for a network change, code or passkey. Abort on account change or logout.
 4. Implement `send(call, signal, beforeBroadcast, checkDeadline)` to dispatch the given call once, including its exact native value. After any asynchronous wallet checks, call `checkDeadline?.()` immediately before opening the transaction prompt. A browser wallet returns its transaction hash. A local signer must await `beforeBroadcast(hash)` before sending bytes. Throw `WalletRequestDeclinedError` only when you know nothing was sent.
 5. Implement `save(next, previous)` as an atomic comparison and durable replacement. Reject storage errors and stale records. The package saves an attempt before dispatch and then its hash. Never store wallet signatures, signed transactions or secrets.
 

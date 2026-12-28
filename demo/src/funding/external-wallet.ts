@@ -53,9 +53,10 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
         !grant.accounts.some(id => id.toLowerCase() === account)) throw reconnect();
   }
 
-  async function prepareNetwork(sender: string, signal: AbortSignal) {
+  async function prepareNetwork(sender: string, signal: AbortSignal, checkDeadline?: () => void) {
     const current = await readNetwork();
     check(sender, signal);
+    checkDeadline?.();
     if (Number(current) === chain.id) return;
     if (paired) {
       if (!provider.switchActiveNetwork) throw reconnect();
@@ -67,6 +68,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
     catch (error) {
       if (!isUnknownChain(error)) throw error;
       check(sender, signal);
+      checkDeadline?.();
       await request({ method: 'wallet_addEthereumChain', params: [{
         chainId, chainName: chain.name, rpcUrls: chain.rpcUrls.default.http,
         nativeCurrency: chain.nativeCurrency, blockExplorerUrls: chain.blockExplorers && [chain.blockExplorers.default.url],
@@ -114,9 +116,9 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
   }
 
   return {
-    async prepare(sender: string, signal: AbortSignal) {
+    async prepare(sender: string, signal: AbortSignal, checkDeadline?: () => void) {
       check(sender, signal);
-      await waitForPreparation(signal, prepareNetwork(sender, signal));
+      await waitForPreparation(signal, prepareNetwork(sender, signal, checkDeadline));
       if (!await hasAccess(sender, signal)) throw accessRequired(sender);
     },
 
