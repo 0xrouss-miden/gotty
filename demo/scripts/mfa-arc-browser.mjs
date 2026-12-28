@@ -119,7 +119,7 @@ function bindWallet(wallet) {
             await window.testBroadcast(hash);
             saved = hash;
           });
-          check(saved && saved === result);
+          check(saved && saved.toLowerCase() === result.toLowerCase());
           return result;
         },
       };

@@ -5,6 +5,7 @@ import { createPublicClient, createTestClient, erc20Abi, http, parseAbi, publicA
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
 import { epochRoutes, fundingProvider } from '@gotty/bridge';
+import { canonicalHash } from '../../dist/core/validation.js';
 import { verifyEpochRefund } from './refund-receipts.mjs';
 
 // Only the quote and the fork's upstream reads go to Testnet. No solver
@@ -41,7 +42,7 @@ async function exercise(transport) {
     .extend(publicActions).extend(walletActions);
   const balance = () => chain.readContract({ address: route.token, abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
   async function confirmed(hash) {
-    const receipt = await chain.waitForTransactionReceipt({ hash, pollingInterval: 300, timeout: 30_000 });
+    const receipt = await chain.waitForTransactionReceipt({ hash: canonicalHash(hash), pollingInterval: 300, timeout: 30_000 });
     assert.equal(receipt.status, 'success');
   }
   async function advance(timestamp) {
@@ -115,7 +116,7 @@ async function exercise(transport) {
   await reload('pending');
   await reload('pending', refundHash);
   const { transfer } = await reload('refunded');
-  assert.equal(transfer.state.withdraw.hash, refundHash);
+  assert.equal(canonicalHash(transfer.state.withdraw.hash), canonicalHash(refundHash));
   assert.equal(await balance(), amount);
   assert.deepEqual(actions, ['approve', 'deposit', 'recover', 'withdraw']);
   await verifyEpochRefund(chain, [transfer.state.deposit.hash, transfer.state.recover.hash, refundHash]);

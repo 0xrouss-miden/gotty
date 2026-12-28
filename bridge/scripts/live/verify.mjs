@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { AccountId, Endpoint, NoteId, RpcClient } from '@miden-sdk/miden-sdk';
 import { createPublicClient, http, isAddressEqual } from 'viem';
+import { canonicalHash, isTransactionHash } from '../../dist/core/validation.js';
 
 // Query the chains outside the app. A provider "settled" flag or a balance
 // change alone does not establish which transaction consumed this note.
 export async function verifySource(route, sender, hash) {
+  assert.ok(isTransactionHash(hash));
+  const expected = canonicalHash(hash);
   const client = createPublicClient({ chain: route.chain, transport: http() });
   assert.equal(await client.getChainId(), route.chain.id);
-  const receipt = await client.getTransactionReceipt({ hash });
+  const receipt = await client.getTransactionReceipt({ hash: expected });
   assert.ok(isAddressEqual(receipt.from, sender) && receipt.status === 'success');
-  assert.equal(receipt.transactionHash, hash);
+  assert.equal(canonicalHash(receipt.transactionHash), expected);
   return receipt.blockNumber;
 }
 

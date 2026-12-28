@@ -1,16 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encodeFunctionData, parseAbi, zeroAddress } from 'viem';
+import { encodeFunctionData, parseAbi, toHex, zeroAddress, zeroHash } from 'viem';
 import { directArc, fundingProvider, testnetRoutes } from '@gotty/bridge';
 import { arcCall } from '../dist/providers/arc/terms.js';
 import { callFor } from '../dist/providers/cctp/terms.js';
 import { walletCall } from '../dist/providers/epoch/chain.js';
 import { checkDeposit } from '../scripts/live/session.mjs';
 import { testAmount } from '../scripts/live/transfer.mjs';
+import { verifySource } from '../scripts/live/verify.mjs';
 import { fixture as circle } from './cctp-fixture.ts';
 import { fixture as epoch, sender, recipient } from './epoch-fixture.ts';
 
 const signal = new AbortController().signal;
+
+test('the trial verifies the requested transaction even when the wallet and RPC use different hash casing', async t => {
+  const hash = '0x' + 'ab'.repeat(32);
+  let mined = '0x' + 'AB'.repeat(32);
+  const rpc = t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const { id, method, params } = await new Request(input, init).json();
+    if (method === 'eth_chainId') return Response.json({ id, jsonrpc: '2.0', result: toHex(directArc.chain.id) });
+    assert.equal(method, 'eth_getTransactionReceipt');
+    assert.deepEqual(params, [hash]);
+    return Response.json({ id, jsonrpc: '2.0', result: {
+      transactionHash: mined, from: sender, blockNumber: '0x1a', status: '0x1', logs: [],
+    } });
+  });
+  await assert.rejects(verifySource(directArc, sender, zeroHash), { code: 'ERR_ASSERTION' });
+  assert.equal(rpc.mock.callCount(), 0);
+  assert.equal(await verifySource(directArc, sender, hash), 26n);
+  assert.equal(await verifySource(directArc, sender, hash.toUpperCase()), 26n);
+  mined = '0x' + 'ac'.repeat(32);
+  await assert.rejects(verifySource(directArc, sender, hash), { code: 'ERR_ASSERTION' });
+});
 
 async function example(route) {
   const request = { route: route.id, sender, recipient, amount: testAmount(route) };
