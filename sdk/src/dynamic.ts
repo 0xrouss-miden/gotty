@@ -100,7 +100,7 @@ export function fromDynamicWallet(options: {
       .catch((error: unknown) => {
         signal.throwIfAborted();
         checkExternalFailure(error, true);
-        throw new AccountReadError('Could not read the accounts connected to your Dynamic wallet. Try again.', { cause: error });
+        throw new AccountReadError('Dynamic wallet', error);
       });
     signal.throwIfAborted();
     observeExternalAddresses(addresses);

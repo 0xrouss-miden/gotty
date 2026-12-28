@@ -322,6 +322,7 @@ test('only the initial Dynamic account read can identify an unsigned claim', asy
     await assert.rejects(session.authorize(review.id), error => {
       assert.ok(error instanceof Error && !(error instanceof ReviewPreflightError));
       assert.match(error.message, /Could not read the accounts/);
+      assert.match(error.message, /Check the status of any pending request before signing again/);
       return true;
     });
     assert.equal(signed.mock.callCount(), 1);

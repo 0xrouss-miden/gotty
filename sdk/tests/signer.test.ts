@@ -192,7 +192,9 @@ walletTest('a refused account read is never a signature refusal, even after the 
       wallet: fromEip1193({ address: account.address, provider }), signal: new AbortController().signal,
     });
     active = true;
-    await assert.rejects(async () => binding.signer.signCommitment(commitment), { message: /Could not read/, cause: refused });
+    await assert.rejects(async () => binding.signer.signCommitment(commitment), {
+      message: /Could not read.*Check the status of any pending request before signing again/, cause: refused,
+    });
     assert.equal(prompts, Number(stage === 'after'));
     binding.assertActive();
     binding.close();

@@ -4,7 +4,11 @@ import { failWalletPreparation, WalletPreparationError } from './preflight.ts';
 import type { ProviderWallet, WalletRequest } from './types.ts';
 
 // A read can be refused even after signing. It says nothing about the spending decision.
-export class AccountReadError extends PilotError {}
+export class AccountReadError extends PilotError {
+  constructor(wallet: 'wallet' | 'Dynamic wallet', cause: unknown) {
+    super(`Could not read the accounts connected to your ${wallet}. Check the status of any pending request before signing again.`, { cause });
+  }
+}
 
 // viem and other hosts may wrap a provider error in one or more Error.cause records.
 export function rpcCode(error: unknown): number | 'ACTION_REJECTED' | undefined {
@@ -67,7 +71,7 @@ export function bindProvider({ address, provider }: ProviderWallet, signal: Abor
       if (code === 4900 || (code === 4100 && args.method === 'eth_accounts')) disconnect();
       signal.throwIfAborted();
       if (args.method === 'eth_accounts' && (code === 4001 || code === 'ACTION_REJECTED')) {
-        throw new AccountReadError('Could not read the accounts connected to your wallet. Try again.', { cause: error });
+        throw new AccountReadError('wallet', error);
       }
       throw error;
     }
