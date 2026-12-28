@@ -106,36 +106,66 @@ for (const missing of ['wrong network', 'wrong account', 'excluded chain', 'miss
   });
 }
 
-test('WalletConnect releases a refused approval but keeps an unanswered request', async t => {
+test('mobile MetaMask requires a paired network and account before requesting approval', async t => {
   const { page, button, prompts } = await externalFunding(t);
   const draft = await page.evaluate(key => {
-    sessionStorage.network = '0x4cef52';
-    Object.assign(window.signing, { walletConnect: true, approvalError: 5000 });
+    sessionStorage.network = '0x1';
+    Object.assign(window.signing, { mobileMetaMask: true, unpaired: true });
     return localStorage.getItem(key);
   }, arcKey);
   await button('Approve USDC').click();
-  await page.getByText('Wallet request declined.').waitFor();
-  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
-  await page.evaluate(() => { window.signing.approvalError = 4100; });
+  await page.getByText(/Reconnect MetaMask/).waitFor();
+  await page.evaluate(() => { Object.assign(window.signing, { unpaired: false, accountAccess: 'hidden' }); });
   await button('Approve USDC').click();
-  await page.getByText(/Reconnect WalletConnect/).waitFor();
-  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+  await page.waitForFunction(() => window.signing.networkSelection === '5042002');
+  await page.getByText(/Reconnect MetaMask/).waitFor();
   assert.equal(await button('Review wallet access').count(), 0);
-  await page.evaluate(() => { window.signing.approvalError = -32603; });
-  await button('Approve USDC').click();
-  await page.getByLabel('Original Arc transaction hash').waitFor();
-  assert.deepEqual(await prompts(), ['approve', 'approve', 'approve']);
-  assert.equal(await button('Approve USDC').count(), 0);
+  assert.deepEqual(await prompts(), []);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
 });
 
-test('an injected wallet error with code 5000 leaves the original approval pending', async t => {
-  const { page, button, prompts } = await externalFunding(t);
-  await page.evaluate(() => { window.signing.approvalError = 5000; });
-  await button('Approve USDC').click();
-  await page.getByLabel('Original Arc transaction hash').waitFor();
-  assert.deepEqual(await prompts(), ['approve']);
-  assert.equal(await button('Approve USDC').count(), 0);
-});
+for (const wallet of ['WalletConnect', 'MetaMask']) {
+  test(wallet + ' selects the paired network and releases only a confirmed refusal', async t => {
+    const { page, button, prompts } = await externalFunding(t);
+    const draft = await page.evaluate(({ key, wallet }) => {
+      sessionStorage.network = '0x1';
+      window.signing.mobileMetaMask = wallet === 'MetaMask';
+      window.signing.walletConnect = wallet === 'WalletConnect';
+      return localStorage.getItem(key);
+    }, { key: arcKey, wallet });
+    async function approveWithError(code) {
+      await page.evaluate(code => {
+        window.signing.approvalError = window.signing.mobileMetaMask ? 53 : code;
+        window.signing.rpcCode = code;
+      }, code);
+      await button('Approve USDC').click();
+    }
+
+    await approveWithError(wallet === 'MetaMask' ? 4001 : 5000);
+    await page.getByText('Wallet request declined.').waitFor();
+    assert.equal(await page.evaluate(() => window.signing.networkSelection), '5042002');
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+    await approveWithError(4100);
+    await page.getByText('Reconnect ' + wallet).waitFor();
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+    assert.equal(await button('Review wallet access').count(), 0);
+    await approveWithError(-32603);
+    await page.getByLabel('Original Arc transaction hash').waitFor();
+    assert.deepEqual(await prompts(), ['approve', 'approve', 'approve']);
+    assert.equal(await button('Approve USDC').count(), 0);
+  });
+}
+
+for (const code of [5000, 53]) {
+  test('an injected wallet error with code ' + code + ' leaves the original approval pending', async t => {
+    const { page, button, prompts } = await externalFunding(t);
+    await page.evaluate(code => { Object.assign(window.signing, { approvalError: code, rpcCode: 4001 }); }, code);
+    await button('Approve USDC').click();
+    await page.getByLabel('Original Arc transaction hash').waitFor();
+    assert.deepEqual(await prompts(), ['approve']);
+    assert.equal(await button('Approve USDC').count(), 0);
+  });
+}
 
 for (const request of ['transaction', 'permission']) {
   test('ending the session after the final access check prevents the ' + request + ' prompt', async t => {

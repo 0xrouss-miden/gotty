@@ -39,9 +39,9 @@ For an empty account start with Circle. Get test USDC from the [Circle faucet](h
 3. For Epoch, choose **Submit to Epoch** after registration. If an intent expires with funds still locked, the demo can start the withdrawal delay and then withdraw back to the original wallet. Each step needs your confirmation.
 4. For Circle and Agglayer, **Review claim** appears once the exact public note arrives. Check the issuer, amount and Miden fee, then choose **Authorize with wallet**. After confirmation, **Done** clears the tracked transfer. For Epoch, verify the reported Miden transaction and use **Notes to claim** separately. Ordinary non-USDCx claims show whole base units.
 
-If MetaMask denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
+If the MetaMask extension denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
 
-For WalletConnect, enable the source network in Dynamic and approve the selected account and transaction requests on that network when pairing. The demo checks the session permissions before switching networks and again before each transaction. If a permission is missing, reconnect and review the pairing.
+For WalletConnect or a mobile MetaMask pairing, enable the source network in Dynamic and approve the selected account and transaction requests on that network when pairing. The demo selects the paired network through Dynamic and checks access again before each transaction. If a permission is missing, reconnect and review the pairing.
 
 Disconnecting stops the demo from waiting for network and account checks. If a transaction prompt has already opened, finish it in your wallet. The demo keeps the deposit in place so it can save a late reply. If the prompt closed without a reply, reload the tab that opened it and check the original transfer.
 

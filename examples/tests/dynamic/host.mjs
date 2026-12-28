@@ -70,7 +70,8 @@ export function createWalletClientForWalletAccount() {
   } } };
 }
 export const getWalletProviderFromWalletAccount = () => ({
-  walletProviderType: scenario.walletConnect ? 'walletConnect' : 'browserExtension',
+  walletProviderType: scenario.walletConnect ? 'walletConnect' : scenario.mobileMetaMask ? 'qrCode' : 'browserExtension',
+  metadata: { displayName: 'MetaMask' },
   getSession() {
     if (!scenario.walletConnect) throw new Error('No WalletConnect session');
     const grant = scenario.grant?.();
@@ -86,7 +87,8 @@ export const getWalletProviderFromWalletAccount = () => ({
     return { networkId: String(Number(sessionStorage.network)) };
   },
   async switchActiveNetwork({ networkId }) {
-    if (!scenario.walletConnect) throw new Error('Use the injected wallet switch');
+    if (!scenario.walletConnect && !scenario.mobileMetaMask) throw new Error('Use the injected wallet switch');
+    if (scenario.unpaired) throw new Error('Network not granted');
     scenario.networkSelection = networkId;
     if (!scenario.ignoreSelection) sessionStorage.network = '0x' + Number(networkId).toString(16);
   },
@@ -111,6 +113,7 @@ export const getWalletProviderFromWalletAccount = () => ({
       return [];
     }
     if (method === 'wallet_switchEthereumChain') {
+      if (scenario.mobileMetaMask) return null; // Only Dynamic can change the active scope.
       if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
       return null;
@@ -126,10 +129,12 @@ export const getWalletProviderFromWalletAccount = () => ({
     }
     const [tx] = params;
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
-    if (scenario.walletConnect && sessionStorage.network !== tx.chainId) throw new Error('Wrong WalletConnect session network');
+    if ((scenario.walletConnect || scenario.mobileMetaMask) && sessionStorage.network !== tx.chainId) throw new Error('Wrong session network');
     if (tx.to === token) {
       countPrompt('approve');
-      if (scenario.approvalError) throw Object.assign(new Error('Approval unavailable'), { code: scenario.approvalError });
+      if (scenario.approvalError) throw Object.assign(new Error('Approval unavailable'), {
+        code: scenario.approvalError, rpcCode: scenario.rpcCode,
+      });
       if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });
       if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
       if (scenario.delayApproval) await hold('returnApproval');
