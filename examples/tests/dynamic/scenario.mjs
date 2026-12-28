@@ -1,6 +1,7 @@
 import { sender as arcSender } from '../../../bridge/tests/arc-fixture.ts';
 
 export const params = new URLSearchParams(location.search);
+export const word = number => '0x' + number.toString(16).padStart(64, '0');
 export const funding = params.has('bridge');
 export const eth = params.has('eth');
 export const sender = params.has('sepolia') ? '0x' + '11'.repeat(20) : arcSender;

@@ -57,6 +57,10 @@ If a wallet request was canceled during a reload or a note was claimed on anothe
 
 If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. Closing Dynamic verification before signing lets you review the claim again. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
 
+If proving stopped before a transaction ID was saved, [check the interrupted claim](#checking-an-interrupted-claim). After an owner-approved abandonment, reconnect in the browser that saved the candidate checkpoint. **Check status** asks Guardian and Miden about the original candidate. **Review new claim** checks again and verifies the deposit before opening a new review. You still choose whether to authorize it.
+
+If a different note has the same issuer and amount as an unfinished deposit, the demo reserves that note during its first claim. After that claim expires, is replaced or has a confirmed abandonment, you can review it again from **Notes to claim**. If the bridge has since identified that exact note as the deposit, resume it in **Fund account** instead.
+
 If funding fails to load, the rest of the wallet stays available. Finish any open wallet prompts before reloading. Reconnect with the same account to check your saved transfer.
 
 If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. After an upgrade, **Fund account** checks those archives again. **Resume** appears only for records this version can read for the selected wallet and Miden account. Unrelated public notes remain available to claim.

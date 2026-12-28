@@ -4,6 +4,7 @@ import {
 } from '@gotty/miden/miden/errors';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, savedExecution } from '../operation-store.ts';
+import { checkClaim, type ClaimReader } from './claim-status.ts';
 import {
   archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, withFundingLock, withFundingPrompt,
   type ArchivedTransfer,
@@ -38,7 +39,7 @@ export function releaseClaim(key: string, noteId: string, snapshot: Reservation,
       throw new PilotError('Check the current claim again.');
     }
     // A definite pre-signing failure has no transaction to recover. Keep
-    // the operation for every expired or replaced execution checked later.
+    // the original operation when reopening a previous attempt.
     if (!retry && !snapshot.operation.txId) localStorage.removeItem(operationKey(snapshot.operation));
     localStorage.removeItem(id);
   });
@@ -119,7 +120,9 @@ async function prepareReservation(evmAddress: string, review: Review, signal: Ab
   // An ordinary payment can have the same amount as a deposit. Don't make
   // its approval depend on downloading an optional bridge module.
   if (!retry && sender !== undefined && sender !== review.faucetId && !hasDeliveryForNote(key, review.noteId)) return;
-  const linkedToDeposit = await prepareDepositCheck(evmAddress, review, signal, sender).catch(error => {
+  // Issuer and amount justify reserving a first attempt. On a verified retry,
+  // only an exact delivery can require reopening through Fund account.
+  const linkedToDeposit = await prepareDepositCheck(evmAddress, review, signal, retry ? undefined : sender).catch(error => {
     signal.throwIfAborted();
     throw new PilotError('Could not check the saved deposit. Reload and check Fund account before claiming.', { cause: error });
   });
@@ -175,7 +178,7 @@ export async function reserveClaim(evmAddress: string, review: Review, signal: A
 
 /** Check an earlier attempt outside the SDK's exclusive approval. A same-value
  * mint can turn out to be unrelated once the actual delivery is indexed. */
-export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'id' | 'getOperationStatus' | 'cancelReview'>,
+export async function claimCheckpoint(wallet: ClaimReader & Pick<MidenSession<ProvingMode>, 'id' | 'cancelReview'>,
   evmAddress: string, review: Review, signal: AbortSignal, sender?: string) {
   if (review.kind !== 'claim' || review.visibility !== 'public') return;
   signal.throwIfAborted();
@@ -186,9 +189,9 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
   let retry: Retry | undefined;
   if (prior) {
     const execution = savedExecution(prior.operation);
-    const { status } = await wallet.getOperationStatus(execution);
+    const { status } = await checkClaim(wallet, evmAddress, execution, signal);
     signal.throwIfAborted();
-    if (status !== 'expired' && status !== 'replaced') throw savedAttempt();
+    if (status !== 'reviewable') throw savedAttempt();
     retry = { ...prior, execution };
   }
   const plan = await prepareReservation(evmAddress, review, signal, sender, retry);

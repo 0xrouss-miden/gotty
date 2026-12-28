@@ -180,6 +180,53 @@ test('only an account read failure before signing lets the user review a funded 
   assert.deepEqual(await prompts(), ['claim']);
 });
 
+test('a claim without a transaction ID can reopen after verified owner abandonment and a fresh deposit check', async t => {
+  const { page, button, dialog, prompts, reservation } = await deliveredClaim(t);
+  await page.evaluate(() => { window.signing.claimTimeout = 'proving'; });
+  await button('Review claim').click();
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  const original = await reservation();
+  assert.equal(JSON.parse(original).txId, undefined);
+  assert.equal(await page.evaluate(() => window.signing.submissions), 0);
+
+  await page.reload();
+  await button('Connect to Miden').click();
+  await button('Select for candidate recovery').click();
+  await button('Inspect candidate').click();
+  await page.getByLabel(/I accept that Guardian/).check();
+  await button('Request abandonment with owner wallet').click();
+  await button('Check candidate status').click();
+  await page.getByText(/checking the candidate during quarantine/).waitFor();
+  await page.evaluate(() => { window.signing.candidateStatus = 'abandoned'; });
+  await button('Check candidate status').click();
+  await page.getByText(/Guardian confirmed abandonment of this exact candidate/).waitFor();
+
+  await page.reload();
+  await page.evaluate(() => { window.signing.candidateStatus = 'abandoned'; window.signing.attempts = 1; });
+  await button('Connect to Miden').click();
+  await button('View deposit').click();
+  const review = button('Review new claim');
+  await review.waitFor();
+  await page.evaluate(() => { window.signing.candidateStatus = 'retained'; });
+  await review.click();
+  await dialog.getByText(/Check the original claim before continuing/).waitFor();
+  await dialog.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await reservation(), original);
+  assert.equal(await review.count(), 0);
+  await page.evaluate(() => { window.signing.candidateStatus = 'abandoned'; });
+  await button('Check status').click();
+  await review.click();
+  await button('Authorize with wallet').waitFor();
+  assert.equal(await page.evaluate(() => window.signing.inspections ?? 0), 0);
+  assert.equal(await reservation(), null);
+  assert.deepEqual(await prompts(), ['claim', 'abandon']);
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.deepEqual(await prompts(), ['claim', 'abandon', 'claim']);
+  assert.equal(await page.evaluate(() => window.signing.submissions), 1);
+});
+
 test('Review new claim rechecks the original execution and deposit before releasing a saved claim', async t => {
   const { page, button, dialog, prompts, reservation } = await deliveredClaim(t);
   await button('Review claim').click();

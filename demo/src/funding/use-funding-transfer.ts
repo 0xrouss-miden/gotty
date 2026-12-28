@@ -56,7 +56,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
 
   const step = status?.step;
   const editable = step === 'disable' || step === 'approve' || step === 'deposit' || step === 'reset' || step === 'expired';
-  const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'claimExpired', 'replaced', 'inHistory'].includes(step);
+  const canArchive = step && ['pending', 'claiming', 'unverified', 'delivered', 'retryClaim', 'inHistory'].includes(step);
   const archiveTarget = canArchive ? status : unreadable;
 
   useEffect(() => {
@@ -169,7 +169,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       claim(noteId, BigInt(transfer.output), route.faucetId);
     };
     if (status.step === 'delivered') review();
-    else if (status.step === 'claimExpired' || status.step === 'replaced') {
+    else if (status.step === 'retryClaim') {
       void run('Checking the previous claim…', async signal => {
         await reopenClaim(wallet, status, noteId, signal);
         review();

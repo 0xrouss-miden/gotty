@@ -81,7 +81,7 @@ export default function FundAccount(props: Props) {
           <button className="button primary" disabled={disabled} onClick={funding.finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
       </>}
       {archiveTarget !== undefined && <ArchiveTransfer key={archiveId} unreadable={unreadable} disabled={disabled} archive={funding.archive}>
-        {status?.noteId && (step === 'delivered' || step === 'claimExpired' || step === 'replaced') &&
+        {status?.noteId && (step === 'delivered' || step === 'retryClaim') &&
           <button className="button primary" disabled={disabled || !canClaim} onClick={funding.reviewClaim}>
             {step === 'delivered' ? 'Review claim' : 'Review new claim'}</button>}
       </ArchiveTransfer>}

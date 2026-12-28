@@ -9,13 +9,14 @@ import {
   saveFunding, type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { releaseClaim, savedClaim } from './claim-journal.ts';
+import { checkClaim } from './claim-status.ts';
 import { delivered, sameTransfer, type Delivery, type TransferSnapshot, type UnreadableTransfer } from './transfer-record.ts';
 
 export const providerFor = (id: string, discoverArcDeposits = true) =>
   fundingProvider(id, { midenRpcUrl: midenConfig.rpcUrl, discoverArcDeposits });
 
 export type FundingStatus = TransferSnapshot & Omit<ProviderStatus, 'step' | 'transfer'> & {
-  step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'claimExpired' | 'replaced' | 'inHistory';
+  step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'retryClaim' | 'inHistory';
   receipt?: Required<Receipt>;
 };
 
@@ -29,7 +30,7 @@ function matchesClaim(entry: HistoryEntry, { transfer, noteId }: Pick<ProviderSt
 export function withClaimHistory(tracked?: FundingStatus, history?: readonly HistoryEntry[]): FundingStatus | undefined {
   // Another host can claim the note without writing a local operation handle.
   // History can prevent a repeat prompt, but cannot supply a missing receipt.
-  return tracked?.noteId && ['delivered', 'claimExpired', 'replaced'].includes(tracked.step) &&
+  return tracked?.noteId && ['delivered', 'retryClaim'].includes(tracked.step) &&
     history?.some(entry => matchesClaim(entry, tracked))
     ? { ...tracked, step: 'inHistory' as const,
       message: 'Your Miden history shows this note was claimed. Check the transaction in the app that claimed it, then archive this transfer.' }
@@ -108,7 +109,7 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, reviewed: 
   if (!reservation) return status;
   signal.throwIfAborted();
   const operation = savedExecution(reservation.operation);
-  const result = await wallet.getOperationStatus(operation);
+  const result = await checkClaim(wallet, transfer.sender, operation, signal);
   signal.throwIfAborted();
   if (result.status === 'confirmed' && isIncludedReceipt(operation, result.receipt)) {
     const verifying = { ...status, step: 'claiming' as const,
@@ -125,11 +126,14 @@ export async function trackFunding(wallet: MidenSession<ProvingMode>, reviewed: 
     }
     return { ...status, step: 'claimed', message: 'Your Miden claim is confirmed.', receipt: result.receipt };
   }
-  if (result.status === 'expired' || result.status === 'replaced') {
-    return { ...status, step: result.status === 'expired' ? 'claimExpired' : 'replaced',
-      message: 'The previous claim expired or was replaced. Check your notes before reviewing a new claim.' };
+  if (result.status === 'reviewable') {
+    const reason = result.reason === 'abandoned' ? 'Guardian confirmed abandonment of the previous claim.'
+      : 'The previous claim expired or was replaced.';
+    return { ...status, step: 'retryClaim', message: reason + ' Check your notes before reviewing a new claim.' };
   }
-  return { ...status, step: 'claiming', message: 'Checking the original claim. An exact transaction and block are required.' };
+  return { ...status, step: 'claiming', message: operation.txId
+    ? 'Checking the original claim. An exact transaction and block are required.'
+    : 'Checking the original claim. No transaction ID was saved. Check Saved operations on this device for candidate recovery.' };
 }
 
 export async function reopenClaim(wallet: MidenSession<ProvingMode>, reviewed: TransferSnapshot, noteId: Hex, signal: AbortSignal) {
@@ -138,9 +142,9 @@ export async function reopenClaim(wallet: MidenSession<ProvingMode>, reviewed: T
   const original = savedClaim(key, noteId, wallet.id);
   if (!original) throw new BridgeError('Check the current claim again.');
   const execution = savedExecution(original.operation);
-  const result = await wallet.getOperationStatus(execution);
+  const result = await checkClaim(wallet, transfer.sender, execution, signal);
   signal.throwIfAborted();
-  if (result.status !== 'expired' && result.status !== 'replaced') throw new BridgeError('Check the original claim before continuing.');
+  if (result.status !== 'reviewable') throw new BridgeError('Check the original claim before continuing.');
   const delivery = await (await providerFor(transfer.route)).check(transfer, signal);
   if (!delivered(delivery) || delivery.noteId !== noteId) throw new BridgeError('Check the original deposit again.');
   await releaseClaim(key, noteId, original, { reviewed, signal, execution });

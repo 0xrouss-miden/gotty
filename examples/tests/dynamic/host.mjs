@@ -7,7 +7,8 @@ import {
 import { BaseError, UserRejectedRequestError } from 'viem';
 import { recipient, issuer, noteId } from '../../../bridge/tests/arc-fixture.ts';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
-import { countPrompt, eth, funding, hold, params, scenario, sender } from './scenario.mjs';
+import { candidateRecovery } from './candidate-recovery.mjs';
+import { countPrompt, eth, funding, hold, params, scenario, sender, word } from './scenario.mjs';
 
 export * from './wallet-provider.mjs';
 export * from './authenticator.mjs';
@@ -16,7 +17,6 @@ export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
 const id = funding ? recipient : '0x' + '22'.repeat(15);
 const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
-const word = number => '0x' + number.toString(16).padStart(64, '0');
 const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
 const note = params.has('payment') ? { id: word(21), visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: id }
   : eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
@@ -193,6 +193,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         ...(scenario.included && { txId: handle.txId, block: 109 }) } };
       return { status: handle.txId ? 'pending' : 'unknown' };
     },
+    ...candidateRecovery,
     async getHistory({ cursor }) {
       if (funding && scenario.included) {
         const input = { noteId: scenario.otherClaim ? word(33) : note.id, tag: 'p2id', noteType: 'public',
