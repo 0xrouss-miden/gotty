@@ -33,9 +33,11 @@ export class ReviewExpiredError extends PilotError {
   declare readonly unsignedProposalId?: string;
 
   constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string) {
-    super(code === 'recovery_block_reached'
-      ? 'The payment has reached its recovery block. Choose a later block and review it again.'
-      : 'The review expired. Prepare the transaction again.');
+    const recovery = code === 'recovery_block_reached';
+    const reason = recovery ? 'The payment has reached its recovery block.' : 'The review expired.';
+    const next = unsignedProposalId === undefined ? 'Check the original operation before preparing another transaction.'
+      : recovery ? 'Choose a later block and review it again.' : 'Prepare the transaction again.';
+    super(reason + ' ' + next);
     this.name = 'ReviewExpiredError';
     this.code = code;
     if (unsignedProposalId !== undefined) this.unsignedProposalId = unsignedProposalId;

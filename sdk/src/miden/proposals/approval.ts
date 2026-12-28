@@ -125,11 +125,16 @@ export class ReviewApproval {
     if (delta) throw new PilotError('Guardian has already recorded a delta at this nonce. Check the original operation.');
   }
 
-  async authorize(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {
+  // Capture this review before the account observer queues the work. A user
+  // can cancel it while a previous account read is still draining.
+  authorization(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate) {
     const current = this.#current;
-    if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
-    current.verifyCheckpoint ??= verifyCheckpoint;
-    return this.#completeApproval(current, operation, progress, false);
+    return async () => {
+      if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
+      current.signal.throwIfAborted();
+      current.verifyCheckpoint ??= verifyCheckpoint;
+      return this.#completeApproval(current, operation, progress, false);
+    };
   }
 
   async resume(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {

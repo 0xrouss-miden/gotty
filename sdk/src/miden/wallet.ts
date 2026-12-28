@@ -407,7 +407,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   async authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
     verifyCheckpoint?: OperationUpdate): Promise<void> {
     operation.throwIfAborted();
-    return this.#exclusive(() => this.#approvals.authorize(reviewId, operation, progress, verifyCheckpoint));
+    return this.#exclusive(this.#approvals.authorization(reviewId, operation, progress, verifyCheckpoint));
   }
 
   /** Reconcile an inconclusive publication using only the signature retained for this open review. */
