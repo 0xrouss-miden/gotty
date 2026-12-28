@@ -3,15 +3,20 @@ const setup = window.setup = { registers: 0, verifies: 0, reads: 0, backups: 0, 
 
 export class MfaInvalidOtpError extends Error {}
 export class MfaRateLimitedError extends Error {}
-export const TokenScope = { Credentiallink: 'credential:link' };
+export const TokenScope = { Credentiallink: 'credential:link', Walletsign: 'wallet:sign' };
 export async function checkStepUpAuth({ scope }) {
+  if (scope === TokenScope.Walletsign) return {
+    isRequired: true, defaultCredentialId: setup.signingMethod ?? 'totp',
+    credentials: ['totp', 'email', 'passkey'].map(format => ({ format, id: format })),
+  };
   if (scope !== 'credential:link') throw new Error('Unexpected scope');
   if (setup.unconfirmed) return { isRequired: true, credentials: [] };
   return { isRequired: !!setup.emailRequired && !setup.linked, credentials: [{ format: 'email' }] };
 }
 
 export async function sendEmailOTP({ email, purpose }, client) {
-  if (email !== client.user.email || purpose !== 'credential:link') throw new Error('Unexpected email verification');
+  const expected = setup.signingMethod === 'email' ? TokenScope.Walletsign : TokenScope.Credentiallink;
+  if (email !== client.user.email || purpose !== expected) throw new Error('Unexpected email verification');
   setup.emails++;
   if (setup.sendFailure) throw new Error('private fixture send');
   if (setup.delaySend) await new Promise(resolve => { setup.release = resolve; });
@@ -19,8 +24,11 @@ export async function sendEmailOTP({ email, purpose }, client) {
 }
 
 export async function verifyOTP({ otpVerification, verificationToken, requestedScopes }) {
-  if (requestedScopes.length !== 1 || requestedScopes[0] !== 'credential:link' ||
-      otpVerification.verificationUUID !== `fixture-${setup.emails}` || verificationToken !== '000000') throw new Error('private fixture email');
+  if (otpVerification.verificationUUID !== `fixture-${setup.emails}`) throw new Error('Unexpected verification ID');
+  if (setup.signingMethod === 'email') return verifySigning('email', requestedScopes, verificationToken);
+  if (requestedScopes.length !== 1 || requestedScopes[0] !== 'credential:link' || verificationToken !== '000000') {
+    throw new Error('private fixture email');
+  }
   if (setup.delayEmail) await new Promise(resolve => { setup.release = resolve; });
   setup.linked = !setup.stillRequired;
 }
@@ -49,7 +57,16 @@ export async function registerTotpMfaDevice() {
   return { id: 'test-device', type: 'totp', uri: 'otpauth://totp/fixture?secret=EXAMPLE', secret: 'EXAMPLE' };
 }
 
+async function verifySigning(method, scopes, code) {
+  if (method !== (setup.signingMethod ?? 'totp') || scopes?.length !== 1 || scopes[0] !== TokenScope.Walletsign ||
+      code !== window.signing.expectedCode) throw new Error('Unexpected signing verification');
+  delete window.signing.expectedCode;
+  if (setup.delaySigning) await new Promise(resolve => { setup.releaseSigning = resolve; });
+  setup.verifiedArc = true;
+}
+
 export async function authenticatePasskeyMFA(params, client) {
+  if (params.requestedScopes) return verifySigning('passkey', params.requestedScopes, '');
   if (!client.user.needsMfa || Object.keys(params).length || !setup.other || window.signing.expectedCode !== '') {
     throw new Error('Unexpected passkey request');
   }
@@ -61,6 +78,7 @@ export async function authenticatePasskeyMFA(params, client) {
 
 export async function authenticateTotpMfaDevice(params, client) {
   setup.verifies++;
+  if (params.requestedScopes) return verifySigning('totp', params.requestedScopes, params.code);
   if (Object.keys(params).sort().join() !== 'code,deviceId' || params.deviceId !== 'test-device') {
     throw new Error('Unexpected scopes or device');
   }

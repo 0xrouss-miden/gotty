@@ -39,7 +39,19 @@ For a one-off check, `isIncludedReceipt(handle, receipt)` applies the same trans
 
 ## Recover an operation after a reload
 
-Only `SpendingSignatureRejectedError` for this proposal identifies a refusal during the offline spend prompt before publication. A store can atomically close the matching unsigned reservation as declined. Keep the order ID terminal. Treat a generic provider error, even code `4001`, or an interrupted publication as unresolved. Check the original operation and never sign again automatically.
+Only `SpendingSignatureRejectedError` for this proposal confirms refusal of a fresh spend before publication. The user may have declined the spending prompt or canceled Dynamic signing verification before the wallet received the request. A store can atomically close the matching unsigned reservation as declined. Keep the order ID terminal. Treat a generic provider error, even code `4001`, or an interrupted publication as unresolved. Check the original operation and never sign again automatically.
+
+For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`. A matching ID means the SDK stopped before signing or publishing that fresh proposal. A claim UI can release the exact reservation and offer a new review if the saved operation still has no transaction ID. If the ID is absent or different, keep the reservation and check the original operation.
+
+`ReviewPreflightError` distinguishes a failed block check (`review_height_unavailable`) from a failed wallet check (`review_wallet_unavailable`). For example, a provider can interrupt its own account lookup or Dynamic can fail to load its verification requirements. Check `cause` for the original failure. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
+
+When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
+
+If the session ends during authorization, the SDK can still return `ReviewCanceledError` for a fresh proposal before signer handoff. This includes the last account or block check and Dynamic verification. The original reason for closing the session stays on `session.signal.reason`. A disconnect alone, a plain `AbortError` or a closed tab cannot establish that signing never started.
+
+If you pass a custom Guardian signer to `MidenPilotWallet.open`, the SDK treats the request as potentially signed once it calls that signer. A fallback wallet can decline after the first wallet signed. The SDK keeps such a refusal unresolved even if the signer passed the original check to the fallback wallet.
+
+If the signer’s reply is lost, check the original operation. A later refusal, expiry or failed block check on the same review cannot establish whether the earlier request was signed.
 
 An `ApprovalPublicationError` can leave a signature in memory even when the account shows no pending transaction. Offer to resume that exact approval in the current session, or let the owner cancel its review. If the local worker fails to start during resume, the signature remains available for another attempt in that session. When retrying a proof for a claim or swap, the SDK rechecks the input before proving and again before the final height and reservation checks.
 

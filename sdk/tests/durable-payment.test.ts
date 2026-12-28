@@ -8,11 +8,14 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { Address, MidenClient, NetworkId, RpcClient } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpError, type DeltaProposalRequest, type ExecutionDelta } from '@openzeppelin/guardian-client';
-import { fromEip1193, fromTypedDataSigner, type OperationHandle, type Review } from '@gotty/miden';
+import {
+  fromEip1193, fromTypedDataSigner, ReviewPreflightError, WalletRequestError, type OperationHandle, type Review,
+} from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openOrderDatabase, sqliteOrders } from '../examples/durable-orders/sqlite.ts';
 import { checkSavedOrder, payOrCheckOrder } from '../guides/durable-payment.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 import { deferred } from './helpers/payment-frame.ts';
 
 async function database(t: TestContext) {
@@ -137,6 +140,51 @@ async function localInvoice(t: TestContext) {
     return device;
   }
   return { ...fixture, signer, create, order, signal, receiver, payer, onFreshDevice };
+}
+
+const accountFailures = {
+  refused: new WalletRequestError('wallet_request_rejected', 4001, { code: 4001 }),
+  unsupported: new WalletRequestError('wallet_method_unsupported', 4200, { code: 4200 }),
+  interrupted: new DOMException('Provider canceled the lookup', 'AbortError'),
+};
+
+for (const [reason, failure] of Object.entries(accountFailures)) for (const timing of ['before', 'after']) {
+  test('a failed account lookup ' + timing + ' signing keeps the order pending (' + reason + ')', async t => {
+    const { db } = await database(t);
+    const { signer, order, signal, post } = await localInvoice(t);
+    const store = sqliteOrders(db, 'customer');
+    let approved: Review | undefined, signatures = 0;
+    const wallet = fromEip1193({ address: signer.address, provider: {
+      async request(request) {
+        if (request.method === 'eth_accounts') {
+          if (approved && (timing === 'before' || signatures)) throw failure;
+          return [signer.address];
+        }
+        const data = JSON.parse(request.params[1]);
+        if (data.primaryType === 'MidenTransaction') signatures++;
+        return signer.signTypedData(data);
+      },
+    } });
+    const writes = post.mock.callCount();
+    await assert.rejects(payOrCheckOrder({ wallet, order, store, signal, async confirm(review) {
+      approved = review;
+      return true;
+    } }), error => {
+      if (timing === 'before') {
+        assert.ok(error instanceof ReviewPreflightError);
+        assert.equal(error.code, 'review_wallet_unavailable');
+        assert.equal(error.unsignedProposalId, approved?.id);
+      } else {
+        assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+        assert.ok((reason === 'refused' ? error.cause : error) === failure);
+      }
+      return true;
+    });
+    assert.ok(approved);
+    assert.equal(signatures, timing === 'before' ? 0 : 1);
+    assert.deepEqual(await store.load(order, signal), approved.operation);
+    assert.equal(post.mock.callCount(), writes);
+  });
 }
 
 test('a lost payment response and fresh device reuse the recorded order without another approval', async t => {

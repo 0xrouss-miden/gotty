@@ -17,7 +17,7 @@ import type { OperationHandle, OperationUpdate, SavePrivateNoteFile, SendOptions
 import { ApprovalPublicationError, PrivateClaimUnavailableError } from '../src/miden/errors.ts';
 import { entryContracts } from './helpers/entry-contracts.ts';
 import { deferred, hostFrame } from './helpers/payment-frame.ts';
-import { createGuardianFixture } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
 
 const origin = 'https://merchant.example';
 const signal = new AbortController().signal;

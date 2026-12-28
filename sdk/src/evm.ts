@@ -1,5 +1,6 @@
 import { isAddress, isHex, type TypedDataDefinition } from 'viem';
-import { bindProvider, rpcCode } from './evm/provider.ts';
+import { bindProvider, rpcCode, walletRequestError } from './evm/provider.ts';
+import { reportsPrompt, type PromptCheck, WalletPromptRefusedError } from './evm/prompt.ts';
 import type { EvmSignerSession, EvmWallet, ProviderWallet, TypedDataWallet } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
 import { WalletRequestError } from './miden/errors.ts';
@@ -65,23 +66,27 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       else signal.addEventListener('abort', unsubscribe, { once: true });
       signal.throwIfAborted();
     }
+    const reportsOwnPrompt = 'signTypedData' in wallet && reportsPrompt.has(wallet.signTypedData);
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, disconnect, assertActive)
-      : async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: () => Promise<void>) => {
+      : async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: PromptCheck) => {
         if (beforePrompt) await beforePrompt();
         active.throwIfAborted();
         assertActive();
-        return wallet.signTypedData(data, active, beforePrompt);
+        const request = wallet.signTypedData;
+        if (!reportsOwnPrompt) beforePrompt?.onPrompt?.();
+        return request.call(wallet, data, active, beforePrompt);
       };
-    const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => {
+    const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: PromptCheck) => {
       const active = operation ? AbortSignal.any([signal, operation]) : signal;
-      const check = beforePrompt && (async () => {
+      const check: PromptCheck | undefined = beforePrompt && (async () => {
         try { await beforePrompt(); }
         catch (error) {
-          if (rpcCode(error) === undefined) throw error;
+          if (!(error instanceof WalletRequestError) && rpcCode(error) === undefined) throw error;
           throw new PromptCheckError(error);
         }
       });
+      if (check) check.onPrompt = beforePrompt?.onPrompt;
       try {
         const signature = await whileActive(active, () => sign(data, active, check));
         if (!isHex(signature)) throw new Error('The wallet returned an invalid EIP-712 signature.');
@@ -89,15 +94,19 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       } catch (error) {
         active.throwIfAborted();
         if (error instanceof PromptCheckError) throw error.reason;
-        if (error instanceof WalletRequestError) throw error;
+        // A host can forward another connector's refusal after an earlier
+        // request lost its reply. Only normalize a direct wallet decision.
+        if (error instanceof WalletRequestError && !reportsOwnPrompt) throw error;
         const code = rpcCode(error);
         if (code === 4900) {
           disconnect();
           throw signal.reason;
         }
-        if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
-        if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
-        throw error;
+        const failure = walletRequestError(error, code);
+        if (check?.onPrompt && failure instanceof WalletRequestError && failure.code === 'wallet_request_rejected') {
+          throw new WalletPromptRefusedError(failure);
+        }
+        throw failure;
       }
     };
     const checkWallet = async () => {
@@ -113,6 +122,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       return bindGuardianSigner(address, signTypedData, assertActive, publicKey, forgetInvalidKey);
     });
     assertActive();
+    reportsPrompt.add(signer.signCommitmentWithSignal);
     return { signer, signal, assertActive, checkWallet, close };
   } catch (error) {
     close();

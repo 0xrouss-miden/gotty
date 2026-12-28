@@ -9,7 +9,8 @@ import {
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
-import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError, WalletRequestError } from '../errors.ts';
+import { WalletPromptRefusedError } from '../../evm/prompt.ts';
+import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError } from '../errors.ts';
 import { expectedNoteFile, storeAuthenticatedNote, verifyPrivateInclusion } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
@@ -28,8 +29,14 @@ export interface ReviewedProposal {
   metadata: WireMetadata;
   published: boolean;
   signed?: Proposal;
+  signatureUnknown?: boolean;
   publicationUnknown?: boolean;
   noteFile?: { id: string; bytes: Uint8Array };
+}
+
+/** Only this state rules out an earlier approval or publication by this review. */
+export function isFreshProposal(draft: ReviewedProposal) {
+  return !draft.signatureUnknown && !draft.published && !draft.publicationUnknown && !draft.signed && !draft.proposal.signatures.length;
 }
 
 /** Export the specific private output committed by the summary without a note lookup. */
@@ -248,9 +255,9 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
       check();
       // Only a refusal of this fresh, offline approval rules out an earlier Guardian write.
       // Session authentication and retries may be refused after the spending signature reached Guardian.
-      if (!draft.published && !draft.publicationUnknown && !proposal.signatures.length &&
-          error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
-        throw new SpendingSignatureRejectedError(proposal.id, error);
+      if (error instanceof WalletPromptRefusedError) {
+        if (isFreshProposal(draft)) throw new SpendingSignatureRejectedError(proposal.id, error.cause);
+        throw error.cause;
       }
       throw error;
     }

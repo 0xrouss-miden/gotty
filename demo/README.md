@@ -21,6 +21,54 @@ Once Dynamic has selected an EVM wallet, choose **This browser** under **Transac
 
 After recovery, open a **Confirmed activity** row to see its full **Note ID**. Compare it with the sender’s note ID to distinguish payments for the same amount. The send and claim have separate transaction IDs. Use the original receipts to check their blocks and transaction links.
 
+## Fund account
+
+Use HTTPS or localhost with Web Locks and local storage. Sign in with the EVM wallet holding the source funds. Choose **Fund account**. Deposits publicly link your source wallet to your Miden account.
+
+| Choose | Source funds | Received on Miden Testnet |
+| --- | --- | --- |
+| Circle xReserve | Arc Testnet USDC | USDCx |
+| Circle CCTP | USDC on Ethereum Sepolia, Base Sepolia or Arbitrum Sepolia | USDCx through Arc |
+| Agglayer | Sepolia ETH or test USDC | ETH or USDC with eight decimals |
+| Epoch | Sepolia test USDC, DAI, USDT or WBTC | A quoted amount of the corresponding asset |
+
+For an empty account start with Circle. Get test USDC from the [Circle faucet](https://faucet.circle.com/) using the address under **Your account**. Keep USDC for Arc gas or ETH for gas on the other networks. Miden claim fees use USDCx. The Sepolia test tokens and their Miden issuers differ across providers.
+
+1. Choose a funding route and enter the amount. Select **Review deposit**. Check both accounts, the token, any fee, quote expiry and the expected amount. A provider may have no quote for your amount.
+2. Confirm each requested step separately. A token may require resetting an allowance and approving the exact spend. External wallets may ask to switch networks. Embedded wallets show gas before signing and may require Dynamic verification. Save the original transaction hashes.
+3. For Epoch, choose **Submit to Epoch** after registration. If an intent expires with funds still locked, the demo can start the withdrawal delay and then withdraw back to the original wallet. Each step needs your confirmation.
+4. For Circle and Agglayer, **Review claim** appears once the exact public note arrives. Check the issuer, amount and Miden fee, then choose **Authorize with wallet**. After confirmation, **Done** clears the tracked transfer. For Epoch, verify the reported Miden transaction and use **Notes to claim** separately. Ordinary non-USDCx claims show whole base units.
+
+If the MetaMask extension denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
+
+For WalletConnect or a mobile MetaMask pairing, enable the source network in Dynamic and approve the selected account and transaction requests on that network when pairing. The demo selects the paired network through Dynamic and checks access again before each transaction. If a permission is missing, reconnect and review the pairing.
+
+For an embedded wallet, finish any pending transactions on the source network first. If a Circle or Epoch quote expires during gas review or verification, choose **New quote** and review the updated terms. If another transaction changes the wallet’s next nonce during gas review or signing, the demo stops. When the original action is available again, review the new gas estimate before signing. If a hash was already saved, check that transaction first.
+
+Disconnecting stops the demo from waiting for network and account checks. If a transaction prompt has already opened, finish it in your wallet. The demo keeps the deposit in place so it can save a late reply. If the prompt closed without a reply, reload the tab that opened it and check the original transfer.
+
+After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a missing Arc or Epoch hash from a matching event. To replace a saved hash automatically, it must also verify the original sender and nonce. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
+
+If you cancel during the final block check, wallet verification takes too long or the block check fails, the [SDK can identify a claim that stopped before signing](../sdk/guides/recovery.md). Open **View deposit** and choose **Review claim** again when available. If a signature might already exist, the demo keeps the note reserved and checks the original attempt, including after **Resume signed approval**.
+
+If another app claimed the exact note, the demo hides the claim action when it finds that claim in recent Miden history. Check the transaction and block in the app that signed it. Older claims can fall outside the recent history window.
+
+If a wallet request was canceled during a reload or a note was claimed on another device, use **Archive transfer** and **Confirm archive** to free the active slot. Finish any wallet prompt in another tab first. The original transfer can still complete. Check the original wallet before starting another deposit. Select **Resume** on the saved transfer in **Fund account** to track it again. A restored Arc deposit or one matching an archived amount needs the original transaction hash from your wallet if the demo has no saved hash.
+
+You can also archive an Epoch deposit before submitting it to the solver or during withdrawal. Archiving preserves the transaction hashes and leaves the Sepolia lock and its deadlines unchanged. If a withdrawal request is missing, resume the deposit to check it again. Choose **I confirmed cancellation** only after you confirm that the wallet canceled the request.
+
+If you claim a deposit from **Notes to claim**, the demo saves the original claim even if you already archived the deposit. Closing Dynamic verification before signing lets you review the claim again. After a lost reply, resume the original deposit to check that claim. The reservation survives a reload or a new deposit.
+
+If proving stopped before a transaction ID was saved, [check the interrupted claim](#checking-an-interrupted-claim). After an owner-approved abandonment, reconnect in the browser that saved the candidate checkpoint. **Check status** asks Guardian and Miden about the original candidate. **Review new claim** checks again and verifies the deposit before opening a new review. You still choose whether to authorize it.
+
+If a different note has the same issuer and amount as an unfinished deposit, the demo reserves that note during its first claim. After that claim expires, is replaced or has a confirmed abandonment, you can review it again from **Notes to claim**. If the bridge has since identified that exact note as the deposit, resume it in **Fund account** instead.
+
+If funding fails to load, the rest of the wallet stays available. Finish any open wallet prompts before reloading. Reconnect with the same account to check your saved transfer.
+
+If **View deposit** says this version cannot read a transfer, save the original transaction details from your wallet. **Confirm archive** preserves the original data in this browser and frees the active slot. After an upgrade, **Fund account** checks those archives again. **Resume** appears only for records this version can read for the selected wallet and Miden account. Unrelated public notes remain available to claim.
+
+The [bridge package](../bridge/README.md) calls public RPCs and the selected provider’s Testnet services. The demo stores route, addresses, amounts, quote, transaction checkpoints, delivered note ID and claim handle locally. Keep these records private. Changing browser profiles, devices or origins or clearing site data loses access to this recovery record. NEAR Intents requires mainnet and stays outside this Testnet demo.
+
 ## Dynamic setup
 
 Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `demo/.env.local` to the public sandbox environment ID. In the Dynamic Console, enable **Email OTP**, **Embedded Wallets (WaaS)**, and EVM under **Chains & Networks**. Allow `http://localhost:5173` as an origin and add the demo’s HTTPS origin if you deploy it. Configure the step-up rules for `wallet:sign` and the device registration settings you want to test. In the Login/User Profile settings, keep the email and any [additional user information](https://www.dynamic.xyz/docs/react/users/information-capture) optional. The demo has no form for these fields, so a required email stops everyone who signs in with a wallet. [Dynamic quickstart](https://www.dynamic.xyz/docs/javascript/reference/react-quickstart) · [EVM setup](https://www.dynamic.xyz/docs/javascript/reference/evm/adding-evm-extensions) · [Device registration](https://www.dynamic.xyz/docs/javascript/authentication-methods/device-registration) · [Step-up authentication](https://www.dynamic.xyz/docs/javascript/authentication-methods/step-up-auth/overview)

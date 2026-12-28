@@ -1,20 +1,24 @@
 import {
-  authenticatePasskeyMFA, authenticateTotpMfaDevice, checkStepUpAuth, getConnectedAddresses, getWalletAccounts,
+  authenticatePasskeyMFA, authenticateTotpMfaDevice, checkStepUpAuth, getWalletAccounts,
   isDeviceRegistrationRequired, isUserMissingMfaAuth, sendEmailOTP, TokenScope, UserRejectedError, verifyOTP, type DynamicClient,
 } from '@dynamic-labs-sdk/client';
-import { getWalletProviderFromWalletAccount } from '@dynamic-labs-sdk/client/core';
 import { isWaasWalletAccount } from '@dynamic-labs-sdk/client/waas';
 import { isEvmWalletAccount, type EvmWalletAccount } from '@dynamic-labs-sdk/evm';
-import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
-import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
+import { isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
+import { bindDynamicProvider } from './evm/dynamic-provider.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
-import { AccountReadError, rpcCode } from './evm/provider.ts';
+import { failWalletPreparation, type PromptCheck, reportsPrompt } from './evm/prompt.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 import { notify } from './notifications.ts';
 
 export type { StepUpChallenge } from './evm/dynamic-step-up.ts';
+
+function walletFailure(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return error instanceof UserRejectedError ? new WalletRequestError('wallet_request_rejected', error.code, error) : error;
+}
 
 export function verifiedEvmWallets(client: DynamicClient) {
   const credentialIds = new Set(client.user?.verifiedCredentials.map(credential => credential.id));
@@ -38,22 +42,22 @@ export function fromDynamicWallet(options: {
   onStepUp?: (challenge: StepUpChallenge, signal: AbortSignal) => Promise<void>;
   onSignature?: () => void;
 }) {
-  const { client, wallet } = options;
+  const { client } = options;
+  const wallet = { ...options.wallet };
   const onStepUp = options.onStepUp?.bind(options), onSignature = options.onSignature?.bind(options);
   const userId = client.user?.id;
   const login = client.user?.sessionId;
   if (!userId) throw new PilotError('Sign in to Dynamic before connecting to Miden.');
-  const embedded = isWaasWalletAccount({ walletAccount: wallet });
   const { id, verifiedCredentialId, walletProviderKey } = wallet;
   if (!isAddress(wallet.address)) throw new Error('Invalid EVM address.');
   const address = wallet.address;
-  const externalLifetime = new AbortController();
+  const external = isWaasWalletAccount({ walletAccount: wallet }) ? undefined : bindDynamicProvider(client, wallet);
   function assertActive() {
-    externalLifetime.signal.throwIfAborted();
+    external?.assertActive();
     if (requireDynamicUser(client, userId).sessionId !== login) {
       throw new DOMException('Your Dynamic session changed.', 'AbortError');
     }
-    if (!embedded && isUserMissingMfaAuth(client)) {
+    if (external && isUserMissingMfaAuth(client)) {
       throw new PilotError('Complete Dynamic multi-factor authentication before connecting to Miden.');
     }
     const selected = verifiedEvmWallets(client).some(current => current.verifiedCredentialId === verifiedCredentialId &&
@@ -63,103 +67,57 @@ export function fromDynamicWallet(options: {
 
   assertActive();
   let embeddedClient: Awaited<ReturnType<typeof createWalletClientForWalletAccount>> | undefined;
-  function disconnectExternalWallet() {
-    externalLifetime.abort(new DOMException('The selected Dynamic wallet disconnected.', 'AbortError'));
+  async function prepareSignature(data: TypedDataDefinition, signal: AbortSignal, check: () => void) {
+    if (external) return external.prepareSignature(data, signal);
+    const scope = TokenScope.Walletsign, requestedScopes = [scope];
+    await verifyEmbeddedSignature(await checkStepUpAuth({ scope }, client), {
+      signal, check, onStepUp,
+      passkey: () => authenticatePasskeyMFA({ requestedScopes }, client),
+      totp: code => authenticateTotpMfaDevice({ code, requestedScopes }, client),
+      async sendEmail() {
+        const email = requireDynamicUser(client, userId).email;
+        if (!email) throw new PilotError('Dynamic requires a verified email address to authorize the signature.');
+        const otpVerification = await sendEmailOTP({ email, purpose: scope }, client);
+        return verificationToken => verifyOTP({ otpVerification, verificationToken, requestedScopes }, client);
+      },
+    });
+    check();
+    embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
+    const signer = embeddedClient;
+    return { sign: () => signer.signTypedData(data), checkGrant: undefined };
   }
-  function checkExternalFailure(error: unknown, readingAccounts: boolean) {
-    const code = rpcCode(error);
-    if (code === 4900 || (readingAccounts && code === 4100)) {
-      disconnectExternalWallet();
-      externalLifetime.signal.throwIfAborted();
-    }
-  }
-  function observeExternalAddresses(addresses: string[]) {
-    if (!addresses.some(connected => connected.toLowerCase() === address.toLowerCase())) disconnectExternalWallet();
-  }
-  function subscribeExternalDisconnect(disconnect: () => void) {
-    const events = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client).events;
-    // Each binding owns its callbacks, including when several bindings share an adapter.
-    const onAccountsChanged = ({ addresses }: { addresses: string[] }) => observeExternalAddresses(addresses);
-    const onDisconnected = () => disconnectExternalWallet();
-    const signal = externalLifetime.signal;
-    if (signal.aborted) disconnect();
-    else {
-      signal.addEventListener('abort', disconnect, { once: true });
-      events?.on('accountsChanged', onAccountsChanged);
-      events?.on('disconnected', onDisconnected);
-    }
-    return () => {
-      signal.removeEventListener('abort', disconnect);
-      events?.off('accountsChanged', onAccountsChanged);
-      events?.off('disconnected', onDisconnected);
-    };
-  }
-  async function checkExternalAddress(signal: AbortSignal) {
-    const { addresses } = await getConnectedAddresses({ walletProviderKey }, client)
-      .catch((error: unknown) => {
-        signal.throwIfAborted();
-        checkExternalFailure(error, true);
-        throw new AccountReadError('Could not read the accounts connected to your Dynamic wallet. Try again.', { cause: error });
-      });
-    signal.throwIfAborted();
-    observeExternalAddresses(addresses);
-    externalLifetime.signal.throwIfAborted();
-  }
-  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) {
+  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: PromptCheck) {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
-    let signature;
-    if (embedded) {
-      const scope = TokenScope.Walletsign, requestedScopes = [scope];
-      await verifyEmbeddedSignature(await checkStepUpAuth({ scope }, client), {
-        signal, check, onStepUp,
-        passkey: () => authenticatePasskeyMFA({ requestedScopes }, client),
-        totp: code => authenticateTotpMfaDevice({ code, requestedScopes }, client),
-        async sendEmail() {
-          const email = requireDynamicUser(client, userId).email;
-          if (!email) throw new PilotError('Dynamic requires a verified email address to authorize the signature.');
-          const otpVerification = await sendEmailOTP({ email, purpose: scope }, client);
-          return verificationToken => verifyOTP({ otpVerification, verificationToken, requestedScopes }, client);
-        },
-      });
-      check();
-      embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
-      if (beforePrompt) await beforePrompt();
-      check();
-      signature = await embeddedClient.signTypedData(data);
-    } else {
-      await checkExternalAddress(signal);
-      const provider = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client);
-      if (!isEvmWalletProvider(provider) || !provider.request) {
-        throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
+    function preparationFailed(error: unknown) {
+      const failure = walletFailure(error, signal);
+      if (!beforePrompt) throw failure;
+      return failWalletPreparation(failure);
+    }
+    const { sign, checkGrant } = await prepareSignature(data, signal, check).catch(preparationFailed);
+    // A checkpoint can reject a different request. Preserve its own error.
+    if (beforePrompt) {
+      await beforePrompt();
+      if (checkGrant) {
+        check();
+        await checkGrant().catch(preparationFailed);
       }
-      // Guardian signs Miden requests off-chain, independent of the wallet's active EVM network.
-      const walletClient = createWalletClient({
-        account: address,
-        transport: custom({ request: provider.request.bind(provider) }),
-      });
-      if (beforePrompt) await beforePrompt();
+    }
+    check();
+    beforePrompt?.onPrompt?.();
+    const signature = await sign().catch((error: unknown) => { throw walletFailure(error, signal); });
+    if (external) {
       check();
-      signature = await walletClient.signTypedData(data);
-      check();
-      await checkExternalAddress(signal);
+      await external.checkConnection(signal);
     }
     check();
     if (onSignature) notify(onSignature);
     return signature;
   }
   const selectedWallet = fromTypedDataSigner({
-    address, assertActive, subscribeDisconnect: embedded ? undefined : subscribeExternalDisconnect,
-    async signTypedData(data, signal, beforePrompt) {
-      try { return await signTypedData(data, signal, beforePrompt); }
-      catch (error) {
-        signal.throwIfAborted();
-        if (!embedded) checkExternalFailure(error, false);
-        if (error instanceof UserRejectedError) throw new WalletRequestError('wallet_request_rejected', error.code, error);
-        throw error;
-      }
-    },
+    address, assertActive, subscribeDisconnect: external?.subscribeDisconnect, signTypedData,
   });
-  if (!embedded) Object.assign(selectedWallet, { checkConnection: checkExternalAddress });
+  if ('signTypedData' in selectedWallet) reportsPrompt.add(selectedWallet.signTypedData);
+  if (external) Object.assign(selectedWallet, { checkConnection: external.checkConnection });
   return selectedWallet;
 }

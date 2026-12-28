@@ -7,7 +7,8 @@ import {
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('a spending prompt still needs its reservation after the final height check', async t => {
   const { session, controls, maker, pay, approvals, header, post } = await createGuardianFixture(t);
@@ -166,6 +167,7 @@ test('approval recovery rechecks the account on the issuing device', async t => 
   for (const [boundary, amount] of [
     ['absent on recovery', 8n], ['absent and still valid', 9n],
     ['concurrent unsigned proposal', 8n], ['expired during account preflight', 10n], ['revoked during recovery POST', 11n],
+    ['height unavailable after signing', 12n],
   ] as const) {
     await t.test(`authorization rechecks the account after a delayed Guardian response: ${boundary}`, async t => {
       const freshDevice = await openDevice(chain, accountFile);
@@ -182,23 +184,31 @@ test('approval recovery rechecks the account on the issuing device', async t => 
         assert.ok(review.expiresAt !== undefined);
         while (await freshDevice.getSyncHeight() < review.expiresAt) await advance(freshDevice);
       }
-      if (boundary === 'expired during account preflight') {
+      if (boundary === 'expired during account preflight' || boundary === 'height unavailable after signing') {
+        const unavailable = new Error('Height read failed after signing');
         const createsBefore = post.mock.callCount();
         const stateTail = guardianApi.getStateTail;
         t.mock.method(guardianApi, 'getStateTail', async function (this: GuardianHttpClient, id: string) {
           const tail = await stateTail.call(this, id);
-          if (approvals.mock.callCount() > signedBefore) await expireReview();
+          if (boundary === 'expired during account preflight' && approvals.mock.callCount() > signedBefore) await expireReview();
           return tail;
         });
         t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
           if (block !== undefined) return header;
+          if (boundary === 'height unavailable after signing' && approvals.mock.callCount() > signedBefore) throw unavailable;
           const height = await freshDevice.getSyncHeight();
           return { blockNum: () => height };
         });
         const result = await wallet.authorize(review.id).catch(error => error);
         assert.equal(post.mock.callCount(), createsBefore);
-        assert.match(result.message, /review expired/i);
-        assert.equal(result.code, 'review_expired');
+        if (boundary === 'height unavailable after signing') assert.equal(result, unavailable);
+        else {
+          assert.match(result.message, /review expired/i);
+          assert.match(result.message, /Check the original operation/);
+          assert.equal(result.code, 'review_expired');
+        }
+        assert.ok(!('unsignedProposalId' in result));
+        assert.equal(approvals.mock.callCount(), signedBefore + 1);
       } else if (boundary !== 'concurrent unsigned proposal') {
         const send = t.mock.method(guardianApi, 'pushDeltaProposal');
         send.mock.mockImplementationOnce(async () => { throw new Error('Connection lost'); });

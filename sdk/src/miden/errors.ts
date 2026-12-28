@@ -1,23 +1,46 @@
-export class PilotError extends Error {}
+import { PilotError, WalletRequestError } from './connection-errors.ts';
 
-export class ReviewExpiredError extends PilotError {
-  readonly code: 'review_expired' | 'recovery_block_reached';
+export { LocalProverUnavailableError, PilotError, WalletRequestError } from './connection-errors.ts';
 
-  constructor(code: ReviewExpiredError['code']) {
-    super(code === 'recovery_block_reached'
-      ? 'The payment has reached its recovery block. Choose a later block and review it again.'
-      : 'The review expired. Prepare the transaction again.');
-    this.name = 'ReviewExpiredError';
-    this.code = code;
+/** Review cancellation or session teardown stopped a fresh proposal before the signer was called. */
+export class ReviewCanceledError extends DOMException {
+  readonly unsignedProposalId: string;
+
+  constructor(unsignedProposalId: string) {
+    super('Review canceled before signing.', 'AbortError');
+    this.unsignedProposalId = unsignedProposalId;
   }
 }
 
-export class LocalProverUnavailableError extends PilotError {
-  readonly code = 'local_prover_unavailable';
+/** A required check stopped a fresh proposal before the spending prompt. */
+export class ReviewPreflightError extends PilotError {
+  readonly code: 'review_height_unavailable' | 'review_wallet_unavailable';
+  readonly unsignedProposalId: string;
 
-  constructor() {
-    super('Local proving requires a browser with Web Worker support and access to the proof worker and its WebAssembly.');
-    this.name = 'LocalProverUnavailableError';
+  constructor(code: ReviewPreflightError['code'], unsignedProposalId: string, cause: unknown) {
+    super(code === 'review_height_unavailable'
+      ? 'Could not check the current Miden block before signing. Check your connection and review the transaction again.'
+      : 'Could not verify the wallet before signing. Check your wallet and review the transaction again.', { cause });
+    this.name = 'ReviewPreflightError';
+    this.code = code;
+    this.unsignedProposalId = unsignedProposalId;
+  }
+}
+
+export class ReviewExpiredError extends PilotError {
+  readonly code: 'review_expired' | 'recovery_block_reached';
+  /** Present only for a fresh proposal that expired before signing or publication. */
+  declare readonly unsignedProposalId?: string;
+
+  constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string) {
+    const recovery = code === 'recovery_block_reached';
+    const reason = recovery ? 'The payment has reached its recovery block.' : 'The review expired.';
+    const next = unsignedProposalId === undefined ? 'Check the original operation before preparing another transaction.'
+      : recovery ? 'Choose a later block and review it again.' : 'Prepare the transaction again.';
+    super(reason + ' ' + next);
+    this.name = 'ReviewExpiredError';
+    this.code = code;
+    if (unsignedProposalId !== undefined) this.unsignedProposalId = unsignedProposalId;
   }
 }
 
@@ -77,21 +100,7 @@ export class ApprovalPublicationError extends PilotError {
   }
 }
 
-export class WalletRequestError extends PilotError {
-  readonly code: 'wallet_request_rejected' | 'wallet_method_unsupported';
-  readonly providerCode: number | string;
-
-  constructor(code: WalletRequestError['code'], providerCode: number | string, cause: unknown) {
-    super(code === 'wallet_request_rejected'
-      ? 'Wallet request canceled.'
-      : 'This wallet does not support a required RPC method.', { cause });
-    this.name = 'WalletRequestError';
-    this.code = code;
-    this.providerCode = providerCode;
-  }
-}
-
-/** Only raised when a new, unpublished proposal's offline spending prompt was refused. */
+/** The user refused a fresh, unpublished spend at the signing prompt or during Dynamic signing verification. */
 export class SpendingSignatureRejectedError extends WalletRequestError {
   readonly proposalId: string;
 

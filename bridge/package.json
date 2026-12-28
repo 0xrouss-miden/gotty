@@ -1,0 +1,40 @@
+{
+  "name": "@gotty/bridge",
+  "version": "0.1.0-dev.1",
+  "private": true,
+  "type": "module",
+  "description": "Recoverable inbound transfers to Miden through Circle xReserve, Agglayer, Epoch and NEAR Intents",
+  "files": [
+    "dist/index.*",
+    "dist/catalog.*",
+    "dist/chains.*",
+    "dist/core",
+    "dist/miden",
+    "dist/providers",
+    "NOTICE",
+    "*.md"
+  ],
+  "exports": {
+    ".": "./dist/index.js",
+    "./agglayer": "./dist/providers/agglayer/provider.js",
+    "./cctp": "./dist/providers/cctp/provider.js",
+    "./epoch": "./dist/providers/epoch/provider.js",
+    "./near": "./dist/providers/near/provider.js",
+    "./near/server": "./dist/providers/near/server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "pretest": "npm run build",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@defuse-protocol/one-click-sdk-typescript": "0.1.26",
+    "@epoch-protocol/epoch-commons-sdk": "2.1.0",
+    "@scure/base": "1.2.6",
+    "viem": "2.47.5"
+  },
+  "peerDependencies": {
+    "@miden-sdk/miden-sdk": "0.19.2"
+  }
+}

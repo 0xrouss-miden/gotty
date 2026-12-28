@@ -5,6 +5,7 @@ import {
 } from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
 import { PilotError } from '@gotty/miden';
+import { checkWalletRequest, walletErrorCode } from '../wallet-errors.ts';
 
 export function Header({ identity, onLogout }: { identity?: string; onLogout?: () => void }) {
   return <header className="masthead">
@@ -59,12 +60,18 @@ export function Modal({ title, onClose, children }: { title: string; onClose?: (
   </dialog>;
 }
 
-function knownError(error: unknown): string | undefined {
+export type TransactionStage = 'prepare' | 'signing' | 'submit';
+
+function knownError(error: unknown, stage?: TransactionStage): string | undefined {
   if (error instanceof PilotError) return error.message;
+  // A prover or Miden node can return the same codes as a wallet.
+  if (stage === 'submit') return;
   if (error instanceof DOMException && error.name === 'AbortError') return 'Action canceled.';
-  if (error instanceof UserRejectedError || (typeof error === 'object' && error !== null && 'code' in error && error.code === 4001)) {
-    return 'Wallet request canceled.';
-  }
+  const code = walletErrorCode(error);
+  if (error instanceof UserRejectedError || code === 4001) return 'Wallet request canceled.';
+  // The paired adapter already handles a confirmed WalletConnect refusal.
+  // A connection timeout here says nothing about the Miden review's expiry.
+  if (code === 5000) return checkWalletRequest;
 }
 
 // A failed sign-in or account lookup is not an expired transaction.
@@ -90,15 +97,19 @@ export function describeConnectionError(error: unknown, step: string,
   return `${where} ${guidance}`;
 }
 
-export function describeError(error: unknown, fallback: string, context?: 'transaction'): string {
-  const known = knownError(error);
+export function describeError(error: unknown, fallback: string, stage?: TransactionStage): string {
+  const known = knownError(error, stage);
   if (known) return known;
   if (error instanceof MfaInvalidOtpError) return 'Dynamic could not verify the code. Check the current code and try again.';
   if (error instanceof MfaRateLimitedError) return 'Too many verification attempts. Wait before trying again.';
-  if (context === 'transaction' && error instanceof Error) {
+  if (stage && error instanceof Error) {
+    // WalletConnect can expire a request after handoff. Only a typed SDK
+    // error can establish that a submitted review expired.
+    if (stage === 'signing' && /expir(ed|ation)|timed out|timeout/i.test(error.message)) return checkWalletRequest;
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
-    if (/expir(ed|ation)|bound block.*(pruned|not found)/i.test(error.message)) return 'Authorization expired. Review the transaction again.';
-    if (import.meta.env.DEV) console.debug('Gotty:', error);
+    if (stage === 'prepare' && /authorization expired|bound block.*(pruned|not found)/i.test(error.message)) {
+      return 'Authorization expired. Review the transaction again.';
+    }
   }
   return fallback;
 }

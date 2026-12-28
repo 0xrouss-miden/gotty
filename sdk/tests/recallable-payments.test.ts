@@ -9,7 +9,8 @@ import { EcdsaSigner, GuardianSession, WebCryptoSessionKey } from '@openzeppelin
 import { GuardianHttpClient, type DeltaProposalRequest, type ExecutionDelta } from '@openzeppelin/guardian-client';
 import { connectMiden, fromEip1193, fromTypedDataSigner, type MidenSession } from '@gotty/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('a public EVM session reviews recallable funding and refuses recovery when the recipient wins', async t => {
   const {

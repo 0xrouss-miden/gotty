@@ -1,6 +1,7 @@
 import { Eip712Signer, type Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
 import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
 import type { Address, TypedDataDefinition } from 'viem';
+import type { PromptCheck } from './prompt.ts';
 import type { SignTypedData } from './types.ts';
 
 // Both entry points load this module on demand. Naming the two dependencies here
@@ -9,12 +10,12 @@ export { IndexedDbSessionKeyStore } from '@openzeppelin/miden-multisig-client';
 
 export async function bindGuardianSigner(
   address: Address,
-  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: () => Promise<void>) => ReturnType<SignTypedData>,
+  signTypedData: (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: PromptCheck) => ReturnType<SignTypedData>,
   assertActive: () => void,
   publicKey?: string,
   forgetInvalidKey?: () => void,
-): Promise<Eip712Signer> {
-  const provider = (operation?: AbortSignal, beforePrompt?: () => Promise<void>): Eip1193SignerProvider => ({
+) {
+  const provider = (operation?: AbortSignal, beforePrompt?: PromptCheck): Eip1193SignerProvider => ({
     async request({ method, params }) {
       assertActive();
       operation?.throwIfAborted();
@@ -46,7 +47,7 @@ export async function bindGuardianSigner(
   } else signer = await Eip712Signer.connect(provider());
   return Object.assign(signer, {
     // Reuse the verified key so a reviewed operation can supply its own prompt lifetime.
-    signCommitmentWithSignal(id: string, operation: AbortSignal, beforePrompt?: () => Promise<void>) {
+    signCommitmentWithSignal(id: string, operation: AbortSignal, beforePrompt?: PromptCheck) {
       return new Eip712Signer(provider(operation, beforePrompt), signer.publicKey, address).signCommitment(id);
     },
     signRequestWithSignal(id: string, timestamp: number, payload: RequestAuthPayload, operation: AbortSignal) {

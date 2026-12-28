@@ -1,21 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { PilotError, type MidenSession, type OperationHandle, type OperationStatus, type ProvingMode, type Receipt } from '@gotty/miden';
+import type { MidenSession, OperationHandle, OperationStatus, ProvingMode, Receipt } from '@gotty/miden';
 import { pastApprovalWindow } from '../../../examples/shared/ApprovalWindow.tsx';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
 import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
+import { operationKey, operationPrefix } from '../operation-store.ts';
 import { explorerUrl } from '../config.ts';
-
-const prefix = (id: string) => `gotty:operations/v1/${id}/`;
-
-const storageKey = (handle: OperationHandle) => prefix(handle.accountId) +
-  [handle.network, handle.guardianCommitment, handle.proposalId, handle.txId ?? 'review'].join('/');
-
-export function saveOperation(handle: OperationHandle, signal: AbortSignal) {
-  signal.throwIfAborted();
-  try { localStorage.setItem(storageKey(handle), JSON.stringify(handle)); }
-  catch { throw new PilotError('Unable to save the operation on this device. Check browser storage and try again.'); }
-}
 
 type Row = { operation: OperationHandle; result: OperationStatus };
 
@@ -23,12 +13,12 @@ async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal
   const proposals = new Map<string, OperationHandle[]>();
   let incomplete = false;
   for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith(prefix(wallet.id))) continue;
+    if (!key.startsWith(operationPrefix(wallet.id))) continue;
     const value = localStorage.getItem(key);
     if (!value) continue;
     try {
       const handle = parseOperationHandle(JSON.parse(value), wallet.id);
-      if (storageKey(handle) !== key) throw new Error();
+      if (operationKey(handle) !== key) throw new Error();
       const handles = proposals.get(handle.proposalId) ?? [];
       handles.push(handle);
       proposals.set(handle.proposalId, handles);
@@ -97,7 +87,7 @@ export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined
     requestCheck();
     window.addEventListener('focus', requestCheck, { signal });
     document.addEventListener('visibilitychange', requestCheck, { signal });
-    window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(prefix(wallet.id))) void check(); }, { signal });
+    window.addEventListener('storage', event => { if (!event.key || event.key.startsWith(operationPrefix(wallet.id))) void check(); }, { signal });
     return () => life.abort();
   }, [wallet, busy, pending, included]);
   const journal = read && read.signal === wallet?.signal && !read.signal.aborted ? read.journal : { rows: [], incomplete: false };

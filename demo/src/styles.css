@@ -95,6 +95,10 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .notice.info { border-color: #d5e4d4; background: #edf6ed; color: #2c563e; }
 .notice.success { border-color: #caddc8; background: #e6f6e3; color: #204d31; }
 .notice-link { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-weight: 700; }
+/* Keep View deposit in place as the saved details load or change. */
+.notice.fund-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
+.fund-summary > span { grid-column: 2 / -1; grid-row: 2; }
+.fund-summary .notice-link { grid-column: 3; grid-row: 1; align-self: start; }
 
 .dashboard, .wallet-tools { max-width: 1176px; padding-inline: var(--gutter); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .dashboard { padding-top: 36px; }
@@ -104,7 +108,7 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .wallet-grid { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); gap: 18px; }
 .panel, .balance-card { min-width: 0; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; padding: 24px; }
 .panel h2 { display: flex; align-items: center; gap: 9px; margin-bottom: 16px; }
-.balance-card { display: flex; flex-direction: column; color: white; border-color: #224233; padding: 27px;
+.balance-card { display: flex; flex-direction: column; container-type: inline-size; color: white; border-color: #224233; padding: 27px;
   background: radial-gradient(ellipse at 92% -5%, #34684b, transparent 60%), linear-gradient(140deg, #1b3a2a, #11291f 75%); }
 .balance-label { display: flex; align-items: center; gap: 9px; color: #d8ead9; font-size: .96rem; }
 .balance-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
@@ -113,6 +117,19 @@ input[type=checkbox] { flex: none; accent-color: var(--forest); }
 .balance-value { margin: 16px 0 25px; font-size: clamp(2rem, 4.2vw, 3.5rem); line-height: 1.15; font-weight: 650; letter-spacing: -.035em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-value span { font-size: max(.375em, .9375rem); color: #d3e9d5; letter-spacing: 0; }
 .balance-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; }
+@container (max-width: 400px) {
+  .balance-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .balance-actions .button:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+}
+.funding { font-size: .9375rem; }
+.funding .review-details, .funding .modal-actions { margin: 0; }
+.funding .text-button { justify-self: start; }
+.funding .muted { font-size: .825rem; }
+.fund-route { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: 14px; background: var(--forest); color: var(--lime); }
+.fund-route div { display: grid; color: white; }
+.fund-route div:last-child { text-align: right; }
+.fund-route small { color: #d8ead9; }
+.fund-route strong { font-size: 1.25rem; }
 .address-group { display: grid; gap: 5px; margin-bottom: 14px; color: var(--muted); font-size: .875rem; }
 .address-group code { overflow-wrap: anywhere; color: var(--ink); font-size: .85rem; line-height: 1.5; }
 .address-box { background: #f6f9f4; border: 1px solid var(--line); padding: 13px; border-radius: 12px; }

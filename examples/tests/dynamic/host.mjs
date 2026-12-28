@@ -1,18 +1,29 @@
 // Simulate the adapter callbacks at the demo boundary. No wallet or MFA service
 // participates in this test. A live sandbox is still required for policy checks.
-import { ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError, WalletRequestError } from '@gotty/miden/miden/errors';
+import {
+  ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
+} from '@gotty/miden/miden/errors';
+import { BaseError, UserRejectedRequestError } from 'viem';
+import { recipient, issuer, noteId } from '../../../bridge/tests/arc-fixture.ts';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
+import { candidateRecovery } from './candidate-recovery.mjs';
+import { countPrompt, eth, funding, hold, params, scenario, sender, word } from './scenario.mjs';
+
+export * from './wallet-provider.mjs';
 export * from './authenticator.mjs';
 export { ApprovalPublicationError, GuardianSessionEndedError, PilotError } from '@gotty/miden/miden/errors';
 export { formatAmount, parseAmount } from '@gotty/miden/miden/amount';
 
-const id = '0x' + '22'.repeat(15);
-const tokenId = '0x' + '33'.repeat(15);
-const word = number => '0x' + number.toString(16).padStart(64, '0');
-const note = { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
-const selection = [{ id: 'wallet', address: '0x' + '11'.repeat(20) }];
+const id = funding ? recipient : '0x' + '22'.repeat(15);
+const tokenId = funding ? issuer : '0x' + '33'.repeat(15);
+const ethIssuer = '0x7c6d1dc7fb7045913d524bbef017f5';
+const note = params.has('payment') ? { id: word(21), visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: id }
+  : eth ? { id: noteId, visibility: 'public', amount: 100_000_000n, faucetId: ethIssuer, sender: ethIssuer }
+  : funding ? { id: noteId, visibility: 'public', amount: 1_000_000n, faucetId: tokenId, sender: issuer }
+  : { id: word(21), visibility: 'public', amount: 10000n, faucetId: tokenId, sender: id };
+const selection = [{ id: 'wallet', address: funding ? sender : '0x' + '11'.repeat(20) }];
 export const user = { id: 'fixture', email: 'w'.repeat(48) + '@example.invalid', verifiedCredentials: [] };
-const params = new URLSearchParams(location.search);
 if (params.has('login')) user.needsMfa = true;
 if (params.has('external')) {
   selection[0].verifiedCredentialId = 'external';
@@ -36,6 +47,19 @@ export function verifiedEvmWallets() {
   return selection;
 }
 export const isWaasWalletAccount = () => !params.has('external');
+
+async function waitForClaimCancel(stage, proposalId, signal, session) {
+  if (scenario.pauseClaim !== stage) return;
+  signal.throwIfAborted();
+  await new Promise((_, reject) => {
+    scenario.cancelClaim = () => reject(stage === 'signer' ? new DOMException('Canceled', 'AbortError') : new ReviewCanceledError(proposalId));
+    signal.addEventListener('abort', () => {
+      if (session.aborted && stage !== 'signer') reject(new ReviewCanceledError(proposalId));
+      else reject(signal.reason);
+    }, { once: true });
+  }).finally(() => { delete scenario.cancelClaim; });
+}
+
 export const refreshAuth = async () => {
   scenario.authRefreshes++;
   if (scenario.failure === 'device') {
@@ -86,12 +110,6 @@ export class UnauthorizedError extends Error {}
 export class WaasLoadFailedError extends Error {}
 export class WaasOnboardingIncompleteError extends Error {}
 
-const scenario = window.signing = {
-  authRefreshes: 0, profileReads: 0, lookups: 0, creations: 0,
-  connections: 0, signatures: 0, resumes: 0, submissions: 0, challenges: 0, connectionChecks: 0, attempts: 0, deliveries: [], claimChecks: [],
-};
-const hold = name => new Promise(resolve => { scenario[name] = resolve; });
-
 // Count every call before checking its input, including a rejected call during the countdown.
 function checkInput(code) {
   if (typeof code !== 'string' || code !== scenario.expectedCode) throw new Error('Unexpected verification input');
@@ -141,6 +159,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     }
   } else onProgress('guardian');
   const guardian = new AbortController();
+  const session = AbortSignal.any([signal, guardian.signal]);
   scenario.endSession = () => guardian.abort(new GuardianSessionEndedError('expired'));
   scenario.suspend = () => guardian.abort(new PilotError('The browser suspended this page.'));
   let pending = false;
@@ -153,20 +172,38 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     await onOperationUpdate({ ...operation, txId: word(99), txExpiresAt: 127 }, lifetime);
     progress('submitting');
     scenario.submissions++;
+    if (scenario.claimTimeout === 'submitting') throw new Error('Miden submission timed out: private fixture');
   }
   return {
-    id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
-    watchAccount: () => () => {}, async close() {}, cancelReview() { retained = undefined; },
+    id, address: id, tokenId, signal: session, proving, recovered: true,
+    watchAccount: () => () => {}, async close() {},
+    cancelReview(id) {
+      retained = undefined;
+      if (id === operation?.proposalId) scenario.cancelClaim?.();
+    },
     async refresh() {
       if (scenario.expiredSync) throw new Error('session expired: private fixture');
-      return { balance: scenario.balance ?? 0n, notes: [note], pending, syncHeight: pending ? 131 : 105,
+      return { balance: scenario.balance ?? (eth ? 1_000_000n : 0n), notes: [note], pending, syncHeight: pending ? 131 : 105,
         history: scenario.historyUnavailable ? [] : (scenario.history ?? []).slice(0, 12),
         historyUnavailable: scenario.historyUnavailable, receipt: scenario.receipt,
         retryProof: scenario.outcome === 'unproved',
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
-    async getOperationStatus(handle) { return { status: handle.txId ? 'pending' : 'unknown' }; },
+    async getOperationStatus(handle) {
+      if (funding && handle.txId === word(99) && handle.proposalId === scenario.previousClaim?.proposalId) {
+        return { status: scenario.previousClaim.status };
+      }
+      if (funding && handle.txId === word(99)) return { status: 'confirmed', receipt: { proposalId: handle.proposalId,
+        ...(scenario.included && { txId: handle.txId, block: 109 }) } };
+      return { status: handle.txId ? 'pending' : 'unknown' };
+    },
+    ...candidateRecovery,
     async getHistory({ cursor }) {
+      if (funding && scenario.included) {
+        const input = { noteId: scenario.otherClaim ? word(33) : note.id, tag: 'p2id', noteType: 'public',
+          assets: [{ kind: 'fungible', assetId: note.faucetId, amount: String(note.amount) }] };
+        return { entries: [{ nonce: 2, status: 'canonical', inputNotes: [input], outputNotes: [] }] };
+      }
       const from = Number(cursor ?? 0), to = from + 13;
       return { entries: scenario.history.slice(from, to), nextCursor: to < scenario.history.length ? String(to) : undefined };
     },
@@ -196,16 +233,69 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
       return { kind: 'send', id: operation.proposalId, operation, noteId: word(22), recipient: to, amount, visibility,
         faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
-    async prepareClaim(noteId) {
+    async prepareClaim(noteId, options) {
+      if (scenario.delayClaimReview) await hold('finishClaimReview');
+      if (scenario.consumed) throw new PilotError('This note has already been claimed.');
+      if (eth && options?.faucetId !== ethIssuer) throw new Error('Unexpected note issuer');
       if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');
       if (noteId !== note.id || pending) throw new Error('Unexpected claim');
       propose(2);
       return { kind: 'claim', id: operation.proposalId, operation, noteId, amount: note.amount,
-        visibility: 'public', faucetId: tokenId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
+        visibility: 'public', faucetId: note.faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
-    async authorize(proposalId, lifetime, progress) {
+    async authorize(proposalId, lifetime, progress, verifyCheckpoint) {
       if (proposalId !== operation.proposalId) throw new Error('Wrong approval');
       await onOperationUpdate(operation, lifetime);
+      if (funding) {
+        if (scenario.expireClaim === 'sync') throw new ReviewExpiredError('review_expired', proposalId);
+        progress('signing');
+        // A failed storage checkpoint can cancel a fresh review itself.
+        const review = new AbortController();
+        scenario.cancelClaim = () => review.abort(new ReviewCanceledError(proposalId));
+        try { await verifyCheckpoint?.(operation, AbortSignal.any([lifetime, review.signal])); }
+        finally { delete scenario.cancelClaim; }
+        await waitForClaimCancel('height', proposalId, lifetime, session);
+        if (scenario.heightUnavailable) throw new ReviewPreflightError('review_height_unavailable', proposalId, new Error('RPC unavailable'));
+        if (scenario.walletCheck === 'before') {
+          throw new ReviewPreflightError('review_wallet_unavailable', proposalId, new Error('Account lookup unavailable'));
+        }
+        await waitForClaimCancel('wallet', proposalId, lifetime, session);
+        if (scenario.claimMfa) {
+          try {
+            await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
+          } catch (error) {
+            if (session.aborted) throw new ReviewCanceledError(proposalId);
+            lifetime.throwIfAborted();
+            if (error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
+              throw new SpendingSignatureRejectedError(proposalId, error);
+            }
+            throw error;
+          }
+          await verifyCheckpoint?.(operation, lifetime);
+          await waitForClaimCancel('verified', proposalId, lifetime, session);
+        }
+        if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
+        countPrompt('claim');
+        await waitForClaimCancel('signer', proposalId, lifetime, session);
+        if (scenario.lostWalletReply === 'WalletConnect') {
+          throw Object.assign(new Error('Request expired. Please try again.'), { code: 6 });
+        }
+        if (scenario.lostWalletReply === 'viem') {
+          const failure = Object.assign(new Error('Connection expired: private fixture'), { code: 5000 });
+          throw new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(failure) });
+        }
+        if (scenario.walletCheck === 'after') throw new PilotError(
+          'Could not read the accounts connected to your Dynamic wallet. Check the status of any pending request before signing again.');
+        if (scenario.expireClaim === 'resume') {
+          retained = proposalId;
+          throw new ApprovalPublicationError(proposalId, new Error('Lost response'));
+        }
+        if (scenario.expireClaim === 'after') throw new ReviewExpiredError('review_expired');
+        progress('proving');
+        if (scenario.claimTimeout === 'proving') throw new Error('Prover timeout: private fixture');
+        await submit(lifetime, progress);
+        throw new Error('Lost Miden reply');
+      }
       if (operation.nonce === 3) {
         if (scenario.outcome === 'unproved') throw new Error('private fixture proof');
         await submit(lifetime, progress);
@@ -235,6 +325,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     async resumeSignedApproval(proposalId, lifetime, progress) {
       lifetime.throwIfAborted();
       if (retained !== proposalId || proving !== 'local') throw new Error('Unexpected resume');
+      if (scenario.expireClaim === 'resume') throw new ReviewExpiredError('review_expired');
       if (++scenario.resumes === 1) throw new LocalProverUnavailableError();
       progress('proving');
       await submit(lifetime, progress);

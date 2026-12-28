@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { encodeFunctionData, erc20Abi, keccak256, toBytes, zeroAddress, zeroHash } from 'viem';
+import { getClaimHash, getCompactTypehash } from '@epoch-protocol/epoch-commons-sdk';
+import { epochRoutes } from '../src/providers/epoch/provider.ts';
+import { BridgeError } from '../src/core/errors.ts';
+import { amount, arbiter, compact, fixture, recipient, sender, tag, word } from './epoch-fixture.ts';
+
+const witness = 'address tokenIn,uint256 tokenInAmount,address tokenOut,uint256 minTokenOut,uint256 destinationChainId,' +
+  'bytes4 taskType,bytes32 protocolHashIdentifier,address recipient,string midenRecipientAccount,string midenFaucetId';
+
+test('Epoch snapshots the requested recipient before checking the source network', async () => {
+  const f = fixture();
+  const quoting = f.begin();
+  f.input.recipient = epochRoutes[0].faucetId;
+  const quote = await quoting;
+  assert.equal(quote.recipient, recipient);
+  const request = f.state.requests.find(r => r.endpoint === '/checkIfDepositNeeded')!;
+  const { mandate } = request.body.compact as { mandate: { midenRecipientAccount: string } };
+  assert.equal(mandate.midenRecipientAccount, recipient);
+});
+
+test('Epoch pins the four active receive assets and registers a payout-bound Compact on Sepolia', async () => {
+  assert.deepEqual(epochRoutes.map(r => [r.symbol, r.decimals, r.destinationDecimals]),
+    [['USDC', 18, 6], ['DAI', 18, 6], ['USDT', 18, 6], ['WBTC', 18, 6]]);
+  for (const route of epochRoutes) {
+    const f = fixture(route);
+    const { state } = f;
+    const draft = await f.begin();
+    assert.equal(draft.output, '991855');
+    assert.equal((await f.check()).step, 'approve');
+    await assert.rejects(f.submit('deposit'), BridgeError);
+    await f.submit('approve');
+    assert.equal((await f.check()).step, 'pending');
+    state.block++;
+    state.allowance = amount;
+    assert.equal((await f.check()).step, 'deposit');
+    await f.submit('deposit');
+    await assert.rejects(f.submit('deposit'), BridgeError);
+    state.block++;
+    state.lock = amount;
+    assert.equal((await f.check()).step, 'allocate');
+    assert.equal(state.requests.filter(r => r.endpoint === '/compact').length, 0);
+    await f.submit('allocate');
+    await assert.rejects(f.submit('allocate'), BridgeError);
+    const posts = state.requests.filter(r => r.endpoint === '/compact');
+    assert.equal(posts.length, 1);
+    const data = {
+      arbiter, sponsor: sender, nonce: '66', expires: String((draft.state as { expires: number }).expires),
+      id: String(BigInt(tag + route.token.slice(2))), lockTag: tag, token: route.token, amount: String(amount),
+      mandate: { tokenIn: route.token, tokenInAmount: String(amount), tokenOut: zeroAddress, minTokenOut: draft.output,
+        destinationChainId: '999999999', taskType: keccak256(toBytes('gettokenout')).slice(0, 10), protocolHashIdentifier: zeroHash,
+        recipient: sender, midenRecipientAccount: recipient, midenFaucetId: route.faucetId },
+    };
+    assert.deepEqual(posts[0].body, {
+      chainId: '11155111', compact: data, witnessTypeString: witness, isRegisteredOnchain: true, sponsorSignature: '0x',
+    });
+    const claimHash = getClaimHash({ ...data, arbiter, sponsor: sender, lockTag: BigInt(tag) }, witness);
+    assert.equal(state.txs[1].logs[0].data, claimHash + getCompactTypehash(witness).slice(2));
+    assert.deepEqual(state.requests.filter(r => r.endpoint === '/checkIfDepositNeeded').map(
+      r => (r.body.compact as typeof data).mandate.minTokenOut), ['0', '991855', '991855']);
+    assert.equal(state.calls.length, 2);
+    assert.ok(state.calls.every(Object.isFrozen));
+    assert.equal((await f.check()).step, 'pending');
+    const destination = { status: 'completed', chainId: 999999999, transactionHash: word(5) };
+    state.rows = [destination];
+    assert.equal((await f.check()).step, 'pending', 'A provider report cannot discard a funded lock');
+    state.lock = 0n;
+    for (const rows of [[destination, { ...destination, transactionHash: word(6) }], [{ ...destination, transactionHash: word(0) }],
+      [{ ...destination, chainId: 11155111 }], [destination, { ...destination, status: 'pending' }],
+      [destination, { status: 'failed' }], [{ ...destination, transactionHash: '0x1234' }]]) {
+      state.rows = rows;
+      assert.equal((await f.check()).step, 'pending');
+    }
+    state.rows = [destination];
+    const settled = await f.check();
+    assert.equal(settled.step, 'settled');
+    assert.equal(settled.midenTxId, word(5));
+    assert.equal(settled.noteId, undefined);
+    assert.equal(settled.block, undefined);
+  }
+});
+
+test('Epoch disallows unreviewed output, modified mandates, wrong owners and malformed attempts', async () => {
+  const f = fixture();
+  const draft = await f.begin();
+  const state = draft.state as object;
+  for (const change of [{ route: 'mainnet' }, { route: epochRoutes[1].id }, { amount: '1' }, { output: '1' },
+    { output: '0' }, { output: '1e6' }, { sender: compact }, { recipient: sender },
+    ...[{ claimHash: word(1) }, { nonce: '67' }, { allocation: true }, { withdraw: { afterBlock: '1' } },
+      { approve: { afterBlock: '-1' } }, { deposit: { afterBlock: '1', hash: '0x' } }].map(patch => ({ state: { ...state, ...patch } }))]) {
+    assert.throws(() => f.connect().parse({ ...draft, ...change }, f.input), BridgeError);
+  }
+  assert.throws(() => f.connect().parse(draft, { ...f.input, sender: compact }), BridgeError);
+  assert.throws(() => f.connect().parse(draft, { ...f.input, recipient: sender }), BridgeError);
+  assert.deepEqual(f.connect().parse({ ...draft, state: { ...state, compact: sender, url: 'bad' } }, f.input), draft);
+  assert.ok(Object.isFrozen(draft.state));
+});
+
+test('Epoch checks the Miden amount limit on both the initial payout and a refreshed quote', async () => {
+  const f = fixture();
+  const maximum = 9_223_372_034_707_292_160n;
+  Object.assign(f.state.quote, { tokenIn: String(amount), tokenOut: String(maximum), path: [] });
+  assert.equal((await f.begin()).output, String(maximum));
+  Object.assign(f.state.quote, { tokenOut: String(maximum + 1n) });
+  await assert.rejects(f.begin(), /minimum payout/);
+  await assert.rejects(f.submit('approve'), /minimum payout/);
+  assert.equal(f.state.calls.length, 0);
+});
+
+test('Epoch refuses unhealthy deployments, non-Compact calls and poor or mismatched quotes', async () => {
+  for (const patch of [{ status: 'down' }, { compactAddresses: { 11155111: sender } }, { allocatorAddresses: {} },
+    { arbiterAddresses: {} }, { compactExpirySeconds: 0 }, { compactExpiryBufferSeconds: undefined },
+    { compactLockScope: 1 }, { compactLockResetPeriod: 7 }, { midenTestnetVirtualChainId: 1 }, { midenRecallBufferBlocks: -1 }]) {
+    const f = fixture();
+    Object.assign(f.state.health, patch);
+    await assert.rejects(f.begin(), BridgeError);
+    assert.equal(f.state.requests.length, 1);
+  }
+  for (const patch of [{ success: false }, { resourceLockRequired: false }, { tokenIn: '10' }, { tokenOut: '0' },
+    { tokenOut: '9918.55' }, { tokenOut: '9'.repeat(32) }, { path: [[['bad']]] }]) {
+    const f = fixture();
+    Object.assign(f.state.quote, patch);
+    await assert.rejects(f.begin(), BridgeError);
+  }
+  const f = fixture();
+  await f.begin();
+  Object.assign(f.state.quote, { tokenOut: '991854', tokenIn: String(amount), path: [] });
+  await assert.rejects(f.submit('approve'), /minimum payout/);
+  assert.equal(f.state.calls.length, 0);
+});
+
+test('Epoch guards the source chain, partial approvals, deployment drift and withdrawal locks', async () => {
+  const f = fixture();
+  const { state } = f;
+  await f.begin();
+  state.chain = 1;
+  await assert.rejects(f.submit('approve'), /Sepolia/);
+  state.chain = 11155111;
+  state.withdrawal = 1;
+  await assert.rejects(f.submit('approve'), BridgeError);
+  state.withdrawal = 0;
+  state.lock = 1n;
+  await assert.rejects(f.submit('approve'), BridgeError);
+  state.lock = 0n;
+  state.allowance = 1n;
+  assert.equal((await f.check()).step, 'reset');
+  await f.submit('reset');
+  state.block++;
+  state.allowance = 0n;
+  assert.equal((await f.check()).step, 'approve');
+  state.balance = amount - 1n;
+  await assert.rejects(f.submit('approve'), /balance/);
+  state.balance = amount;
+  state.simulation = false;
+  await assert.rejects(f.submit('approve'), /simulate/);
+  state.simulation = true;
+  state.health.compactExpirySeconds++;
+  await assert.rejects(f.submit('approve'), /timing/);
+  assert.equal(state.calls.length, 1);
+});
+
+test('Epoch never offers a prior reset as the hash of a missing approval', async () => {
+  const { begin, state, submit, options, check, connect, load } = fixture();
+  state.allowance = 1n;
+  await begin();
+  await submit('reset');
+  state.block++;
+  state.allowance = 0n;
+  assert.equal((await check()).step, 'approve');
+  await assert.rejects(submit('approve', { async send(...args) {
+    await options.send(...args);
+    throw new Error('Lost approval reply');
+  } }), /Lost approval reply/);
+  const pending = await check();
+  assert.equal(pending.recoverHash, true);
+  assert.ok(!('approvalHash' in pending));
+  assert.ok(!('approvalHash' in connect().evidence(load())));
+
+  state.block++;
+  state.allowance = amount;
+  const recovered = await check(word(2));
+  assert.equal(recovered.approvalHash, word(2));
+  assert.equal(connect().evidence(recovered.transfer).approvalHash, word(2));
+  assert.equal((await connect().check(recovered.transfer, options.signal)).step, 'deposit');
+  assert.equal(state.calls.length, 2);
+});
+
+test('Epoch keeps a wallet-adjusted reset as the approval after depositing and reloading', async () => {
+  const f = fixture();
+  const { state } = f;
+  state.allowance = 1n;
+  await f.begin();
+  await f.submit('reset');
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [compact, amount] });
+  state.txs[0].call = { ...state.txs[0].call, data };
+  state.block++;
+  state.allowance = amount;
+  const ready = await f.check();
+  assert.equal(ready.step, 'deposit');
+  assert.equal(ready.approvalHash, word(1));
+  await f.submit('deposit');
+  const evidence = f.connect().evidence(f.load());
+  assert.deepEqual(evidence, { depositAttempted: true, sourceHash: word(2), approvalHash: word(1), details: (await f.check()).details });
+  assert.equal((await f.check()).approvalHash, word(1));
+});
+
+test('Epoch keeps a single spend checkpoint through concurrency, logout, and missing hash recovery', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  const draft = await f.begin();
+  await assert.rejects(f.submit('deposit', { async save() { throw new Error('storage'); } }), /storage/);
+  const controller = new AbortController();
+  await assert.rejects(f.submit('deposit', { signal: controller.signal, async prepareWallet() { controller.abort(); } }), { name: 'AbortError' });
+  assert.equal(f.state.calls.length, 0);
+  await assert.rejects(f.submit('deposit', { async send(...args) {
+    assert.equal((await f.check()).recoverHash, true);
+    await f.options.send(...args);
+    throw new Error('lost');
+  } }), /lost/);
+  await assert.rejects(f.submit('deposit', {}, draft), /conflicting/);
+  assert.equal((await f.check()).step, 'pending');
+  f.state.block++;
+  f.state.lock = amount;
+  f.state.scan = false;
+  await assert.rejects(f.check(word(77)), BridgeError);
+  const original = await f.check(word(1));
+  assert.equal(original.sourceHash, word(1));
+  f.state.scan = true;
+  assert.deepEqual(await f.check(), original);
+  const pending = f.load();
+  const legacy = f.connect().parse({ ...pending, state: {
+    ...pending.state as object, deposit: { afterBlock: '100', hash: zeroHash },
+  } }, pending);
+  assert.deepEqual(legacy, pending);
+  assert.deepEqual(await f.connect().check(legacy, f.options.signal), original);
+  await f.options.save(original.transfer, f.load());
+  assert.equal((await f.check()).step, 'allocate');
+  assert.equal(f.state.calls.length, 1);
+});
+
+test('Epoch saves the local hash before dispatch and rejects mismatched registration, calldata or status', async () => {
+  const f = fixture();
+  await f.begin();
+  f.state.allowance = amount;
+  await f.submit('deposit', { async send(call, signal, beforeBroadcast) {
+    await beforeBroadcast(word(1));
+    assert.equal((await f.check()).sourceHash, word(1));
+    return f.options.send(call, signal, beforeBroadcast);
+  } });
+  f.state.block++;
+  f.state.lock = amount;
+  const tx = f.state.txs[0];
+  f.state.registered = false;
+  await assert.rejects(f.check(), /registered/);
+  f.state.registered = true;
+  tx.success = false;
+  assert.equal((await f.check()).step, 'reverted');
+  tx.success = true;
+  tx.logs[0].data = word(0);
+  await assert.rejects(f.check(), /registration/);
+  tx.call = { ...tx.call, data: '0x' };
+  await assert.rejects(f.check(), /does not match/);
+});
+
+test('Epoch rechecks the original deposit after saving and before sending it to the solver', async () => {
+  const f = fixture();
+  f.state.allowance = amount;
+  await f.begin();
+  await f.submit('deposit');
+  f.state.block++;
+  f.state.lock = amount;
+  const deposit = f.load();
+  const { timestamp } = f.state;
+  const posts = () => f.state.requests.filter(r => r.endpoint === '/compact').length;
+  for (const change of [{ lock: amount + 1n }, { registered: false }, { withdrawal: 1 }, { timestamp: timestamp + 1300 }]) {
+    assert.equal((await f.check()).step, 'allocate');
+    await assert.rejects(f.submit('allocate', { async save(...args) {
+      await f.options.save(...args);
+      Object.assign(f.state, change);
+    } }), BridgeError);
+    assert.equal(posts(), 0);
+    assert.deepEqual(f.load(), deposit);
+    Object.assign(f.state, { lock: amount, registered: true, withdrawal: 0, timestamp });
+  }
+  await f.submit('allocate');
+  assert.equal(posts(), 1);
+  assert.equal(f.state.calls.length, 1);
+});
+
+test('Epoch releases an unsent deposit if its lock or allowance changes during storage', async () => {
+  for (const change of [{ lock: amount }, { allowance: 0n }, { withdrawal: 1 }]) {
+    const f = fixture();
+    f.state.allowance = amount;
+    const draft = await f.begin();
+    await assert.rejects(f.submit('deposit', { async save(...args) {
+      await f.options.save(...args);
+      Object.assign(f.state, change);
+    } }), BridgeError);
+    assert.deepEqual(f.load(), draft);
+    assert.equal(f.state.calls.length, 0);
+  }
+});
+
+test('Epoch follows a sped-up wallet deposit to allocation without dispatching a second call', async () => {
+  for (const scan of [false, true]) {
+    const f = fixture();
+    f.state.allowance = amount;
+    await f.begin();
+    await f.submit('deposit');
+    const replacement = word(9);
+    f.state.txs[0].hash = replacement;
+    f.state.block++;
+    f.state.lock = amount;
+    f.state.scan = scan;
+    // The RPC dropped the original. Even a matching event cannot establish its nonce.
+    const pending = await f.check();
+    assert.equal(pending.recoverHash, true);
+    assert.equal(pending.sourceHash, word(1));
+    const found = await f.check(replacement);
+    assert.equal(found.step, 'pending');
+    assert.equal(found.sourceHash, replacement);
+    await f.options.save(found.transfer, f.load());
+    await assert.rejects(f.check(word(1)), /already confirmed/);
+    assert.equal((await f.check()).step, 'allocate');
+    assert.equal(f.state.calls.length, 1);
+  }
+});

@@ -84,13 +84,17 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 You can also pass a class instance to `fromTypedDataSigner`. The SDK binds its `signTypedData`, `assertActive` and `subscribeDisconnect` methods to the instance. Standalone callbacks work too.
 
+Request one signature per callback. If the wallet loses its reply, return the failure to the app and check the original operation before offering another prompt. Forwarding a `WalletRequestError` from a fallback wallet cannot establish that the first wallet declined.
+
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
 The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
 
 If your signing callback performs asynchronous work, such as device verification, it can accept a third argument, `beforePrompt`. After that work, call `await beforePrompt?.()` and `signal.throwIfAborted()` immediately before invoking the wallet signer. The callback belongs to that signing request and expires when the connector returns or the review is canceled. The Dynamic adapter and the Privy example recheck the payment after their own wallet checks.
 
-Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. A host or review cancellation rejects with the abort signal's reason. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
+Both connection paths throw `WalletRequestError` when the user declines a wallet request (`code: 'wallet_request_rejected'`) or the wallet reports an unsupported method (`code: 'wallet_method_unsupported'`). A refusal leaves an established session usable. Offer a wallet that supports typed-data signing when the required method is unavailable. The error preserves the original exception in `cause` and its code in `providerCode`. [Provider errors](https://eips.ethereum.org/EIPS/eip-1193#provider-errors) · [viem errors](https://viem.sh/docs/glossary/errors)
+
+During authorization, a failed wallet check before signing can surface as [`ReviewPreflightError`](./recovery.md#recover-an-operation-after-a-reload). If the caller aborts, the request rejects with the signal’s reason. If a review or session ends before signing, check `ReviewCanceledError.unsignedProposalId` before releasing a claim.
 
 ### Reconnect in the same browser
 
@@ -246,9 +250,13 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx)
 
+If the user explicitly cancels verification for a spending signature, reject `onStepUp` with `new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL', undefined)` from `@gotty/miden`. A signal abort, wallet switch or lost reply does not establish a refusal. [Check the original operation](./recovery.md#recover-an-operation-after-a-reload) before requesting another signature.
+
 Gotty uses Dynamic’s preferred supported method, falling back to the first supported credential. The signature waits for a successful `verify` and the end of the dialog. Canceling the request or closing the dialog expires the challenge callbacks. The optional `onSignature` callback observes completed signatures. The SDK reports errors from that callback separately and keeps the signature.
 
-For external accounts, the adapter subscribes to Dynamic's account and disconnection events and checks the selected address before and after each signature. An observed loss closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
+For external accounts, the adapter subscribes to Dynamic's account, provider and disconnection events. It checks the selected address before and after each signature. Losing access to the account, removing the provider or replacing it under the same key closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
+
+For WalletConnect, grant the selected account and `eth_signTypedData_v4` on Dynamic's active network. The adapter checks both before signing, including after the final spending checkpoint. If the pairing changes, reconnect the same account and check any pending request before reviewing again.
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/README.md#testnet-evidence)
 

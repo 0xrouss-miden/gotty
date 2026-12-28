@@ -1,5 +1,6 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
 import type { ProposalToSign, RequestAuthPayload, SessionEndReason, SignContext, Signer } from '@openzeppelin/guardian-client';
+import { reportsPrompt, type PromptCheck } from '../../evm/prompt.ts';
 import { whileActive } from '../../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from '../errors.ts';
 
@@ -13,7 +14,9 @@ export type AccountSigner = Signer & {
 export function createAccountAuthority(source: AccountSigner, assertHost: () => void, host?: AbortSignal) {
   const lifetime = new AbortController();
   const signal = host ? AbortSignal.any([host, lifetime.signal]) : lifetime.signal;
-  let approval: { proposal: ProposalToSign; signal: AbortSignal; beforeSign?: (active: AbortSignal) => Promise<void> } | undefined;
+  let approval: {
+    proposal: ProposalToSign; signal: AbortSignal; beforeSign?: (active: AbortSignal) => Promise<void>; onPrompt?: () => void;
+  } | undefined;
   let executing: AbortSignal | undefined;
   let reading = 0;
 
@@ -33,7 +36,8 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     });
   }
 
-  const signCommitment = guard<[string, AbortSignal, (() => Promise<void>)?], string>(source.signCommitmentWithSignal ?? source.signCommitment);
+  const commitmentSigner = source.signCommitmentWithSignal ?? source.signCommitment;
+  const signCommitment = guard<[string, AbortSignal, PromptCheck?], string>(commitmentSigner);
   const signProposal = source.signProposal && guard(source.signProposal);
 
   async function signReviewed(id: string, request?: ProposalToSign) {
@@ -41,15 +45,20 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     if (!approval || approval.proposal.commitment.toLowerCase() !== id.toLowerCase()) {
       throw new PilotError('Review the transaction before signing.');
     }
-    const { proposal, signal: operation, beforeSign } = approval;
+    const { proposal, signal: operation, beforeSign, onPrompt } = approval;
     // A wallet with a dedicated approval prompt must see exactly what the host reviewed.
     if (signProposal && (!request || request.txSummary !== proposal.txSummary ||
         request.accountId !== proposal.accountId || request.guardianEndpoint !== proposal.guardianEndpoint)) {
       throw new PilotError('The signing request differs from the reviewed Guardian proposal.');
     }
     operation.throwIfAborted();
-    const sign = (recheck?: () => Promise<void>) => signProposal
-      ? signProposal({ ...proposal }) : signCommitment(id, operation, recheck);
+    const sign = (recheck?: PromptCheck) => {
+      // Only a known connector reports its own prompt. A custom Guardian
+      // signer can wrap or omit the check when delegating to another wallet.
+      if (recheck && !signProposal && reportsPrompt.has(commitmentSigner)) recheck.onPrompt = onPrompt;
+      else onPrompt?.();
+      return signProposal ? signProposal({ ...proposal }) : signCommitment(id, operation, recheck);
+    };
     if (!beforeSign) return whileActive(operation, sign);
     // A connector may finish a device check after cancel, or retain the callback after returning a signature.
     const prompt = new AbortController();
@@ -97,10 +106,11 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     onGrantEnded(reason: SessionEndReason) {
       if (reason !== 'logout') lifetime.abort(new GuardianSessionEndedError(reason));
     },
-    async approve<T>(proposal: ProposalToSign, operation: AbortSignal, sign: () => Promise<T>, beforeSign?: (active: AbortSignal) => Promise<void>): Promise<T> {
+    async approve<T>(proposal: ProposalToSign, operation: AbortSignal, sign: () => Promise<T>,
+      beforeSign?: (active: AbortSignal) => Promise<void>, onPrompt?: () => void): Promise<T> {
       assertActive();
       operation.throwIfAborted();
-      approval = { proposal: { ...proposal }, signal: operation, beforeSign };
+      approval = { proposal: { ...proposal }, signal: operation, beforeSign, onPrompt };
       try { return await sign(); }
       finally { approval = undefined; }
     },

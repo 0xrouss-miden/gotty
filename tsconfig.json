@@ -6,6 +6,12 @@
     "moduleResolution": "Bundler",
     "paths": {
       "#session-store": ["./sdk/src/miden/account/store-browser.ts"],
+      "@gotty/bridge": ["./bridge/src/index.ts"],
+      "@gotty/bridge/agglayer": ["./bridge/src/providers/agglayer/provider.ts"],
+      "@gotty/bridge/cctp": ["./bridge/src/providers/cctp/provider.ts"],
+      "@gotty/bridge/epoch": ["./bridge/src/providers/epoch/provider.ts"],
+      "@gotty/bridge/near": ["./bridge/src/providers/near/provider.ts"],
+      "@gotty/bridge/near/server": ["./bridge/src/providers/near/server.ts"],
       "@gotty/miden": ["./sdk/src/index.ts"],
       "@gotty/miden/*": ["./sdk/src/*"]
     },
@@ -18,5 +24,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["demo/src", "demo/vite.config.ts", "sdk/src", "sdk/guides", "sdk/examples", "sdk/tests"]
+  "include": ["demo/src", "demo/vite.config.ts", "bridge/src", "bridge/tests", "sdk/src", "sdk/guides", "sdk/examples", "sdk/tests"]
 }

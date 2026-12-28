@@ -20,7 +20,7 @@ import type { PrivateFungibleNoteFile, PrivateNonFungibleNoteFile } from '../src
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import { withPartialOutput } from './helpers/partial-output.ts';
-import { supportNativeSummary, useLocalProver } from './helpers/swap-fixture.ts';
+import { supportNativeSummary, useLocalProver } from './helpers/native-execution.ts';
 
 test('a saved private P2ID proves its entire two-issuer payment and fee in the payer’s included transaction', t => verifyReceipt(t, 'fungible'));
 test('a minted non-fungible asset has a funding receipt only for its own included private P2ID', t => verifyReceipt(t, 'nonFungible'));

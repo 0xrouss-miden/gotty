@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { browserFixture } from './browserFixture.mjs';
+import { dynamicSessionFixture } from './browserFixture.mjs';
 
 async function setupFixture(t) {
-  const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
-    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
-    /^\.\/wallet-login\.tsx$/,
-  ].map(find => ({ find, replacement })), { 'import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP': '"true"' });
+  const { browser, origin } = await dynamicSessionFixture(t, { 'import.meta.env.VITE_DYNAMIC_AUTHENTICATOR_SETUP': '"true"' });
   const page = await browser.newPage();
   const faults = [];
   page.setDefaultTimeout(4000);
@@ -157,7 +152,6 @@ test('the private Dynamic demo pairs only on request, without signing or replaci
 
   await page.goto(origin);
   await page.setViewportSize({ width: 320, height: 568 });
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await open.click();
   await create.waitFor();
   const email = page.getByRole('dialog').getByText('w'.repeat(48) + '@example.invalid', { exact: true });

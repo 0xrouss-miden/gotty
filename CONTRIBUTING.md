@@ -11,13 +11,17 @@ npm ci
 npm run verify
 ```
 
-The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 22.23.3. It also checks the SDK and API on Node 22.13.0, 24 and 26. If TypeScript runs out of heap on a smaller machine, use the same limit as CI with `NODE_OPTIONS=--max-old-space-size=4096 npm run verify`.
+The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 22.23.3. It checks both the SDK and bridge archives for missing entry points, declarations and stale build outputs. It also checks the SDK and API on Node 22.13.0, 24 and 26. If TypeScript runs out of heap on a smaller machine, use the same limit as CI with `NODE_OPTIONS=--max-old-space-size=4096 npm run verify`.
 
 ### Focused checks
 
 | Command | What it checks |
 | --- | --- |
-| `npm test` | SDK build, wallet signatures, sessions, payments, swaps and recovery |
+| `npm test` | SDK and bridge builds, wallet signatures, sessions, payments, swaps and recovery |
+| `npm run test:bridge` | Local provider quotes, transfers, receipt matching, recovery, refunds and network separation |
+| `npm run check:bridge` | Live Testnet quotes for all ten routes in Chrome and a reconnect with zero spending signatures. Reports unavailable Epoch quotes separately. See [funded checks](#check-live-bridge-transfers). |
+| `node --experimental-strip-types bridge/scripts/check-portal.mjs ../bridge-portal` | Compare Testnet and NEAR receive routes to a local checkout of the [pinned portal](https://github.com/0xMiden/bridge-portal/tree/31921433e04611f9f3fe8ff528bbc0e2b91097d1) before changing deployments |
+| `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |
 | `npm run check:api` | Public types against the [dev.1 baseline](./scripts/api/README.md) and runtime exports |
@@ -26,9 +30,9 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | `npm run check:performance` | Install the archive in a clean Vite app, measure five entries and check the first local wallet prompt in Chrome |
 | `npm run test:demo` | Vite startup before the first build |
 | `npm run build` | SDK compilation and static demo build in `demo/dist/` |
-| `npm run test:examples` | Wallet prompts, backup and recovery in Chrome |
+| `npm run test:examples` | Wallet prompts, backup and recovery in Chrome, including reloads during Fund account |
 
-The examples use a separate install. Run `npm run build --workspace ./sdk` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
+The examples use a separate install. Run `npm run build --workspace ./sdk`, `npm run build --workspace ./bridge` and then `npm ci --prefix examples` before `npm run test:examples`. Repeat after SDK or bridge changes. Full verification does this automatically. The browser suite runs two files at a time to bound simultaneous Vite builds and Chrome instances on shared machines.
 
 ### Check the installed package
 
@@ -67,6 +71,44 @@ These checks need no phone, funded wallet or manual step. Set `GOTTY_SDK_TARBALL
 | `npm run check:iphone` | A session in Safari whose page stays frozen for 35 seconds behind another app. Needs Xcode with an iPhone 17 simulator and an idle Mac. |
 
 They leave out wallet app screens, a physical phone, live MFA and accounts created by an earlier version.
+
+### Test Dynamic signing MFA
+
+`npm run check:dynamic-mfa` checks the demo's public sandbox settings in a fresh Chrome profile. It stops before login. To automate a specifically authorized live MFA test, provide the sandbox's static [Dynamic Test Accounts](https://dynamic-docs.mintlify.app/docs/platform/console/test-accounts) code as `GOTTY_DYNAMIC_TEST_OTP` in the test environment or the ignored `demo/.env.local`. Keep it out of `VITE_` variables, command arguments, chat and logs. Never supply a personal code.
+
+Run `npm run check:dynamic-mfa -- --live` for one new sandbox test identity. It pairs a fresh test authenticator, signs in again and counts login and signing challenges separately. It cancels the first signing challenge, then checks one Gotty identity signature with the embedded wallet. The runner signs out and closes the temporary browser. The sandbox may retain a test user and wallet. The check makes no payment. A missing factor or a signature without the required challenge fails the check.
+
+For a funded run, first use `npm run check:dynamic-mfa -- --arc` to check the sandbox without signing in. With explicit authorization for the transfer, run `npm run check:dynamic-mfa -- --arc --live`. After the first reload, fund the printed disposable address with at least 0.55 USDC on [Arc Testnet](https://faucet.circle.com/) within 20 minutes. The test approves exactly 0.5 USDC and deposits it to the same wallet's Miden account through Circle xReserve. It caps total Arc gas at 0.05 test USDC and the Miden claim fee at 0.001 test USDCx.
+
+The test uses the demo's Dynamic embedded wallet and requires authenticator verification for the approval, deposit and claim. It reloads after each Arc transaction, forwards the claim once, discards the reply and checks the same claim after two more reloads. A separate page keeps the disposable authenticator in memory. Ending the run discards access to the wallet and any remaining test funds. If Test Accounts was enabled for this run, restore its previous setting and remove the temporary code.
+
+### Check live bridge transfers
+
+Use only disposable Testnet assets. Run the preflight above to list route IDs. For a funded check, specify the routes in order, starting with a Circle route to cover Miden fees. For example, to check Arc and then Agglayer ETH, run
+
+```sh
+npm run check:bridge -- --funded circle:arc-testnet:miden-testnet:v1 agglayer:sepolia:eth:miden-testnet:v1
+```
+
+Send faucet assets to the printed address within 20 minutes of each prompt. The command authorizes one transfer per selected route, including any exact approval and one claim. It uses 0.5 USDC on Arc, 1 USDC plus up to 0.4 USDC for Circle forwarding, 0.00001 Sepolia ETH for native Agglayer, or one mock token for the other routes. Include gas on each source chain. Arc uses USDC for gas. The [route catalog](./bridge/src/catalog.ts) distinguishes Circle USDC from mock USDC.
+
+The test uses the demo’s funding journal and tracking code in an isolated Chrome profile. It reloads after each wallet transaction, forwards the Miden submission once, drops the response and checks the original claim twice across reloads. Independent RPC checks match the recipient, asset, amount and consumption block. Epoch also requires a single matching solver transaction in the payment block. A missing quote, timeout or unresolved payment cannot pass as a funded result.
+
+The disposable key lives in memory. Ending the process discards access, including to pending funds. Reload recovery is tested within the run. The command never accepts a wallet key. It does not exercise login screens or NEAR Intents, which has no Testnet route.
+
+### Simulate an expired Epoch deposit
+
+With Foundry's `anvil` on your path, run `npm run check:epoch-refund`. This needs a public Sepolia RPC and an Epoch Testnet quote. The command starts a temporary local fork, funds a new account on that fork, and leaves its deposit unallocated. It advances the fork clock through intent expiry and the 65-minute withdrawal delay. It checks the original balance after restoring a lost refund reply from the wallet hash. Count this as a simulation. All transaction submissions stay on the local fork.
+
+### Verify an existing Epoch refund on Sepolia
+
+For a disposable wallet that deposited its only mock USDC, supply the public transaction hashes in order. The three calls must be consecutive transactions from the same wallet in separate blocks.
+
+```sh
+npm run check:epoch-refund -- --verify DEPOSIT_HASH RECOVERY_HASH REFUND_HASH
+```
+
+This mode only reads public Sepolia data from PublicNode. It checks the registration, the 65-minute withdrawal delay, both token transfers, the wallet and lock balances at the relevant blocks, and the final allowance. It needs no wallet or Anvil. Record intent expiry and reload behavior during the live run because the public receipts alone cannot establish either.
 
 ## Prepare a private candidate
 

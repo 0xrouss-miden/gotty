@@ -8,7 +8,7 @@ import { Multisig } from '@openzeppelin/miden-multisig-client';
 import { GuardianHttpClient, GuardianHttpError, type DeltaObject } from '@openzeppelin/guardian-client';
 import { PrivateClaimUnavailableError } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
-import { createGuardianFixture } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
 
 test('a recovered session scopes private reads and publishes only authorized reviews', async t => {
   const {

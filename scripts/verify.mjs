@@ -32,27 +32,31 @@ function checkNodeEngines() {
   }
 }
 
-function packageFiles() {
-  const sources = readdirSync('sdk/src', { recursive: true }).filter(file => file.endsWith('.ts'));
-  const guides = readdirSync('sdk/guides', { recursive: true }).filter(file => /\.(md|ts)$/.test(file));
+function packageFiles(workspace) {
+  const sources = readdirSync(join(workspace, 'src'), { recursive: true }).filter(file => file.endsWith('.ts'));
+  const docs = workspace === 'bridge'
+    ? ['NOTICE', ...readdirSync('bridge').filter(file => file.endsWith('.md'))]
+    : ['README.md', ...readdirSync('sdk/guides', { recursive: true }).filter(file => /\.(md|ts)$/.test(file)).map(file => `guides/${file}`)];
   return [
-    'README.md', 'package.json', ...guides.map(file => `guides/${file}`),
+    'package.json', ...docs,
     ...sources.flatMap(file => ['.js', '.d.ts'].map(ext => `dist/${file.slice(0, -3)}${ext}`)),
   ].map(file => file.replaceAll('\\', '/')).sort();
 }
 
-function pack(destination) {
+function pack(workspace, destination) {
   mkdirSync(destination);
-  const result = execFileSync(process.execPath, [npm, 'pack', '--json', '--workspace', './sdk', '--pack-destination', destination],
+  const result = execFileSync(process.execPath, [npm, 'pack', '--json', '--workspace', './' + workspace, '--pack-destination', destination],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   const [archive] = JSON.parse(result);
-  const manifest = readJson('sdk/package.json');
+  const manifest = readJson(join(workspace, 'package.json'));
   assert.equal(archive.name, manifest.name);
   assert.equal(archive.version, manifest.version);
   const files = archive.files.map(file => file.path).sort();
-  assert.deepEqual(files, packageFiles(), 'Check the archive for stale dist files or missing SDK outputs.');
-  for (const path of [...Object.values(manifest.exports), ...Object.values(manifest.imports['#session-store'])]) {
+  assert.deepEqual(files, packageFiles(workspace), `Check ${manifest.name} for stale dist files or missing package outputs.`);
+  const stores = workspace === 'sdk' ? Object.values(manifest.imports['#session-store']) : [];
+  for (const path of [...Object.values(manifest.exports), ...stores]) {
     assert.ok(files.includes(path.slice(2)), `Missing package entry ${path}`);
+    assert.ok(files.includes(path.slice(2).replace(/\.js$/, '.d.ts')), `Missing declaration for ${path}`);
   }
   const path = join(destination, archive.filename);
   const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -88,13 +92,14 @@ if (!values['package-only']) {
 
 const dir = mkdtempSync(join(tmpdir(), 'gotty-verify-'));
 try {
-  const archive = pack(join(dir, 'first'));
+  if (!values['package-only']) pack('bridge', join(dir, 'bridge'));
+  const archive = pack('sdk', join(dir, 'first'));
   if (values['package-only']) {
     // Full verification has already run these export checks as part of npm test.
     checkApi();
     execFileSync(process.execPath, ['--experimental-strip-types', '--test', 'sdk/tests/public-api.test.ts'], { stdio: 'inherit' });
   }
-  const rebuilt = pack(join(dir, 'second'));
+  const rebuilt = pack('sdk', join(dir, 'second'));
   assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
   const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };
   run(['run', 'test:skill'], env);

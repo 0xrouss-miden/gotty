@@ -9,7 +9,8 @@ import { embeddedEvmWallets, ensureEmbeddedWallets, externalEvmWallet, refreshWa
 import { connectMiden, PilotError, type AccountSnapshot, type HistoryPage, type MidenSession, type PrivateNoteDisclosure, type ProvingMode, type Review } from '@gotty/miden';
 import { fromDynamicWallet, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { DeliveryDialog, DisclosureDialog, downloadNoteFile, isClaimed, saveDelivery, type ReceivedNoteFile } from './private-note.tsx';
-import { saveOperation, SavedOperations, useSavedOperations } from './operation-journal.tsx';
+import { saveOperation } from '../operation-store.ts';
+import { SavedOperations, useSavedOperations } from './operation-journal.tsx';
 import { approvalAttempt } from '../../../examples/shared/approvalAttempt.ts';
 import { RecallablePayments } from '../../../examples/shared/RecallablePayments.tsx';
 import { ProvingChoice } from '../../../examples/shared/Proving.tsx';
@@ -18,7 +19,13 @@ import { StepUp } from './auth.tsx';
 import { supportsAuthenticator } from '../authenticator.ts';
 import { AuthenticatorSetup } from './authenticator.tsx';
 import { Dashboard, ReceiveDialog, ReviewDialog, SendDialog } from './dashboard.tsx';
-import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal } from './shared.tsx';
+import { FundingPanel } from './funding-panel.tsx';
+import { AccessLayout, describeConnectionError, describeError, ErrorMessage, Header, Modal, type TransactionStage } from './shared.tsx';
+import { claimCheckpoint } from '../funding/claim-journal.ts';
+import type { FundingWallet } from '../funding/wallet-preparation.ts';
+import { WalletRequestError } from '@gotty/miden/miden/errors';
+
+type ClaimCheckpoint = Awaited<ReturnType<typeof claimCheckpoint>>;
 
 const labels = {
   wallet: 'Preparing your Dynamic wallet…',
@@ -91,7 +98,7 @@ function Diagnostics({ metrics, proving }: { metrics: Metrics; proving: ProvingM
 }
 
 type EvmIdentity = { id: string; address: string };
-type Binding = { lifetime: AbortController; identity?: EvmIdentity; wallet?: MidenSession<ProvingMode>; recallJournal?: RecallJournal; detach?: () => void };
+type Binding = { lifetime: AbortController; identity?: EvmIdentity; funding?: FundingWallet; wallet?: MidenSession<ProvingMode>; recallJournal?: RecallJournal; detach?: () => void };
 type Reconnect = { identity: EvmIdentity; accountId: string };
 
 function sameWallet(left: EvmIdentity, right: EvmIdentity) {
@@ -132,9 +139,9 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
   const [stage, setStage] = useState<Stage>();
   const [error, setError] = useState<string>();
   const [missingModule, setMissingModule] = useState(false);
-  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
+  const [panel, setPanel] = useState<{ kind: 'send'; faucetId: string } | { kind: 'receive' | 'fund' } | { kind: 'delivery'; nonce: number; noteId: string; recipientId?: string }>();
   const [review, setReview] = useState<Review>();
-  const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true }>();
+  const [authorization, setAuthorization] = useState<{ id: string; publicationUnknown?: true; checkpoint?: ClaimCheckpoint }>();
   const [prompt, setPrompt] = useState<WalletPrompt>();
   const [reconnect, setReconnect] = useState<Reconnect>();
   const [pairing, setPairing] = useState(false);
@@ -212,27 +219,30 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (expected.some(candidate => !available.some(wallet => sameWallet(wallet, candidate)))) clearWallet();
   }, [walletAccounts, user.verifiedCredentials, verifiedWallets, reconnect, prompt, clearWallet]);
 
-  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: 'transaction') => {
+  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: TransactionStage,
+    showError: (message: string) => void = setError) => {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
     const guidance = activeStage.current === 'dynamicProfile'
       ? 'Dynamic could not load your verified wallets. Check your connection. If this continues, sign out and sign in again with the same account.'
       : undefined;
-    setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
+    showError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
   }, [metrics]);
 
-  function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt): Promise<T> {
+  function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt,
+    canceled?: () => Error): Promise<T> {
     const signal = operation.current ? AbortSignal.any([lifetime, operation.current.signal]) : lifetime;
     signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       const clear = () => {
-        signal.removeEventListener('abort', cancel);
+        signal.removeEventListener('abort', abort);
         setPrompt(current => current === next ? undefined : current);
       };
-      const cancel = () => { clear(); reject(new DOMException('Action canceled', 'AbortError')); };
+      const abort = () => { clear(); reject(signal.reason); };
+      const cancel = () => { clear(); reject(canceled?.() ?? new DOMException('Action canceled', 'AbortError')); };
       const next = makePrompt(value => { clear(); resolve(value); }, cancel);
-      signal.addEventListener('abort', cancel, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
       setPrompt(next);
     });
   }
@@ -350,12 +360,12 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     return requestInput<EvmIdentity>(signal, (choose, cancel) => ({ kind: 'wallets', wallets, choose, cancel }));
   }
 
-  async function verify(challenge: StepUpChallenge, signal: AbortSignal, purpose: 'signIn' | 'signature') {
+  async function verify(challenge: StepUpChallenge, signal: AbortSignal, purpose: 'signIn' | 'signature' | 'spending') {
     const submittedAt = await requestInput<number>(signal, (finish, cancel) => {
-      if (purpose === 'signature') metrics.verificationPrompts += 1;
+      if (purpose !== 'signIn') metrics.verificationPrompts += 1;
       return { kind: 'verification', id: ++challengeId.current, challenge, finish, cancel,
         previousTotpAt: challenge.method === 'totp' ? lastTotpAt.current : undefined };
-    });
+    }, purpose === 'spending' ? () => new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL', undefined) : undefined);
     // Keep only the time of a completed check, including the one just used to sign in.
     if (challenge.method === 'totp') lastTotpAt.current = submittedAt;
   }
@@ -390,6 +400,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         throw new PilotError('This EVM wallet is no longer available. Select a verified wallet to connect again.');
       }
       current.identity = identity;
+      current.funding = { client, selected, verify: (challenge, lifetime) =>
+        verify(challenge, AbortSignal.any([signal, lifetime]), 'signature') };
       metrics.proofMs = undefined;
       metrics.submissionMs = undefined;
       metrics.verificationPrompts = 0;
@@ -397,7 +409,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       changeStage('identity');
       const evmWallet = fromDynamicWallet({
         client, wallet: selected,
-        onStepUp: (challenge, lifetime) => verify(challenge, AbortSignal.any([signal, lifetime]), 'signature'),
+        onStepUp: (challenge, lifetime) => verify(challenge, AbortSignal.any([signal, lifetime]),
+          activeStage.current === 'signing' ? 'spending' : 'signature'),
         onSignature: () => {
           if (binding.current !== current || operation.current?.signal.aborted) return;
           metrics.signatures += 1;
@@ -485,7 +498,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     }
   }
 
-  async function prepare(action: (connected: MidenSession<ProvingMode>) => Promise<Review>) {
+  async function prepare(action: (connected: MidenSession<ProvingMode>) => Promise<Review>, showError?: (message: string) => void) {
     const current = binding.current;
     if (!wallet || current?.wallet !== wallet || activeStage.current) return;
     changeStage('prepare');
@@ -497,14 +510,15 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setReview(prepared);
       setPanel(undefined);
     } catch (failure) {
-      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'transaction');
+      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'prepare', showError);
     } finally { if (binding.current === current) changeStage(); }
   }
 
   function cancelReview() {
     if (!wallet || binding.current?.wallet !== wallet || !review) return;
-    operation.current?.abort();
+    // Let the SDK identify a cancellation before the spending prompt.
     wallet.cancelReview(review.id);
+    operation.current?.abort();
     if (authorization?.publicationUnknown) setAuthorization({ id: review.id });
     setReview(undefined);
   }
@@ -524,6 +538,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     });
     changeStage(resuming ? 'publishing' : approvedReview ? 'signing' : 'sync');
     setError(undefined);
+    let checkpoint = resuming ? authorization?.checkpoint : undefined;
     try {
       if (action.kind === 'retry-submission') {
         setSnapshot(previous => previous && { ...previous, retrySubmission: undefined });
@@ -531,26 +546,38 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       } else if (action.kind === 'retry-proof') {
         await wallet.retryProof(controller.signal, progress);
       } else if (resuming) {
-        await wallet.resumeSignedApproval(action.id, controller.signal, progress);
+        await wallet.resumeSignedApproval(action.id, controller.signal, progress, checkpoint?.verify);
       } else {
-        setAuthorization({ id: action.id });
-        metrics.authorizations += 1;
-        await wallet.authorize(action.id, controller.signal, progress);
+        const notes = snapshot?.fungibleNotes ?? snapshot?.notes;
+        const sender = action.kind === 'claim' ? notes?.find(note => note.id === action.noteId)?.sender : undefined;
+        checkpoint = await claimCheckpoint(wallet, evmAddress, action, controller.signal, sender);
+        const authorize = () => {
+          controller.signal.throwIfAborted();
+          setAuthorization({ id: action.id });
+          metrics.authorizations += 1;
+          return wallet.authorize(action.id, controller.signal, progress, checkpoint?.verify);
+        };
+        if (checkpoint?.withPrompt) await checkpoint.withPrompt(authorize);
+        else await authorize();
       }
       if (privateSend && binding.current === current) {
         setNoteNotice(deliver ? 'Private payment sent. Keep this page open. Gotty delivers the note when the payment confirms.'
           : 'Private payment sent. When it appears in Confirmed activity, download its note file and share it with your recipient.');
       }
     } catch (failure) {
+      const claimError = await checkpoint?.reject(failure);
       const reason = approvedReview && retained(failure, approvedReview.id, resuming);
       if (binding.current === current && approvedReview && reason) {
-        setAuthorization({ id: approvedReview.id, publicationUnknown: true });
-        if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'transaction');
+        setAuthorization({ id: approvedReview.id, publicationUnknown: true, checkpoint });
+        if (reason === 'startup') report(failure, 'The local prover could not start. Resume this approval to try again.', 'submit');
         operation.current = null;
         changeStage();
         return;
       }
-      if (binding.current === current) report(failure, 'The transaction was interrupted. Checking its status before retrying.', 'transaction');
+      if (binding.current === current) {
+        const stage = activeStage.current === 'signing' ? 'signing' : 'submit';
+        report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', stage);
+      }
     }
     if (binding.current !== current) return;
     if (approvedReview) {
@@ -587,6 +614,8 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
 
   const journalBusy = Boolean(stage || panel || review);
   const journal = useSavedOperations(wallet, journalBusy, currentSnapshot?.pending);
+  const showFunding = () => { setError(undefined); setPanel({ kind: 'fund' }); };
+  const funding = binding.current?.funding;
 
   return <>
     <Header identity={(externalCredential ? externalCredential.address : user.email) ?? undefined} onLogout={onSignOut} />
@@ -623,6 +652,11 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         retryProof={() => void submit({ kind: 'retry-proof' })} retrySubmission={txId => void submit({ kind: 'retry-submission', txId })}
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
+        fund={showFunding}
+        renderFunding={funding && (history => <FundingPanel key={evmAddress + wallet.id} binding={funding} wallet={wallet}
+          balance={currentSnapshot?.balance ?? 0n} history={history} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
+          open={panel?.kind === 'fund'} paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} prepare={prepare}
+          show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)} />)}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
         downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)}
         deliverNote={(nonce, noteId, recipientId) => { setError(undefined); setNoteNotice(undefined); setPanel({ kind: 'delivery', nonce, noteId, recipientId }); }}
@@ -660,7 +694,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         </button>
       )}</div>
     </Modal>}
-    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={verificationPurpose(stage, review)} signIn={stage === 'signIn'}
+    {prompt?.kind === 'verification' && <StepUp key={prompt.id} purpose={panel?.kind === 'fund' ? 'Verify this funding transaction.' : verificationPurpose(stage, review)} signIn={stage === 'signIn'}
       challenge={prompt.challenge} previousTotpAt={prompt.previousTotpAt} finish={prompt.finish} cancel={prompt.cancel} />}
     {prompt?.kind === 'wallets' && <Modal title="Choose an EVM wallet" onClose={prompt.cancel}>
       <div className="form-stack">{prompt.wallets.map(wallet =>

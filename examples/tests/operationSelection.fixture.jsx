@@ -1,7 +1,8 @@
 import React from 'react';
 import { ApprovalPublicationError, LocalProverUnavailableError, WalletRequestError } from '@gotty/miden/miden/errors';
 import { createRoot } from 'react-dom/client';
-import { saveOperation, SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
+import { saveOperation } from '../../demo/src/operation-store.ts';
+import { SavedOperations, useSavedOperations } from '../../demo/src/ui/operation-journal';
 import { Dashboard, ReviewDialog } from '../../demo/src/ui/dashboard';
 import { WalletPanel } from '../shared/WalletPanel';
 

@@ -1,47 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { browserFixture } from './browserFixture.mjs';
-
-async function dynamicFixture(t) {
-  const replacement = fileURLToPath(new URL('./dynamic/host.mjs', import.meta.url));
-  const { browser, origin } = await browserFixture(t, 'dynamic/session.jsx', [
-    /^@gotty\/miden(?:\/dynamic)?$/, /^@dynamic-labs-sdk\/(?:react-hooks|client(?:\/waas)?)$/,
-    /^\.\/wallet-login\.tsx$/,
-  ].map(find => ({ find, replacement })));
-  const page = await browser.newPage();
-  const faults = [];
-  page.on('pageerror', error => faults.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') faults.push(message.text()); });
-  await page.route('**/*', route => {
-    if (new URL(route.request().url()).origin === new URL(origin).origin) return route.continue();
-    faults.push('Unexpected external request');
-    return route.abort();
-  });
-
-  const button = name => page.getByRole('button', { name, exact: true });
-  const challenge = page.getByRole('dialog', { name: 'Verify with Dynamic' });
-  const verify = challenge.getByRole('button', { name: 'Verify', exact: true });
-  const input = challenge.getByLabel('Verification code');
-  // Distinct entries expose stale values across retries, reconnects and replacement claims.
-  let entry = 0;
-  async function sign({ passkey = false } = {}) {
-    const code = passkey ? '' : String(++entry).padStart(6, '0');
-    if (!passkey) await input.fill(code);
-    await page.evaluate(value => { window.signing.expectedCode = value; }, code);
-    await verify.click();
-    assert.equal(await page.evaluate(() => 'expectedCode' in window.signing), false,
-      'The simulated verifier must receive exactly the current entry before the response is released');
-  }
-  t.after(() => assert.deepEqual(faults, []));
-  return { page, origin, button, challenge, verify, input, sign, faults };
-}
+import { dynamicFixture } from './dynamic/fixture.mjs';
 
 test('the demo keeps recovery controls aligned with the wallet at narrow and wide widths', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   await page.goto(origin);
-  await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
   await button('Connect to Miden').click();
   for (const name of ['Recallable USDCx payments', 'Recover an expired Guardian candidate', 'Pilot diagnostics']) {
     await page.getByText(name, { exact: true }).click();
@@ -68,7 +32,6 @@ test('recovered activity identifies equal payments by note without a transaction
   const ids = ['a', 'b', 'c'].map(value => '0x' + value.repeat(64));
   async function open(ids) {
     await page.goto(origin);
-    await page.addStyleTag({ path: fileURLToPath(new URL('../../demo/src/styles.css', import.meta.url)) });
     await page.evaluate(ids => {
       window.signing.history = ids.map((noteId, index) => {
         const assets = [{ kind: 'fungible', assetId: '0x4cbdcaffe75f0a317482224dae6436', amount: '1000' }];

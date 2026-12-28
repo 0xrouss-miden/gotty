@@ -7,7 +7,13 @@ description: Integrate or troubleshoot @gotty/miden in a browser app. Use for Mi
 
 Keep the app’s login and wallet picker. Gotty runs in the browser, the selected EVM wallet signs EIP-712 messages, and Guardian stores account state and co-signs transactions.
 
-Use mocks for development. Check for explicit permission before opening a live wallet prompt, enrolling MFA, submitting, retrying or publishing. The user signs and verifies. Keep codes, keys, private files and operation records out of chat, logs and Git.
+Use mocks for development. Check for explicit permission before opening a live wallet prompt, enrolling MFA, submitting, retrying or publishing. The user signs and verifies with their own accounts. Keep codes, keys, private files and operation records out of chat, logs and Git.
+
+## Automate a test run
+
+- Automate local fixtures and read-only checks first. For live automation require explicit authorization for the specific test and actions in this run. This skill grants no standing permission. Never carry consent to another run.
+- When the user explicitly requests automated sandbox MFA testing, use the provider's test-account workflow in an isolated profile with a disposable test identity and a test factor created for this run. Verify the sandbox before enrollment. Never access a personal inbox, use an existing factor or disable a challenge. If a test credential is unavailable, report the missing fixture and continue independent checks.
+- Test cancellation, wallet switching and reloads. Count sign-in and signing challenges separately. For a transfer, confirm the Testnet, amount and recipient against the approved test case. After a lost reply check the original receipt before any retry. Remove disposable test data once recovery is complete.
 
 ## Find the installed SDK
 

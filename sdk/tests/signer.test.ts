@@ -175,26 +175,32 @@ walletTest('provider disconnection and loss of account access invalidate the bin
   }
 });
 
-walletTest('a refused account read is never a signature refusal, even after the signing prompt', async (_, { connectEvmSigner, fromEip1193 }) => {
+walletTest('a refused account read is never a signature refusal, even after the signing prompt', async (_, api) => {
+  const { connectEvmSigner, fromEip1193, WalletRequestError } = api;
   const account = privateKeyToAccount(generatePrivateKey());
   for (const stage of ['before', 'after'] as const) {
-    let active = false, prompts = 0;
-    const refused = Object.assign(new Error('Account request canceled'), { code: 4001 });
+    let refused: Error | undefined, prompts = 0;
     const provider: Eip1193Provider = { async request(request) {
       if (request.method === 'eth_accounts') {
-        if (active && (stage === 'before' || prompts)) throw refused;
+        if (refused && (stage === 'before' || prompts)) throw refused;
         return [account.address];
       }
-      if (active) prompts++;
+      if (refused) prompts++;
       return account.signTypedData(JSON.parse(request.params[1]));
     } };
     const binding = await connectEvmSigner({
       wallet: fromEip1193({ address: account.address, provider }), signal: new AbortController().signal,
     });
-    active = true;
-    await assert.rejects(async () => binding.signer.signCommitment(commitment), { message: /Could not read/, cause: refused });
-    assert.equal(prompts, Number(stage === 'after'));
-    binding.assertActive();
+    const raw = Object.assign(new Error('Account request canceled'), { code: 4001 });
+    for (const failure of [raw, new WalletRequestError('wallet_request_rejected', 4001, raw)]) {
+      refused = failure;
+      prompts = 0;
+      await assert.rejects(async () => binding.signer.signCommitment(commitment), {
+        message: /Could not read.*Check the status of any pending request before signing again/, cause: failure,
+      });
+      assert.equal(prompts, Number(stage === 'after'));
+      binding.assertActive();
+    }
     binding.close();
   }
 });
@@ -202,12 +208,15 @@ walletTest('a refused account read is never a signature refusal, even after the 
 walletTest('apps can distinguish wallet refusal and unsupported RPCs through either connector input', async (_, { connectEvmSigner, fromEip1193, fromTypedDataSigner }) => {
   const account = privateKeyToAccount(generatePrivateKey());
   const rejected = new BaseError('Wallet call failed', { cause: new UserRejectedRequestError(new Error('Declined')) });
+  const wrappedRefusal = new UserRejectedRequestError(Object.assign(new Error('Declined'), { code: 4001 }));
   const unavailable = new MethodNotFoundRpcError(new Error('Unavailable'), { method: 'eth_signTypedData_v4' });
   const ethersDeclined = Object.assign(new Error('Declined'), {
     code: 'ACTION_REJECTED', reason: 'rejected', info: { error: { code: 4001 } },
   });
   const ethersPending = Object.assign(new Error('Prompt already open'), { code: 'ACTION_REJECTED', reason: 'pending' });
   const limited = Object.assign(new Error('Try later'), { code: 429 });
+  const ambiguous = Object.assign(new Error('No wallet reply'), { code: 5000 });
+  const wrapped = new UserRejectedRequestError(ambiguous);
   let failure: unknown;
   const sign: SignTypedData = data => {
     if (failure) throw failure;
@@ -221,6 +230,7 @@ walletTest('apps can distinguish wallet refusal and unsupported RPCs through eit
     const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
     for (const [cause, code, providerCode] of [
       [rejected, 'wallet_request_rejected', 4001],
+      [wrappedRefusal, 'wallet_request_rejected', 4001],
       [unavailable, 'wallet_method_unsupported', -32601],
       [ethersDeclined, 'wallet_request_rejected', 4001],
       [{ code: 4200 }, 'wallet_method_unsupported', 4200],
@@ -229,7 +239,7 @@ walletTest('apps can distinguish wallet refusal and unsupported RPCs through eit
       await assert.rejects(async () => binding.signer.signCommitment(commitment),
         { name: 'WalletRequestError', code, providerCode, cause });
     }
-    for (const unrelated of [limited, ethersPending]) {
+    for (const unrelated of [limited, ethersPending, ambiguous, wrapped, new UserRejectedRequestError(wrapped)]) {
       failure = unrelated;
       await assert.rejects(async () => binding.signer.signCommitment(commitment), error => error === unrelated);
     }
@@ -272,6 +282,34 @@ walletTest('a provider replaced during its last account check cannot receive the
   await assert.rejects(async () => binding.signer.signCommitment(commitment), { name: 'AbortError' });
   assert.equal(prompts, 1);
 });
+
+walletTest('an account read after EIP-1193 signing never looks like a failed wallet preflight',
+  async (t, { connectEvmSigner, fromEip1193 }) => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const failure = new Error('Accounts unavailable');
+    let offline = false, spending = false, prompts = 0;
+    const wallet = fromEip1193({ address: account.address, provider: { async request(request) {
+      if (request.method === 'eth_accounts') {
+        if (offline) throw failure;
+        return [account.address];
+      }
+      if (spending) { prompts++; offline = true; }
+      return account.signTypedData(JSON.parse(request.params[1]));
+    } } });
+    const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+    t.after(() => binding.close());
+    const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
+    const proposal = { accountId: '0xb9ed5b35ce20a1016f70b64e54aad7', commitment, txSummary: 'AQ==',
+      guardianEndpoint: 'https://guardian.invalid' };
+    const approve = () => authority.approve(proposal, binding.signal,
+      () => Promise.resolve(authority.signer.signCommitment(commitment)), async () => {});
+    offline = spending = true;
+    await assert.rejects(approve(), { message: /verify the wallet before signing/, cause: failure });
+    assert.equal(prompts, 0);
+    offline = false;
+    await assert.rejects(approve(), error => error === failure);
+    assert.equal(prompts, 1);
+  });
 
 for (const step of ['provider', 'signer', 'host']) {
   walletTest('a checkpoint read failure before a ' + step + ' prompt is not a wallet decision',

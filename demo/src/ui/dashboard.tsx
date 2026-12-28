@@ -1,7 +1,7 @@
 import { PendingUpdate, signingClosed } from '../../../examples/shared/ApprovalWindow.tsx';
 import { recoveryStatus } from '../../../examples/shared/recoveryStatus.ts';
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, Copy, ExternalLink, Inbox, RefreshCw, WalletCards } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleCheck, Clock3, Copy, ExternalLink, Inbox, Plus, RefreshCw, WalletCards } from 'lucide-react';
 import { explorerUrl, faucetUrl } from '../config.ts';
 import type { AccountSnapshot, HistoryPage, MidenSession, OperationHandle, ProvingMode, Review } from '@gotty/miden';
 import { amountText, displayAmount, isUsdcx } from '../assets.ts';
@@ -40,13 +40,15 @@ type DashboardProps = {
   retrySubmission: (txId: string) => void;
   send: (faucetId: string) => void;
   receive: () => void;
+  fund?: () => void;
+  renderFunding?: (entries: AccountSnapshot['history']) => ReactNode;
   claim: (id: string, faucetId: string) => void;
   downloadNote: (nonce: number, noteId: string) => void;
   deliverNote: (nonce: number, noteId: string, recipientId?: string) => void;
   loadActivity: (cursor: string | undefined, show: (page: HistoryPage) => void) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, fund, renderFunding, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const [activity, setActivity] = useState<{
     wallet: typeof wallet; evmAddress: string; recent: AccountSnapshot['history']; loaded?: HistoryPage;
@@ -77,7 +79,8 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
     const loaded = { ...page, entries: [...(earlier?.entries ?? []), ...page.entries] };
     setActivity(current => current?.wallet === wallet && current.evmAddress === evmAddress ? { ...current, loaded } : current);
   }
-  const history = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])].flatMap(entry => {
+  const entries = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])];
+  const history = entries.flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     const sent = entry.outputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
@@ -125,6 +128,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
         <div className="balance-value">{snapshot ? balance.value : '—'} <span>{balance.unit}</span></div>
         {!isUsdcx(selectedId) && <div className="balance-issuer">Token issuer <code>{selectedId}</code></div>}
         <div className="balance-actions">
+          {fund && isUsdcx(wallet.tokenId) && <button className="button on-dark" onClick={fund} disabled={busy}><Plus size={19} /> Fund account</button>}
           <button className="button on-dark" onClick={receive}><ArrowDownLeft size={19} /> Receive</button>
           <button className="button primary" onClick={() => send(selectedId)} disabled={writeDisabled || selectedBalance === 0n}><ArrowUpRight size={19} /> Send</button>
         </div>
@@ -137,6 +141,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
       </section>
     </div>
 
+    {renderFunding?.(entries)}
     <div className="wallet-grid wallet-lists">
       <section className="panel">
         <h2>Notes to claim {Boolean(notes.length) && <span className="count">{notes.length}</span>}</h2>

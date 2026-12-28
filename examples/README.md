@@ -52,11 +52,12 @@ const session = await connectMiden({
 
 ## Run a connector
 
-Use Node.js 22.13+ on the 22.x line or Node.js 24+. From the repository root, build the private SDK package and install the examples' independent dependencies.
+Use Node.js 22.13+ on the 22.x line or Node.js 24+. From the repository root, pack the SDK and install the examples' independent dependencies. The funding journal tests also load the compiled bridge. Repeat the bridge build after changing its source.
 
 ```sh
 npm ci
 npm run pack:sdk
+npm run build --workspace ./bridge
 cd examples
 npm ci
 cp -n .env.example .env.local

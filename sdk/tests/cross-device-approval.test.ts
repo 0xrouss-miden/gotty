@@ -12,7 +12,8 @@ import {
 } from '@gotty/miden';
 import { mintNonFungibleFixture } from './helpers/non-fungible-funding.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
-import { createGuardianFixture, unavailableWorker, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { unavailableWorker, useLocalProver } from './helpers/native-execution.ts';
 
 function statusOnlyHandles(handle: OperationHandle) {
   const missingExpiry = { ...handle };

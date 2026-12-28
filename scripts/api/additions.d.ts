@@ -30,9 +30,19 @@ declare module '@gotty/previous/miden/errors' {
       readonly code = "guardian_unavailable";
       constructor(cause?: unknown);
   }
+  export class ReviewCanceledError extends DOMException {
+      readonly unsignedProposalId: string;
+      constructor(unsignedProposalId: string);
+  }
   export class ReviewExpiredError extends PilotError {
       readonly code: 'review_expired' | 'recovery_block_reached';
-      constructor(code: ReviewExpiredError['code']);
+      readonly unsignedProposalId?: string;
+      constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string);
+  }
+  export class ReviewPreflightError extends PilotError {
+      readonly code: 'review_height_unavailable' | 'review_wallet_unavailable';
+      readonly unsignedProposalId: string;
+      constructor(code: ReviewPreflightError['code'], unsignedProposalId: string, cause: unknown);
   }
   export class LocalProverUnavailableError extends PilotError {
       readonly code = "local_prover_unavailable";
@@ -50,7 +60,8 @@ declare module '@gotty/previous/miden/errors' {
 }
 
 declare module '@gotty/previous/miden' {
-  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError } from "@gotty/previous/miden/errors";
+  export { GuardianCompatibilityError, GuardianUnavailableError } from "@gotty/previous/miden/errors";
+  export { ReviewCanceledError, ReviewExpiredError, ReviewPreflightError } from "@gotty/previous/miden/errors";
   export { LocalProverUnavailableError, SpendingSignatureRejectedError } from "@gotty/previous/miden/errors";
   export { InsufficientBalanceError } from "@gotty/previous/miden/errors";
 }
@@ -69,7 +80,8 @@ declare module '@gotty/previous' {
   );
   export function getPrivateNoteInbox<Mode extends ProvingMode>(session: MidenSession<Mode>,
     { signal }?: { signal?: AbortSignal }): Promise<readonly PrivateInboxNote[]>;
-  export { GuardianCompatibilityError, GuardianUnavailableError, ReviewExpiredError } from "@gotty/previous/miden/errors";
+  export { GuardianCompatibilityError, GuardianUnavailableError } from "@gotty/previous/miden/errors";
+  export { ReviewCanceledError, ReviewExpiredError, ReviewPreflightError } from "@gotty/previous/miden/errors";
   export { LocalProverUnavailableError, SpendingSignatureRejectedError } from "@gotty/previous/miden/errors";
   export { InsufficientBalanceError } from "@gotty/previous/miden/errors";
 }

@@ -6,7 +6,8 @@ import type { ExecutionDelta } from '@openzeppelin/guardian-client';
 import { ApprovalPublicationError, type PrivateNoteFile } from '@gotty/miden';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { withPartialOutput } from './helpers/partial-output.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('private send reviews preserve consent, backups and publication state', async t => {
   const {

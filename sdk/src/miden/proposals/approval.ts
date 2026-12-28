@@ -1,13 +1,15 @@
 import { TransactionRequest, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
+import { WalletPreparationError } from '../../evm/prompt.ts';
 import { whileActive } from '../../lifetime.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
-  AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError, ReviewExpiredError,
+  AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '../errors.ts';
-import { approvalReadError, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
+import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
 import { rpcTip } from '../operation-recovery/chain.ts';
 import { checkClaimUnspent } from '../notes/private.ts';
@@ -29,9 +31,16 @@ type Prepared = {
 
 type PendingReview = Prepared & {
   verifyCheckpoint?: OperationUpdate;
+  signerRequested?: boolean;
   lifetime: AbortController;
   signal: AbortSignal;
 };
+
+// A custom signer can repeat the check after signing. The draft alone
+// cannot tell us whether the current wallet request has already started.
+function unsignedProposalId(current: PendingReview) {
+  if (!current.signerRequested && isFreshProposal(current.draft)) return current.review.id;
+}
 
 export type ReviewPolicy = 'exclusive' | 'replace-unsigned' | 'reopen-send';
 
@@ -41,6 +50,7 @@ type ApprovalServices = {
   authority: ReturnType<typeof createAccountAuthority>;
   guardian: GuardianHttpClient;
   rpc: RpcClient;
+  exclusive: (action: () => Promise<void>) => Promise<void>;
   transactions: Pick<TransactionLifecycle, 'saveOperation' | 'prepareProver' | 'execute'>;
   sync: (signal: AbortSignal) => Promise<{ pending: boolean; nonce: number; localCommitment?: string; syncHeight: number }>;
   check: (signal?: AbortSignal) => void;
@@ -94,13 +104,16 @@ export class ReviewApproval {
   }
 
   cancel(reviewId: string): void {
-    if (this.#current?.review.id === reviewId) this.close();
+    const current = this.#current;
+    if (!current || current.review.id !== reviewId) return;
+    const unsigned = unsignedProposalId(current);
+    this.close(unsigned ? new ReviewCanceledError(unsigned) : undefined);
   }
 
-  close(): void {
+  close(reason?: ReviewCanceledError): void {
     const current = this.#current;
     this.#current = undefined;
-    current?.lifetime.abort();
+    current?.lifetime.abort(reason);
   }
 
   async requireUnexecutedCreation(operation: OperationHandle, signal: AbortSignal) {
@@ -113,11 +126,27 @@ export class ReviewApproval {
     if (delta) throw new PilotError('Guardian has already recorded a delta at this nonce. Check the original operation.');
   }
 
-  async authorize(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {
+  // Capture this review before the account observer queues the work. A user
+  // can cancel it while a previous account read is still draining.
+  async authorize(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate) {
     const current = this.#current;
-    if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
-    current.verifyCheckpoint ??= verifyCheckpoint;
-    return this.#completeApproval(current, operation, progress, false);
+    try {
+      await this.#io.exclusive(async () => {
+        if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
+        current.signal.throwIfAborted();
+        current.verifyCheckpoint ??= verifyCheckpoint;
+        return this.#completeApproval(current, operation, progress, false);
+      });
+    } catch (error) {
+      // Session teardown can release the caller before a wallet check drains.
+      // The captured review still knows whether its signer was ever called.
+      const { signal } = this.#io.authority;
+      if (signal.aborted && error === signal.reason && current && current.review.id === reviewId) {
+        const unsigned = unsignedProposalId(current);
+        if (unsigned) throw new ReviewCanceledError(unsigned);
+      }
+      throw error;
+    }
   }
 
   async resume(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {
@@ -172,23 +201,29 @@ export class ReviewApproval {
       const pastRecovery = funding && reclaim !== undefined && height >= reclaim;
       if (!pastRecovery && (review.expiresAt === undefined || height < review.expiresAt)) return;
       if (this.#current === current) this.#current = undefined;
-      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired');
+      throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired', unsignedProposalId(current));
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
     const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
-    const checkConditions = async (active: AbortSignal, kind?: 'approval' | 'execution') => {
+    type Check = 'prompt' | 'approval' | 'execution';
+    const checkConditions = async (active: AbortSignal, kind?: Check) => {
       this.#io.check(active);
       if (kind && hasHeightLimit) {
-        const tip = await rpcTip(this.#io.rpc).catch(readFailed);
+        const tip = await rpcTip(this.#io.rpc).catch(error => {
+          this.#io.check(active);
+          const unsigned = kind === 'prompt' && unsignedProposalId(current);
+          if (unsigned) throw new ReviewPreflightError('review_height_unavailable', unsigned, error);
+          throw approvalReadError(draft, error);
+        });
         this.#io.check(active);
-        requireReviewWindow(tip, kind === 'approval');
+        requireReviewWindow(tip, kind !== 'execution');
       }
       if (verifyInput) await verifyInput(active).catch(readFailed);
       this.#io.check(active);
     };
     const verifyReservation = verifyCheckpoint && ((active: AbortSignal) =>
       whileActive(active, () => verifyCheckpoint(review.operation, active)).catch(readFailed));
-    const verify = async (kind?: 'approval' | 'execution', active = signal) => {
+    const verify = async (kind?: Check, active = signal) => {
       this.#io.check(active);
       if (verifyReservation) await verifyReservation(active);
       await checkConditions(active, kind);
@@ -223,7 +258,7 @@ export class ReviewApproval {
       check();
       requireReviewWindow(Math.max(syncHeight, tip), enforceFundingWindow);
     };
-    const beforePrompt = needsPreflight ? (active: AbortSignal) => verify('approval', active) : undefined;
+    const beforePrompt = (active: AbortSignal) => verify('prompt', active);
     const beforePublish = async () => {
       if (verifyReservation) await verifyReservation(signal);
       await validateState(true);
@@ -246,7 +281,24 @@ export class ReviewApproval {
       await this.#io.authority.readOnly(() => guardGuardianExecution(this.#io.guardian, check, execute));
     } catch (error) {
       const id = current.review.id;
+      // Only a definite refusal resolves a wallet request once it starts.
+      // An earlier lost reply stays unresolved across authorization attempts.
+      if (current.signerRequested && isFreshProposal(current.draft)) {
+        if (error instanceof SpendingSignatureRejectedError && error.proposalId === id) current.signerRequested = false;
+        else current.draft.signatureUnknown = true;
+      }
       if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
+      if (error instanceof WalletPreparationError) {
+        // A fallback connector's verification can be canceled after an
+        // earlier signer lost its reply. Only a fresh review can be released.
+        const unsigned = unsignedProposalId(current);
+        const { cause } = error;
+        if (!unsigned) throw cause;
+        if (cause instanceof WalletRequestError && cause.code === 'wallet_request_rejected') {
+          throw new SpendingSignatureRejectedError(unsigned, cause);
+        }
+        throw new ReviewPreflightError('review_wallet_unavailable', unsigned, cause);
+      }
       throw error;
     } finally { worker?.terminate(); }
   }
@@ -279,10 +331,16 @@ export class ReviewApproval {
         approved = await publish();
       } else {
         notify(() => progress('signing'));
+        const onPrompt = () => {
+          // A refusal only describes the latest request. A custom signer
+          // may already have signed before delegating to another connector.
+          if (current.signerRequested) draft.signatureUnknown = true;
+          current.signerRequested = true;
+        };
         approved = await this.#io.authority.approve({
           commitment: review.id, accountId: review.operation.accountId,
           txSummary: proposal.txSummary, guardianEndpoint: guardian.endpoint,
-        }, signal, publish, beforePrompt);
+        }, signal, publish, beforePrompt, onPrompt);
       }
     }
     if (approved.id !== review.id || approved.txSummary !== proposal.txSummary || !matchesIntent(approved.metadata, intent)) {

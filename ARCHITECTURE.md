@@ -11,6 +11,7 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 | Code | Responsibility |
 | --- | --- |
 | [EVM session](./sdk/src/evm.ts), [provider](./sdk/src/evm/provider.ts) and [signer](./sdk/src/signer.ts) | Bind the selected account to its EIP-712 callback. Stop using that account on logout, change or disconnect. |
+| [Dynamic connector](./sdk/src/dynamic.ts) | Check the original login and credential. The [external provider](./sdk/src/evm/dynamic-provider.ts) checks account access before and after signing. [Embedded verification](./sdk/src/evm/dynamic-step-up.ts) ties each challenge to one request. |
 | [connectMiden](./sdk/src/index.ts) and [wallet](./sdk/src/miden/wallet.ts) | Open one account, connect its services and close them together. The wallet owns the session lifetime and schedules work through the [account observer](./sdk/src/miden/account/observer.ts). |
 | [Account state](./sdk/src/miden/account/state.ts) and [Guardian](./sdk/src/miden/guardian/authority.ts) | Reconcile the local account with Guardian and the chain. Keep authenticated calls tied to the active wallet. |
 | [Payments](./sdk/src/miden/payments/index.ts), [notes](./sdk/src/miden/notes/private.ts) and [swaps](./sdk/src/miden/swaps/prepare.ts) | Copy caller inputs, validate the intended assets and prepare a review. Private sends and swap offers share [signed approval restoration](./sdk/src/miden/proposals/creation.ts). |
@@ -18,6 +19,22 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 | [Transactions](./sdk/src/miden/transactions/lifecycle.ts) and [proving](./sdk/src/miden/proving/policy.ts) | Track execution, proof, submission and reconciliation. Keep the exact proof for the single permitted resend. |
 | [Operation recovery](./sdk/src/miden/operation-recovery/lookup.ts) | Bind a [saved handle](./sdk/src/miden/operation-recovery/handle.ts) to this account and Guardian. Check the proposal, transaction and receipt against the chain. Rebuild a [private payment's file](./sdk/src/miden/operation-recovery/private-note.ts) from Guardian's record. Give its [note](./sdk/src/miden/notes/private.ts) to Note Transport or look for its claim when the host asks. |
 | [Candidate recovery](./sdk/src/miden/candidate-recovery/recovery.ts) | Inspect the signed interval of an expired proposal and consume one session's review. Another session can check a [portable checkpoint](./sdk/src/miden/candidate-recovery/checkpoint.ts) without inheriting permission to sign. |
+
+## Funding a Miden account
+
+The optional [bridge workspace](./bridge/README.md) exposes the [Testnet catalog](./bridge/src/catalog.ts) and loads the selected [provider](./bridge/src/providers) through [public exports](./bridge/src/index.ts). Each provider reads its own record format and returns [typed evidence](./bridge/src/core/types.ts) for offline display. Providers share [wallet dispatch](./bridge/src/core/dispatch.ts) and [source receipt checks](./bridge/src/core/source-receipt.ts). Circle and Agglayer derive an [exact mint note](./bridge/src/miden/mint-note.ts). Epoch reports solver settlement separately. NEAR Intents uses separate mainnet client and server exports.
+
+The [dashboard](./demo/src/ui/funding-panel.tsx) watches for a saved deposit for the connected wallet and account, including one started in another tab. It loads [Fund account](./demo/src/funding/fund-account.tsx) when a deposit exists or the user opens the panel. The panel shows the [deposit terms](./demo/src/funding/deposit-review.tsx). The [funding hook](./demo/src/funding/use-funding-transfer.ts) polls the original transfer on reload. Only explicit user actions can reach the [Dynamic wallet adapter](./demo/src/funding/dynamic-wallet.ts). An [external wallet](./demo/src/funding/external-wallet.ts) can restore account access separately from signing a transaction.
+
+The [record reader](./demo/src/funding/transfer-record.ts) keeps the validated transfer alongside its original JSON. The [transfer journal](./demo/src/funding/transfer-journal.ts) uses two [Web Locks](./demo/src/funding/locks.ts) per account pair. The prompt lock keeps another tab from moving a deposit during approval. The journal lock covers only the comparison of the original bytes and the storage update. When a write needs both, take the prompt lock first.
+
+The [embedded wallet](./demo/src/funding/embedded-wallet.ts) also locks the source network and sender across recipients while signing and broadcasting. It checks the pending nonce before signing, after signing and after the provider saves the hash and rechecks the route. A stale nonce before saving returns the transfer to review. After saving, the journal retains the hash.
+
+The [claim journal](./demo/src/funding/claim-journal.ts) matches dashboard claims to active and archived deposits. For a linked claim it takes the prompt lock before the SDK saves the review, then reserves the note at the first successful checkpoint. A second tab cannot save a competing review in between. Each reservation follows its note across reloads.
+
+The [claim status check](./demo/src/funding/claim-status.ts) runs before offering another review and again before releasing a reservation. If proving stopped before the transaction ID was saved, it can check an exact [candidate checkpoint](./examples/shared/candidateCheckpoint.ts) without replacing the owner's active review. An issuer and amount match can reserve a new claim, but only a verified note ID ties a retry to a particular deposit.
+
+After delivery, the demo uses the ordinary Miden claim review. [Transfer recovery](./demo/src/funding/transfer-recovery.ts) looks up the pre-broadcast transaction in the [operation store](./demo/src/operation-store.ts). Only a matching input note, receipt and inclusion block mark the account funded. Apps that only need Miden payments can install `@gotty/miden` independently.
 
 ## Checkout and wallet adapters
 
