@@ -107,6 +107,36 @@ test('canceling a claim before wallet handoff releases it even after MFA, while 
   assert.deepEqual(await prompts(), ['claim']);
 });
 
+test('reconnecting after a session ends allows a new review only before wallet handoff', async t => {
+  const { page, button, prompts, reservation, sign, challenge } = await deliveredClaim(t, { embedded: true });
+  for (const stage of ['wallet', 'mfa', 'verified', 'signer']) {
+    await page.evaluate(stage => {
+      window.signing.pauseClaim = stage;
+      window.signing.claimMfa = stage === 'mfa' || stage === 'verified';
+    }, stage);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    if (stage === 'verified') await sign();
+    if (stage === 'mfa') await challenge.waitFor();
+    else await page.waitForFunction(() => !!window.signing.cancelClaim);
+    const saved = await reservation();
+    assert.ok(saved);
+    await page.evaluate(() => window.signing.endSession());
+    await button('Reconnect to Miden').click();
+    await button('View deposit').click();
+    if (stage === 'signer') {
+      await page.getByText(/Checking the original claim/).waitFor();
+      assert.equal(await reservation(), saved);
+      assert.equal(await button('Review claim').count(), 0);
+    } else {
+      await button('Review claim').waitFor();
+      assert.equal(await reservation(), null);
+    }
+    assert.deepEqual(await prompts(), stage === 'signer' ? ['claim'] : []);
+    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
+  }
+});
+
 for (const provider of ['viem', 'WalletConnect']) {
   test('a lost ' + provider + ' reply never reads as an expired claim or a refusal', async t => {
     const { page, button, prompts, reservation, reload } = await deliveredClaim(t);

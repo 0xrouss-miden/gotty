@@ -48,12 +48,15 @@ export function verifiedEvmWallets() {
 }
 export const isWaasWalletAccount = () => !params.has('external');
 
-async function waitForClaimCancel(stage, proposalId, signal) {
+async function waitForClaimCancel(stage, proposalId, signal, session) {
   if (scenario.pauseClaim !== stage) return;
   signal.throwIfAborted();
   await new Promise((_, reject) => {
     scenario.cancelClaim = () => reject(stage === 'signer' ? new DOMException('Canceled', 'AbortError') : new ReviewCanceledError(proposalId));
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    signal.addEventListener('abort', () => {
+      if (session.aborted && stage !== 'signer') reject(new ReviewCanceledError(proposalId));
+      else reject(signal.reason);
+    }, { once: true });
   }).finally(() => { delete scenario.cancelClaim; });
 }
 
@@ -156,6 +159,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     }
   } else onProgress('guardian');
   const guardian = new AbortController();
+  const session = AbortSignal.any([signal, guardian.signal]);
   scenario.endSession = () => guardian.abort(new GuardianSessionEndedError('expired'));
   scenario.suspend = () => guardian.abort(new PilotError('The browser suspended this page.'));
   let pending = false;
@@ -171,7 +175,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     if (scenario.claimTimeout === 'submitting') throw new Error('Miden submission timed out: private fixture');
   }
   return {
-    id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
+    id, address: id, tokenId, signal: session, proving, recovered: true,
     watchAccount: () => () => {}, async close() {},
     cancelReview(id) {
       retained = undefined;
@@ -249,16 +253,17 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         scenario.cancelClaim = () => review.abort(new ReviewCanceledError(proposalId));
         try { await verifyCheckpoint?.(operation, AbortSignal.any([lifetime, review.signal])); }
         finally { delete scenario.cancelClaim; }
-        await waitForClaimCancel('height', proposalId, lifetime);
+        await waitForClaimCancel('height', proposalId, lifetime, session);
         if (scenario.heightUnavailable) throw new ReviewPreflightError('review_height_unavailable', proposalId, new Error('RPC unavailable'));
         if (scenario.walletCheck === 'before') {
           throw new ReviewPreflightError('review_wallet_unavailable', proposalId, new Error('Account lookup unavailable'));
         }
-        await waitForClaimCancel('wallet', proposalId, lifetime);
+        await waitForClaimCancel('wallet', proposalId, lifetime, session);
         if (scenario.claimMfa) {
           try {
             await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
           } catch (error) {
+            if (session.aborted) throw new ReviewCanceledError(proposalId);
             lifetime.throwIfAborted();
             if (error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
               throw new SpendingSignatureRejectedError(proposalId, error);
@@ -266,11 +271,11 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
             throw error;
           }
           await verifyCheckpoint?.(operation, lifetime);
-          await waitForClaimCancel('verified', proposalId, lifetime);
+          await waitForClaimCancel('verified', proposalId, lifetime, session);
         }
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
-        await waitForClaimCancel('signer', proposalId, lifetime);
+        await waitForClaimCancel('signer', proposalId, lifetime, session);
         if (scenario.lostWalletReply === 'WalletConnect') {
           throw Object.assign(new Error('Request expired. Please try again.'), { code: 6 });
         }

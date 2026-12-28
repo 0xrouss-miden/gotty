@@ -68,6 +68,47 @@ test('cancellation during each Dynamic wallet check identifies an unsigned claim
   }
 });
 
+for (const stage of ['verification', 'signing', 'verification after a lost reply']) {
+  test('ending the session during Dynamic ' + stage + ' preserves the spending decision', async t => {
+    const { client, state } = createDynamicProvider({ embedded: true });
+    const core = getCore(client);
+    let mfa = false;
+    t.mock.method(core, 'fetch', async () => Response.json({ isRequired: mfa, credentials: [{ id: 'one', format: 'totp' }] }));
+    const caller = new AbortController();
+    function disconnect() {
+      caller.abort();
+      void session.close();
+    }
+    const verification = t.mock.fn(async () => disconnect());
+    const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0], onStepUp: verification });
+    const { session, post, prepare } = await claimWithWallet(t, wallet);
+    const writes = post.mock.callCount();
+    const review = await prepare();
+    const checkpoint = t.mock.fn(() => {});
+    const sign = t.mock.fn(() => {
+      if (stage === 'signing') disconnect();
+      else throw new Error('Signature reply lost');
+    });
+    state.afterSignature = sign;
+    const authorize = () => session.authorize(review.id, caller.signal, undefined, checkpoint);
+    if (stage === 'verification after a lost reply') await assert.rejects(authorize(), /Signature reply lost/);
+    mfa = stage !== 'signing';
+    core.state.set({ stepUpNotRequiredScopes: [] });
+    await assert.rejects(authorize(), error => {
+      assert.ok(error instanceof DOMException && error.name === 'AbortError');
+      if (stage === 'verification') {
+        assert.ok(error instanceof ReviewCanceledError);
+        assert.equal(error.unsignedProposalId, review.id);
+      } else assert.equal(error, session.signal.reason);
+      return true;
+    });
+    assert.ok(session.signal.aborted && checkpoint.mock.callCount() > 0);
+    assert.equal(verification.mock.callCount(), Number(mfa));
+    assert.equal(sign.mock.callCount(), Number(stage !== 'verification'));
+    assert.equal(post.mock.callCount(), writes);
+  });
+}
+
 test('only the initial Dynamic account read can identify an unsigned claim', async t => {
   const { session, state, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();

@@ -89,7 +89,7 @@ test('canceling an authorization queued behind history preserves the reason for 
   assert.equal(post.mock.callCount(), writes);
 });
 
-test('only explicit cancellation of a fresh claim before signer handoff identifies an unsigned proposal', async t => {
+test('aborting the caller alone cannot identify an unsigned proposal like cancelReview can', async t => {
   const { session, controls, prepare, header, drafts, otherDraft, approvals, post } = await createClaimFixture(t);
   controls.allowJournal = controls.walletAllowed = true;
   const writes = post.mock.callCount();
@@ -125,6 +125,22 @@ test('only explicit cancellation of a fresh claim before signer handoff identifi
     assert.equal(post.mock.callCount(), writes);
     session.cancelReview(review.id);
   }
+});
+
+test('ending a session before signer handoff keeps the original outcome for a published proposal', async t => {
+  const { session, controls, prepare, otherDraft, approvals, post } = await createClaimFixture(t);
+  controls.allowJournal = true;
+  const review = await prepare();
+  assert.equal(review.id, otherDraft.id);
+  const writes = post.mock.callCount();
+  await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+    void session.close();
+  }), error => {
+    assert.equal(error, session.signal.reason);
+    return assertCancellation(error);
+  });
+  assert.equal(approvals.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
 });
 
 test('a failed storage checkpoint can cancel a fresh claim without clearing a reopened approval', async t => {

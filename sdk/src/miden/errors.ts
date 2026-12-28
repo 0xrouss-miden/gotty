@@ -2,7 +2,7 @@ import { PilotError, WalletRequestError } from './connection-errors.ts';
 
 export { LocalProverUnavailableError, PilotError, WalletRequestError } from './connection-errors.ts';
 
-/** An explicit cancelReview() stopped a fresh proposal before the signer was called. */
+/** Review cancellation or session teardown stopped a fresh proposal before the signer was called. */
 export class ReviewCanceledError extends DOMException {
   readonly unsignedProposalId: string;
 

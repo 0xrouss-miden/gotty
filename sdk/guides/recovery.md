@@ -47,7 +47,7 @@ For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`.
 
 When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
 
-The Dynamic and EIP-1193 connectors can still identify an unsigned cancellation during their last account or block check, including after Dynamic verification. A plain `AbortError`, a disconnect or a closed tab cannot establish that signing never started.
+If the session ends during authorization, the SDK can still return `ReviewCanceledError` for a fresh proposal before signer handoff. This includes the last account or block check and Dynamic verification. The original reason for closing the session stays on `session.signal.reason`. A disconnect alone, a plain `AbortError` or a closed tab cannot establish that signing never started.
 
 If you pass a custom Guardian signer to `MidenPilotWallet.open`, the SDK treats the request as potentially signed once it calls that signer. A fallback wallet can decline after the first wallet signed. The SDK keeps such a refusal unresolved even if the signer passed the original check to the fallback wallet.
 

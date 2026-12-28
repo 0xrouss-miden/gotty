@@ -50,6 +50,7 @@ type ApprovalServices = {
   authority: ReturnType<typeof createAccountAuthority>;
   guardian: GuardianHttpClient;
   rpc: RpcClient;
+  exclusive: (action: () => Promise<void>) => Promise<void>;
   transactions: Pick<TransactionLifecycle, 'saveOperation' | 'prepareProver' | 'execute'>;
   sync: (signal: AbortSignal) => Promise<{ pending: boolean; nonce: number; localCommitment?: string; syncHeight: number }>;
   check: (signal?: AbortSignal) => void;
@@ -127,14 +128,25 @@ export class ReviewApproval {
 
   // Capture this review before the account observer queues the work. A user
   // can cancel it while a previous account read is still draining.
-  authorization(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate) {
+  async authorize(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate) {
     const current = this.#current;
-    return async () => {
-      if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
-      current.signal.throwIfAborted();
-      current.verifyCheckpoint ??= verifyCheckpoint;
-      return this.#completeApproval(current, operation, progress, false);
-    };
+    try {
+      await this.#io.exclusive(async () => {
+        if (!current || current.review.id !== reviewId) throw new PilotError('Review the transaction again.');
+        current.signal.throwIfAborted();
+        current.verifyCheckpoint ??= verifyCheckpoint;
+        return this.#completeApproval(current, operation, progress, false);
+      });
+    } catch (error) {
+      // Session teardown can release the caller before a wallet check drains.
+      // The captured review still knows whether its signer was ever called.
+      const { signal } = this.#io.authority;
+      if (signal.aborted && error === signal.reason && current && current.review.id === reviewId) {
+        const unsigned = unsignedProposalId(current);
+        if (unsigned) throw new ReviewCanceledError(unsigned);
+      }
+      throw error;
+    }
   }
 
   async resume(reviewId: string, operation: AbortSignal, progress: Progress, verifyCheckpoint?: OperationUpdate): Promise<void> {

@@ -110,7 +110,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       address: this.address, tokenId: this.tokenId, noteFaucets,
     });
     this.#approvals = new ReviewApproval({
-      notes: client.notes, account, authority, guardian, rpc, check,
+      notes: client.notes, account, authority, guardian, rpc, check, exclusive: action => this.#exclusive(action),
       transactions: this.#transactions, sync: signal => this.#accountState.sync({ signal }),
     });
     this.#observer = new AccountObserver(authority, () => this.#accountState.snapshot());
@@ -407,7 +407,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   async authorize(reviewId: string, operation: AbortSignal = this.signal, progress: Progress = this.progress,
     verifyCheckpoint?: OperationUpdate): Promise<void> {
     operation.throwIfAborted();
-    return this.#exclusive(this.#approvals.authorization(reviewId, operation, progress, verifyCheckpoint));
+    return this.#approvals.authorize(reviewId, operation, progress, verifyCheckpoint);
   }
 
   /** Reconcile an inconclusive publication using only the signature retained for this open review. */
