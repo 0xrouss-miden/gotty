@@ -261,7 +261,7 @@ test('only an account read failure before signing lets the user review a funded 
     await page.evaluate(stage => { window.signing.walletCheck = stage; }, stage);
     await button('Review claim').click();
     await button('Authorize with wallet').click();
-    const message = stage === 'before' ? /verify the wallet before signing/ : /read the accounts/;
+    const message = stage === 'before' ? /verify the wallet before signing/ : /Check the status of any pending request before signing again/;
     await page.getByRole('alert').filter({ hasText: message }).waitFor();
     const reserved = await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key);
     assert.equal(reserved, stage === 'after');
@@ -274,6 +274,54 @@ test('only an account read failure before signing lets the user review a funded 
   await page.getByText(/Checking the original claim/).waitFor();
   assert.equal(await button('Review claim').count(), 0);
   assert.deepEqual(await prompts(), ['claim']);
+});
+
+test('Review new claim rechecks the original execution and deposit before releasing a saved claim', async t => {
+  const { page, key, button, dialog, prompts, seed } = await savedArcFixture(t);
+  const reservation = () => page.evaluate(key => Object.entries(localStorage)
+    .find(([id]) => id.startsWith(key + '/claim/'))?.[1], key);
+  await seed(JSON.stringify(delivered));
+  await button('Review claim').click();
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  const original = await reservation();
+  await page.reload();
+  await page.evaluate(proposalId => {
+    window.signing.previousClaim = { proposalId, status: 'expired' };
+    window.signing.attempts = 1; // Give the next review a distinct proposal ID.
+  }, JSON.parse(original).proposalId);
+  await button('Connect to Miden').click();
+  await button('View deposit').click();
+  const review = button('Review new claim');
+  await review.waitFor();
+  await page.evaluate(() => { window.signing.previousClaim.status = 'pending'; });
+  await review.click();
+  await dialog.getByText(/Check the original claim before continuing/).waitFor();
+  await dialog.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await review.count(), 0);
+  assert.equal(await reservation(), original);
+
+  await page.evaluate(() => {
+    window.signing.previousClaim.status = 'replaced';
+    sessionStorage.circleOffline = 'yes';
+  });
+  await button('Check status').click();
+  await review.click();
+  await dialog.getByRole('alert').filter({ hasText: /Could not verify the previous claim and deposit/ }).waitFor();
+  assert.equal(await reservation(), original);
+  assert.deepEqual(await prompts(), ['claim']);
+  assert.equal(await page.evaluate(() => window.signing.attempts), 1);
+
+  await page.evaluate(() => { delete sessionStorage.circleOffline; });
+  await review.click();
+  await button('Authorize with wallet').waitFor();
+  assert.equal(await reservation(), undefined);
+  assert.deepEqual(await prompts(), ['claim']);
+  await button('Authorize with wallet').click();
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.notEqual(JSON.parse(await reservation()).proposalId, JSON.parse(original).proposalId);
+  assert.deepEqual(await prompts(), ['claim', 'claim']);
+  assert.equal(await page.evaluate(() => window.signing.submissions), 1);
 });
 
 test('a different claim reservation during Dynamic verification stops the spending signature', async t => {

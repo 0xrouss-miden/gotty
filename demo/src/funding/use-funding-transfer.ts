@@ -88,7 +88,8 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     clearError();
   }
 
-  async function run(label: string, action: (signal: AbortSignal) => Promise<void>) {
+  async function run(label: string, action: (signal: AbortSignal) => Promise<void>,
+    fallback = 'Could not complete the request. Check the original transaction in your wallet.') {
     if (running.current || paused) return;
     const controller = new AbortController();
     running.current = controller;
@@ -100,7 +101,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       await action(signal);
     } catch (reason) {
       if (!signal.aborted) setFailure(reason instanceof FundingAccessRequired ? reason : reason instanceof BridgeError ? reason.message :
-        describeError(reason, 'Could not complete the request. Check the original transaction in your wallet.'));
+        describeError(reason, fallback));
     } finally {
       running.current = null;
       if (!signal.aborted) { setBusy(''); refresh(); }
@@ -170,7 +171,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       void run('Checking the previous claim…', async signal => {
         await reopenClaim(wallet, status, noteId, signal);
         review();
-      });
+      }, 'Could not verify the previous claim and deposit. Check status before reviewing a new claim.');
     }
   }
 

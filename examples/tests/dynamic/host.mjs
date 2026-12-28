@@ -242,6 +242,9 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         guardian: { nonce: 1 }, account: { id, assets: [], nonce: 1n, commitment: word(101) } };
     },
     async getOperationStatus(handle) {
+      if (funding && handle.txId === word(99) && handle.proposalId === scenario.previousClaim?.proposalId) {
+        return { status: scenario.previousClaim.status };
+      }
       if (funding && handle.txId === word(99)) return { status: 'confirmed', receipt: { proposalId: handle.proposalId,
         ...(scenario.included && { txId: handle.txId, block: 109 }) } };
       return { status: handle.txId ? 'pending' : 'unknown' };
@@ -324,7 +327,8 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         }
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
-        if (scenario.walletCheck === 'after') throw new PilotError('Could not read the accounts connected to your Dynamic wallet.');
+        if (scenario.walletCheck === 'after') throw new PilotError(
+          'Could not read the accounts connected to your Dynamic wallet. Check the status of any pending request before signing again.');
         if (scenario.expireClaim === 'resume') {
           retained = proposalId;
           throw new ApprovalPublicationError(proposalId, new Error('Lost response'));
