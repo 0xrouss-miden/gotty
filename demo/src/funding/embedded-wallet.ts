@@ -115,7 +115,10 @@ export async function prepareEmbedded(call: FundingCall, signal: AbortSignal,
       catch { throw new BridgeError('Could not confirm pending transactions. Check the saved transaction before continuing.'); }
       check();
       checkDeadline?.();
-      return evm.sendRawTransaction({ serializedTransaction: signed });
+      try { return await evm.sendRawTransaction({ serializedTransaction: signed }); }
+      catch (cause) {
+        throw new BridgeError('Broadcast unconfirmed. Check the saved transaction before continuing.', { cause });
+      }
     });
   };
 }

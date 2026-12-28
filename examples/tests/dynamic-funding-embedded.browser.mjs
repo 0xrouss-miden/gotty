@@ -29,7 +29,10 @@ async function embeddedFunding(t) {
       eth_getBlockByNumber: { number: '0xa', baseFeePerGas: '0x3b9aca00', transactions: [] },
       eth_maxPriorityFeePerGas: '0x3b9aca00', eth_sendRawTransaction: hash,
     };
-    if (method === 'eth_sendRawTransaction') broadcasts.push((await savedApproval(page))?.hash);
+    if (method === 'eth_sendRawTransaction') {
+      broadcasts.push((await savedApproval(page))?.hash);
+      if (rpc.lostReply) return route.fulfill({ json: { id, jsonrpc: '2.0', error: { code: 4001, message: 'private fixture' } } });
+    }
     await route.fulfill({ json: { id, jsonrpc: '2.0', result: results[method] } });
   });
   await page.goto(origin + '?bridge');
@@ -40,6 +43,23 @@ async function embeddedFunding(t) {
   await button('Approve USDC').click();
   await page.getByText('Maximum Arc gas').waitFor();
   return { ...fixture, broadcasts, hash, rpc };
+}
+
+for (const method of ['email', 'passkey']) {
+  test('embedded funding uses the selected ' + method + ' credential for one wallet signature', async t => {
+    const { page, button, sign, broadcasts, hash } = await embeddedFunding(t);
+    await page.evaluate(method => { window.setup.signingMethod = method; }, method);
+    await button('Sign approval').click();
+    if (method === 'email') await button('Send code').click();
+    else await page.getByText('Approve the signature with your passkey.').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
+    assert.equal(await savedApproval(page), undefined);
+    await sign({ passkey: method === 'passkey' });
+    await page.getByText(/Waiting for the original USDC approval/).waitFor();
+    assert.equal(await page.evaluate(() => window.setup.emails), method === 'email' ? 1 : 0);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['sign']);
+    assert.deepEqual(broadcasts, [hash]);
+  });
 }
 
 for (const stage of ['gas review', 'local signing']) {
@@ -74,6 +94,19 @@ for (const stage of ['gas review', 'local signing']) {
     for (const [address, block] of rpc.reads) assert.deepEqual([address.toLowerCase(), block], [sender.toLowerCase(), 'pending']);
   });
 }
+
+test('an embedded broadcast error preserves the signed hash and never looks like a wallet refusal', async t => {
+  const { page, button, sign, broadcasts, hash, rpc } = await embeddedFunding(t);
+  rpc.lostReply = true;
+  await button('Sign approval').click();
+  await sign();
+  const message = await page.getByRole('alert').innerText();
+  assert.match(message, /Check the saved transaction/);
+  assert.doesNotMatch(message, /canceled|declined|private fixture/i);
+  assert.equal((await savedApproval(page)).hash, hash);
+  assert.deepEqual(broadcasts, [hash]);
+  assert.equal(await button('Approve USDC').count(), 0);
+});
 
 test('a failed nonce check before signing leaves the draft available', async t => {
   const { page, button, sign, broadcasts, rpc } = await embeddedFunding(t);

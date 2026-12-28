@@ -5,7 +5,7 @@ import {
 } from '@dynamic-labs-sdk/client';
 import { Box, CircleAlert, Layers3, LogOut, Mail, ShieldCheck, X } from 'lucide-react';
 import { PilotError } from '@gotty/miden';
-import { walletErrorCode } from '../wallet-errors.ts';
+import { checkWalletRequest, walletErrorCode } from '../wallet-errors.ts';
 
 export function Header({ identity, onLogout }: { identity?: string; onLogout?: () => void }) {
   return <header className="masthead">
@@ -60,10 +60,12 @@ export function Modal({ title, onClose, children }: { title: string; onClose?: (
   </dialog>;
 }
 
-const checkWalletRequest = 'Check the original request in your wallet before trying again.';
+export type TransactionStage = 'prepare' | 'signing' | 'submit';
 
-function knownError(error: unknown): string | undefined {
+function knownError(error: unknown, stage?: TransactionStage): string | undefined {
   if (error instanceof PilotError) return error.message;
+  // A prover or Miden node can return the same codes as a wallet.
+  if (stage === 'submit') return;
   if (error instanceof DOMException && error.name === 'AbortError') return 'Action canceled.';
   const code = walletErrorCode(error);
   if (error instanceof UserRejectedError || code === 4001) return 'Wallet request canceled.';
@@ -95,17 +97,15 @@ export function describeConnectionError(error: unknown, step: string,
   return `${where} ${guidance}`;
 }
 
-export type TransactionStage = 'prepare' | 'submit';
-
 export function describeError(error: unknown, fallback: string, stage?: TransactionStage): string {
-  const known = knownError(error);
+  const known = knownError(error, stage);
   if (known) return known;
   if (error instanceof MfaInvalidOtpError) return 'Dynamic could not verify the code. Check the current code and try again.';
   if (error instanceof MfaRateLimitedError) return 'Too many verification attempts. Wait before trying again.';
   if (stage && error instanceof Error) {
     // WalletConnect can expire a request after handoff. Only a typed SDK
     // error can establish that a submitted review expired.
-    if (stage === 'submit' && /expir(ed|ation)|timed out|timeout/i.test(error.message)) return checkWalletRequest;
+    if (stage === 'signing' && /expir(ed|ation)|timed out|timeout/i.test(error.message)) return checkWalletRequest;
     if (/insufficient|not enough|fee insufficient/i.test(error.message)) return 'Insufficient balance to cover the amount and fee.';
     if (stage === 'prepare' && /authorization expired|bound block.*(pruned|not found)/i.test(error.message)) {
       return 'Authorization expired. Review the transaction again.';

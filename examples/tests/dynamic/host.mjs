@@ -168,6 +168,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
     await onOperationUpdate({ ...operation, txId: word(99), txExpiresAt: 127 }, lifetime);
     progress('submitting');
     scenario.submissions++;
+    if (scenario.claimTimeout === 'submitting') throw new Error('Miden submission timed out: private fixture');
   }
   return {
     id, address: id, tokenId, signal: AbortSignal.any([signal, guardian.signal]), proving, recovered: true,
@@ -283,6 +284,8 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
           throw new ApprovalPublicationError(proposalId, new Error('Lost response'));
         }
         if (scenario.expireClaim === 'after') throw new ReviewExpiredError('review_expired');
+        progress('proving');
+        if (scenario.claimTimeout === 'proving') throw new Error('Prover timeout: private fixture');
         await submit(lifetime, progress);
         throw new Error('Lost Miden reply');
       }

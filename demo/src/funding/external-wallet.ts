@@ -5,7 +5,7 @@ import { isEvmWalletProvider } from '@dynamic-labs-sdk/evm/core';
 import type { WalletConnectEvmWalletProvider } from '@dynamic-labs-sdk/evm/wallet-connect';
 import { numberToHex, type Chain, type Hex } from 'viem';
 import { BridgeError, WalletRequestDeclinedError, type FundingCall } from '@gotty/bridge';
-import { isUnknownChain, walletErrorCode } from '../wallet-errors.ts';
+import { checkWalletRequest, isUnknownChain, walletErrorCode } from '../wallet-errors.ts';
 import { waitForPreparation } from './wallet-preparation.ts';
 
 // Restoring access is a separate user action. It cannot replay a transaction.
@@ -139,7 +139,8 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
         const code = walletErrorCode(error, mobileMetaMask);
         if (code === 4001 || (walletConnect && code === 5000)) throw new WalletRequestDeclinedError('Wallet request declined.');
         if (code === 4100) throw accessRequired(from);
-        throw error;
+        // Even AbortError can mean the reply was lost after the wallet sent the transaction.
+        throw new BridgeError(checkWalletRequest, { cause: error });
       }
     },
   };

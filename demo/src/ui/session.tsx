@@ -580,7 +580,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         changeStage();
         return;
       }
-      if (binding.current === current) report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', 'submit');
+      if (binding.current === current) {
+        const stage = activeStage.current === 'signing' ? 'signing' : 'submit';
+        report(claimError ?? failure, 'The transaction was interrupted. Checking its status before retrying.', stage);
+      }
     }
     if (binding.current !== current) return;
     if (approvedReview) {

@@ -1,3 +1,5 @@
+export const checkWalletRequest = 'Check the original request in your wallet before trying again.';
+
 // Funding calls Dynamic directly. Follow viem wrappers across package copies
 // without treating a timeout or cancellation as a wallet decision.
 function walletResponse(error: unknown) {

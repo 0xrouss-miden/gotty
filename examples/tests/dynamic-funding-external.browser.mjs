@@ -195,6 +195,25 @@ for (const wallet of ['WalletConnect', 'MetaMask']) {
   });
 }
 
+test('a provider abort after handoff keeps the original approval pending through reload', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  await page.evaluate(() => { window.signing.lostApproval = 'abort'; });
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  const message = await page.getByRole('alert').innerText();
+  assert.match(message, /Check the original request in your wallet/);
+  assert.doesNotMatch(message, /canceled|declined|private fixture/i);
+  const saved = await page.evaluate(key => localStorage.getItem(key), arcKey);
+  assert.equal(JSON.parse(saved).approval.hash, undefined);
+  await page.reload();
+  await button('Connect to Miden').click();
+  await button('View deposit').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), saved);
+  assert.deepEqual(await prompts(), ['approve']);
+  assert.equal(await button('Approve USDC').count(), 0);
+});
+
 test('a viem wrapper preserves the difference between a refusal and a lost approval reply', async t => {
   const { page, button, prompts } = await externalFunding(t);
   const draft = await page.evaluate(key => localStorage.getItem(key), arcKey);

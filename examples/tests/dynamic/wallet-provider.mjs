@@ -100,6 +100,7 @@ const provider = {
         code: scenario.approvalError, rpcCode: scenario.rpcCode,
       });
       if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });
+      if (scenario.lostApproval === 'abort') throw new DOMException('Reply lost: private fixture', 'AbortError');
       if (scenario.lostApproval) throw Object.assign(new Error('Lost approval reply'), { code: -32603 });
       if (scenario.delayApproval) await hold('returnApproval');
       return approvalHash;

@@ -127,6 +127,26 @@ for (const provider of ['viem', 'WalletConnect']) {
   });
 }
 
+for (const stage of ['proving', 'submitting']) {
+  test('a Miden timeout while ' + stage + ' checks transaction status without asking for wallet action', async t => {
+    const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
+    await page.evaluate(step => { window.signing.claimTimeout = step; }, stage);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    const message = await page.getByRole('alert').innerText();
+    assert.match(message, /Checking its status/);
+    assert.doesNotMatch(message, /wallet|expired|canceled|private fixture/i);
+    const saved = await reservation();
+    assert.ok(saved);
+    assert.equal(await page.evaluate(() => window.signing.submissions), stage === 'submitting' ? 1 : 0);
+    await reload();
+    await page.getByText(/Checking the original claim/).waitFor();
+    assert.equal(await reservation(), saved);
+    assert.equal(await button('Review claim').count(), 0);
+    assert.deepEqual(await prompts(), ['claim']);
+  });
+}
+
 test('a failed pre-signing height check lets the user review the claim again after a reload', async t => {
   const { page, button, prompts, reservation, reload } = await deliveredClaim(t);
   await page.evaluate(() => { window.signing.heightUnavailable = true; });
