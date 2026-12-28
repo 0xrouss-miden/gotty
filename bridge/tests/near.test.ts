@@ -14,7 +14,7 @@ function request(body: unknown, init?: RequestInit) {
   return new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...init });
 }
 
-test('22 pinned inbound routes build direct EVM payments and preserve integer source precision', async () => {
+test('all 22 routes are distinct and EVM deposits preserve the reviewed amount in base units', async () => {
   assert.equal(nearRoutes.length, 22);
   assert.equal(new Set(nearRoutes.map(route => route.id)).size, 22);
   const sender = '0x' + '15'.repeat(20);
@@ -22,16 +22,11 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
   for (const route of nearRoutes) {
     assert.ok(Object.isFrozen(route));
     assert.match(route.id, /^mainnet:near-.+-to-miden-/);
-    if (!('chainId' in route) && route.symbol !== 'SOL') continue;
+    if (!('chainId' in route)) continue;
     const amount = route.symbol === 'ETH' ? '3000000000000001' : '1000001';
     const plan = await depositPlan({ route: route.id, sender, amount, quote: { quote: { depositAddress: to } } } as NearTransfer, neverFetch, signal);
     assert.ok(Object.isFrozen(plan));
-    if (route.symbol === 'SOL') {
-      assert.ok(plan.family === 'solana' && plan.instruction === 'transfer');
-      assert.equal(plan.lamports, BigInt(amount));
-      continue;
-    }
-    assert.ok(plan.family === 'evm' && 'chainId' in route);
+    assert.ok(plan.family === 'evm');
     assert.equal(plan.chainId, route.chainId);
     assert.equal(plan.from, getAddress(sender));
     if (route.symbol !== 'ETH') {
@@ -47,6 +42,55 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
       assert.equal(plan.to, to);
       assert.equal(plan.data, '0x');
     }
+  }
+});
+
+test('Solana deposits use native lamports or the reviewed SPL mint and precision', async () => {
+  const { quoteRequest: { refundTo: sender }, quote: { depositAddress: to } } = signed.solana;
+  const amount = '9007199254740993';
+  const routes = nearRoutes.filter(route => route.network === 'solana');
+  assert.equal(routes.length, 4);
+  for (const route of routes) {
+    const plan = await depositPlan({ route: route.id, sender, amount, quote: { quote: { depositAddress: to } } } as NearTransfer, neverFetch, signal);
+    assert.ok(Object.isFrozen(plan) && plan.family === 'solana');
+    assert.equal(plan.from, sender);
+    assert.equal(plan.to, to);
+    if (route.symbol === 'SOL') {
+      assert.ok(plan.instruction === 'transfer');
+      assert.equal(plan.lamports, BigInt(amount));
+    } else {
+      assert.ok(plan.instruction === 'transferChecked' && route.mint);
+      assert.equal(plan.mint, route.mint);
+      assert.equal(plan.decimals, route.symbol === 'xBTC' ? 8 : 6);
+      assert.equal(plan.amount, BigInt(amount));
+      assert.equal(plan.createAssociatedTokenAccountIdempotent, true);
+    }
+  }
+});
+
+test('each NEAR token uses its own contract for storage and transfers the exact units to a registered receiver', async t => {
+  const { quoteRequest: { refundTo: sender }, quote: { depositAddress: to } } = signed.near;
+  const amount = '9007199254740993';
+  const routes = nearRoutes.filter(route => route.network === 'near');
+  assert.equal(routes.length, 4);
+  for (const route of routes) {
+    const contract = route.originAsset.slice('nep141:'.length);
+    const fetch = t.mock.fn<typeof globalThis.fetch>(async (target, init) => {
+      assert.equal(target, 'https://rpc.mainnet.fastnear.com');
+      const { params } = JSON.parse(String(init?.body));
+      assert.equal(params.method_name, 'storage_balance_of');
+      assert.equal(params.account_id, contract);
+      assert.deepEqual(JSON.parse(atob(params.args_base64)), { account_id: to });
+      return Response.json({ id: 'gotty', result: { result: Array.from(new TextEncoder().encode('{"total":"1000"}')) } });
+    });
+    const plan = await depositPlan({ route: route.id, sender, amount, quote: { quote: { depositAddress: to } } } as NearTransfer, fetch, signal);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.ok(Object.isFrozen(plan) && plan.family === 'near');
+    assert.equal(plan.signerId, sender);
+    assert.equal(plan.receiverId, contract);
+    assert.deepEqual(plan.actions, [
+      { methodName: 'ft_transfer', gas: 30_000_000_000_000n, deposit: 1n, args: { receiver_id: to, amount } },
+    ]);
   }
 });
 
