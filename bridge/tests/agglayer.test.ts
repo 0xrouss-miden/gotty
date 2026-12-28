@@ -30,14 +30,14 @@ function fixture(asset = 0, getHeight = async () => 20) {
   const token = getAddress(route.token ?? zeroAddress);
   let saved: FundingRecord;
   const state = { allowed: 0n, balance: amount, native: amount * 2n, paused: false, block: 1n,
-    wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false, allowanceOffline: false };
+    wrongEvent: false, mintBlock: undefined as number | undefined, attempts: [] as FundingCall[], lost: false, allowanceOffline: false };
   const id = pad('0x51');
   const services: AgglayerServices = {
     getHeight() { assert.equal(this, services); return getHeight(); },
     async scan(exit, from) {
       assert.equal(this, services);
       assert.deepEqual(exit, { count: 99, metadata: '0x', token, recipient, amount, destination, faucetId: route.faucetId, output: 100000000n });
-      return state.delivered ? { from, noteId: id, block: 24 } : { from: from + 1 };
+      return state.mintBlock === undefined ? { from: from + 1 } : { from, noteId: id, block: state.mintBlock };
     },
     transport: () => custom({ async request({ method, params = [] }: { method: string; params?: unknown[] }) {
       const current = state.attempts.at(-1)!;
@@ -165,9 +165,32 @@ test('Sepolia ETH requires exact precision, records value, binds the exit and ad
   const pending = await bridge.check(resume(), signal);
   assert.equal(pending.step, 'pending');
   await options.save(pending.transfer, resume());
-  state.delivered = true;
+  state.mintBlock = 24;
   assert.equal((await bridge.check(resume(), signal)).noteId, id);
   await assert.rejects(bridge.submit(resume(), 'deposit', options));
+  assert.equal(state.attempts.length, 1);
+});
+
+test('a late Agglayer mint must be at or beyond the saved scan cursor', async () => {
+  const { bridge, options, start, resume, state, id } = fixture();
+  await bridge.submit(await start(), 'deposit', options);
+  // Scan blocks 20 through 24, reloading the saved checkpoint each time.
+  for (let block = 20; block < 25; block++) {
+    const saved = resume();
+    const pending = await bridge.check(saved, signal);
+    assert.equal(pending.step, 'pending');
+    await options.save(pending.transfer, saved);
+  }
+  state.mintBlock = 24;
+  const stale = await bridge.check(resume(), signal);
+  assert.equal(stale.step, 'pending');
+  assert.deepEqual(stale.transfer, resume());
+
+  state.mintBlock = 25;
+  const delivered = await bridge.check(resume(), signal);
+  assert.equal(delivered.step, 'delivered');
+  assert.equal(delivered.noteId, id);
+  assert.equal(delivered.block, 25);
   assert.equal(state.attempts.length, 1);
 });
 
@@ -243,7 +266,7 @@ test('Agglayer keeps the saved hash spelling when a receipt confirms the same tr
   assert.equal(pending.sourceHash, transactionHash(2).toUpperCase());
   assert.equal(bridge.evidence(pending.transfer).sourceHash, pending.sourceHash);
   assert.equal(pending.approvalHash, ready.approvalHash);
-  state.delivered = true;
+  state.mintBlock = 24;
   const delivered = await bridge.check(pending.transfer, signal);
   assert.equal(delivered.step, 'delivered');
   assert.deepEqual(delivered.transfer, pending.transfer);

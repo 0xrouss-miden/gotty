@@ -54,17 +54,26 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for the exact Agglayer/).waitFor();
   await button('Archive transfer').click();
-  const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).state.from, arcKey);
-  await button('Check status').click();
-  await page.waitForFunction(({ key, before }) => JSON.parse(localStorage.getItem(key)).state.from > before, { key: arcKey, before });
+  // The mint can arrive after several saved scan windows and a reload.
+  for (let read = 0; read < 5; read++) {
+    const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).state.from, arcKey);
+    await button('Check status').click();
+    await page.waitForFunction(({ key, before }) => JSON.parse(localStorage.getItem(key)).state.from > before, { key: arcKey, before });
+  }
   await button('Keep tracking').click();
-  await page.evaluate(() => { sessionStorage.minted = 'yes'; });
+  const mintBlock = await page.evaluate(key => {
+    const block = JSON.parse(localStorage.getItem(key)).state.from + 1;
+    sessionStorage.setItem('mintBlock', String(block));
+    return block;
+  }, arcKey);
   await connect(true);
+  await dialog.getByText('Block ' + mintBlock, { exact: true }).waitFor();
   await button('Review claim').click();
   await button('Authorize with wallet').click();
   await page.getByText(/Checking the original claim/).waitFor();
   await connect(true);
   await dialog.getByText(/Checking the original claim/).waitFor();
+  await dialog.getByText('Block ' + mintBlock, { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
 });
 

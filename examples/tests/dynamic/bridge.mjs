@@ -18,7 +18,10 @@ export async function fundingProvider(id, options) {
   });
   if (id.startsWith('agglayer:')) return createAgglayerProvider({
     transport: sepolia, async getHeight() { return 20; },
-    async scan(_, from) { return sessionStorage.minted ? { from, noteId, block: 24 } : { from: from + 1 }; },
+    async scan(_, from) {
+      const block = sessionStorage.getItem('mintBlock');
+      return block === null ? { from: from + 1 } : { from, noteId, block: Number(block) };
+    },
   });
   if (id !== directArc.id) return real(id, { ...options, transport: sepolia, async fetch(url) {
     sessionStorage.service = new URL(url).hostname;
