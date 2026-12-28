@@ -91,10 +91,30 @@ test('a dashboard mint before attestation stays reserved after restoring an arch
   assert.equal(storage.getItem(key), JSON.stringify(deposit));
 });
 
+test('a saved wallet placeholder preserves the attempt and its exact bytes until recovery', async t => {
+  const { storage, signal } = journal(t);
+  const placeholder = { ...deposit.deposit, hash: word(0).toUpperCase() };
+  for (const input of [{ ...draft, deposit: placeholder },
+    { ...draft, output: draft.amount, state: { deposit: placeholder } }]) {
+    const raw = JSON.stringify(input, null, 2);
+    storage.setItem(key, raw);
+    const pending = await readFunding(sender, recipient);
+    assert.equal(pending.evidence?.depositAttempted, true);
+    assert.equal(pending.evidence.sourceHash, undefined);
+    assert.deepEqual(pending.transfer.state.deposit, { afterBlock: '11' });
+    assert.equal(storage.getItem(key), raw);
+    const recovered = { ...pending.transfer, state: { deposit: deposit.deposit } };
+    await saveFunding(key, recovered, pending, signal);
+    assert.equal((await readFunding(sender, recipient)).evidence.sourceHash, deposit.deposit.hash);
+  }
+});
+
 test('a future field or different account cannot be normalized away on reload', async t => {
   const { storage } = journal(t);
   for (const value of [
     { ...deposit, deposit: { ...deposit.deposit, action: 'v2' } },
+    { ...deposit, hash: word(0) },
+    { ...deposit, deposit: { ...deposit.deposit, approvalHash: word(0) } },
     { ...deposit, sender: '0x' + '1'.repeat(40) },
     { ...deposit, recipient: issuer },
   ]) {

@@ -18,10 +18,21 @@ export function stored(transfer: FundingRecord) {
   return { route, sender, recipient, amount, ...state };
 }
 
+// Older wallets could save a zero hash. Providers retain the attempt and
+// omit that placeholder. Ignore it only in the supported checkpoint fields.
+function walletPlaceholder(record: Record<string, unknown>, key: string) {
+  if (key !== 'hash' && key !== 'approvalHash') return false;
+  const hash = record[key];
+  if (typeof hash !== 'string' || !/^0x0{64}$/i.test(hash)) return false;
+  if (key === 'approvalHash') return 'after' in record && record.action === 'deposit';
+  return 'afterBlock' in record || ('after' in record && 'action' in record);
+}
+
 function sortedJson(input: unknown) {
   return JSON.stringify(input, (_, value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    const keys = Object.keys(value).filter(key => !walletPlaceholder(value, key));
+    return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
   });
 }
 
