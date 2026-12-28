@@ -174,19 +174,49 @@ test('only a definite failure of the original unsigned proposal can release its 
   await assert.rejects(another.verify(operation, signal), /saved attempt/);
 });
 
+async function unrelatedMint(t) {
+  const { signal, storage, locks } = journal(t);
+  const other = { ...review, noteId: word(33) };
+  const first = await reserveClaim(sender, other, signal, issuer);
+  const execution = { ...other.operation, txId: word(44), txExpiresAt: 125 };
+  saveOperation(execution, signal);
+  await indexDelivery(key, { ...await readFunding(sender, recipient), ...delivery }, signal);
+  const next = { ...other, operation: { ...other.operation, proposalId: word(35) } };
+  const prepare = status => claimCheckpoint({
+    id: recipient,
+    async getOperationStatus(handle) { assert.deepEqual(handle, execution); return { status }; },
+  }, sender, next, signal, issuer);
+  return { signal, storage, locks, other, first, execution, next, prepare };
+}
+
 for (const outcome of ['expired', 'replaced']) {
-  test('a same-value dashboard mint can reopen after a different delivery when its prior attempt is ' + outcome, async t => {
-    const { signal, storage, locks } = journal(t);
-    const other = { ...review, noteId: word(33) };
-    const first = await reserveClaim(sender, other, signal, issuer);
-    const execution = { ...other.operation, txId: word(44), txExpiresAt: 125 };
+  test('canceling a new review during sync preserves the ' + outcome + ' attempt for an unrelated mint', async t => {
+    const { signal, storage, locks, other, first, execution, next, prepare } = await unrelatedMint(t);
+    const checkpoint = await prepare(outcome);
+    const canceled = new ReviewCanceledError(next.operation.proposalId);
+    const reviewKey = operationKey(next.operation);
+    const id = key + '/claim/' + other.noteId;
+    saveOperation(next.operation, signal);
+
+    // Neither another tab's reservation nor a changed execution can
+    // authorize cleanup of the interrupted review.
+    locks.beforeWrite = () => storage.setItem(id, first.raw + ' ');
+    await checkpoint.reject(canceled);
+    assert.ok(storage.getItem(reviewKey));
+    storage.setItem(id, first.raw);
+    locks.beforeWrite = () => storage.removeItem(operationKey(execution));
+    await checkpoint.reject(canceled);
+    assert.ok(storage.getItem(reviewKey));
     saveOperation(execution, signal);
-    await indexDelivery(key, { ...await readFunding(sender, recipient), ...delivery }, signal);
-    const next = { ...other, operation: { ...other.operation, proposalId: word(35) } };
-    const prepare = status => claimCheckpoint({
-      id: recipient,
-      async getOperationStatus(handle) { assert.deepEqual(handle, execution); return { status }; },
-    }, sender, next, signal, issuer);
+    delete locks.beforeWrite;
+    await checkpoint.reject(canceled);
+    assert.equal(storage.getItem(reviewKey), null);
+    assert.deepEqual(savedClaim(key, other.noteId, recipient), first);
+    assert.equal(storage.getItem(operationKey(execution)), JSON.stringify(execution));
+  });
+
+  test('a same-value dashboard mint can reopen after a different delivery when its prior attempt is ' + outcome, async t => {
+    const { signal, storage, locks, other, first, execution, next, prepare } = await unrelatedMint(t);
     for (const status of ['pending', 'unknown', 'confirmed']) await assert.rejects(prepare(status), /saved attempt/);
     assert.deepEqual(savedClaim(key, other.noteId, recipient), first);
     const stale = await prepare(outcome);

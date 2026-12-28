@@ -12,8 +12,7 @@ import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type
 
 const claimKey = (key: string, noteId: string) => key + '/claim/' + noteId;
 
-type ClaimSnapshot = { raw: string | null; operation: OperationHandle };
-type Reservation = ClaimSnapshot & { raw: string };
+type Reservation = { raw: string; operation: OperationHandle };
 type Retry = Reservation & { execution: OperationHandle };
 
 export function savedClaim(key: string, noteId: string, accountId: string): Reservation | undefined {
@@ -22,12 +21,12 @@ export function savedClaim(key: string, noteId: string, accountId: string): Rese
 }
 
 // The SDK writes the transaction separately from the review reservation.
-function sameExecution(snapshot: ClaimSnapshot, expected: OperationHandle) {
+function sameExecution(snapshot: Reservation, expected: OperationHandle) {
   const current = savedExecution(snapshot.operation);
   return current.txId === expected.txId && current.txExpiresAt === expected.txExpiresAt;
 }
 
-export function releaseClaim(key: string, noteId: string, snapshot: ClaimSnapshot,
+export function releaseClaim(key: string, noteId: string, snapshot: Reservation,
   retry?: { reviewed: TransferSnapshot; signal: AbortSignal; execution: OperationHandle }) {
   const id = claimKey(key, noteId);
   return withFundingLock(key, () => {
@@ -41,7 +40,7 @@ export function releaseClaim(key: string, noteId: string, snapshot: ClaimSnapsho
     // A definite pre-signing failure has no transaction to recover. Keep
     // the operation for every expired or replaced execution checked later.
     if (!retry && !snapshot.operation.txId) localStorage.removeItem(operationKey(snapshot.operation));
-    if (snapshot.raw !== null) localStorage.removeItem(id);
+    localStorage.removeItem(id);
   });
 }
 
@@ -98,6 +97,16 @@ function requireAvailable(id: string, retry?: Retry) {
   if (localStorage.getItem(id) !== (retry?.raw ?? null) || (retry && !sameExecution(retry, retry.execution))) {
     throw savedAttempt();
   }
+}
+
+// Initial sync can stop after the SDK saves the new review but before
+// reserve() replaces the previous attempt. Leave that attempt intact.
+function discardUnreservedReview(key: string, id: string, operation: OperationHandle, retry?: Retry) {
+  return withFundingLock(key, () => {
+    requireAvailable(id, retry);
+    if (retry && operationKey(retry.operation) === operationKey(operation)) return;
+    if (!savedExecution(operation).txId) localStorage.removeItem(operationKey(operation));
+  });
 }
 
 async function prepareReservation(evmAddress: string, review: Review, signal: AbortSignal, sender?: string, retry?: Retry) {
@@ -194,10 +203,10 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
       const unsigned = (error instanceof ReviewCanceledError || error instanceof ReviewPreflightError ||
         (error instanceof ReviewExpiredError && error.code === 'review_expired')) && error.unsignedProposalId === operation.proposalId;
       if (!operation.txId && (refused || unsigned)) {
-        // The SDK saves the review before its initial sync. Expiry there
-        // precedes the first reservation, so require that slot to stay empty.
-        try { await releaseClaim(key, review.noteId, reserved ?? { raw: null, operation }); }
-        catch { if (reserved) return savedAttempt(); }
+        try {
+          if (reserved) await releaseClaim(key, review.noteId, reserved);
+          else await discardUnreservedReview(key, id, operation, retry);
+        } catch { if (reserved) return savedAttempt(); }
       } else if (reserved && error instanceof ReviewExpiredError) {
         return new PilotError('The review expired. Check the original claim in Fund account.');
       } else if (reserved && error instanceof DOMException && error.name === 'AbortError') {
