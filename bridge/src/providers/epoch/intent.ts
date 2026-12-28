@@ -7,7 +7,7 @@ import { sepolia } from '../../chains.ts';
 import { Deadline } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';
 import { epochRoutes } from '../../catalog.ts';
 

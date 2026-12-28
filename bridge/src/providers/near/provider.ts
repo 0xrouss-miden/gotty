@@ -1,6 +1,7 @@
 import { Deadline } from '../../core/deadline.ts';
 import { captureFetch } from '../../core/services.ts';
 import type { WalletSend } from '../../core/types.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import { depositPlan, type NearDeposit } from './deposit.ts';
 import { boundedJson, requestOptions } from './http.ts';
 import { intent, isLive, parseNearTransfer, requireLive, review, type NearOwner, type NearTransfer } from './quote.ts';
@@ -46,6 +47,8 @@ export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fe
     signal.throwIfAborted();
     if (typeof amount !== 'bigint') throw new Error('Use integer source base units.');
     const input = intent({ ...account, route, amount: String(amount) });
+    await validateRecipient(input.recipient);
+    signal.throwIfAborted();
     const transfer = review(await post({ action: 'quote', ...input }, signal), input);
     requireLive(transfer);
     return transfer;
@@ -80,8 +83,7 @@ export function createNearBridge(owner: NearOwner, services: { fetch?: typeof fe
       requireLive(transfer, deadline);
     }
     assertLive();
-    const { AccountId } = await import('@miden-sdk/miden-sdk');
-    AccountId.fromBech32(transfer.recipient).free?.();
+    await validateRecipient(transfer.recipient);
     assertLive();
     const deposit = await depositPlan(transfer, request, signal);
     assertLive();

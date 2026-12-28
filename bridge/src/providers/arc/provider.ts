@@ -3,7 +3,7 @@ import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from 
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
 import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';

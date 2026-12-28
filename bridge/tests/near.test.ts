@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { base58 } from '@scure/base';
+import { base58, bech32m } from '@scure/base';
 import { decodeFunctionData, erc20Abi, getAddress } from 'viem';
 import { createNearBridge, nearRoutes, type NearSubmission, type NearTransfer } from '../src/providers/near/provider.ts';
 import { createNearHandler } from '../src/providers/near/server.ts';
@@ -141,6 +141,17 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
       assert.equal(plan.data, '0x');
     }
   }
+});
+
+test('a valid mainnet checksum cannot send an invalid Miden account to the quote service', async t => {
+  const invalid = bech32m.encode('mm', bech32m.toWords(Uint8Array.of(232, ...Array(15).fill(255))));
+  const fetch = t.mock.fn(neverFetch);
+  const sender = signed.bitcoin.quoteRequest.refundTo;
+  for (const suffix of ['', '_qr7qqq9wr6w']) {
+    const client = createNearBridge({ sender, recipient: invalid + suffix }, { fetch });
+    await assert.rejects(client.quote({ route: routeFor('bitcoin').id, amount: 1n }, signal), /Invalid Miden account ID/);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('the supported Miden wallet suffix preserves the NEAR recipient and resolves to the same account', async () => {

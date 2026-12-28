@@ -1,7 +1,7 @@
 import type { Hex } from 'viem';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
 import { epochChain, walletCall } from './chain.ts';

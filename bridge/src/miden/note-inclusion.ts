@@ -3,12 +3,6 @@ import type { Hex } from 'viem';
 import { BridgeError } from '../core/errors.ts';
 import { handles } from './handles.ts';
 
-export async function validateRecipient(id: Hex) {
-  const { AccountId } = await import('@miden-sdk/miden-sdk');
-  try { AccountId.fromHex(id).free?.(); }
-  catch { throw new BridgeError('Invalid Miden account ID.'); }
-}
-
 type NoteReader = Pick<RpcClient, 'getNotesById'>;
 type Keep = ReturnType<typeof handles>['keep'];
 

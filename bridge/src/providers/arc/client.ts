@@ -14,7 +14,8 @@ import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
 import { arcNoteId, fetchAttestation, readNonce } from './attestation.ts';
 import { verifyArcIssuer } from './issuer.ts';
-import { readNoteBlock, validateRecipient } from '../../miden/note-inclusion.ts';
+import { readNoteBlock } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 
 export type ArcStatus = { transfer: ArcTransfer } & (
   | { step: ArcStep | 'approving' | 'depositing' | 'attesting' }

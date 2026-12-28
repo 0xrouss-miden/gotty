@@ -18,7 +18,7 @@ The handler accepts quote, status and deposit notification requests. It derives 
 
 ## Review and fund once
 
-Bind the bridge to the selected source wallet and a checksummed `mm1…` address, optionally with the basic wallet suffix `_qr7qqq9wr6w`. Abort the session on wallet or recipient changes and on logout. Use a new instance and signal on reconnect.
+Bind the bridge to the selected source wallet and a checksummed `mm1…` address, optionally with the basic wallet suffix `_qr7qqq9wr6w`. The client validates the account with the Miden SDK before requesting a quote and before funding. Abort the session on wallet or recipient changes and on logout. Use a new instance and signal on reconnect.
 
 ```ts
 import { createNearBridge, type NearSubmission, type NearTransfer } from '@gotty/bridge/near';

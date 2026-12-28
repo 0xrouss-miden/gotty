@@ -3,7 +3,7 @@ import { arbitrumSepolia } from '../../chains.ts';
 import { Deadline } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { prepareArcDeposit } from '../arc/terms.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import type { FundingRequest, FundingServices } from '../../core/types.ts';
 import { arcDomain, burn, cctpAbi, executor, hook, object, parse, parseExpiry, sourceFor, spender, type Transfer } from './terms.ts';
 

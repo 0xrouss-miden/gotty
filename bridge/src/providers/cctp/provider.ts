@@ -6,7 +6,7 @@ import { Deadline } from '../../core/deadline.ts';
 import { verifyArcIssuer } from '../arc/issuer.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import { sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';

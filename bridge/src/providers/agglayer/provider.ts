@@ -8,7 +8,7 @@ import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
-import { validateRecipient } from '../../miden/note-inclusion.ts';
+import { validateRecipient } from '../../miden/recipient.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer } from './mint-scan.ts';
 import { captureAgglayerServices, type AgglayerServices } from './services.ts';
 import type { FundingCall, FundingOwner, FundingProvider, FundingRecord, ProviderStatus } from '../../core/types.ts';
