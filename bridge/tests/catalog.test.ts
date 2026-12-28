@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { custom, toHex, type Chain } from 'viem';
 import { arbitrumSepolia, baseSepolia, sepolia } from 'viem/chains';
-import { agglayerRoutes, cctpRoutes, directArc, epochRoutes, fundingProvider, fundingRoute, prepareArcDeposit, testnetRoutes } from '../src/index.ts';
+import {
+  agglayerRoutes, cctpRoutes, createArcBridge, directArc, epochRoutes, fundingProvider, fundingRoute, parseArcTransfer,
+  prepareArcDeposit, testnetRoutes, type FundingRecord, type FundingServices, type FundingSubmission,
+} from '../src/index.ts';
 import { nearRoutes } from '../src/providers/near/provider.ts';
-import type { FundingServices, FundingSubmission } from '../src/index.ts';
 import { approvalHash, arcFixture, depositHash, proof, recipient, sender } from './arc-fixture.ts';
 
 test('only enabled Testnet receive routes resolve through the demo entry point', async () => {
@@ -101,6 +103,49 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.equal(status.step, 'pending');
   state.approved = true;
   assert.equal((await provider.check(restored, signal)).step, 'deposit');
+});
+
+test('both Arc APIs preserve every saved checkpoint before and after the wallet returns a hash', async () => {
+  const { services, state } = arcFixture();
+  const legacy = createArcBridge(services);
+  const provider = await fundingProvider(directArc.id, { transport: () => services.transport });
+  const signal = new AbortController().signal;
+  const input = { sender, recipient, amount: 1_000_000n, route: directArc.id };
+  let transfer = await provider.quote(input, signal);
+  for (const step of ['approve', 'deposit'] as const) {
+    const saved: FundingRecord[] = [];
+    transfer = await provider.submit(transfer, step, {
+      signal,
+      async save(next) { saved.push(JSON.parse(JSON.stringify(next))); },
+      async prepareWallet() {},
+      async send() { return step === 'approve' ? approvalHash : depositHash; },
+    });
+    assert.equal(saved.length, 2);
+    for (const checkpoint of saved) {
+      const restored = parseArcTransfer(checkpoint, input);
+      assert.deepEqual(provider.parse(restored, input), checkpoint);
+      assert.equal((await provider.check(checkpoint, signal)).step, 'pending');
+      assert.equal((await legacy.check(restored, signal)).step, step === 'approve' ? 'approving' : 'depositing');
+      await assert.rejects(legacy.submit(restored, step, {
+        signal, async prepareWallet() { assert.fail(); }, async save() { assert.fail(); }, async send() { return assert.fail(); },
+      }), /Check this transfer/);
+    }
+    state.approved = true;
+  }
+});
+
+test('both Arc readers reject a mixture of flat and nested checkpoints', async () => {
+  const provider = await fundingProvider(directArc.id);
+  const input = { sender, recipient, amount: 1_000_000n, route: directArc.id };
+  const draft = prepareArcDeposit(input);
+  const attempt = { afterBlock: '11', hash: depositHash };
+  const wrapped = provider.parse({ ...draft, deposit: attempt }, input);
+  for (const bad of [{ ...wrapped, approval: attempt }, { ...wrapped, deposit: attempt }, { ...wrapped, state: [] },
+    { ...wrapped, output: '1' }, { ...wrapped, state: { state: wrapped.state } },
+    { ...wrapped, state: { deposit: { afterBlock: '-1' } } }]) {
+    assert.throws(() => parseArcTransfer(bad, input), /Invalid Arc/);
+    assert.throws(() => provider.parse(bad, input), /Invalid Arc/);
+  }
 });
 
 test('the Arc adapter keeps the original discovery policy and read methods through manual recovery', async () => {

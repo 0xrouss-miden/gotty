@@ -7,18 +7,10 @@ import { transferHashes } from '../../core/source-receipt.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
-import type { FundingOwner, FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
+import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
 
 function wrap({ route, sender, recipient, amount, ...state }: ArcTransfer): FundingRecord {
   return Object.freeze({ route, sender, recipient, amount, output: amount, state: Object.freeze(state) });
-}
-
-function unwrap(value: unknown, owner: FundingOwner) {
-  const { route, sender, recipient, amount, output, state } = (value ?? {}) as FundingRecord;
-  // Accept the original Arc-only record on an upgrade.
-  if (state === undefined && output === undefined) return parseArcTransfer(value, owner);
-  if (!state || typeof state !== 'object' || Array.isArray(state) || amount !== output) throw new BridgeError('Invalid Arc transfer.');
-  return parseArcTransfer({ ...state, route, sender, recipient, amount }, owner);
 }
 
 const messages: Record<ArcStatus['step'], string> = {
@@ -38,9 +30,9 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
   const bridge = createArcBridge({ ...services, transport: services.transport?.(arcTestnet) });
   return {
     routes: [directArc],
-    parse: (value, owner) => wrap(unwrap(value, owner)),
+    parse: (value, owner) => wrap(parseArcTransfer(value, owner)),
     evidence(saved) {
-      const { approval, deposit } = unwrap(saved, saved);
+      const { approval, deposit } = parseArcTransfer(saved, saved);
       return { depositAttempted: !!deposit, ...transferHashes(deposit?.hash, approval?.hash) };
     },
     async quote(input, signal) {
@@ -52,7 +44,7 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
       return wrap(transfer);
     },
     async check(input, signal, recoveredHash): Promise<ProviderStatus> {
-      const status = await bridge.check(unwrap(input, input), signal, recoveredHash);
+      const status = await bridge.check(parseArcTransfer(input, input), signal, recoveredHash);
       const { step, transfer } = status;
       const details = {
         transfer: wrap(transfer), message: step === 'depositing' && services.discoverArcDeposits === false && !transfer.deposit?.hash
@@ -67,7 +59,7 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
     async submit(input, action, options) {
       if (action !== 'approve' && action !== 'deposit') throw new BridgeError('Invalid Arc action.');
       const host = captureSubmission(options);
-      return wrap(await bridge.submit(unwrap(input, input), action, {
+      return wrap(await bridge.submit(parseArcTransfer(input, input), action, {
         signal: host.signal,
         save: (next, previous) => host.save(wrap(next), wrap(previous)),
         prepareWallet: (sender, signal, call) => host.prepareWallet(sender, signal, { ...call, value: 0n }),

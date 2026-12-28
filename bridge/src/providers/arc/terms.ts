@@ -1,6 +1,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, isAddress, pad, parseAbi, type Address, type Hex } from 'viem';
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
+import type { FundingRecord } from '../../core/types.ts';
 import { isHash } from '../../core/validation.ts';
 
 // This version pins one deployment. Never take a URL, spender or token from a saved transfer.
@@ -43,14 +44,29 @@ function attempt(value: unknown): ArcAttempt {
   throw new BridgeError('Invalid Arc transaction checkpoint.');
 }
 
-/** Validate and copy untrusted JSON before using it. Supply the selected account IDs separately. */
+// Direct Arc records store attempts at the top level. Funding providers
+// store them under state. Never pick one set of attempts over another.
+function checkpoints(record: Partial<ArcTransfer & FundingRecord>) {
+  const { state, output } = record;
+  if (state === undefined && output === undefined) return record;
+  if (!state || typeof state !== 'object' || Array.isArray(state) || output !== record.amount ||
+      record.approval !== undefined || record.deposit !== undefined ||
+      Object.keys(state).some(key => key !== 'approval' && key !== 'deposit')) {
+    throw new BridgeError('Invalid Arc transfer.');
+  }
+  return state as Pick<ArcTransfer, 'approval' | 'deposit'>;
+}
+
+/** Validate either Arc record format and return a flat copy for the selected account IDs. */
 export function parseArcTransfer(value: unknown, owner: { sender: string; recipient: string }): ArcTransfer {
-  const { route, sender, recipient, amount, approval, deposit } = (value ?? {}) as Partial<ArcTransfer>;
+  const record = (value ?? {}) as Partial<ArcTransfer & FundingRecord>;
+  const { route, sender, recipient, amount } = record;
   if (route !== arcRoute.id || typeof sender !== 'string' || !isAddress(sender) || sender.toLowerCase() !== owner.sender.toLowerCase() ||
       typeof recipient !== 'string' || !/^0x[0-9a-f]{30}$/.test(recipient) || recipient !== owner.recipient ||
       typeof amount !== 'string' || !/^[1-9]\d{0,18}$/.test(amount) || BigInt(amount) > (1n << 63n) - (1n << 31n)) {
     throw new BridgeError('Check the Arc sender, Miden Testnet account and positive USDC amount.');
   }
+  const { approval, deposit } = checkpoints(record);
   return Object.freeze({ route, sender: getAddress(sender), recipient, amount,
     ...(approval !== undefined && { approval: attempt(approval) }),
     ...(deposit !== undefined && { deposit: attempt(deposit) }) });
