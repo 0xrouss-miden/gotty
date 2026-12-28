@@ -21,6 +21,10 @@ const abi = parseAbi([
   'event BridgeEvent(uint8 leafType,uint32 originNetwork,address originAddress,uint32 destinationNetwork,address destinationAddress,uint256 amount,bytes metadata,uint32 depositCount)',
   'function bridgeAsset(uint32,address,uint256,address,bool,bytes) payable',
 ]);
+
+// Include hex letters so lookups exercise both prefix and payload casing.
+const transactionHash = (attempt: number) => keccak256(toHex(attempt));
+
 function fixture(asset = 0, getHeight = async () => 20) {
   const route = agglayerRoutes[asset];
   const token = getAddress(route.token ?? zeroAddress);
@@ -37,7 +41,7 @@ function fixture(asset = 0, getHeight = async () => 20) {
     },
     transport: () => custom({ async request({ method, params = [] }: { method: string; params?: unknown[] }) {
       const current = state.attempts.at(-1)!;
-      const hash = pad(toHex(state.attempts.length));
+      const hash = transactionHash(state.attempts.length);
       switch (method) {
         case 'eth_chainId': return toHex(11155111);
         case 'eth_blockNumber': return toHex(state.block);
@@ -54,7 +58,10 @@ function fixture(asset = 0, getHeight = async () => 20) {
             default: return '0x';
           }
         }
-        case 'eth_getTransactionByHash': return { hash, blockNumber: toHex(state.block), blockHash: pad(toHex(state.block)), from: sender, to: current.to, input: current.data, value: toHex(current.value) };
+        case 'eth_getTransactionByHash':
+          assert.equal(params[0], hash);
+          return { hash, blockNumber: toHex(state.block), blockHash: pad(toHex(state.block)),
+            from: sender, to: current.to, input: current.data, value: toHex(current.value) };
         case 'eth_getTransactionReceipt': {
           if (hash !== params[0]) return null;
           const topics = encodeEventTopics({ abi, eventName: 'BridgeEvent' });
@@ -82,7 +89,7 @@ function fixture(asset = 0, getHeight = async () => 20) {
       state.attempts.push(call);
       state.block++;
       if (state.lost) throw new Error('Reply lost');
-      return pad(toHex(state.attempts.length));
+      return transactionHash(state.attempts.length);
     },
   };
   return { bridge, input, state, options, services, start: async () => saved = await bridge.quote(input, signal),
@@ -224,14 +231,14 @@ test('Agglayer keeps the saved hash spelling when a receipt confirms the same tr
   const approval = resume();
   const ready = await bridge.check(approval, signal);
   assert.equal(ready.step, 'deposit');
-  assert.equal(ready.approvalHash, pad('0x01').toUpperCase());
+  assert.equal(ready.approvalHash, transactionHash(1).toUpperCase());
   assert.deepEqual(ready.transfer, approval);
 
   await bridge.submit(ready.transfer, 'deposit', { ...options, send });
   const deposit = resume();
   const pending = await bridge.check(deposit, signal);
   assert.equal(pending.step, 'pending');
-  assert.equal(pending.sourceHash, pad('0x02').toUpperCase());
+  assert.equal(pending.sourceHash, transactionHash(2).toUpperCase());
   assert.equal(bridge.evidence(pending.transfer).sourceHash, pending.sourceHash);
   assert.equal(pending.approvalHash, ready.approvalHash);
   state.delivered = true;
@@ -250,7 +257,7 @@ test('a wallet that adjusts a reset to a sufficient cap keeps its approval link 
   state.allowed = amount;
   const ready = await bridge.check(resume(), signal);
   assert.equal(ready.step, 'deposit');
-  assert.equal(ready.approvalHash, pad('0x01'));
+  assert.equal(ready.approvalHash, transactionHash(1));
   await bridge.submit(ready.transfer, 'deposit', options);
   assert.equal(bridge.evidence(resume()).approvalHash, ready.approvalHash);
   assert.equal((await bridge.check(resume(), signal)).approvalHash, ready.approvalHash);
@@ -265,21 +272,21 @@ test('Sepolia token deposits reset partial approvals, never replay a lost reply 
   await bridge.submit(resume(), 'approve', options);
   const approved = resume();
   assert.ok(Object.isFrozen(approved) && Object.isFrozen(approved.state));
-  assert.deepEqual(bridge.evidence(approved), { depositAttempted: false, approvalHash: pad('0x02') });
+  assert.deepEqual(bridge.evidence(approved), { depositAttempted: false, approvalHash: transactionHash(2) });
   state.allowed = amount;
   state.lost = true;
   await assert.rejects(bridge.submit(resume(), 'deposit', options), /lost/);
-  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, approvalHash: pad('0x02') });
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, approvalHash: transactionHash(2) });
   const pending = await bridge.check(resume(), signal);
   assert.equal(pending.recoverHash, true);
-  assert.equal(pending.approvalHash, pad('0x02'));
+  assert.equal(pending.approvalHash, transactionHash(2));
   await assert.rejects(bridge.submit(resume(), 'deposit', options));
-  await assert.rejects(bridge.check(resume(), signal, pad('0x01')), /receipt/);
-  const recovered = await bridge.check(resume(), signal, pad('0x03'));
-  assert.equal(recovered.sourceHash, pad('0x03'));
+  await assert.rejects(bridge.check(resume(), signal, transactionHash(1)), /receipt/);
+  const recovered = await bridge.check(resume(), signal, `0x${transactionHash(3).slice(2).toUpperCase()}`);
+  assert.equal(recovered.sourceHash, transactionHash(3));
   await options.save(recovered.transfer, resume());
-  assert.equal((await bridge.check(resume(), signal)).approvalHash, pad('0x02'));
-  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: pad('0x03'), approvalHash: pad('0x02') });
+  assert.equal((await bridge.check(resume(), signal)).approvalHash, transactionHash(2));
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: transactionHash(3), approvalHash: transactionHash(2) });
   assert.equal(state.attempts.length, 3);
   assert.equal(state.attempts[2].value, 0n);
 });
