@@ -58,6 +58,8 @@ The providers recheck the required action after saving the attempt and after rec
 
 Reconnect the same wallet and Miden account, then use `resume`. Poll read-only checks with the session signal. Save any changed `status.transfer` using the same comparison, including recovered hashes and scan progress. Never repeat a wallet call or solver submission on reload or on a timeout.
 
+On Arc and Agglayer, save a recovered approval or reset hash while the step is still `pending`. The next check reads the live allowance. The direct Arc API calls this intermediate step `checkingAllowance`.
+
 | Step | Host action |
 | --- | --- |
 | `reset`, `approve`, `deposit` | Present the next transaction and wait for consent. |

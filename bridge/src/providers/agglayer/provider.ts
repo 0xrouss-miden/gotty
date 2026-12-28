@@ -151,6 +151,9 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
           return { ...pending, step: 'delivered', noteId: result.noteId, block: result.block, message: 'Your Agglayer note arrived.' };
         }
         return { ...pending, transfer: parse({ ...record, state: { ...state, from: result.from } }, record) };
+      } else if (recoveredHash) {
+        // Check the allowance on the next read, after the host saves the hash.
+        return { ...waiting, message: 'Sepolia confirmed the transaction. Checking the token allowance.' };
       }
     } else if (deposit) return waiting;
     const step = await nextStep(record);

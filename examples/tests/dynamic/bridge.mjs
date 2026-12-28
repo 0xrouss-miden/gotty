@@ -26,6 +26,7 @@ export async function fundingProvider(id, options) {
   } });
   const { services, state } = arcFixture();
   state.approved = Boolean(sessionStorage.approved);
+  state.allowanceOffline = Boolean(window.allowanceOffline);
   state.deposited = Boolean(sessionStorage.deposited);
   state.input = sessionStorage.depositData;
   if (window.circlePending) state.attestations = [];

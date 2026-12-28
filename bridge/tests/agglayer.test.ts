@@ -30,7 +30,7 @@ function fixture(asset = 0, getHeight = async () => 20) {
   const token = getAddress(route.token ?? zeroAddress);
   let saved: FundingRecord;
   const state = { allowed: 0n, balance: amount, native: amount * 2n, paused: false, block: 1n,
-    wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false };
+    wrongEvent: false, delivered: false, attempts: [] as FundingCall[], lost: false, allowanceOffline: false };
   const id = pad('0x51');
   const services: AgglayerServices = {
     getHeight() { assert.equal(this, services); return getHeight(); },
@@ -52,7 +52,9 @@ function fixture(asset = 0, getHeight = async () => 20) {
           const { data } = params[0] as { data: Hex };
           switch (data.slice(0, 10)) {
             case '0x15064c96': return pad(toHex(state.paused));
-            case '0xdd62ed3e': return pad(toHex(state.allowed));
+            case '0xdd62ed3e':
+              if (state.allowanceOffline) throw new Error('Allowance unavailable');
+              return pad(toHex(state.allowed));
             case '0x70a08231': return pad(toHex(state.balance));
             case '0x095ea7b3': return pad('0x01');
             default: return '0x';
@@ -262,6 +264,29 @@ test('a wallet that adjusts a reset to a sufficient cap keeps its approval link 
   assert.equal(bridge.evidence(resume()).approvalHash, ready.approvalHash);
   assert.equal((await bridge.check(resume(), signal)).approvalHash, ready.approvalHash);
 });
+
+for (const action of ['reset', 'approve'] as const) {
+  test('Agglayer preserves the recovered hash through an allowance outage (' + action + ')', async () => {
+    const { bridge, state, start, resume, options } = fixture(1);
+    state.allowed = action === 'reset' ? 1n : 0n;
+    state.lost = true;
+    await assert.rejects(bridge.submit(await start(), action, options), /lost/);
+    state.allowanceOffline = true;
+    const recovered = await bridge.check(resume(), signal, transactionHash(1));
+    assert.equal(recovered.step, 'pending');
+    assert.ok(!recovered.recoverHash);
+    assert.equal(recovered.approvalHash, transactionHash(1));
+    await options.save(recovered.transfer, resume());
+    assert.equal(bridge.evidence(resume()).approvalHash, transactionHash(1));
+    await assert.rejects(bridge.check(resume(), signal), /Allowance unavailable/);
+    state.allowanceOffline = false;
+    state.allowed = action === 'reset' ? 0n : amount;
+    const next = await bridge.check(resume(), signal);
+    assert.equal(next.step, action === 'reset' ? 'approve' : 'deposit');
+    assert.equal(next.approvalHash, transactionHash(1));
+    assert.equal(state.attempts.length, 1);
+  });
+}
 
 test('Sepolia token deposits reset partial approvals, never replay a lost reply and verify manual recovery', async () => {
   const { bridge, state, start, resume, options } = fixture(1);

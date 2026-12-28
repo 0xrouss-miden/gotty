@@ -31,6 +31,30 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.equal((await provider.check(restored, signal)).step, 'deposit');
 });
 
+test('a recovered Arc approval survives an allowance outage and still requires a live allowance check', async () => {
+  const { services, state } = arcFixture();
+  const provider = await fundingProvider(directArc.id, { transport: () => services.transport });
+  const signal = new AbortController().signal;
+  const draft = prepareArcDeposit({ sender, recipient, amount: 1_000_000n });
+  const pending = { ...draft, approval: { afterBlock: '10' } };
+  state.approved = true;
+  state.allowanceOffline = true;
+  const direct = await createArcBridge(services).check(pending, signal, approvalHash);
+  assert.equal(direct.step, 'checkingAllowance');
+  assert.equal(direct.transfer.approval?.hash, approvalHash);
+  const recovered = await provider.check(provider.parse(pending, draft), signal, approvalHash);
+  assert.equal(recovered.step, 'pending');
+  assert.ok(!recovered.recoverHash);
+  assert.equal(recovered.approvalHash, approvalHash);
+  const restored = provider.parse(JSON.parse(JSON.stringify(recovered.transfer)), draft);
+  assert.equal(provider.evidence(restored).approvalHash, approvalHash);
+  await assert.rejects(provider.check(restored, signal), /Allowance unavailable/);
+  state.allowanceOffline = false;
+  const next = await provider.check(restored, signal);
+  assert.equal(next.step, 'deposit');
+  assert.equal(next.approvalHash, approvalHash);
+});
+
 test('both Arc APIs preserve every saved checkpoint before and after the wallet returns a hash', async () => {
   const { services, state } = arcFixture();
   const legacy = createArcBridge(services);

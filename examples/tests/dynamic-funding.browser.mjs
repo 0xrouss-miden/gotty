@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
+import { approvalHash, depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 import { arcKey, newArcFixture, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
@@ -63,6 +63,26 @@ test('full storage stops a new draft and preserves a pending approval if its has
   assert.match(await warning.innerText(), /check the original request/);
   assert.equal((await saved()).approval.hash, undefined);
   assert.equal(await button('Approve USDC').count(), 0);
+  assert.deepEqual(await prompts(), ['approve']);
+});
+
+test('a recovered approval link survives an allowance outage and reload without another signature', async t => {
+  const { page, button, prompts } = await newArcFixture(t);
+  await page.evaluate(() => { window.signing.lostApproval = true; });
+  await button('Review deposit').click();
+  await button('Approve USDC').click();
+  await page.getByLabel('Original Arc transaction hash').fill(approvalHash);
+  await page.evaluate(() => { sessionStorage.approved = 'yes'; window.allowanceOffline = true; });
+  await button('Recover from hash').click();
+  await page.getByText(/Could not verify the saved transfer/).waitFor();
+  const link = page.getByRole('link', { name: 'View approval' });
+  assert.ok((await link.getAttribute('href')).endsWith('/tx/' + approvalHash));
+  assert.equal(await button('Deposit USDC').count(), 0);
+  await page.reload();
+  await button('Connect to Miden').click();
+  await button('View deposit').click();
+  await button('Deposit USDC').waitFor();
+  assert.ok((await link.getAttribute('href')).endsWith('/tx/' + approvalHash));
   assert.deepEqual(await prompts(), ['approve']);
 });
 

@@ -27,7 +27,8 @@ const log = {
 export function arcFixture() {
   const state = {
     chain: 5042002, balance: 2_000_000n, registered: true, remote: faucet, approved: false, deposited: false,
-    cap: 1_000_000n, spender: reserve as Address, originalVisible: true, replacementNonce: 7, reverted: false, logs: [log], input: encodeFunctionData({
+    allowanceOffline: false, cap: 1_000_000n, spender: reserve as Address, originalVisible: true, replacementNonce: 7,
+    reverted: false, logs: [log], input: encodeFunctionData({
       abi: parseAbi(['function depositToRemote(uint256,uint32,bytes32,address,uint256,bytes)']),
       functionName: 'depositToRemote', args: [1_000_000n, 10007, target, token, 0n, '0x'],
     }), attestations: [proof], block: 75 as number | undefined,
@@ -43,7 +44,9 @@ export function arcFixture() {
           case '0xf54a69c3': return pad(toHex(state.registered));
           case '0xb3467549': return state.remote;
           case '0x70a08231': return pad(toHex(state.balance));
-          case '0xdd62ed3e': return pad(toHex(state.approved ? state.cap : 0n));
+          case '0xdd62ed3e':
+            if (state.allowanceOffline) throw new Error('Allowance unavailable');
+            return pad(toHex(state.approved ? state.cap : 0n));
           case '0x095ea7b3': return pad('0x01');
           case '0xfaadb53b': return '0x';
         }

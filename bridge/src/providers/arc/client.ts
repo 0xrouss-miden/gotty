@@ -18,7 +18,7 @@ import { readNoteBlock } from '../../miden/note-inclusion.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 
 export type ArcStatus = { transfer: ArcTransfer } & (
-  | { step: ArcStep | 'approving' | 'depositing' | 'attesting' }
+  | { step: ArcStep | 'approving' | 'checkingAllowance' | 'depositing' | 'attesting' }
   | { step: 'expired' }
   | { step: 'reverted'; action: ArcStep }
   | { step: 'delivering'; noteId: Hex }
@@ -112,6 +112,8 @@ export function createArcBridge(services: ArcServices = {}) {
     }
     if (receipt.status === 'reverted') return { step: 'reverted', action, transfer };
     if (action === 'approve') {
+      // Let the host persist the verified hash before another RPC can fail.
+      if (updated) return { step: 'checkingAllowance', transfer };
       if (await allowance(transfer.sender) < amount) return { step: 'expired', transfer };
       return { step: 'deposit', transfer };
     }

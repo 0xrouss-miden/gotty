@@ -20,6 +20,7 @@ function fundingCall(call: ArcCall): FundingCall {
 const messages: Record<ArcStatus['step'], string> = {
   approve: 'Approve the exact amount of USDC for Circle xReserve. The deposit is a separate transaction.',
   approving: 'Waiting for the original USDC approval on Arc.',
+  checkingAllowance: 'Arc confirmed the approval. Checking the USDC allowance.',
   deposit: 'Your USDC allowance covers this deposit. Confirm it on Arc Testnet.',
   depositing: 'Checking the original deposit on Arc. Do not send another deposit.',
   attesting: 'Arc confirmed the deposit. Waiting for Circle’s attestation.',
