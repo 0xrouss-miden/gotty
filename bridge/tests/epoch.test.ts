@@ -149,6 +149,32 @@ test('Epoch guards the source chain, partial approvals, deployment drift and wit
   assert.equal(state.calls.length, 1);
 });
 
+test('Epoch never offers a prior reset as the hash of a missing approval', async () => {
+  const { begin, state, submit, options, check, connect, load } = fixture();
+  state.allowance = 1n;
+  await begin();
+  await submit('reset');
+  state.block++;
+  state.allowance = 0n;
+  assert.equal((await check()).step, 'approve');
+  await assert.rejects(submit('approve', { async send(...args) {
+    await options.send(...args);
+    throw new Error('Lost approval reply');
+  } }), /Lost approval reply/);
+  const pending = await check();
+  assert.equal(pending.recoverHash, true);
+  assert.ok(!('approvalHash' in pending));
+  assert.ok(!('approvalHash' in connect().evidence(load())));
+
+  state.block++;
+  state.allowance = amount;
+  const recovered = await check(word(2));
+  assert.equal(recovered.approvalHash, word(2));
+  assert.equal(connect().evidence(recovered.transfer).approvalHash, word(2));
+  assert.equal((await connect().check(recovered.transfer, options.signal)).step, 'deposit');
+  assert.equal(state.calls.length, 2);
+});
+
 test('Epoch keeps a wallet-adjusted reset as the approval after depositing and reloading', async () => {
   const f = fixture();
   const { state } = f;

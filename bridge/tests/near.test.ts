@@ -129,13 +129,15 @@ test('22 pinned inbound routes build direct EVM payments and preserve integer so
     assert.ok(plan.family === 'evm' && 'chainId' in route);
     assert.equal(plan.chainId, route.chainId);
     assert.equal(plan.from, getAddress(sender));
-    if (route.token) {
+    if (route.symbol !== 'ETH') {
+      assert.ok(route.token);
       assert.equal(plan.to, getAddress(route.token));
       assert.equal(plan.value, 0n);
       assert.deepEqual(decodeFunctionData({ abi: erc20Abi, data: plan.data }), {
         functionName: 'transfer', args: [getAddress(to), BigInt(amount)],
       });
     } else {
+      assert.ok(!('token' in route));
       assert.equal(plan.value, BigInt(amount));
       assert.equal(plan.to, to);
       assert.equal(plan.data, '0x');

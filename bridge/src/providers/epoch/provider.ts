@@ -18,7 +18,7 @@ const date = (seconds: number) => new Date(seconds * 1000).toISOString();
 function evidenceFor(t: EpochRecord) {
   const { reset, approve, deposit, recover, withdraw, expires, claimHash } = t.state;
   return {
-    ...transferHashes(deposit?.hash, approve?.hash ?? reset?.hash),
+    ...transferHashes(deposit?.hash, (approve ?? reset)?.hash),
     details: [
       { label: 'Epoch fee', value: 'Included in the payout. Sepolia gas is separate.' },
       { label: 'Compact spender', value: compact },

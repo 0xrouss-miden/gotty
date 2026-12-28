@@ -42,7 +42,7 @@ function pair(source: Source, symbol: Symbol, originAsset: string): NearRoute {
 
 function evm(network: Evm, symbol: Symbol, token?: Address) {
   const [chainId, prefix] = chains[network];
-  return pair({ network, chainId, token }, symbol,
+  return pair({ network, chainId, ...(token && { token }) }, symbol,
     'nep141:' + prefix + (token ? '-' + token : '') + (network === 'polygon' ? '.omdep.near' : '.omft.near'));
 }
 function near(symbol: Symbol, contractId: string) {
