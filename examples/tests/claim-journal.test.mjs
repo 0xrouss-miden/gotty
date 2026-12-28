@@ -3,8 +3,9 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
 import { claimCheckpoint, releaseClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { withFundingPrompt } from '../../demo/src/funding/locks.ts';
 import {
-  archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, saveFunding, withFundingPrompt,
+  archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, saveFunding,
 } from '../../demo/src/funding/transfer-journal.ts';
 import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
 import { delivery, deposit, draft, journal, key, reserveClaim, review, word } from './dynamic/journal-fixture.mjs';

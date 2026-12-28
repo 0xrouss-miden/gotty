@@ -2,11 +2,38 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { issuer, noteId, recipient, sender } from '../../bridge/tests/arc-fixture.ts';
 import { releaseClaim, savedClaim } from '../../demo/src/funding/claim-journal.ts';
+import { withFundingLock, withFundingPrompt } from '../../demo/src/funding/locks.ts';
 import {
   archiveFunding, archives, finishFunding, indexDelivery, readFunding, restoreFunding, resumableArchives,
   savedDelivery, saveFunding, submitFunding,
 } from '../../demo/src/funding/transfer-journal.ts';
 import { delivery, deposit, draft, journal, key, reserveClaim, review, word } from './dynamic/journal-fixture.mjs';
+
+test('handled storage and wallet failures leave no rejected Web Lock callback', async t => {
+  const { locks } = journal(t, draft);
+  const request = locks.request.bind(locks);
+  const reported = [];
+  // Firefox reports failed callbacks separately, even when the caller
+  // handles the rejected request. Record what the browser would report.
+  locks.request = (...args) => {
+    const run = args.pop();
+    return request(...args, async lock => {
+      try { return await run(lock); }
+      catch (error) { reported.push(error); throw error; }
+    });
+  };
+
+  const full = new DOMException('Full', 'QuotaExceededError');
+  await assert.rejects(withFundingPrompt(key, () => withFundingLock(key, () => { throw full; })), error => error === full);
+  const closed = new DOMException('Closed', 'AbortError');
+  await assert.rejects(withFundingPrompt(key, async () => { throw closed; }), error => error === closed);
+  const saved = await withFundingPrompt(key, async () => {
+    await assert.rejects(withFundingPrompt(key, async () => assert.fail('Overlapping prompt')), /another tab/);
+    return draft;
+  });
+  assert.equal(saved, draft);
+  assert.deepEqual(reported, []);
+});
 
 test('reformatting after review prevents a stale prompt, update, delivery index, archive or removal', async t => {
   const { storage, signal } = journal(t);

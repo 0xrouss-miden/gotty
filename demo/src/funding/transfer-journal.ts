@@ -1,5 +1,6 @@
 import type { FundingAction, FundingProvider, FundingRecord, FundingSubmission } from '@gotty/bridge';
 import { PilotError } from '@gotty/miden';
+import { withFundingLock, withFundingPrompt } from './locks.ts';
 import {
   decodeDelivery, decodeTransfer, sameTransfer, stored,
   type Delivery, type ExpectedMint, type TransferSnapshot, type UnreadableTransfer,
@@ -26,21 +27,6 @@ export async function readFunding(sender: string, recipient: string, mint?: Expe
 export function hasFunding(key: string) {
   try { return localStorage.getItem(key) !== null; }
   catch { return false; }
-}
-
-export function withFundingLock<T>(key: string, action: () => T) {
-  if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
-  return navigator.locks.request(key, action);
-}
-
-// Hold this lock through the wallet reply. Another tab may keep polling but
-// cannot move the deposit while a hash or claim reservation is being saved.
-export async function withFundingPrompt<T>(key: string, action: () => Promise<T>): Promise<T> {
-  if (!navigator.locks) throw new PilotError('Funding needs a secure browser with Web Locks.');
-  return await navigator.locks.request(key + '/prompt', { ifAvailable: true }, lock => {
-    if (!lock) throw new PilotError('A funding request is open in another tab. Finish it there and check again.');
-    return action();
-  });
 }
 
 export function requireCurrent(key: string, expected: TransferSnapshot | UnreadableTransfer | null) {

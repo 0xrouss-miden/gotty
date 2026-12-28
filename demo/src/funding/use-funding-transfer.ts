@@ -5,11 +5,12 @@ import { isHex, parseUnits } from 'viem';
 import { describeError } from '../ui/shared.tsx';
 import { FundingAccessRequired } from './external-wallet.ts';
 import { fundingWallet } from './dynamic-wallet.ts';
+import { withFundingPrompt } from './locks.ts';
 import { sameTransfer } from './transfer-record.ts';
 import type { FundingWallet } from './wallet-preparation.ts';
 import {
   archiveFunding, finishFunding, fundingKey, fundingStorageWarning, hasFunding, requireCurrent, restoreFunding,
-  saveFunding, submitFunding, withFundingPrompt,
+  saveFunding, submitFunding,
 } from './transfer-journal.ts';
 import { providerFor, readFundingStatus, reopenClaim, trackFunding, withClaimHistory, type FundingView } from './transfer-recovery.ts';
 

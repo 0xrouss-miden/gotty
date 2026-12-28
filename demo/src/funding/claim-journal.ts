@@ -5,9 +5,9 @@ import {
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, savedExecution } from '../operation-store.ts';
 import { checkClaim, type ClaimReader } from './claim-status.ts';
+import { withFundingLock, withFundingPrompt } from './locks.ts';
 import {
-  archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, withFundingLock, withFundingPrompt,
-  type ArchivedTransfer,
+  archives, fundingKey, hasDeliveryForNote, readFunding, requireCurrent, savedDelivery, type ArchivedTransfer,
 } from './transfer-journal.ts';
 import { decodeDelivery, decodeTransfer, type Delivery, type SavedTransfer, type TransferSnapshot } from './transfer-record.ts';
 

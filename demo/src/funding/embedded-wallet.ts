@@ -5,6 +5,7 @@ import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, http, isAddressEqual, keccak256, type Chain, type Hex } from 'viem';
 import { getBalance, getTransactionCount } from 'viem/actions';
 import { arcTestnet, BridgeError, WalletRequestDeclinedError, type FundingCall, type FundingSubmission } from '@gotty/bridge';
+import { withFundingLock } from './locks.ts';
 import { waitForPreparation, type FundingWallet } from './wallet-preparation.ts';
 
 async function verifyEmbedded({ client, verify }: FundingWallet, signal: AbortSignal, check: () => void) {
@@ -91,8 +92,7 @@ export async function prepareEmbedded(call: FundingCall, signal: AbortSignal,
   }
 
   return async (_call, _signal, beforeBroadcast, checkDeadline) => {
-    return await navigator.locks.request(key, { ifAvailable: true }, async lock => {
-      if (!lock) throw new WalletRequestDeclinedError('Another transaction is open for this wallet. Finish it in the other tab first.');
+    return await withFundingLock(key, async () => {
       let signed: Hex;
       try {
         await checkNonce();
@@ -119,6 +119,6 @@ export async function prepareEmbedded(call: FundingCall, signal: AbortSignal,
       catch (cause) {
         throw new BridgeError('Broadcast unconfirmed. Check the saved transaction before continuing.', { cause });
       }
-    });
+    }, () => new WalletRequestDeclinedError('Another transaction is open for this wallet. Finish it in the other tab first.'));
   };
 }
