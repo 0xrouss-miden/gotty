@@ -248,6 +248,8 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 Supply `onStepUp` for embedded wallets that require additional verification. The UI can request the email code with `challenge.send?.()`, call `challenge.verify(code)` for email or TOTP, or `challenge.verify('')` for a passkey. Resolve the dialog after verification and dismiss it when the signal aborts. [Demo integration](https://github.com/0xrouss-miden/gotty/blob/main/demo/src/ui/session.tsx)
 
+If the user explicitly cancels verification for a spending signature, reject `onStepUp` with `new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL', undefined)` from `@gotty/miden`. A signal abort, wallet switch or lost reply does not establish a refusal. [Check the original operation](./recovery.md#recover-an-operation-after-a-reload) before requesting another signature.
+
 Gotty uses Dynamic’s preferred supported method, falling back to the first supported credential. The signature waits for a successful `verify` and the end of the dialog. Canceling the request or closing the dialog expires the challenge callbacks. The optional `onSignature` callback observes completed signatures. The SDK reports errors from that callback separately and keeps the signature.
 
 For external accounts, the adapter subscribes to Dynamic's account, provider and disconnection events. It checks the selected address before and after each signature. Losing access to the account, removing the provider or replacing it under the same key closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
