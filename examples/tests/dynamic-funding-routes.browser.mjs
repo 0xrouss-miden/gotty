@@ -5,6 +5,16 @@ import { approvalHash, depositHash } from '../../bridge/tests/arc-fixture.ts';
 import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
 import { amount, fixture as epochFixture, word } from '../../bridge/tests/epoch-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
+import { arcKey } from './dynamic/funding-fixture.mjs';
+
+const ethRoute = 'agglayer:sepolia:eth:miden-testnet:v1';
+
+async function depositEth(page, button) {
+  await page.getByLabel('Amount (ETH)').fill('1');
+  await button('Review deposit').click();
+  await button('Deposit ETH').click();
+  await page.getByLabel('Original Sepolia transaction hash').waitFor();
+}
 
 test('Fund account lists only Testnet routes and recovers the original Agglayer ETH deposit and claim', async t => {
   const { page, origin, button } = await dynamicFixture(t);
@@ -36,29 +46,19 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
     await dialog.getByRole('alert').waitFor();
     assert.equal(await page.evaluate(() => sessionStorage.prompts), undefined);
   }
-  await routes.selectOption('agglayer:sepolia:eth:miden-testnet:v1');
+  await routes.selectOption(ethRoute);
   await dialog.getByLabel('Amount (ETH)').fill('1.000000001');
   await button('Review deposit').click();
   await dialog.getByText(/at most 8 decimal/).waitFor();
-  await dialog.getByLabel('Amount (ETH)').fill('1');
-  await button('Review deposit').click();
-  await button('Deposit ETH').click();
-  await dialog.getByLabel('Original Sepolia transaction hash').waitFor();
+  await depositEth(page, button);
   await connect(true);
   await dialog.getByLabel('Original Sepolia transaction hash').fill(depositHash);
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for the exact Agglayer/).waitFor();
   await button('Archive transfer').click();
-  const cursor = () => {
-    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
-    return JSON.parse(localStorage.getItem(key)).state.from;
-  };
-  const before = await page.evaluate(cursor);
+  const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).state.from, arcKey);
   await button('Check status').click();
-  await page.waitForFunction(previous => {
-    const key = Object.keys(localStorage).find(key => key.startsWith('gotty:arc-testnet/'));
-    return JSON.parse(localStorage.getItem(key)).state.from > previous;
-  }, before);
+  await page.waitForFunction(({ key, before }) => JSON.parse(localStorage.getItem(key)).state.from > before, { key: arcKey, before });
   await button('Keep tracking').click();
   await page.evaluate(() => { sessionStorage.minted = 'yes'; });
   await connect(true);
@@ -68,6 +68,52 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   await connect(true);
   await dialog.getByText(/Checking the original claim/).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH', 'claim']);
+});
+
+test('a scan in another tab preserves archive confirmation only for the same Agglayer exit', async t => {
+  const { page, origin, button } = await dynamicFixture(t);
+  page.setDefaultTimeout(10000);
+  await page.goto(origin + '?external&bridge&eth');
+  await button('Connect to Miden').click();
+  await button('Fund account').click();
+  await page.getByLabel('Funding route').selectOption(ethRoute);
+  await depositEth(page, button);
+  await page.getByLabel('Original Sepolia transaction hash').fill(depositHash);
+  await button('Recover from hash').click();
+  await page.getByText(/Waiting for the exact Agglayer/).waitFor();
+  const other = await page.context().newPage();
+  await other.goto(origin + '?external&bridge&eth');
+  const saved = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), arcKey);
+  const replace = record => other.evaluate(({ key, record }) => localStorage.setItem(key, JSON.stringify(record)),
+    { key: arcKey, record });
+
+  await button('Archive transfer').click();
+  const original = await saved();
+  await replace({ ...original, state: { ...original.state, hash: approvalHash } });
+  await page.getByLabel('Original Sepolia transaction hash').waitFor();
+  assert.equal(await button('Confirm archive').count(), 0);
+  await replace(original);
+  await page.getByText(/Waiting for the exact Agglayer/).waitFor();
+  await button('Archive transfer').click();
+
+  const next = await saved();
+  next.state.from++;
+  next.state.hash = next.state.hash.toUpperCase();
+  await replace(next);
+  // The original tab has read the newer cursor once it advances the scan again.
+  await page.waitForFunction(({ key, from }) => JSON.parse(localStorage.getItem(key)).state.from > from,
+    { key: arcKey, from: next.state.from });
+  await page.getByText(/Waiting for the exact Agglayer/).waitFor();
+  assert.equal(await button('Keep tracking').count(), 1);
+  const latest = await saved();
+  await button('Confirm archive').click();
+  await button('Review deposit').waitFor();
+  const archived = await page.evaluate(key => {
+    const id = Object.keys(localStorage).find(id => id.startsWith(key + '/archive/'));
+    return JSON.parse(JSON.parse(localStorage.getItem(id)).saved);
+  }, arcKey);
+  assert.deepEqual(archived, latest);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.prompts)), ['deposit ETH']);
 });
 
 test('a saved deposit never borrows a route name while its status is loading', async t => {

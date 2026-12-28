@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
 import { testnetRoutes } from '@gotty/bridge';
 import { formatUnits } from 'viem';
@@ -13,20 +13,26 @@ export type FundAccountProps = FundingOptions & {
   show: () => void;
 };
 
-function ArchiveTransfer({ unreadable, disabled, archive, children }: {
-  unreadable: boolean; disabled: boolean; archive: () => void; children?: ReactNode;
+function ArchiveTransfer({ id, unreadable, disabled, archive, children }: {
+  id: string | undefined; unreadable: boolean; disabled: boolean; archive: () => void; children?: ReactNode;
 }) {
-  const [confirming, confirm] = useState(false);
-  if (!confirming) return <>
+  // Hide controls during a refresh. Seeing a different transfer cancels the
+  // confirmation, even if the original transfer is later restored.
+  const [confirmingId, setConfirmingId] = useState<string>();
+  useEffect(() => {
+    if (id !== undefined && confirmingId !== undefined && confirmingId !== id) setConfirmingId(undefined);
+  }, [id, confirmingId]);
+  if (id === undefined) return null;
+  if (confirmingId !== id) return <>
     {children}
-    <button className="text-button" disabled={disabled} onClick={() => confirm(true)}>Archive transfer</button>
+    <button className="text-button" disabled={disabled} onClick={() => setConfirmingId(id)}>Archive transfer</button>
   </>;
   return <>
     <p className="notice info">Archiving does not cancel the original transfer. It may still complete. Check your wallet before funding again. {unreadable
       ? 'The original data stays in this browser. This version cannot resume it.'
       : 'Resume this record from Fund account.'}</p>
     <div className="modal-actions">
-      <button className="button secondary" disabled={disabled} onClick={() => confirm(false)}>Keep tracking</button>
+      <button className="button secondary" disabled={disabled} onClick={() => setConfirmingId(undefined)}>Keep tracking</button>
       <button className="button primary" disabled={disabled} onClick={archive}>Confirm archive</button>
     </div>
   </>;
@@ -40,12 +46,13 @@ export default function FundAccount(props: FundAccountProps) {
   const step = status?.step;
   const done = step === 'claimed';
   const unreadable = archiveTarget !== undefined && !archiveTarget.transfer;
+  const loading = !status && pending && !checkError;
   const actionError = funding.failure || props.error;
 
   // Agglayer may advance the cursor for the same exit during confirmation.
   // The write still compares the complete record under the storage lock.
   const archiveId = transfer && route.provider === 'agglayer' && status.sourceHash
-    ? JSON.stringify([route.id, transfer.amount, status.sourceHash]) : archiveTarget?.raw;
+    ? JSON.stringify([route.id, transfer.amount, status.sourceHash.toLowerCase()]) : archiveTarget?.raw;
 
   if (!open) {
     if (!pending) return null;
@@ -71,7 +78,7 @@ export default function FundAccount(props: FundAccountProps) {
         </button>;
       })}
       {feeMissing && (!pending || editable) && <p className="notice info">Fund USDCx through Circle first to cover Miden claim fees.</p>}
-      {!status && pending && !checkError && <p role="status">Checking your saved deposit…</p>}
+      {loading && <p role="status">Checking your saved deposit…</p>}
       {status && <>
         <DepositTerms route={route} status={status} address={wallet.address} gas={gas?.fee} />
         <p role="status" className={done ? 'notice success' : 'notice info'}>{status.message}</p>
@@ -84,7 +91,8 @@ export default function FundAccount(props: FundAccountProps) {
         {funding.terminal &&
           <button className="button primary" disabled={disabled} onClick={funding.finish}>{step === 'settled' ? 'Close tracking' : 'Done'}</button>}
       </>}
-      {archiveTarget !== undefined && <ArchiveTransfer key={archiveId} unreadable={unreadable} disabled={disabled} archive={funding.archive}>
+      {(archiveTarget !== undefined || loading) && <ArchiveTransfer id={archiveId} unreadable={unreadable}
+        disabled={disabled} archive={funding.archive}>
         {status?.noteId && (step === 'delivered' || step === 'retryClaim') &&
           <button className="button primary" disabled={disabled || !canClaim} onClick={funding.reviewClaim}>
             {step === 'delivered' ? 'Review claim' : 'Review new claim'}</button>}
