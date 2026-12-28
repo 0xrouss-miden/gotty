@@ -1,6 +1,7 @@
 import { TransactionRequest, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
+import { WalletPreparationError } from '../../evm/preflight.ts';
 import { whileActive } from '../../lifetime.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
@@ -270,6 +271,13 @@ export class ReviewApproval {
         else current.draft.signatureUnknown = true;
       }
       if (resuming && !(error instanceof ApprovalPublicationError && error.proposalId === id)) this.cancel(id);
+      if (error instanceof WalletPreparationError) {
+        // A custom signer can delegate to an SDK connector after signing.
+        // The connector only knows about its own preparation.
+        const unsigned = unsignedProposalId(current);
+        if (unsigned) throw new ReviewPreflightError('review_wallet_unavailable', unsigned, error.cause);
+        throw error.cause;
+      }
       throw error;
     } finally { worker?.terminate(); }
   }

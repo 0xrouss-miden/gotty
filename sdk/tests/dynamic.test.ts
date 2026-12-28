@@ -284,8 +284,10 @@ test('a refused Dynamic signature leaves another connection to the same wallet u
   first.assertActive();
 });
 
+type Spend = NonNullable<AccountSigner['signCommitmentWithSignal']>;
+
 // Use the packaged connector for spending and the mock chain's signer for session authentication.
-async function dynamicClaim(t: TestContext) {
+async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
   const { connectEvmSigner } = await import('@gotty/miden');
   const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
   const { NoteFile } = await import('@miden-sdk/miden-sdk');
@@ -296,8 +298,9 @@ async function dynamicClaim(t: TestContext) {
   t.after(() => binding.close());
   const signer: AccountSigner = binding.signer;
   assert.ok(signer.signCommitmentWithSignal);
+  const spend = signer.signCommitmentWithSignal;
   const { session, controls, chain, device, secondId, receive, drafts, otherDraft, header, post } =
-    await createGuardianFixture(t, signer.signCommitmentWithSignal);
+    await createGuardianFixture(t, wrap ? wrap(spend) : spend);
   controls.allowJournal = true;
   await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
   drafts.delete(otherDraft.id);
@@ -370,6 +373,32 @@ test('only the initial Dynamic account read can identify an unsigned claim', asy
     assert.equal(signed.mock.callCount(), 1);
     assert.equal(post.mock.callCount(), writes);
   }
+});
+
+test('a custom signer delegating to Dynamic cannot give unsigned evidence after a lost signature', async t => {
+  let delegatedAgain = false;
+  const { session, state, post, prepare } = await dynamicClaim(t, sign => async (...args) => {
+    await sign(...args);
+    // The wrapper loses the first result and delegates again. The initial
+    // account read of the second call says nothing about the first signature.
+    delegatedAgain = true;
+    return sign(...args);
+  });
+  const writes = post.mock.callCount();
+  const review = await prepare();
+  const signed = t.mock.fn(() => {});
+  state.afterSignature = signed;
+  state.read = async () => {
+    if (delegatedAgain) throw new Error('Second account lookup unavailable');
+    return state.addresses;
+  };
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+    assert.match(error.message, /Could not read the accounts/);
+    return true;
+  });
+  assert.equal(signed.mock.callCount(), 1);
+  assert.equal(post.mock.callCount(), writes);
 });
 
 test('the compiled Dynamic connector distinguishes a post-sign read refusal from loss of the wallet', async t => {
