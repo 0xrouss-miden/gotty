@@ -15,8 +15,10 @@ export function createWalletClientForWalletAccount() {
   } } };
 }
 
-export const getWalletProviderFromWalletAccount = () => ({
-  walletProviderType: scenario.walletConnect ? 'walletConnect' : scenario.mobileMetaMask ? 'qrCode' : 'browserExtension',
+const provider = {
+  get walletProviderType() {
+    return scenario.walletConnect ? 'walletConnect' : scenario.mobileMetaMask ? 'qrCode' : 'browserExtension';
+  },
   metadata: { displayName: 'MetaMask' },
   getSession() {
     if (!scenario.walletConnect) throw new Error('No WalletConnect session');
@@ -106,4 +108,10 @@ export const getWalletProviderFromWalletAccount = () => ({
     sessionStorage.depositData = tx.data;
     throw new Error('Lost wallet reply');
   },
-});
+};
+
+// Dynamic keeps the registered provider object until another provider
+// takes its place. The selected account can stay exactly the same.
+let registered = provider;
+scenario.replaceProvider = () => { registered = { ...provider }; };
+export const getWalletProviderFromWalletAccount = () => registered;

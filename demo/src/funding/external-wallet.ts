@@ -23,7 +23,8 @@ function isWalletConnect(provider: EvmWalletProvider): provider is WalletConnect
 
 export function externalWallet(client: DynamicClient, selected: EvmWalletAccount, chain: Chain,
   checkSelection: (sender: string, signal: AbortSignal) => void) {
-  const provider = getWalletProviderFromWalletAccount({ walletAccount: selected }, client);
+  const currentProvider = () => getWalletProviderFromWalletAccount({ walletAccount: selected }, client);
+  const provider = currentProvider();
   if (!isEvmWalletProvider(provider) || !provider.request) throw new BridgeError('This wallet cannot send transactions on this network.');
   const request = provider.request.bind(provider);
   // Dynamic routes paired requests through its own active network.
@@ -41,6 +42,7 @@ export function externalWallet(client: DynamicClient, selected: EvmWalletAccount
 
   function check(sender: string, signal: AbortSignal) {
     checkSelection(sender, signal);
+    if (currentProvider() !== provider) throw new BridgeError('Reconnect the selected wallet.');
     if (!walletConnect) return;
     // WalletConnect can grant transaction requests without eth_accounts.
     // The session lists each approved account with its exact network.

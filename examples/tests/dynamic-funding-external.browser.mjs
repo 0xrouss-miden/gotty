@@ -46,6 +46,20 @@ for (const stage of ['preparation', 'final access', 'permission']) {
   });
 }
 
+test('a provider replacement after the approval is saved stops the old wallet and restores the draft', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  const draft = await page.evaluate(key => {
+    window.signing.onChainRead = () => {
+      if (JSON.parse(localStorage.getItem(key)).approval) window.signing.replaceProvider();
+    };
+    return localStorage.getItem(key);
+  }, arcKey);
+  await button('Approve USDC').click();
+  await page.getByText(/Check the selected wallet and network/).waitFor();
+  assert.deepEqual(await prompts(), []);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), arcKey), draft);
+});
+
 test('disconnecting after dispatch keeps the prompt lock and saves the original approval hash', async t => {
   const { page, button, prompts } = await externalFunding(t);
   await page.evaluate(() => { window.signing.delayApproval = true; });
