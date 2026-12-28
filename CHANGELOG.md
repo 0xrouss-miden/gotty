@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Check `unsignedProposalId` on `ReviewCanceledError`, `ReviewExpiredError` and `ReviewHeightUnavailableError`. A claim UI can release the matching unsigned reservation when the user cancels before signer handoff, wallet verification outlasts the review or the final block read fails before signing.
+- Check `unsignedProposalId` on `ReviewCanceledError`, `ReviewExpiredError` and `ReviewPreflightError`. A claim UI can release a matching unsigned reservation after cancellation, expiry or a failed block or wallet check before signing.
 - Keep a signed approval available for recovery if publication is interrupted. A new checkout respects an open wallet review. Local proving checks the worker and its WebAssembly runtime before a spending signature.
 - Recheck the full inclusion window before expiry. Proof retries check the original input again. Checkout and wallet reads agree on the transaction ID, block and approval window. The [recovery guide](./sdk/guides/recovery.md) explains how to handle a verified refusal and an uncertain publication.
 - Reconnect to the selected account. Report incomplete note recovery and temporarily unavailable history alongside balances. Read delivered private payments with several currencies or a non-fungible asset from the private inbox.

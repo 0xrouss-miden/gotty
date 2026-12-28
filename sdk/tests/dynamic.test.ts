@@ -9,6 +9,7 @@ import { fromDynamicWallet, verifiedEvmWallets, type StepUpChallenge } from '../
 import { verifyEmbeddedSignature } from '../src/evm/dynamic-step-up.ts';
 import { bindEvmWallet } from '../src/evm.ts';
 import { connectEvmSigner } from '../src/index.ts';
+import type { AccountSigner } from '../src/miden/guardian/authority.ts';
 import { captureReports } from './helpers/notification-reports.ts';
 
 const commitment = `0x01${'00'.repeat(31)}`;
@@ -281,6 +282,51 @@ test('a refused Dynamic signature leaves another connection to the same wallet u
   state.signError = undefined;
   assert.ok(await sibling.signer.signCommitment(commitment));
   first.assertActive();
+});
+
+test('only the initial Dynamic account read can identify an unsigned claim', async t => {
+  const { connectEvmSigner, ReviewPreflightError } = await import('@gotty/miden');
+  const { fromDynamicWallet, verifiedEvmWallets } = await import('@gotty/miden/dynamic');
+  const { NoteFile } = await import('@miden-sdk/miden-sdk');
+  const { createGuardianFixture } = await import('./helpers/swap-fixture.ts');
+  const { session, controls, chain, device, secondId, receive, drafts, otherDraft, approvals, post } = await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  await device.notes.import(NoteFile.fromInputNote((await chain.notes.get(secondId))!.toInputNote()));
+  drafts.delete(otherDraft.id);
+  const writes = post.mock.callCount();
+  const review = await session.prepareClaim(secondId, { faucetId: receive.faucetId, confirmDisclosure: async () => true });
+  const { client, state } = dynamicWallet(false);
+  const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
+  const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+  t.after(() => binding.close());
+  // Exercise the packaged connector at the mock chain's spending prompt.
+  const signer: AccountSigner = binding.signer;
+  assert.ok(signer.signCommitmentWithSignal);
+  const sign = signer.signCommitmentWithSignal.bind(signer);
+  approvals.mock.mockImplementation(id => sign(id, binding.signal, async () => {}));
+  const offline = async () => { throw new Error('Account lookup unavailable'); };
+  const signed = t.mock.fn(() => { state.read = offline; });
+  state.afterSignature = signed;
+  state.read = offline;
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof ReviewPreflightError);
+    assert.equal(error.code, 'review_wallet_unavailable');
+    assert.equal(error.unsignedProposalId, review.id);
+    return true;
+  });
+  assert.equal(signed.mock.callCount(), 0);
+
+  state.read = undefined;
+  // The same lookup now fails after signing, then before the next request.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(session.authorize(review.id), error => {
+      assert.ok(error instanceof Error && !(error instanceof ReviewPreflightError));
+      assert.match(error.message, /Could not read the accounts/);
+      return true;
+    });
+    assert.equal(signed.mock.callCount(), 1);
+    assert.equal(post.mock.callCount(), writes);
+  }
 });
 
 test('the compiled Dynamic connector distinguishes a post-sign read refusal from loss of the wallet', async t => {

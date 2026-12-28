@@ -10,14 +10,17 @@ export class ReviewCanceledError extends DOMException {
   }
 }
 
-/** A fresh proposal stopped at the chain height check before the spending prompt. */
-export class ReviewHeightUnavailableError extends PilotError {
-  readonly code = 'review_height_unavailable';
+/** A required check stopped a fresh proposal before the spending prompt. */
+export class ReviewPreflightError extends PilotError {
+  readonly code: 'review_height_unavailable' | 'review_wallet_unavailable';
   readonly unsignedProposalId: string;
 
-  constructor(unsignedProposalId: string, cause: unknown) {
-    super('Could not check the current Miden block before signing. Check your connection and review the transaction again.', { cause });
-    this.name = 'ReviewHeightUnavailableError';
+  constructor(code: ReviewPreflightError['code'], unsignedProposalId: string, cause: unknown) {
+    super(code === 'review_height_unavailable'
+      ? 'Could not check the current Miden block before signing. Check your connection and review the transaction again.'
+      : 'Could not verify the wallet before signing. Check your wallet and review the transaction again.', { cause });
+    this.name = 'ReviewPreflightError';
+    this.code = code;
     this.unsignedProposalId = unsignedProposalId;
   }
 }
@@ -25,7 +28,7 @@ export class ReviewHeightUnavailableError extends PilotError {
 export class ReviewExpiredError extends PilotError {
   readonly code: 'review_expired' | 'recovery_block_reached';
   /** Present only for a fresh proposal that expired before signing or publication. */
-  readonly unsignedProposalId?: string;
+  declare readonly unsignedProposalId?: string;
 
   constructor(code: ReviewExpiredError['code'], unsignedProposalId?: string) {
     super(code === 'recovery_block_reached'

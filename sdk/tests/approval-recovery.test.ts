@@ -7,7 +7,7 @@ import {
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import {
-  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
@@ -55,6 +55,7 @@ test('expiry after reservation identifies only a fresh, unpublished claim', asyn
     }), error => {
       assert.ok(error instanceof ReviewExpiredError);
       assert.equal(error.code, 'review_expired');
+      assert.equal('unsignedProposalId' in error, !published);
       assert.equal(error.unsignedProposalId, published ? undefined : review.id);
       return true;
     });
@@ -143,7 +144,7 @@ test('a later refusal, height failure or expiry cannot clear an earlier lost sig
   tip = review.expiresAt;
   await assert.rejects(session.authorize(review.id), error => {
     assert.ok(error instanceof ReviewExpiredError);
-    assert.equal(error.unsignedProposalId, undefined);
+    assert.ok(!('unsignedProposalId' in error));
     return true;
   });
   assert.equal(approvals.mock.callCount(), 2);
@@ -170,7 +171,8 @@ test('a failed height read can release only a fresh claim before the spending pr
     const attempt = session.authorize(review.id, undefined, undefined, () => { unavailable = true; });
     if (published) await assert.rejects(attempt, error => error === failure);
     else await assert.rejects(attempt, error => {
-      assert.ok(error instanceof ReviewHeightUnavailableError);
+      assert.ok(error instanceof ReviewPreflightError);
+      assert.equal(error.code, 'review_height_unavailable');
       assert.equal(error.unsignedProposalId, review.id);
       assert.equal(error.cause, failure);
       return true;
@@ -369,7 +371,7 @@ test('approval recovery rechecks the account on the issuing device', async t => 
           assert.match(result.message, /review expired/i);
           assert.equal(result.code, 'review_expired');
         }
-        assert.equal(result.unsignedProposalId, undefined);
+        assert.ok(!('unsignedProposalId' in result));
         assert.equal(approvals.mock.callCount(), signedBefore + 1);
       } else if (boundary !== 'concurrent unsigned proposal') {
         const send = t.mock.method(guardianApi, 'pushDeltaProposal');

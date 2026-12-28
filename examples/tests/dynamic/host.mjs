@@ -2,7 +2,7 @@
 // participates in this test. A live sandbox is still required for policy checks.
 import {
   ApprovalPublicationError, GuardianSessionEndedError, LocalProverUnavailableError, PilotError,
-  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
 } from '@gotty/miden/miden/errors';
 import { MfaInvalidOtpError, MfaRateLimitedError } from './authenticator.mjs';
 import { sender as arcSender, recipient, issuer, noteId, approvalHash, token, reserve } from '../../../bridge/tests/arc-fixture.ts';
@@ -306,7 +306,10 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
             lifetime.addEventListener('abort', () => reject(lifetime.reason), { once: true });
           }).finally(() => { delete scenario.cancelClaim; });
         }
-        if (scenario.heightUnavailable) throw new ReviewHeightUnavailableError(proposalId, new Error('RPC unavailable'));
+        if (scenario.heightUnavailable) throw new ReviewPreflightError('review_height_unavailable', proposalId, new Error('RPC unavailable'));
+        if (scenario.walletCheck === 'before') {
+          throw new ReviewPreflightError('review_wallet_unavailable', proposalId, new Error('Account lookup unavailable'));
+        }
         if (scenario.claimMfa) {
           try {
             await wallet.onStepUp({ method: 'totp', async verify(code) { checkInput(code); } }, lifetime);
@@ -321,6 +324,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         }
         if (scenario.expireClaim === 'before') throw new ReviewExpiredError('review_expired', proposalId);
         countPrompt('claim');
+        if (scenario.walletCheck === 'after') throw new PilotError('Could not read the accounts connected to your Dynamic wallet.');
         if (scenario.expireClaim === 'resume') {
           retained = proposalId;
           throw new ApprovalPublicationError(proposalId, new Error('Lost response'));

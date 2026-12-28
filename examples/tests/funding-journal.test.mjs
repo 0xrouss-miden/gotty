@@ -12,7 +12,7 @@ import { operationKey, saveOperation } from '../../demo/src/operation-store.ts';
 
 // Use the demo's copy of the SDK so an actual typed rejection reaches its journal.
 const fromDemo = createRequire(new URL('../../demo/src/ui/session.tsx', import.meta.url));
-const { ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError, WalletRequestError } =
+const { ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError } =
   fromDemo('@gotty/miden/miden/errors');
 
 const word = n => '0x' + n.toString(16).padStart(64, '0');
@@ -214,7 +214,8 @@ test('only a definite failure of the original unsigned proposal can release its 
   assert.deepEqual(claimed.operation, operation);
   const refusal = new WalletRequestError('wallet_request_rejected', 'MFA_CANCEL');
   for (const failure of [refusal, new DOMException('Session ended', 'AbortError'), new Error('timeout'),
-    new ReviewCanceledError(word(46)), new ReviewHeightUnavailableError(word(46), new Error('timeout')),
+    new ReviewCanceledError(word(46)), new ReviewPreflightError('review_height_unavailable', word(46), new Error('timeout')),
+    new ReviewPreflightError('review_wallet_unavailable', word(46), new Error('offline')),
     new SpendingSignatureRejectedError(word(46), refusal), new ReviewExpiredError('review_expired'),
     new ReviewExpiredError('review_expired', word(46)), new ReviewExpiredError('recovery_block_reached', operation.proposalId)]) {
     await checkpoint.reject(failure);
@@ -227,12 +228,14 @@ test('only a definite failure of the original unsigned proposal can release its 
   assert.equal(storage.getItem(operationKey(operation)), null);
   await assert.rejects(checkpoint.verify(operation, signal), /saved attempt/);
 
-  const unavailable = await claimCheckpoint(wallet, sender, review, signal, issuer);
-  saveOperation(operation, signal);
-  await unavailable.verify(operation, signal);
-  await unavailable.reject(new ReviewHeightUnavailableError(operation.proposalId, new Error('timeout')));
-  assert.equal(savedClaim(key, noteId, recipient), undefined);
-  assert.equal(storage.getItem(operationKey(operation)), null);
+  for (const code of ['review_height_unavailable', 'review_wallet_unavailable']) {
+    const unavailable = await claimCheckpoint(wallet, sender, review, signal, issuer);
+    saveOperation(operation, signal);
+    await unavailable.verify(operation, signal);
+    await unavailable.reject(new ReviewPreflightError(code, operation.proposalId, new Error('timeout')));
+    assert.equal(savedClaim(key, noteId, recipient), undefined);
+    assert.equal(storage.getItem(operationKey(operation)), null);
+  }
 
   const expiring = await claimCheckpoint(wallet, sender, review, signal, issuer);
   await expiring.verify(operation, signal);
@@ -244,7 +247,8 @@ test('only a definite failure of the original unsigned proposal can release its 
   await another.verify(operation, signal);
   await another.verify({ ...operation, txId: word(45), txExpiresAt: 128 }, signal);
   await another.reject(new SpendingSignatureRejectedError(operation.proposalId, refusal));
-  await another.reject(new ReviewHeightUnavailableError(operation.proposalId, new Error('timeout')));
+  await another.reject(new ReviewPreflightError('review_height_unavailable', operation.proposalId, new Error('timeout')));
+  await another.reject(new ReviewPreflightError('review_wallet_unavailable', operation.proposalId, new Error('offline')));
   assert.match((await another.reject(expired)).message, /Check the original claim/);
   assert.deepEqual(savedClaim(key, noteId, recipient), claimed);
   storage.setItem(key + '/claim/' + noteId, claimed.raw + ' ');

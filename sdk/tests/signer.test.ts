@@ -273,6 +273,34 @@ walletTest('a provider replaced during its last account check cannot receive the
   assert.equal(prompts, 1);
 });
 
+walletTest('an account read after EIP-1193 signing never looks like a failed wallet preflight',
+  async (t, { connectEvmSigner, fromEip1193 }) => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    const failure = new Error('Accounts unavailable');
+    let offline = false, spending = false, prompts = 0;
+    const wallet = fromEip1193({ address: account.address, provider: { async request(request) {
+      if (request.method === 'eth_accounts') {
+        if (offline) throw failure;
+        return [account.address];
+      }
+      if (spending) { prompts++; offline = true; }
+      return account.signTypedData(JSON.parse(request.params[1]));
+    } } });
+    const binding = await connectEvmSigner({ wallet, signal: new AbortController().signal });
+    t.after(() => binding.close());
+    const authority = createAccountAuthority(binding.signer, binding.assertActive, binding.signal);
+    const proposal = { accountId: '0xb9ed5b35ce20a1016f70b64e54aad7', commitment, txSummary: 'AQ==',
+      guardianEndpoint: 'https://guardian.invalid' };
+    const approve = () => authority.approve(proposal, binding.signal,
+      () => Promise.resolve(authority.signer.signCommitment(commitment)), async () => {});
+    offline = spending = true;
+    await assert.rejects(approve(), { message: /verify the wallet before signing/, cause: failure });
+    assert.equal(prompts, 0);
+    offline = false;
+    await assert.rejects(approve(), error => error === failure);
+    assert.equal(prompts, 1);
+  });
+
 for (const step of ['provider', 'signer', 'host']) {
   walletTest('a checkpoint read failure before a ' + step + ' prompt is not a wallet decision',
     async (t, { connectEvmSigner, fromEip1193, fromTypedDataSigner }) => {

@@ -6,7 +6,7 @@ import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';
 import {
   AccountConflictError, ApprovalPublicationError, PilotError, PrivateClaimUnavailableError, RecallUnavailableError,
-  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError,
 } from '../errors.ts';
 import { approvalReadError, isFreshProposal, publishApproval, readMakerApproval, type ReviewedProposal } from './local.ts';
 import { notify } from '../../notifications.ts';
@@ -190,7 +190,9 @@ export class ReviewApproval {
           this.#io.check(active);
           // A failed read during publication can follow a signature. Only
           // the wallet's pre-prompt check can rule that out for a fresh draft.
-          if (kind === 'prompt' && isFreshProposal(draft)) throw new ReviewHeightUnavailableError(proposal.id, error);
+          if (kind === 'prompt' && isFreshProposal(draft)) {
+            throw new ReviewPreflightError('review_height_unavailable', proposal.id, error);
+          }
           throw approvalReadError(draft, error);
         });
         this.#io.check(active);
@@ -269,7 +271,7 @@ export class ReviewApproval {
       // unresolved even if a later authorize() fails before its own prompt.
       if (current.signerRequested && isFreshProposal(current.draft)) {
         const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === id;
-        const unsigned = (error instanceof ReviewExpiredError || error instanceof ReviewHeightUnavailableError) &&
+        const unsigned = (error instanceof ReviewExpiredError || error instanceof ReviewPreflightError) &&
           error.unsignedProposalId === id;
         if (refused || unsigned) current.signerRequested = false;
         else current.draft.signatureUnknown = true;

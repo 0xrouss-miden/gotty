@@ -10,6 +10,7 @@ import { createWalletClientForWalletAccount } from '@dynamic-labs-sdk/evm/viem';
 import { createWalletClient, custom, isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
+import { failWalletPreparation } from './evm/preflight.ts';
 import { AccountReadError, rpcCode } from './evm/provider.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 import { notify } from './notifications.ts';
@@ -105,10 +106,7 @@ export function fromDynamicWallet(options: {
     observeExternalAddresses(addresses);
     externalLifetime.signal.throwIfAborted();
   }
-  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) {
-    const check = () => { signal.throwIfAborted(); assertActive(); };
-    check();
-    let signature;
+  async function prepareSignature(data: TypedDataDefinition, signal: AbortSignal, check: () => void) {
     if (embedded) {
       const scope = TokenScope.Walletsign, requestedScopes = [scope];
       await verifyEmbeddedSignature(await checkStepUpAuth({ scope }, client), {
@@ -124,23 +122,32 @@ export function fromDynamicWallet(options: {
       });
       check();
       embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
-      if (beforePrompt) await beforePrompt();
-      check();
-      signature = await embeddedClient.signTypedData(data);
-    } else {
-      await checkExternalAddress(signal);
-      const provider = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client);
-      if (!isEvmWalletProvider(provider) || !provider.request) {
-        throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
-      }
-      // Guardian signs Miden requests off-chain, independent of the wallet's active EVM network.
-      const walletClient = createWalletClient({
-        account: address,
-        transport: custom({ request: provider.request.bind(provider) }),
-      });
-      if (beforePrompt) await beforePrompt();
-      check();
-      signature = await walletClient.signTypedData(data);
+      const signer = embeddedClient;
+      return () => signer.signTypedData(data);
+    }
+    await checkExternalAddress(signal);
+    const provider = getWalletProviderFromWalletAccount({ walletAccount: wallet }, client);
+    if (!isEvmWalletProvider(provider) || !provider.request) {
+      throw new PilotError('Use an EVM wallet that supports EIP-712 signing.');
+    }
+    // Guardian signs Miden requests off-chain, independent of the wallet's active EVM network.
+    const walletClient = createWalletClient({
+      account: address,
+      transport: custom({ request: provider.request.bind(provider) }),
+    });
+    return () => walletClient.signTypedData(data);
+  }
+  async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: () => Promise<void>) {
+    const check = () => { signal.throwIfAborted(); assertActive(); };
+    check();
+    const sign = await prepareSignature(data, signal, check).catch((error: unknown) => {
+      if (!beforePrompt || error instanceof UserRejectedError) throw error;
+      return failWalletPreparation(error);
+    });
+    if (beforePrompt) await beforePrompt();
+    check();
+    const signature = await sign();
+    if (!embedded) {
       check();
       await checkExternalAddress(signal);
     }

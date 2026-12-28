@@ -1,6 +1,6 @@
 import { PilotError, type MidenSession, type OperationHandle, type ProvingMode, type Review } from '@gotty/miden';
 import {
-  ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError, SpendingSignatureRejectedError,
+  ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError,
 } from '@gotty/miden/miden/errors';
 import { mergeOperationHandle, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, savedExecution } from '../operation-store.ts';
@@ -184,7 +184,7 @@ export async function claimCheckpoint(wallet: Pick<MidenSession<ProvingMode>, 'i
     },
     async reject(error: unknown) {
       const refused = error instanceof SpendingSignatureRejectedError && error.proposalId === operation.proposalId;
-      const unsigned = (error instanceof ReviewCanceledError || error instanceof ReviewHeightUnavailableError ||
+      const unsigned = (error instanceof ReviewCanceledError || error instanceof ReviewPreflightError ||
         (error instanceof ReviewExpiredError && error.code === 'review_expired')) && error.unsignedProposalId === operation.proposalId;
       if (!operation.txId && (refused || unsigned)) {
         // The SDK saves the review before its initial sync. Expiry there

@@ -254,6 +254,28 @@ test('a failed pre-signing height check lets the user review the claim again aft
   assert.deepEqual(await prompts(), ['claim']);
 });
 
+test('only an account read failure before signing lets the user review a funded claim again', async t => {
+  const { page, key, button, prompts, seed } = await savedArcFixture(t);
+  await seed(JSON.stringify(delivered));
+  for (const stage of ['before', 'after']) {
+    await page.evaluate(stage => { window.signing.walletCheck = stage; }, stage);
+    await button('Review claim').click();
+    await button('Authorize with wallet').click();
+    const message = stage === 'before' ? /verify the wallet before signing/ : /read the accounts/;
+    await page.getByRole('alert').filter({ hasText: message }).waitFor();
+    const reserved = await page.evaluate(key => Object.keys(localStorage).some(id => id.startsWith(key + '/claim/')), key);
+    assert.equal(reserved, stage === 'after');
+    assert.deepEqual(await prompts(), stage === 'before' ? [] : ['claim']);
+    assert.equal(await page.evaluate(() => window.signing.submissions), 0);
+    await page.reload();
+    await button('Connect to Miden').click();
+    await button('View deposit').click();
+  }
+  await page.getByText(/Checking the original claim/).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.deepEqual(await prompts(), ['claim']);
+});
+
 test('a different claim reservation during Dynamic verification stops the spending signature', async t => {
   const { page, key, button, prompts, seed, challenge, sign } = await savedArcFixture(t, true);
   await seed(JSON.stringify(delivered));

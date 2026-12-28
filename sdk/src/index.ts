@@ -13,7 +13,7 @@ export {
 export {
   AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianCompatibilityError,
   GuardianSessionEndedError, GuardianUnavailableError, InsufficientBalanceError, LocalProverUnavailableError, PilotError,
-  PrivateClaimUnavailableError, RecallUnavailableError, ReviewCanceledError, ReviewExpiredError, ReviewHeightUnavailableError,
+  PrivateClaimUnavailableError, RecallUnavailableError, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError,
   SpendingSignatureRejectedError, WalletRequestError,
 } from './miden/errors.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
