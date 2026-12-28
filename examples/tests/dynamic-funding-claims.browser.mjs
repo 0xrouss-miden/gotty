@@ -319,6 +319,30 @@ test('a different claim reservation during Dynamic verification stops the spendi
   assert.deepEqual(await prompts(), []);
 });
 
+for (const delayed of [false, true]) {
+  test('a claim error arriving ' + (delayed ? 'after' : 'before') + ' another tab archives belongs only to that note', async t => {
+    const { page, button, dialog, prompts } = await deliveredClaim(t);
+    await page.evaluate(delayed => { window.signing.consumed = true; window.signing.delayClaimReview = delayed; }, delayed);
+    await button('Review claim').click();
+    if (delayed) await page.waitForFunction(() => window.signing.finishClaimReview);
+    else await dialog.getByText(/This note has already been claimed/).waitFor();
+
+    const other = await page.context().newPage();
+    const click = name => other.getByRole('button', { name, exact: true }).click();
+    await other.goto(page.url());
+    await click('Connect to Miden');
+    await click('View deposit');
+    await click('Archive transfer');
+    await click('Confirm archive');
+    const amount = dialog.getByLabel('Amount (USDC)');
+    await amount.waitFor();
+    if (delayed) await page.evaluate(() => window.signing.finishClaimReview());
+    await amount.fill('1');
+    assert.equal(await dialog.getByRole('alert').count(), 0);
+    assert.deepEqual(await prompts(), []);
+  });
+}
+
 test('a failed claim does not mask a new deposit error in the same dialog', async t => {
   const { page, button, dialog, prompts, archive } = await deliveredClaim(t);
   await page.evaluate(() => { window.signing.consumed = true; });

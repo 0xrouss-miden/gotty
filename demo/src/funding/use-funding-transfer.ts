@@ -22,12 +22,12 @@ export type FundingOptions = {
   history?: readonly HistoryEntry[];
   close: () => void;
   clearError: () => void;
-  claim: (noteId: string, amount: bigint, faucetId: string) => void;
+  claim: (noteId: string, amount: bigint, faucetId: string, showError: (message: string) => void) => void;
 };
 
 export type GasReview = { fee: bigint; finish: (approved: boolean) => void };
 type FailureContext = { submission?: FundingRecord; hashRecovery?: boolean };
-type FundingFailure = FailureContext & { message: string; access?: FundingAccessRequired };
+type FundingFailure = FailureContext & { message: string; access?: FundingAccessRequired; claimNoteId?: string };
 
 function sourceAmount(input: string, route: FundingRoute) {
   const decimals = route.provider === 'agglayer' ? route.destinationDecimals : route.decimals;
@@ -201,7 +201,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     const { noteId } = status;
     const review = () => {
       setFailure(undefined);
-      claim(noteId, BigInt(transfer.output), route.faucetId);
+      claim(noteId, BigInt(transfer.output), route.faucetId, message => setFailure({ message, claimNoteId: noteId }));
     };
     if (status.step === 'delivered') review();
     else if (status.step === 'retryClaim') {
@@ -233,9 +233,11 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   }
 
   const access = failure?.access;
+  // Preparation can finish after a different tab archives or replaces the note.
+  const message = failure?.claimNoteId && failure.claimNoteId !== status?.noteId ? undefined : failure?.message;
   return {
     route, status, pending, feeMissing, editable, terminal, gas, busy, disabled: Boolean(busy || paused),
-    checkError, failure: failure?.message, archiveTarget, archived,
+    checkError, failure: message, archiveTarget, archived,
     review, submit, recover, reviewClaim, finish, archive,
     selectRoute(id: string) { select(id); clearFailure(); },
     check() {

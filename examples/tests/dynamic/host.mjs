@@ -234,6 +234,7 @@ export async function connectMiden({ wallet, proving, signal, onProgress, onOper
         faucetId, feeFaucetId: tokenId, fee: 126n, expiresAt: 130 };
     },
     async prepareClaim(noteId, options) {
+      if (scenario.delayClaimReview) await hold('finishClaimReview');
       if (scenario.consumed) throw new PilotError('This note has already been claimed.');
       if (eth && options?.faucetId !== ethIssuer) throw new Error('Unexpected note issuer');
       if (scenario.expiredReview) throw new Error('Authorization expired: private fixture');

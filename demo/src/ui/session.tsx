@@ -219,14 +219,15 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     if (expected.some(candidate => !available.some(wallet => sameWallet(wallet, candidate)))) clearWallet();
   }, [walletAccounts, user.verifiedCredentials, verifiedWallets, reconnect, prompt, clearWallet]);
 
-  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: TransactionStage) => {
+  const report = useCallback((failure: unknown, fallback: string | typeof describeConnectionError, context?: TransactionStage,
+    showError: (message: string) => void = setError) => {
     if (failure instanceof DOMException && failure.name === 'AbortError') return;
     const key = (activeStage.current && labels[activeStage.current].replace(/…$/, '')) || 'Operation';
     metrics.errors[key] = (metrics.errors[key] ?? 0) + 1;
     const guidance = activeStage.current === 'dynamicProfile'
       ? 'Dynamic could not load your verified wallets. Check your connection. If this continues, sign out and sign in again with the same account.'
       : undefined;
-    setError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
+    showError(typeof fallback === 'string' ? describeError(failure, fallback, context) : fallback(failure, key, guidance));
   }, [metrics]);
 
   function requestInput<T>(lifetime: AbortSignal, makePrompt: (finish: (value: T) => void, cancel: () => void) => WalletPrompt,
@@ -497,7 +498,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
     }
   }
 
-  async function prepare(action: (connected: MidenSession<ProvingMode>) => Promise<Review>) {
+  async function prepare(action: (connected: MidenSession<ProvingMode>) => Promise<Review>, showError?: (message: string) => void) {
     const current = binding.current;
     if (!wallet || current?.wallet !== wallet || activeStage.current) return;
     changeStage('prepare');
@@ -509,7 +510,7 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
       setReview(prepared);
       setPanel(undefined);
     } catch (failure) {
-      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'prepare');
+      if (binding.current === current) report(failure, 'Unable to prepare the transaction. Refresh your balance and try again.', 'prepare', showError);
     } finally { if (binding.current === current) changeStage(); }
   }
 
