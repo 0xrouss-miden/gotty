@@ -1,7 +1,7 @@
 import { Eip712Signer, type Eip1193SignerProvider } from '@openzeppelin/miden-multisig-client';
 import type { RequestAuthPayload } from '@openzeppelin/guardian-client';
 import type { Address, TypedDataDefinition } from 'viem';
-import type { PromptCheck } from './preflight.ts';
+import type { PromptCheck } from './prompt.ts';
 import type { SignTypedData } from './types.ts';
 
 // Both entry points load this module on demand. Naming the two dependencies here

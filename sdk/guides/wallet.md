@@ -84,6 +84,8 @@ const session = await connectMiden({ wallet, signal: lifetime.signal })
 
 You can also pass a class instance to `fromTypedDataSigner`. The SDK binds its `signTypedData`, `assertActive` and `subscribeDisconnect` methods to the instance. Standalone callbacks work too.
 
+Request one signature per callback. If the wallet loses its reply, return the failure to the app and check the original operation before offering another prompt. Forwarding a `WalletRequestError` from a fallback wallet cannot establish that the first wallet declined.
+
 Guardian supplies the domain, types and message. The wallet must produce a recoverable ECDSA signature for the selected address. The callback receives an `AbortSignal` as its second argument. Dismiss your signing UI when it aborts. For a payment this includes cancellation of that specific review. The SDK discards a signature returned after cancellation. Apps that already use a Guardian multisig client can call `connectEvmSigner({ wallet, signal })` and pass the returned `signer` to that client. Call the binding's `close()` on teardown. [Guardian EIP-712 signer](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/signers/ledger.ts)
 
 The callback can return a hex signature typed as a JavaScript `string`, as ethers v6 does. The SDK verifies that it signs the requested payload with the selected key. Ethers derives `EIP712Domain` from its separate `domain` argument. Pass the application types and message to its signer as shown in the tested adapter. [ethers v6 adapter](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/ethersWallet.ts) · [ethers signer API](https://docs.ethers.org/v6/api/providers/#Signer-signTypedData)
@@ -248,7 +250,7 @@ Supply `onStepUp` for embedded wallets that require additional verification. The
 
 Gotty uses Dynamic’s preferred supported method, falling back to the first supported credential. The signature waits for a successful `verify` and the end of the dialog. Canceling the request or closing the dialog expires the challenge callbacks. The optional `onSignature` callback observes completed signatures. The SDK reports errors from that callback separately and keeps the signature.
 
-For external accounts, the adapter subscribes to Dynamic's account and disconnection events and checks the selected address before and after each signature. An observed loss closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
+For external accounts, the adapter subscribes to Dynamic's account, provider and disconnection events. It checks the selected address before and after each signature. Losing access to the account, removing the provider or replacing it under the same key closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
 
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/README.md#testnet-evidence)
 

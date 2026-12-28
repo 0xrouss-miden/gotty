@@ -1,6 +1,6 @@
 import type { TypedDataDefinition } from 'viem';
 import { PilotError, WalletRequestError } from '../miden/errors.ts';
-import { failWalletPreparation, type PromptCheck, WalletPreparationError } from './preflight.ts';
+import { failWalletPreparation, type PromptCheck, WalletPreparationError } from './prompt.ts';
 import type { ProviderWallet, WalletRequest } from './types.ts';
 
 // A read can be refused even after signing. It says nothing about the spending decision.
@@ -15,7 +15,8 @@ export function rpcCode(error: unknown, mobileMetaMask = false): number | 'ACTIO
   let cause = error;
   for (let depth = 0; depth < 8 && typeof cause === 'object' && cause !== null; depth++) {
     const name = 'name' in cause ? cause.name : undefined;
-    if (cause instanceof AccountReadError || cause instanceof WalletPreparationError || name === 'AbortError') return;
+    if (cause instanceof AccountReadError || cause instanceof WalletPreparationError ||
+        cause instanceof WalletRequestError || name === 'AbortError') return;
     const inner = 'cause' in cause ? cause.cause : undefined;
     if ('code' in cause) {
       const { code } = cause;
@@ -46,10 +47,10 @@ export function rpcCode(error: unknown, mobileMetaMask = false): number | 'ACTIO
   }
 }
 
-export function failWalletRequest(error: unknown, code: ReturnType<typeof rpcCode>): never {
-  if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
-  if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
-  throw error;
+export function walletRequestError(error: unknown, code: ReturnType<typeof rpcCode>) {
+  if (code === 4001 || code === 'ACTION_REJECTED') return new WalletRequestError('wallet_request_rejected', code, error);
+  if (code === 4200 || code === -32601) return new WalletRequestError('wallet_method_unsupported', code, error);
+  return error;
 }
 
 export function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void, assertActive: () => void) {

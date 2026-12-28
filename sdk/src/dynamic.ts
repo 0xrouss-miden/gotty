@@ -9,7 +9,7 @@ import { isAddress, type TypedDataDefinition } from 'viem';
 import { fromTypedDataSigner } from './evm.ts';
 import { bindDynamicProvider } from './evm/dynamic-provider.ts';
 import { verifyEmbeddedSignature, type StepUpChallenge } from './evm/dynamic-step-up.ts';
-import { failWalletPreparation, type PromptCheck, reportsPrompt } from './evm/preflight.ts';
+import { failWalletPreparation, type PromptCheck, reportsPrompt } from './evm/prompt.ts';
 import { PilotError, WalletRequestError } from './miden/errors.ts';
 import { notify } from './notifications.ts';
 
@@ -52,7 +52,7 @@ export function fromDynamicWallet(options: {
   const address = wallet.address;
   const external = isWaasWalletAccount({ walletAccount: wallet }) ? undefined : bindDynamicProvider(client, wallet);
   function assertActive() {
-    external?.signal.throwIfAborted();
+    external?.assertActive();
     if (requireDynamicUser(client, userId).sessionId !== login) {
       throw new DOMException('Your Dynamic session changed.', 'AbortError');
     }

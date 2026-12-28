@@ -1,6 +1,6 @@
 import { isAddress, isHex, type TypedDataDefinition } from 'viem';
-import { bindProvider, failWalletRequest, rpcCode } from './evm/provider.ts';
-import { reportsPrompt, type PromptCheck } from './evm/preflight.ts';
+import { bindProvider, rpcCode, walletRequestError } from './evm/provider.ts';
+import { reportsPrompt, type PromptCheck, WalletPromptRefusedError } from './evm/prompt.ts';
 import type { EvmSignerSession, EvmWallet, ProviderWallet, TypedDataWallet } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
 import { WalletRequestError } from './miden/errors.ts';
@@ -66,6 +66,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       else signal.addEventListener('abort', unsubscribe, { once: true });
       signal.throwIfAborted();
     }
+    const reportsOwnPrompt = 'signTypedData' in wallet && reportsPrompt.has(wallet.signTypedData);
     const sign = 'provider' in wallet
       ? bindProvider(wallet, signal, disconnect, assertActive)
       : async (data: TypedDataDefinition, active: AbortSignal, beforePrompt?: PromptCheck) => {
@@ -73,7 +74,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
         active.throwIfAborted();
         assertActive();
         const request = wallet.signTypedData;
-        if (!reportsPrompt.has(request)) beforePrompt?.onPrompt?.();
+        if (!reportsOwnPrompt) beforePrompt?.onPrompt?.();
         return request.call(wallet, data, active, beforePrompt);
       };
     const signTypedData = async (data: TypedDataDefinition, operation?: AbortSignal, beforePrompt?: PromptCheck) => {
@@ -81,7 +82,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       const check: PromptCheck | undefined = beforePrompt && (async () => {
         try { await beforePrompt(); }
         catch (error) {
-          if (rpcCode(error) === undefined) throw error;
+          if (!(error instanceof WalletRequestError) && rpcCode(error) === undefined) throw error;
           throw new PromptCheckError(error);
         }
       });
@@ -93,13 +94,19 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       } catch (error) {
         active.throwIfAborted();
         if (error instanceof PromptCheckError) throw error.reason;
-        if (error instanceof WalletRequestError) throw error;
+        // A host can forward another connector's refusal after an earlier
+        // request lost its reply. Only normalize a direct wallet decision.
+        if (error instanceof WalletRequestError && !reportsOwnPrompt) throw error;
         const code = rpcCode(error);
         if (code === 4900) {
           disconnect();
           throw signal.reason;
         }
-        failWalletRequest(error, code);
+        const failure = walletRequestError(error, code);
+        if (check?.onPrompt && failure instanceof WalletRequestError && failure.code === 'wallet_request_rejected') {
+          throw new WalletPromptRefusedError(failure);
+        }
+        throw failure;
       }
     };
     const checkWallet = async () => {

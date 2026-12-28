@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getCore } from '@dynamic-labs-sdk/client/core';
+import { getCore, getWalletProviderRegistry, WalletProviderPriority } from '@dynamic-labs-sdk/client/core';
 import { BaseError, InternalRpcError, UnknownRpcError } from 'viem';
 import { fromDynamicWallet, verifiedEvmWallets } from '../src/dynamic.ts';
 import { bindEvmWallet } from '../src/evm.ts';
@@ -72,6 +72,43 @@ test('Dynamic provider events end the selected wallet binding while its login cr
     assert.throws(active.assertActive, { name: 'AbortError' });
     assert.equal(events.listenerCount('accountsChanged') + events.listenerCount('disconnected'), 0);
   }
+});
+
+for (const change of ['removed', 'replaced']) {
+  test('a Dynamic provider ' + change + ' during an account read cannot receive the signature request', async t => {
+    const { client, connect, events, provider, state } = dynamicWallet(true);
+    const registry = getWalletProviderRegistry(client);
+    const first = await connect();
+    const other = await connect();
+    t.after(() => { first.close(); other.close(); });
+    const register = (key: string) => registry.register({
+      walletProvider: { ...provider, key }, priority: WalletProviderPriority.WALLET_SELF_ANNOUNCEMENT_STANDARD,
+    });
+    register('another-wallet');
+    first.assertActive();
+    const signed = t.mock.fn();
+    state.afterSignature = signed;
+    state.read = async () => {
+      if (change === 'removed') registry.unregister(provider.key);
+      else register(provider.key);
+      return state.addresses;
+    };
+    await assert.rejects(async () => first.signer.signCommitment(commitment), { name: 'AbortError' });
+    assert.equal(signed.mock.callCount(), 0);
+    assert.ok(first.signal.aborted && other.signal.aborted);
+    assert.equal(events.listenerCount('accountsChanged') + events.listenerCount('disconnected'), 0);
+  });
+}
+
+test('closing a sibling leaves an eventless wallet subscribed to Dynamic provider changes', async t => {
+  const { client, connect, provider } = dynamicWallet(false);
+  const first = await connect();
+  const active = await connect();
+  t.after(() => active.close());
+  first.close();
+  active.assertActive();
+  getWalletProviderRegistry(client).unregister(provider.key);
+  assert.ok(active.signal.aborted);
 });
 
 test('a Dynamic wallet without events can retry a read error but a verified account loss closes every binding', async () => {

@@ -1,7 +1,7 @@
 import { TransactionRequest, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
-import { WalletPreparationError } from '../../evm/preflight.ts';
+import { WalletPreparationError } from '../../evm/prompt.ts';
 import { whileActive } from '../../lifetime.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
 import { guardGuardianDispatch, guardGuardianExecution } from '../guardian/client-compat.ts';

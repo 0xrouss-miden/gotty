@@ -9,7 +9,8 @@ import {
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
-import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError, WalletRequestError } from '../errors.ts';
+import { WalletPromptRefusedError } from '../../evm/prompt.ts';
+import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError } from '../errors.ts';
 import { expectedNoteFile, storeAuthenticatedNote, verifyPrivateInclusion } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
@@ -254,8 +255,9 @@ export async function publishApproval(draft: ReviewedProposal, account: Multisig
       check();
       // Only a refusal of this fresh, offline approval rules out an earlier Guardian write.
       // Session authentication and retries may be refused after the spending signature reached Guardian.
-      if (isFreshProposal(draft) && error instanceof WalletRequestError && error.code === 'wallet_request_rejected') {
-        throw new SpendingSignatureRejectedError(proposal.id, error);
+      if (error instanceof WalletPromptRefusedError) {
+        if (isFreshProposal(draft)) throw new SpendingSignatureRejectedError(proposal.id, error.cause);
+        throw error.cause;
       }
       throw error;
     }

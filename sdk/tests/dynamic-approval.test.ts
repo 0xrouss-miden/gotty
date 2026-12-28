@@ -5,8 +5,8 @@ import { getCore } from '@dynamic-labs-sdk/client/core';
 import { RpcClient } from '@miden-sdk/miden-sdk';
 import { UnknownRpcError, UserRejectedRequestError } from 'viem';
 import {
-  connectEvmSigner, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, SpendingSignatureRejectedError, WalletRequestError,
-  type EvmWallet,
+  connectEvmSigner, fromTypedDataSigner, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError,
+  SpendingSignatureRejectedError, WalletRequestError, type EvmWallet,
 } from '@gotty/miden';
 import { fromDynamicWallet, verifiedEvmWallets } from '@gotty/miden/dynamic';
 import type { AccountSigner } from '../src/miden/guardian/authority.ts';
@@ -98,6 +98,40 @@ test('only the initial Dynamic account read can identify an unsigned claim', asy
   }
 });
 
+test('a missing Dynamic signing method stops a fresh review before the wallet prompt', async t => {
+  const { session, state, provider, post, prepare } = await dynamicClaim(t);
+  const writes = post.mock.callCount();
+  const review = await prepare();
+  const signed = t.mock.fn();
+  state.afterSignature = signed;
+  delete provider.request;
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof ReviewPreflightError);
+    assert.equal(error.code, 'review_wallet_unavailable');
+    assert.equal(error.unsignedProposalId, review.id);
+    assert.ok(error.cause instanceof Error && error.cause.message.includes('EIP-712'));
+    return true;
+  });
+  assert.equal(signed.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+test('a wallet refusal from a host checkpoint is not a spending decision', async t => {
+  const { session, state, post, prepare } = await dynamicClaim(t);
+  const writes = post.mock.callCount();
+  const review = await prepare();
+  let connectionChecked = false;
+  state.read = async () => { connectionChecked = true; return state.addresses; };
+  const signed = t.mock.fn();
+  state.afterSignature = signed;
+  const refusal = new WalletRequestError('wallet_request_rejected', 4001, new Error('Other request'));
+  await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+    if (connectionChecked) throw refusal;
+  }), error => error === refusal);
+  assert.equal(signed.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
 test('only a refusal defined by the selected Dynamic provider releases an unsigned claim', async t => {
   const { session, state, provider, post, prepare } = await dynamicClaim(t);
   const writes = post.mock.callCount();
@@ -187,20 +221,56 @@ for (const delegated of [false, true]) {
   });
 }
 
-for (const failure of ['account read', 'refusal']) {
+test('a typed-data adapter forwarding a fallback refusal preserves the unresolved first signature', async t => {
+  const { client, state, address } = createDynamicProvider();
+  const dynamic = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
+  assert.ok('signTypedData' in dynamic);
+  const request = dynamic.signTypedData;
+  const wallet = fromTypedDataSigner({ address, async signTypedData(data, signal, check) {
+    if (data.primaryType !== 'MidenTransaction') return request(data, signal, check);
+    await check?.();
+    await request(data, signal);
+    state.signError = Object.assign(new Error('Fallback declined'), { code: 4001 });
+    return request(data, signal);
+  } });
+  const { session, header, post, prepare } = await claimWithWallet(t, wallet);
+  const writes = post.mock.callCount();
+  const signed = t.mock.fn();
+  state.afterSignature = signed;
+  const review = await prepare();
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof WalletRequestError && !(error instanceof SpendingSignatureRejectedError));
+    assert.equal(error.providerCode, 4001);
+    return true;
+  });
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) =>
+    block === undefined ? { blockNum: () => review.expiresAt } : header);
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof ReviewExpiredError && !('unsignedProposalId' in error));
+    return true;
+  });
+  assert.equal(signed.mock.callCount(), 1);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+for (const failure of ['account read', 'refusal', 'refusal with a wrapped check', 'refusal without a check']) {
   test('a delegated Dynamic ' + failure + ' cannot clear a signature lost in the same authorization', async t => {
     let delegatedAgain = false;
-    const { session, state, post, prepare, header } = await dynamicClaim(t, sign => async (...args) => {
-      await sign(...args);
+    const { session, state, post, prepare, header } = await dynamicClaim(t, sign => async (id, signal, check) => {
+      assert.ok(check);
+      await check();
+      await sign(id, signal);
       // The wrapper loses the first result and delegates again. The second
       // request cannot establish what happened to the first signature.
       delegatedAgain = true;
-      return sign(...args);
+      if (failure === 'refusal with a wrapped check') return sign(id, signal, () => check());
+      if (failure === 'refusal without a check') return sign(id, signal);
+      return sign(id, signal, check);
     });
     const writes = post.mock.callCount();
     const review = await prepare();
     const signed = t.mock.fn(() => {
-      if (failure === 'refusal') state.signError = Object.assign(new Error('Declined'), { code: 4001 });
+      if (failure !== 'account read') state.signError = Object.assign(new Error('Declined'), { code: 4001 });
     });
     state.afterSignature = signed;
     state.read = async () => {
@@ -209,7 +279,7 @@ for (const failure of ['account read', 'refusal']) {
     };
     await assert.rejects(session.authorize(review.id), error => {
       assert.ok(error instanceof Error && !('unsignedProposalId' in error));
-      if (failure === 'refusal') {
+      if (failure !== 'account read') {
         assert.ok(error instanceof WalletRequestError && !(error instanceof SpendingSignatureRejectedError));
       } else assert.match(error.message, /Could not read the accounts/);
       return true;

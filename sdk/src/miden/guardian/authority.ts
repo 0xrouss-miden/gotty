@@ -1,12 +1,12 @@
 import type { MidenClient } from '@miden-sdk/miden-sdk';
 import type { ProposalToSign, RequestAuthPayload, SessionEndReason, SignContext, Signer } from '@openzeppelin/guardian-client';
-import { reportsPrompt, type PromptCheck } from '../../evm/preflight.ts';
+import { reportsPrompt, type PromptCheck } from '../../evm/prompt.ts';
 import { whileActive } from '../../lifetime.ts';
 import { GuardianSessionEndedError, PilotError } from '../errors.ts';
 
 export type AccountSigner = Signer & {
   bindAccountKey?(client: MidenClient, accountId: string): Promise<void>;
-  signCommitmentWithSignal?(id: string, signal: AbortSignal, beforePrompt?: PromptCheck): Promise<string>;
+  signCommitmentWithSignal?(id: string, signal: AbortSignal, beforePrompt?: () => Promise<void>): Promise<string>;
   signRequestWithSignal?(id: string, timestamp: number, payload: RequestAuthPayload, signal: AbortSignal, context?: SignContext): Promise<string>;
 };
 
@@ -53,10 +53,10 @@ export function createAccountAuthority(source: AccountSigner, assertHost: () => 
     }
     operation.throwIfAborted();
     const sign = (recheck?: PromptCheck) => {
-      // A custom signer may pass the check to another SDK connector. Keep
-      // reporting those requests as well as the original handoff.
-      if (recheck) recheck.onPrompt = onPrompt;
-      if (!recheck || signProposal || !reportsPrompt.has(commitmentSigner)) onPrompt?.();
+      // Only a known connector reports its own prompt. A custom Guardian
+      // signer can wrap or omit the check when delegating to another wallet.
+      if (recheck && !signProposal && reportsPrompt.has(commitmentSigner)) recheck.onPrompt = onPrompt;
+      else onPrompt?.();
       return signProposal ? signProposal({ ...proposal }) : signCommitment(id, operation, recheck);
     };
     if (!beforeSign) return whileActive(operation, sign);
