@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connectEvmSigner, fromTypedDataSigner, WalletRequestError } from '@gotty/miden';
 import { BaseError, InternalRpcError, UnknownRpcError, UserRejectedRequestError } from 'viem';
+import { buildRequest } from 'viem/utils';
 import { isUnknownChain, walletErrorCode } from '../../demo/src/wallet-errors.ts';
 
 // Funding uses the provider directly. Claims use the installed SDK.
@@ -9,7 +10,10 @@ import { isUnknownChain, walletErrorCode } from '../../demo/src/wallet-errors.ts
 test('the demo and packaged signer agree on nested wallet refusals', async () => {
   for (const code of [4001, 5000]) {
     const raw = Object.assign(new Error('Wallet call failed'), { code });
-    const wrapped = new UserRejectedRequestError(raw);
+    // Let the installed viem version normalize both provider codes.
+    const request = buildRequest(async () => { throw raw; }, { retryCount: 0 });
+    const wrapped = await request({ method: 'eth_signTypedData_v4' }).catch(error => error);
+    assert.ok(wrapped instanceof UserRejectedRequestError);
     for (const failure of [raw, wrapped, new UserRejectedRequestError(wrapped),
       new BaseError('Wallet request', { cause: wrapped }), new UnknownRpcError(wrapped), new InternalRpcError(wrapped)]) {
       const wallet = fromTypedDataSigner({
