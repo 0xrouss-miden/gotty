@@ -11,20 +11,23 @@ Mount this handler at `POST /api/near` behind host authentication and rate limit
 ```ts
 import { createNearHandler } from '@gotty/bridge/near/server';
 
-export const POST = createNearHandler({ apiKey: process.env.NEAR_API_KEY! });
+const apiKey = process.env['NEAR_API_KEY'];
+if (!apiKey) throw new Error('Configure NEAR_API_KEY on the server.');
+
+export const POST = createNearHandler({ apiKey });
 ```
 
 The handler accepts quote, status and deposit notification requests. It derives mainnet assets from the pinned routes and sends only the required fields to 1Click. Client and server verify executable quotes with the official SDK's manager key. The server requires the exact deadline it requested. The client limits the funding window to ten minutes or an earlier provider deadline. Bitcoin uses a one-hour request deadline to allow for mining. Tracking remains available after expiry.
 
 ## Review and fund once
 
-Bind the bridge to the selected source wallet and a checksummed `mm1…` address, optionally with the basic wallet suffix `_qr7qqq9wr6w`. The client validates the account with the Miden SDK before requesting a quote and before funding. Abort the session on wallet or recipient changes and on logout. Use a new instance and signal on reconnect.
+Pass the selected source wallet address as `owner.sender`. Set `owner.recipient` to a checksummed `mm1…` address, optionally with the basic wallet suffix `_qr7qqq9wr6w`. The client validates the account with the Miden SDK before requesting a quote and before funding. Abort the session on wallet or recipient changes and on logout. Use a new instance and signal on reconnect.
 
 ```ts
-import { createNearBridge, type NearSubmission, type NearTransfer } from '@gotty/bridge/near';
+import { createNearBridge, type NearOwner, type NearSubmission, type NearTransfer } from '@gotty/bridge/near';
 
 export async function fund(
-  owner: { sender: string; recipient: string },
+  owner: NearOwner,
   insert: (draft: NearTransfer) => Promise<void>,
   submission: NearSubmission,
 ) {
@@ -54,18 +57,27 @@ Use integer source base units. This example requests an executable quote for 5 U
 
 ## Recover after a lost reply
 
-Reload the original record after a failure, even if `submit` threw. Never repeat a spending prompt for an attempted record. Check the original status and preserve a recovered hash using the same compare-and-replace callback.
+Reload the original record after a failure, even if `submit` threw. Pass the parsed JSON value and the same account pair to `resume`. Never repeat a spending prompt for an attempted record. Check the original status and preserve a recovered hash using the same compare-and-replace callback.
 
 On reconnect, `parse` recognizes the same Miden account with or without the basic wallet suffix. Bitcoin Bech32 and Bech32m addresses can be all lowercase or all uppercase. Base58 addresses are case-sensitive. Keep the original address strings in storage so the receipt still matches its signed quote.
 
 A device clock more than 30 seconds behind the quote prevents a new deposit. The saved receipt and its source hash remain readable. Correct the clock before checking the provider’s latest status.
 
 ```ts
-const bridge = createNearBridge({ sender, recipient });
-const previous = bridge.parse(storedJsonValue);
-const status = await bridge.check(previous, signal);
-if (status.transfer.sourceHash !== previous.sourceHash) {
-  await save(status.transfer, previous);
+import { createNearBridge, type NearOwner, type NearSubmission } from '@gotty/bridge/near';
+
+export async function resume(
+  owner: NearOwner,
+  storedJsonValue: unknown,
+  host: Pick<NearSubmission, 'signal' | 'save'>,
+) {
+  const bridge = createNearBridge(owner);
+  const previous = bridge.parse(storedJsonValue);
+  const status = await bridge.check(previous, host.signal);
+  if (status.transfer.sourceHash !== previous.sourceHash) {
+    await host.save(status.transfer, previous);
+  }
+  return status;
 }
 ```
 
