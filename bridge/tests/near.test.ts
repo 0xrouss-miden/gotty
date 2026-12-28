@@ -31,6 +31,9 @@ test('NEAR Intents normalizes EVM transaction hashes without accepting placehold
 test('all 22 routes are distinct and EVM deposits preserve the reviewed amount in base units', async () => {
   assert.equal(nearRoutes.length, 22);
   assert.equal(new Set(nearRoutes.map(route => route.id)).size, 22);
+  // Independent of the adapter, from the portal's wallet-config/schema.ts.
+  const chainIds = { ethereum: 1, base: 8453, arbitrum: 42161, polygon: 137, robinhood: 4663 };
+  assert.equal(nearRoutes.filter(route => 'chainId' in route).length, 13);
   const sender = '0x' + '15'.repeat(20);
   const to = '0x' + '34'.repeat(20);
   for (const route of nearRoutes) {
@@ -41,7 +44,8 @@ test('all 22 routes are distinct and EVM deposits preserve the reviewed amount i
     const plan = await depositPlan({ route: route.id, sender, amount, quote: { quote: { depositAddress: to } } } as NearTransfer, neverFetch, signal);
     assert.ok(Object.isFrozen(plan));
     assert.ok(plan.family === 'evm');
-    assert.equal(plan.chainId, route.chainId);
+    assert.equal(route.chainId, chainIds[route.network], route.id);
+    assert.equal(plan.chainId, chainIds[route.network], route.id);
     assert.equal(plan.from, getAddress(sender));
     if (route.symbol !== 'ETH') {
       assert.ok(route.token);
