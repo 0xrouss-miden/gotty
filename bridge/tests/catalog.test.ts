@@ -57,6 +57,14 @@ test('the route catalog owns its immutable network settings without freezing vie
       // @ts-expect-error A route's native currency is fixed, including its precision.
       chain.nativeCurrency.decimals = 6;
     }, TypeError);
+    if (chain.id === baseSepolia.id) {
+      const formatter = chain.formatters?.transaction;
+      assert.ok(formatter && typeof formatter.format === 'function');
+      assert.throws(() => {
+        // @ts-expect-error The format function stays callable but cannot be replaced.
+        formatter.format = () => ({});
+      }, TypeError);
+    }
   }
 });
 

@@ -68,7 +68,7 @@ export function freeze<T>(value: T): Frozen<T> {
     for (const child of Object.values(value)) freeze(child);
     Object.freeze(value);
   }
-  return value;
+  return value as Frozen<T>;
 }
 
 // Clock checks apply to new deposits. Restoring an existing receipt must

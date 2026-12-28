@@ -1,10 +1,12 @@
-import type { Address, Chain, ChainConfig, Hex, Transport } from 'viem';
+import type { Address, Chain, Hex, Transport } from 'viem';
 
 /** Network settings, quote terms and wallet plans contain nested records and arrays. */
-export type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+export type Frozen<T> = T extends (...args: never[]) => unknown ? T
+  : T extends object ? { readonly [K in keyof T]: Frozen<T[K]> } : T;
 
-// Keep viem's hook signatures intact while pinning the network data.
-export type FundingChain = Frozen<Omit<Chain, keyof ChainConfig>> & Readonly<ChainConfig>;
+// viem accepts a mutable tuple for this optional hook. Preserve its type
+// so the pinned settings can still be passed directly to a viem client.
+export type FundingChain = Frozen<Omit<Chain, 'prepareTransactionRequest'>> & Readonly<Pick<Chain, 'prepareTransactionRequest'>>;
 
 /** One immutable deployment, in the receive direction. Amounts are integer base units. */
 export interface FundingRoute {
