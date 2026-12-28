@@ -2,6 +2,7 @@ import {
   decodeFunctionResult, erc20Abi, formatUnits, type Hex, type PublicClient,
 } from 'viem';
 import { arcTestnet } from '../../chains.ts';
+import { Deadline } from '../../core/deadline.ts';
 import { verifyArcIssuer } from '../arc/issuer.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
@@ -10,7 +11,7 @@ import { sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
-import { activeSourceBlock, connect, deadline, quote, verifyFee } from './circle.ts';
+import { connect, quote, validateQuote, verifyFee } from './circle.ts';
 import { delivery, readBurn } from './delivery.ts';
 import { callFor, cctpAbi, cctpRoutes, executor, handler, parse, sourceFor, spender, total, type Transfer } from './terms.ts';
 
@@ -18,12 +19,18 @@ export { cctpRoutes } from './terms.ts';
 
 type Action = 'approve' | 'deposit';
 
-function details(t: Transfer) {
-  const { fee, expiry } = t.state;
+function costs(t: Transfer) {
+  return [
+    { label: 'Circle fee', value: formatUnits(BigInt(t.state.fee), 6) + ' USDC' },
+    { label: 'Total before gas', value: formatUnits(total(t), 6) + ' USDC' },
+  ];
+}
+
+function reviewDetails(t: Transfer) {
+  const { expiry } = t.state;
   const expires = expiry.mode === 'TIMESTAMP' ? new Date(expiry.expiresAt * 1000).toISOString() : 'Source block ' + expiry.expiresAtBlock;
   return [
-    { label: 'Circle fee', value: formatUnits(BigInt(fee), 6) + ' USDC' },
-    { label: 'Total before gas', value: formatUnits(total(t), 6) + ' USDC' },
+    ...costs(t),
     { label: 'Quote expires', value: expires },
     { label: 'Spender', value: spender },
   ];
@@ -53,7 +60,8 @@ async function preflight(arc: PublicClient, client: PublicClient, t: Transfer) {
 
 export function createCctpProvider(host: FundingServices = {}): FundingProvider {
   const services = captureServices(host);
-  async function inspect(client: PublicClient, t: Transfer, signal: AbortSignal, recoveredHash?: Hex): Promise<ProviderStatus> {
+  async function inspect(client: PublicClient, t: Transfer, signal: AbortSignal, deadline: Deadline,
+    recoveredHash?: Hex): Promise<ProviderStatus> {
     const { approval, deposit } = t.state;
     const pending = { transfer: t, approvalHash: approval?.hash, sourceHash: deposit?.hash, step: 'pending' as const };
     const attempt = deposit ?? approval;
@@ -74,36 +82,40 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
         message: deposit ? 'The Circle burn reverted.' : 'The USDC approval reverted.' };
       if (source) return delivery(services, signal, t, source);
     }
-    const [enough, until, block] = await Promise.all([
-      approved(client, t), deadline(services, t, signal), activeSourceBlock(client, t), verifyFee(client, t),
+    const [enough] = await Promise.all([
+      approved(client, t), validateQuote(client, services, t, signal, deadline), verifyFee(client, t),
     ]);
-    if (block === undefined || performance.now() >= until) {
+    if (deadline.expired) {
       return { ...pending, step: 'expired', message: 'Review a new Circle quote before sending.' };
     }
     if (approval && !enough) return { ...pending, step: 'expired', message: 'The allowance is too low. Review the amount and fee again.' };
-    return { ...pending, step: enough ? 'deposit' : 'approve', details: details(t),
+    return { ...pending, step: enough ? 'deposit' : 'approve', details: reviewDetails(t),
       message: enough ? 'Burn USDC and forward it through Arc to Miden.' : 'Approve the amount plus Circle’s USDC fee.' };
   }
 
   return {
     routes: cctpRoutes, parse,
     evidence(saved) {
-      const { approval, deposit, fee } = parse(saved, saved).state;
-      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash, forwardingFee: fee };
+      const t = parse(saved, saved);
+      const { approval, deposit, fee } = t.state;
+      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash,
+        forwardingFee: fee, details: costs(t) };
     },
     quote: (input, signal) => quote(services, input, signal),
     async check(saved: FundingRecord, signal, recoveredHash) {
       const t = parse(saved, saved);
-      const status = await inspect(await connect(services, sourceFor(t.route).chain, signal), t, signal, recoveredHash);
+      const client = await connect(services, sourceFor(t.route).chain, signal);
+      const status = await inspect(client, t, signal, new Deadline(), recoveredHash);
       signal.throwIfAborted();
-      return status;
+      return status.details ? status : { ...status, details: costs(t) };
     },
     async submit(saved, action, options) {
       const { signal, prepareWallet, save, send } = captureSubmission(options);
       const t = parse(saved, saved);
       if ((action !== 'approve' && action !== 'deposit') || t.state.deposit) throw new BridgeError('Check this transfer before continuing.');
       const client = await connect(services, sourceFor(t.route).chain, signal);
-      const status = await inspect(client, t, signal);
+      const deadline = new Deadline();
+      const status = await inspect(client, t, signal, deadline);
       if (status.step !== action) throw new BridgeError('Review the current Circle transfer step and fee.');
       signal.throwIfAborted();
       await validateRecipient(t.recipient);
@@ -115,29 +127,27 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
       if (action === 'approve' && (!data || !decodeFunctionResult({ abi: erc20Abi, functionName: 'approve', data }))) {
         throw new BridgeError('The source chain refused the USDC approval.');
       }
+      function checkDeadline() {
+        if (deadline.expired) throw new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
+      }
       signal.throwIfAborted();
+      checkDeadline();
       await prepareWallet(t.sender, signal, call);
       signal.throwIfAborted();
-      const expired = () => new WalletRequestDeclinedError('Circle’s quote expires too soon. Review a new quote.');
-      let until = Infinity;
+      checkDeadline();
       const checkSource = async () => {
-        const [chain, destination, enough, block, validatedUntil] = await Promise.all([
-          client.getChainId(), arc.getChainId(), approved(client, t), activeSourceBlock(client, t),
-          deadline(services, t, signal), preflight(arc, client, t), verifyFee(client, t),
+        const [chain, destination, enough, block] = await Promise.all([
+          client.getChainId(), arc.getChainId(), approved(client, t), validateQuote(client, services, t, signal, deadline),
+          preflight(arc, client, t), verifyFee(client, t),
         ]);
-        // A new block can shorten Iris's estimate while storage is pending.
-        // Never extend the window already offered to the wallet.
-        until = Math.min(until, validatedUntil);
         if (chain !== call.chainId || destination !== arcTestnet.id) throw new BridgeError('Check the Circle Testnet networks.');
         if (enough !== (action === 'deposit')) throw new BridgeError('The USDC allowance changed. Check this transfer again.');
-        if (block === undefined) throw expired();
         return block;
       };
       const afterBlock = await checkSource();
       return dispatchPrepared<FundingRecord, typeof call>(t, call, {
-        signal, save, send,
+        signal, save, send, checkDeadline,
         async recheck() { await checkSource(); },
-        checkDeadline() { if (performance.now() >= until) throw expired(); },
       }, hash => checkpoint(t, action, String(afterBlock), hash));
     },
   };

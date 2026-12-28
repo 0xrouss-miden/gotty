@@ -32,6 +32,8 @@ export interface FundingEvidence {
   readonly approvalHash?: Hex;
   /** Additional Circle forwarding fee in source base units, excluding gas. */
   readonly forwardingFee?: string;
+  /** Display terms from the saved quote, available even when a status read fails. */
+  readonly details?: readonly { label: string; value: string }[];
 }
 
 export interface FundingCall {
@@ -62,7 +64,7 @@ export type ProviderStatus = {
   /** Host-visible text must never include raw provider errors. */
   message: string;
   /** Human-readable fee and expiry terms from the verified quote. */
-  details?: readonly { label: string; value: string }[];
+  details?: FundingEvidence['details'];
   sourceHash?: Hex;
   approvalHash?: Hex;
   recoverHash?: boolean;

@@ -52,7 +52,7 @@ If the wallet adjusts an approval cap, the provider checks the token, spender an
 
 ## Resume and claim
 
-Treat `record.state` as opaque. Use `provider.evidence(record)` for the saved approval and deposit hashes. For CCTP, `forwardingFee` gives the extra USDC fee in source base units, excluding gas. A deposit attempt can exist before a wallet returns a hash. Only `check` can verify delivery.
+Treat `record.state` as opaque. Use `provider.evidence(record)` for the saved approval and deposit hashes. For CCTP, `forwardingFee` gives the extra USDC fee in source base units, excluding gas. The saved `details` show the quoted fee and total even during an outage. A deposit attempt can exist before a wallet returns a hash. Only `check` can verify delivery.
 
 The providers recheck the required action after saving the attempt and after recording a local signature’s hash. Both Circle routes verify that Arc still maps USDC to the reviewed Miden issuer. CCTP also checks its fee, forwarding availability and quote expiry. Agglayer rechecks the token and gas balances. Epoch checks the Compact deadline against Sepolia time and verifies the source token balance before funding. If a check fails, reload the saved record. An unsent attempt can return to review, while a saved hash stays with the original transfer.
 

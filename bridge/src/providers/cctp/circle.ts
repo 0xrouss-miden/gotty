@@ -1,5 +1,6 @@
 import { createPublicClient, http, isAddressEqual, pad, type Chain, type PublicClient } from 'viem';
 import { arbitrumSepolia } from '../../chains.ts';
+import { Deadline } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { prepareArcDeposit } from '../arc/terms.ts';
 import { validateRecipient } from '../../miden/note-inclusion.ts';
@@ -40,22 +41,19 @@ export async function verifyFee(client: PublicClient, t: Transfer) {
 
 // A newer source block can invalidate a previously successful Iris check.
 // On Arbitrum the RPC's L2 height and the contract's block clock differ.
-export async function activeSourceBlock(client: PublicClient, t: Transfer) {
+async function sourceWindow(client: PublicClient, t: Transfer) {
   const { expiry } = t.state;
   if (expiry.mode === 'TIMESTAMP') {
-    const block = await client.getBlock();
-    return block.timestamp + BigInt(minimumSeconds) < BigInt(expiry.expiresAt) ? block.number : undefined;
+    const { number, timestamp } = await client.getBlock();
+    return { block: number, seconds: Number(BigInt(expiry.expiresAt) - timestamp) };
   }
-  const height = await client.getBlockNumber({ cacheTime: 0 });
-  if (sourceFor(t.route).chain.id !== arbitrumSepolia.id && height >= BigInt(expiry.expiresAtBlock)) return;
-  return height;
+  const block = await client.getBlockNumber({ cacheTime: 0 });
+  const expired = sourceFor(t.route).chain.id !== arbitrumSepolia.id && block >= BigInt(expiry.expiresAtBlock);
+  return { block, seconds: expired ? 0 : Infinity };
 }
 
-// Circle checks the source-chain tip. A block time estimate and the host clock
-// cannot establish claimability. Charge validation and storage latency to the window.
-export async function deadline(services: FundingServices, t: Transfer, signal: AbortSignal) {
+async function validateWithIris(services: FundingServices, t: Transfer, signal: AbortSignal) {
   const { token, domain } = sourceFor(t.route);
-  const started = performance.now();
   const result = object(await circle(services, signal, iris + '/quote/validate/usdc/' + domain, burn(t).validation));
   const { signedQuote, feeToken, feeTotalAmount, nonce, items, failedChecks, claimable } = result;
   const { expired, secondsRemaining } = object(result.expiry);
@@ -73,9 +71,20 @@ export async function deadline(services: FundingServices, t: Transfer, signal: A
     throw new BridgeError('Circle did not validate the reviewed call, fee and expiry.');
   }
   if (claimable === false && expired === true && secondsRemaining === 0 &&
-      failedChecks.length === 1 && failedChecks[0] === 'QUOTE_EXPIRED') return -Infinity;
+      failedChecks.length === 1 && failedChecks[0] === 'QUOTE_EXPIRED') return 0;
   if (claimable !== true || expired !== false || failedChecks.length) throw new BridgeError('Circle rejected this quote.');
-  return started + (secondsRemaining - minimumSeconds) * 1000;
+  return secondsRemaining;
+}
+
+// Use the shorter window and count time spent waiting for both reads.
+// Only Iris can estimate seconds remaining for a block-based deadline.
+export async function validateQuote(client: PublicClient, services: FundingServices, t: Transfer,
+  signal: AbortSignal, deadline: Deadline) {
+  const started = performance.now();
+  const [source, remaining] = await Promise.all([sourceWindow(client, t), validateWithIris(services, t, signal)]);
+  const seconds = Math.min(source.seconds, remaining) - minimumSeconds;
+  deadline.limit(started, seconds * 1_000);
+  return source.block;
 }
 
 export async function quote(services: FundingServices, request: FundingRequest, signal: AbortSignal) {
@@ -96,8 +105,9 @@ export async function quote(services: FundingServices, request: FundingRequest, 
   const t = parse({ route, sender, recipient, amount, output: amount, state: { signedQuote, fee, expiry } }, { sender, recipient });
   const client = await connect(services, chain, signal);
   await verifyFee(client, t);
-  const [until, block] = await Promise.all([deadline(services, t, signal), activeSourceBlock(client, t)]);
+  const deadline = new Deadline();
+  await validateQuote(client, services, t, signal, deadline);
   signal.throwIfAborted();
-  if (block === undefined || performance.now() >= until) throw new BridgeError('Circle’s quote expires too soon. Request a new quote.');
+  if (deadline.expired) throw new BridgeError('Circle’s quote expires too soon. Request a new quote.');
   return t;
 }

@@ -141,21 +141,32 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
     state.calls.push(call);
     return state.calls.length === 1 ? approvalHash : depositHash;
   });
-  await dialog.getByText('0.075 USDC', { exact: true }).waitFor();
-  await dialog.getByText('1.075 USDC', { exact: true }).waitFor();
+  async function checkCosts() {
+    await dialog.getByText('0.075 USDC', { exact: true }).waitFor();
+    await dialog.getByText('1.075 USDC', { exact: true }).waitFor();
+  }
+  await checkCosts();
   await button('Approve USDC').click();
   await dialog.getByText(/Waiting for the USDC approval/).waitFor();
+  await checkCosts();
   state.approved = true;
   state.allowance = 1_075_000n;
   await reload();
   await button('Deposit USDC').click();
   await dialog.getByText(/Waiting for the Circle burn/).waitFor();
+  await checkCosts();
   state.deposited = true;
   await reload();
   await dialog.getByText(/Circle is forwarding/).waitFor();
-  Object.assign(state, { indexed: true, executed: true, attested: true });
+  await checkCosts();
+  state.offline = true;
+  await reload();
+  await dialog.getByText(/Could not verify the saved transfer/).waitFor();
+  await checkCosts();
+  Object.assign(state, { offline: false, indexed: true, executed: true, attested: true });
   await reload();
   await button('Review claim').waitFor();
+  await checkCosts();
   assert.equal(state.calls.length, 2);
 });
 

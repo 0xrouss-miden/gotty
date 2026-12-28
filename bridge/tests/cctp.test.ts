@@ -35,11 +35,17 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     assert.equal((await quote()).output, '1000000');
     const review = await check();
     assert.equal(review.step, 'approve');
-    assert.deepEqual(review.details?.map(d => d.value).slice(0, 2), ['0.075 USDC', '1.075 USDC']);
+    const costs = [
+      { label: 'Circle fee', value: '0.075 USDC' },
+      { label: 'Total before gas', value: '1.075 USDC' },
+    ];
+    assert.deepEqual(review.details?.slice(0, 2), costs);
     assert.match(review.details![2].value, index === 0 ? /Source block 800/ : /T.+Z$/);
     await assert.rejects(submit('deposit'), BridgeError);
     await submit('approve');
-    assert.equal((await check()).approvalHash, approvalHash);
+    const approving = await check();
+    assert.equal(approving.approvalHash, approvalHash);
+    assert.deepEqual(approving.details, costs);
     await assert.rejects(submit('approve'), BridgeError);
     state.approved = true;
     assert.equal((await check()).step, 'expired');
@@ -47,7 +53,7 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     assert.equal((await check()).step, 'deposit');
     await submit('deposit');
     assert.deepEqual(connect().evidence(load()), {
-      depositAttempted: true, sourceHash: depositHash, approvalHash, forwardingFee: '75000',
+      depositAttempted: true, sourceHash: depositHash, approvalHash, forwardingFee: '75000', details: costs,
     });
     assert.equal((await check()).sourceHash, depositHash);
     state.secondsRemaining = 0;
@@ -65,6 +71,7 @@ test('all three sources approve the reviewed total and burn the full amount, eve
     assert.equal(delivered.block, 75);
     assert.equal(delivered.noteId, noteId);
     assert.equal(delivered.sourceHash, depositHash);
+    assert.deepEqual(delivered.details, costs);
     assert.equal(state.validationCount, checks);
     await assert.rejects(submit('deposit'), BridgeError);
     assert.equal(state.calls.length, 2);
@@ -299,6 +306,39 @@ test('a later Circle estimate cannot extend the window offered before signing', 
       elapsed = 1_000;
       await beforeBroadcast(approvalHash);
       return assert.fail('Unexpected broadcast');
+    },
+  }), /expires/);
+  assert.deepEqual(load(), draft);
+});
+
+test('a later Circle estimate cannot restart the countdown after wallet preparation', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { quote, state, options, submit, load } = fixture();
+  state.secondsRemaining = 31;
+  const draft = await quote();
+  await assert.rejects(submit('approve', { ...options,
+    async prepareWallet() {
+      state.secondsRemaining = 120;
+      elapsed += 1_000;
+    },
+    async save() { assert.fail('Unexpected attempt'); },
+  }), /expires/);
+  assert.deepEqual(load(), draft);
+  assert.equal(state.calls.length, 0);
+});
+
+test('the source timestamp limits wallet time when Iris reports a longer window', async t => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { quote, state, options, submit, load } = fixture();
+  state.timestamp = 1_792_663_946 - 31;
+  const draft = await quote();
+  await assert.rejects(submit('approve', { ...options,
+    async send(_call, _signal, _beforeBroadcast, checkDeadline) {
+      elapsed += 1_000;
+      checkDeadline?.();
+      return assert.fail('Unexpected approval prompt');
     },
   }), /expires/);
   assert.deepEqual(load(), draft);
