@@ -225,6 +225,28 @@ test('wrapped Dynamic account failures revoke sibling bindings only on confirmed
   }
 });
 
+test('WalletConnect accepts a scoped account without a chains list and keeps lookup errors separate from refusals', async t => {
+  const { connect, provider, state, grant } = dynamicWallet(false);
+  provider.walletProviderType = 'walletConnect';
+  Object.assign(provider, { getSession: () => ({ namespaces: { eip155: { accounts: grant.accounts, methods: grant.methods } } }) });
+  const binding = await connect();
+  t.after(() => binding.close());
+  const signed = t.mock.fn();
+  state.afterSignature = signed;
+  const lookup = Object.assign(new Error('Network unavailable'), { code: 4001 });
+  const read = provider.getActiveNetworkId;
+  provider.getActiveNetworkId = async () => { throw lookup; };
+  await assert.rejects(async () => binding.signer.signCommitment(commitment), error => {
+    assert.ok(error instanceof Error && error.name !== 'WalletRequestError');
+    assert.equal(error.cause, lookup);
+    return true;
+  });
+  assert.equal(signed.mock.callCount(), 0);
+  provider.getActiveNetworkId = read;
+  assert.ok(await binding.signer.signCommitment(commitment));
+  assert.equal(signed.mock.callCount(), 1);
+});
+
 test('a refused Dynamic signature leaves another connection to the same wallet usable', async t => {
   const { connect, state } = dynamicWallet(false);
   const first = await connect(), sibling = await connect();

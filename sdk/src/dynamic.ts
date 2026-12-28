@@ -84,18 +84,25 @@ export function fromDynamicWallet(options: {
     check();
     embeddedClient ??= await createWalletClientForWalletAccount({ walletAccount: wallet }, client);
     const signer = embeddedClient;
-    return () => signer.signTypedData(data);
+    return { sign: () => signer.signTypedData(data), checkGrant: undefined };
   }
   async function signTypedData(data: TypedDataDefinition, signal: AbortSignal, beforePrompt?: PromptCheck) {
     const check = () => { signal.throwIfAborted(); assertActive(); };
     check();
-    const sign = await prepareSignature(data, signal, check).catch((error: unknown) => {
+    function preparationFailed(error: unknown) {
       const failure = walletFailure(error, signal);
       if (!beforePrompt) throw failure;
       return failWalletPreparation(failure);
-    });
+    }
+    const { sign, checkGrant } = await prepareSignature(data, signal, check).catch(preparationFailed);
     // A checkpoint can reject a different request. Preserve its own error.
-    if (beforePrompt) await beforePrompt();
+    if (beforePrompt) {
+      await beforePrompt();
+      if (checkGrant) {
+        check();
+        await checkGrant().catch(preparationFailed);
+      }
+    }
     check();
     beforePrompt?.onPrompt?.();
     const signature = await sign().catch((error: unknown) => { throw walletFailure(error, signal); });

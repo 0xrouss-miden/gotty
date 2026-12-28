@@ -29,9 +29,9 @@ async function claimWithWallet(t: TestContext, wallet: EvmWallet, wrap?: (sign: 
 }
 
 async function dynamicClaim(t: TestContext, wrap?: (sign: Spend) => Spend) {
-  const { client, state, provider } = createDynamicProvider();
+  const { client, state, provider, grant } = createDynamicProvider();
   const wallet = fromDynamicWallet({ client, wallet: verifiedEvmWallets(client)[0] });
-  return { ...await claimWithWallet(t, wallet, wrap), state, provider };
+  return { ...await claimWithWallet(t, wallet, wrap), state, provider, grant };
 }
 
 test('cancellation during each Dynamic wallet check identifies an unsigned claim only before signing', async t => {
@@ -113,6 +113,55 @@ test('a missing Dynamic signing method stops a fresh review before the wallet pr
     return true;
   });
   assert.equal(signed.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+test('WalletConnect needs signing access for this account on the active network at handoff', async t => {
+  const { session, state, provider, grant, post, prepare } = await dynamicClaim(t);
+  const writes = post.mock.callCount();
+  provider.walletProviderType = 'walletConnect';
+  const request = t.mock.fn(async () => { throw Object.assign(new Error('Request already sent'), { code: 4100 }); });
+  provider.request = request;
+  const original = structuredClone(grant);
+  const arc = 'eip155:5042002';
+  const other = arc + ':0x1111111111111111111111111111111111111111';
+  let networkId = '1';
+  provider.getActiveNetworkId = async () => ({ networkId });
+  for (const change of ['account', 'method', 'chain', 'network']) {
+    const review = await prepare();
+    let checked = false;
+    state.read = async () => { checked = true; return state.addresses; };
+    await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+      if (!checked) return;
+      // The final checkpoint can outlast the pairing's previous permissions.
+      if (change === 'account') grant.accounts = [arc + ':' + state.addresses[0], other];
+      if (change === 'method') grant.methods = ['eth_sendTransaction'];
+      if (change === 'chain') grant.chains = [arc];
+      if (change === 'network') {
+        grant.chains = ['eip155:1', arc];
+        grant.accounts = [...original.accounts, other];
+        networkId = '5042002';
+      }
+    }), error => {
+      assert.ok(error instanceof ReviewPreflightError, change);
+      assert.equal(error.code, 'review_wallet_unavailable');
+      assert.equal(error.unsignedProposalId, review.id);
+      return true;
+    });
+    assert.equal(request.mock.callCount(), 0);
+    session.cancelReview(review.id);
+    Object.assign(grant, original);
+    networkId = '1';
+  }
+  // Once the request has left the connector, a permission error proves nothing about signing.
+  const review = await prepare();
+  await assert.rejects(session.authorize(review.id), /Request already sent/);
+  grant.methods = [];
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+    return true;
+  });
+  assert.equal(request.mock.callCount(), 1);
   assert.equal(post.mock.callCount(), writes);
 });
 

@@ -21,6 +21,7 @@ export function createDynamicProvider({ withEvents, embedded }: { withEvents?: b
     }] },
   });
   const events = createWalletProviderEventEmitter({ setupEventListeners() {}, removeEventListeners() {} }).getEventEmitter()!;
+  const grant = { accounts: ['eip155:1:' + account.address], methods: ['eth_signTypedData_v4'], chains: ['eip155:1'] };
   const provider: EvmWalletProvider = {
     key, chain: 'EVM', groupKey: key, metadata: { displayName: embedded ? 'Embedded wallet' : 'External wallet', icon: '' },
     walletProviderType: embedded ? 'embeddedWallet' : 'browserExtension', events: withEvents ? events : undefined,
@@ -38,11 +39,12 @@ export function createDynamicProvider({ withEvents, embedded }: { withEvents?: b
       return signature as T;
     },
   };
+  Object.assign(provider, { getSession: () => ({ namespaces: { eip155: grant } }) });
   if (embedded) Object.assign(provider, {
     async createViemWalletClient() {
       return createWalletClient({ account: account.address, transport: custom({ request: provider.request! }, { retryCount: 0 }) });
     },
   });
   getWalletProviderRegistry(client).register({ walletProvider: provider, priority: WalletProviderPriority.WINDOW_INJECT });
-  return { client, events, state, provider, address: account.address };
+  return { client, events, state, provider, grant, address: account.address };
 }

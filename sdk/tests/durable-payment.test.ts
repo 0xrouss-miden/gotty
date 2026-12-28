@@ -141,37 +141,45 @@ async function localInvoice(t: TestContext) {
   return { ...fixture, signer, create, order, signal, receiver, payer, onFreshDevice };
 }
 
-test('a refused account lookup cannot mark a saved order as declined', async t => {
-  const { db } = await database(t);
-  const { signer, order, signal, post } = await localInvoice(t);
-  const store = sqliteOrders(db, 'customer');
-  const refused = new WalletRequestError('wallet_request_rejected', 4001, { code: 4001 });
-  let approved: Review | undefined;
-  const wallet = fromEip1193({ address: signer.address, provider: {
-    async request(request) {
-      if (request.method === 'eth_accounts') {
-        if (approved) throw refused;
-        return [signer.address];
+for (const timing of ['before', 'after']) {
+  test('a refused account lookup ' + timing + ' signing cannot mark a saved order as declined', async t => {
+    const { db } = await database(t);
+    const { signer, order, signal, post } = await localInvoice(t);
+    const store = sqliteOrders(db, 'customer');
+    const refused = new WalletRequestError('wallet_request_rejected', 4001, { code: 4001 });
+    let approved: Review | undefined, signatures = 0;
+    const wallet = fromEip1193({ address: signer.address, provider: {
+      async request(request) {
+        if (request.method === 'eth_accounts') {
+          if (approved && (timing === 'before' || signatures)) throw refused;
+          return [signer.address];
+        }
+        const data = JSON.parse(request.params[1]);
+        if (data.primaryType === 'MidenTransaction') signatures++;
+        return signer.signTypedData(data);
+      },
+    } });
+    const writes = post.mock.callCount();
+    await assert.rejects(payOrCheckOrder({ wallet, order, store, signal, async confirm(review) {
+      approved = review;
+      return true;
+    } }), error => {
+      if (timing === 'before') {
+        assert.ok(error instanceof ReviewPreflightError);
+        assert.equal(error.code, 'review_wallet_unavailable');
+        assert.equal(error.unsignedProposalId, approved?.id);
+      } else {
+        assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+        assert.equal(error.cause, refused);
       }
-      const data = JSON.parse(request.params[1]);
-      assert.notEqual(data.primaryType, 'MidenTransaction');
-      return signer.signTypedData(data);
-    },
-  } });
-  const writes = post.mock.callCount();
-  await assert.rejects(payOrCheckOrder({ wallet, order, store, signal, async confirm(review) {
-    approved = review;
-    return true;
-  } }), error => {
-    assert.ok(error instanceof ReviewPreflightError);
-    assert.equal(error.code, 'review_wallet_unavailable');
-    assert.equal(error.unsignedProposalId, approved?.id);
-    return true;
+      return true;
+    });
+    assert.ok(approved);
+    assert.equal(signatures, timing === 'before' ? 0 : 1);
+    assert.deepEqual(await store.load(order, signal), approved.operation);
+    assert.equal(post.mock.callCount(), writes);
   });
-  assert.ok(approved);
-  assert.deepEqual(await store.load(order, signal), approved.operation);
-  assert.equal(post.mock.callCount(), writes);
-});
+}
 
 test('a lost payment response and fresh device reuse the recorded order without another approval', async t => {
   const { db, open, close } = await database(t);

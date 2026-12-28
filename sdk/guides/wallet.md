@@ -254,6 +254,8 @@ Gotty uses Dynamic’s preferred supported method, falling back to the first sup
 
 For external accounts, the adapter subscribes to Dynamic's account, provider and disconnection events. It checks the selected address before and after each signature. Losing access to the account, removing the provider or replacing it under the same key closes every session using that adapter. When the user reconnects, build a fresh adapter from the current wallet. If a wallet omits disconnection events, abort the host signal as soon as the app observes a selection change or logout.
 
+For WalletConnect, grant the selected account and `eth_signTypedData_v4` on Dynamic's active network. The adapter checks both before signing, including after the final spending checkpoint. If the pairing changes, reconnect the same account and check any pending request before reviewing again.
+
 For external wallets, the host completes any MFA required at Dynamic sign-in before calling the adapter. Embedded-wallet signing challenges use `onStepUp`. The pilot's live sandbox runs used sign-in MFA disabled. [Verified Dynamic configurations](https://github.com/0xrouss-miden/gotty/blob/sdk-v0.23.0/demo/README.md#testnet-evidence)
 
 When migrating from the private `@gotty/miden-dynamic@0.1.2` archive, install this release of `@gotty/miden` and use the imports above. The existing signer commitment and Miden account derivation carry over from the pilot. [Install the SDK](../README.md#install-in-another-app)
