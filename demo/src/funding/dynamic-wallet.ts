@@ -10,6 +10,7 @@ import { arcTestnet, WalletRequestDeclinedError, BridgeError, type FundingCall, 
 import { verifiedEvmWallets, type StepUpChallenge } from '@gotty/miden/dynamic';
 import { requireWalletAccess } from '../sign-in.ts';
 import { externalWallet } from './external-wallet.ts';
+import { waitForPreparation } from './wallet-preparation.ts';
 
 export type FundingWallet = {
   client: DynamicClient;
@@ -110,11 +111,11 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
       preparedCall = undefined;
       const reviewed = { ...call };
       if (embedded) {
-        prepared = await prepareEmbedded(binding, reviewed, route, amount);
+        prepared = await waitForPreparation(signal, prepareEmbedded(binding, reviewed, route, amount));
         check(sender, signal);
         await confirmGas(prepared.fee);
         check(sender, signal);
-        await verifyEmbedded(binding, signal, () => check(sender, signal));
+        await waitForPreparation(signal, verifyEmbedded(binding, signal, () => check(sender, signal)));
       } else {
         external = externalWallet(client, selected, chain, check);
         await external.prepare(sender, signal);
@@ -132,7 +133,7 @@ export function fundingWallet(binding: FundingWallet, route: FundingRoute, amoun
       let signed: Hex;
       try {
         check(from, signal);
-        signed = await prepared.sign();
+        signed = await waitForPreparation(signal, prepared.sign());
         check(from, signal);
       } catch {
         throw new WalletRequestDeclinedError('Could not sign the transaction. Check your embedded wallet and gas balance.');

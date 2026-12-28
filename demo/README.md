@@ -41,6 +41,10 @@ For an empty account start with Circle. Get test USDC from the [Circle faucet](h
 
 If MetaMask denies account access after adding a network, choose **Review wallet access** and select the original account. This only requests account access. Check the network and amount before approving the transaction separately. If the wallet does not support permission requests, reconnect the account in the wallet.
 
+For WalletConnect, enable the source network in Dynamic and approve it when pairing. The demo selects that network for the session and checks the account and network again before requesting a transaction.
+
+Disconnecting stops the demo from waiting for network and account checks. If a transaction prompt has already opened, finish it in your wallet. The demo keeps the deposit in place so it can save a late reply. If the prompt closed without a reply, reload the tab that opened it and check the original transfer.
+
 After a reload, reconnect the same wallet and Miden account. **View deposit** resumes one saved transfer per account pair. **Check status** only reads the original attempt. The demo can recover a missing Arc or Epoch hash from a matching event. To replace a saved hash automatically, it must also verify the original sender and nonce. When prompted, paste the original confirmed source hash or the confirmed hash of a wallet speed-up. A timeout or missing reply leaves the attempt pending. Never send a replacement solely because the wallet stopped responding.
 
 If you cancel during the final block check, wallet verification takes too long or the block check fails, the [SDK can identify a claim that stopped before signing](../sdk/guides/recovery.md). Open **View deposit** and choose **Review claim** again when available. If a signature might already exist, the demo keeps the note reserved and checks the original attempt, including after **Resume signed approval**.

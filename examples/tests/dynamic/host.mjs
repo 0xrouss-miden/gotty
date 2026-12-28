@@ -65,29 +65,43 @@ export function createWalletClientForWalletAccount() {
     if (tx.to !== token || tx.chainId !== 5042002 || tx.value !== 0n || tx.gas !== 50000n ||
         !tx.data.startsWith('0x095ea7b3') || !window.setup.verifiedArc) throw new Error('Unexpected approval');
     countPrompt('sign');
+    if (scenario.delayLocalSignature) await hold('returnLocalSignature');
     return '0x1234';
   } } };
 }
 export const getWalletProviderFromWalletAccount = () => ({
+  walletProviderType: scenario.walletConnect ? 'walletConnect' : 'browserExtension',
+  async getActiveNetworkId() {
+    return { networkId: String(Number(sessionStorage.network)) };
+  },
+  async switchActiveNetwork({ networkId }) {
+    if (!scenario.walletConnect) throw new Error('Use the injected wallet switch');
+    scenario.networkSelection = networkId;
+    if (!scenario.ignoreSelection) sessionStorage.network = '0x' + Number(networkId).toString(16);
+  },
   async request({ method, params }) {
+    if (method === 'wallet_requestPermissions') countPrompt('access');
+    if (scenario.pauseWallet?.(method)) await hold('resumeWallet');
     if (method === 'eth_accounts') {
       if (scenario.accountAccess === 'denied') throw Object.assign(new Error('Account access required'), { code: 4100 });
       if (scenario.accountAccess === 'hidden') return [];
       return [scenario.activeAddress ?? sender];
     }
     if (method === 'eth_chainId') {
+      if (scenario.walletConnect) throw new Error('The session did not negotiate eth_chainId');
       scenario.onChainRead?.();
       return sessionStorage.network ?? '0x4cef52';
     }
     if (method === 'wallet_requestPermissions') {
       if (JSON.stringify(params) !== '[{"eth_accounts":{}}]') throw new Error('Unexpected permissions');
-      countPrompt('access');
       if (scenario.switchDuringAccess) scenario.activeAddress = '0x' + '99'.repeat(20);
       scenario.unauthorized = false;
       delete scenario.accountAccess;
       return [];
     }
     if (method === 'wallet_switchEthereumChain') {
+      // A raw switch leaves Dynamic's WalletConnect routing unchanged.
+      if (scenario.walletConnect) { countPrompt('raw switch'); return null; }
       if ((!eth && !window.testBridgeSend) || params[0].chainId !== '0xaa36a7') throw new Error('Unexpected network');
       sessionStorage.network = params[0].chainId;
       return null;
@@ -103,6 +117,7 @@ export const getWalletProviderFromWalletAccount = () => ({
     }
     const [tx] = params;
     if (method !== 'eth_sendTransaction' || tx.from.toLowerCase() !== sender || tx.chainId !== '0x4cef52') throw new Error('Wrong transaction');
+    if (scenario.walletConnect && sessionStorage.network !== tx.chainId) throw new Error('Wrong WalletConnect session network');
     if (tx.to === token) {
       countPrompt('approve');
       if (scenario.unauthorized) throw Object.assign(new Error('private fixture rejection'), { code: 4100 });

@@ -126,7 +126,8 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   function submit(action: FundingAction) {
     if (!status || action !== status.step) return;
     const original = status.transfer;
-    const label = action === 'allocate' ? 'Submitting to Epoch…' : action === 'resumeRecovery' ? 'Checking the lock…' : 'Waiting for your wallet…';
+    const label = action === 'allocate' ? 'Submitting to Epoch…' : action === 'resumeRecovery' ? 'Checking the lock…' :
+      'Check your wallet. If the request closed without a reply, reload this tab and check the saved deposit. Do not send it again.';
     void run(label, async signal => {
       const confirmGas = (fee: bigint) => new Promise<void>((resolve, reject) => {
         signal.throwIfAborted();
