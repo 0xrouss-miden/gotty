@@ -1,5 +1,5 @@
 import type { TypedDataDefinition } from 'viem';
-import { PilotError } from '../miden/errors.ts';
+import { PilotError, WalletRequestError } from '../miden/errors.ts';
 import { failWalletPreparation, type PromptCheck, WalletPreparationError } from './preflight.ts';
 import type { ProviderWallet, WalletRequest } from './types.ts';
 
@@ -44,6 +44,12 @@ export function rpcCode(error: unknown, mobileMetaMask = false): number | 'ACTIO
     }
     cause = inner;
   }
+}
+
+export function failWalletRequest(error: unknown, code: ReturnType<typeof rpcCode>): never {
+  if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
+  if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
+  throw error;
 }
 
 export function bindProvider({ address, provider }: ProviderWallet, signal: AbortSignal, disconnect: () => void, assertActive: () => void) {

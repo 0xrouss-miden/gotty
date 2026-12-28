@@ -1,5 +1,5 @@
 import { isAddress, isHex, type TypedDataDefinition } from 'viem';
-import { bindProvider, rpcCode } from './evm/provider.ts';
+import { bindProvider, failWalletRequest, rpcCode } from './evm/provider.ts';
 import { reportsPrompt, type PromptCheck } from './evm/preflight.ts';
 import type { EvmSignerSession, EvmWallet, ProviderWallet, TypedDataWallet } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
@@ -99,9 +99,7 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
           disconnect();
           throw signal.reason;
         }
-        if (code === 4001 || code === 'ACTION_REJECTED') throw new WalletRequestError('wallet_request_rejected', code, error);
-        if (code === 4200 || code === -32601) throw new WalletRequestError('wallet_method_unsupported', code, error);
-        throw error;
+        failWalletRequest(error, code);
       }
     };
     const checkWallet = async () => {

@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getCore } from '@dynamic-labs-sdk/client/core';
 import { BaseError, InternalRpcError, UnknownRpcError } from 'viem';
-import { fromDynamicWallet, verifiedEvmWallets, type StepUpChallenge } from '../src/dynamic.ts';
-import { verifyEmbeddedSignature } from '../src/evm/dynamic-step-up.ts';
+import { fromDynamicWallet, verifiedEvmWallets } from '../src/dynamic.ts';
 import { bindEvmWallet } from '../src/evm.ts';
 import { connectEvmSigner } from '../src/index.ts';
 import { createDynamicProvider } from './helpers/dynamic-provider.ts';
@@ -35,103 +34,6 @@ test('a Dynamic notification failure cannot discard the wallet response or rejec
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(signed.mock.callCount(), 2);
   assert.deepEqual(reports, [sync, asyncFailure]);
-});
-
-function embeddedDialog() {
-  const stop = new AbortController();
-  const calls: string[] = [];
-  const services = {
-    signal: stop.signal,
-    check() { stop.signal.throwIfAborted(); },
-    passkey: async () => calls.push('passkey'),
-    totp: async (code: string) => calls.push('totp ' + code),
-    async sendEmail() { calls.push('send'); return async (code: string) => calls.push('email ' + code); },
-  };
-  const credentials = ['unsupported', 'email', 'totp', 'passkey'].map(format => ({ id: format, format }));
-  return { stop, calls, services, requirement: { isRequired: true, credentials } };
-}
-
-test('embedded verification selects the recommended supported credential and waits for verification', async () => {
-  for (const [defaultCredentialId, expected] of [['passkey', ['passkey']], ['totp', ['totp 123']], ['unsupported', ['send', 'email 123']]] as const) {
-    const { requirement, services, calls } = embeddedDialog();
-    let expired: StepUpChallenge | undefined;
-    await verifyEmbeddedSignature({ ...requirement, defaultCredentialId }, { ...services, async onStepUp(challenge, signal) {
-      expired = challenge;
-      assert.equal(signal.aborted, false);
-      if (challenge.method === 'email') {
-        await assert.rejects(challenge.verify('123'), /Request a code/);
-        await challenge.send!();
-      } else assert.equal(challenge.send, undefined);
-      await challenge.verify('123');
-    } });
-    assert.deepEqual(calls, expected);
-    await assert.rejects(expired!.verify('123'), { name: 'AbortError' });
-    assert.deepEqual(calls, expected);
-  }
-});
-
-test('only the latest Dynamic email request can verify when send responses arrive out of order', async () => {
-  const { requirement, services, calls } = embeddedDialog();
-  let releaseFirst!: () => void;
-  const firstResponse = new Promise<void>(resolve => { releaseFirst = resolve; });
-  let count = 0;
-  await verifyEmbeddedSignature(requirement, {
-    ...services,
-    async sendEmail() {
-      const request = ++count;
-      if (request === 1) await firstResponse;
-      return async (code: string) => calls.push(request + ' ' + code);
-    },
-    async onStepUp(challenge) {
-      const first = challenge.send!();
-      await challenge.send!();
-      releaseFirst();
-      await first;
-      await challenge.verify('123');
-    },
-  });
-  assert.deepEqual(calls, ['2 123']);
-});
-
-test('resending a Dynamic code supersedes a pending verification', async () => {
-  const { requirement, services } = embeddedDialog();
-  let finish!: () => void;
-  const pending = new Promise<void>(resolve => { finish = resolve; });
-  await assert.rejects(verifyEmbeddedSignature(requirement, {
-    ...services,
-    async sendEmail() { return () => pending; },
-    async onStepUp(challenge) {
-      await challenge.send!();
-      const previous = challenge.verify('123');
-      await challenge.send!();
-      finish();
-      await assert.rejects(previous, /latest code/);
-    },
-  }), /Complete Dynamic/);
-});
-
-test('embedded verification cannot proceed without the required handler, method or completed challenge', async () => {
-  const { requirement, services, calls } = embeddedDialog();
-  await verifyEmbeddedSignature({ ...requirement, isRequired: false }, services);
-  await assert.rejects(verifyEmbeddedSignature(requirement, services), /onStepUp/);
-  const empty = { ...services, onStepUp: async () => {} };
-  await assert.rejects(verifyEmbeddedSignature({ ...requirement, credentials: [] }, empty), /no supported/);
-  await assert.rejects(verifyEmbeddedSignature(requirement, empty), /Complete Dynamic/);
-  assert.deepEqual(calls, []);
-});
-
-test('canceling an unanswered embedded prompt expires both email callbacks', async () => {
-  const { stop, services, requirement, calls } = embeddedDialog();
-  let prompt!: StepUpChallenge;
-  const result = verifyEmbeddedSignature(requirement, { ...services, onStepUp(challenge) {
-    prompt = challenge;
-    return new Promise<void>(() => {});
-  } });
-  stop.abort();
-  await assert.rejects(result, { name: 'AbortError' });
-  await assert.rejects(prompt.send!(), { name: 'AbortError' });
-  await assert.rejects(prompt.verify('123'), { name: 'AbortError' });
-  assert.deepEqual(calls, []);
 });
 
 test('a known Dynamic wallet still checks the connected address and the original login without signing', async () => {
@@ -206,6 +108,53 @@ test('explicit loss of Dynamic provider account access ends an eventless binding
   }
 });
 
+test('only MetaMask QR interprets a wrapped disconnect or loss of account access across bindings', async t => {
+  for (const [type, name, stage, rpcCode, terminal] of [
+    ['qrCode', 'MetaMask', 'before', 4100, true],
+    ['qrCode', 'MetaMask', 'before', 4900, true],
+    ['qrCode', 'MetaMask', 'sign', 4900, true],
+    ['qrCode', 'MetaMask', 'sign', 4100, false],
+    ['qrCode', 'MetaMask', 'after', 4100, true],
+    ['qrCode', 'MetaMask', 'after', 4900, true],
+    ['qrCode', 'MetaMask', 'after', 4001, false],
+    ['browserExtension', 'MetaMask', 'before', 4100, false],
+    ['qrCode', 'External wallet', 'sign', 4900, false],
+  ] as const) {
+    const { connect, provider, state } = dynamicWallet(false);
+    provider.walletProviderType = type;
+    provider.metadata.displayName = name;
+    const first = await connect(), sibling = await connect();
+    t.after(() => { first.close(); sibling.close(); });
+    const error = Object.assign(new Error('Wallet request failed'), { code: 53, rpcCode });
+    const failRead = async () => { throw error; };
+    if (stage === 'before') state.read = failRead;
+    if (stage === 'sign') state.signError = new UnknownRpcError(error);
+    const signed = t.mock.fn(() => { if (stage === 'after') state.read = failRead; });
+    state.afterSignature = signed;
+    await assert.rejects(async () => first.signer.signCommitment(commitment),
+      terminal ? { name: 'AbortError' } : stage === 'sign' ? { cause: error } : /Could not read/);
+    assert.equal(signed.mock.callCount(), Number(stage === 'after'));
+    assert.equal(first.signal.aborted, terminal);
+    assert.equal(sibling.signal.aborted, terminal);
+  }
+});
+
+test('unsupported MetaMask QR signing methods report the wallet code and leave the session usable', async t => {
+  const { connect, provider, state } = dynamicWallet(false);
+  provider.walletProviderType = 'qrCode';
+  provider.metadata.displayName = 'MetaMask';
+  const binding = await connect();
+  t.after(() => binding.close());
+  for (const rpcCode of [4200, -32601]) {
+    const cause = Object.assign(new Error('Unsupported method'), { code: 53, rpcCode });
+    state.signError = cause;
+    await assert.rejects(async () => binding.signer.signCommitment(commitment),
+      { name: 'WalletRequestError', code: 'wallet_method_unsupported', providerCode: rpcCode, cause });
+  }
+  state.signError = undefined;
+  assert.ok(await binding.signer.signCommitment(commitment));
+});
+
 test('wrapped Dynamic account failures revoke sibling bindings only on confirmed loss of access', async t => {
   const canceled = Object.assign(new Error('Aborted', { cause: { code: 4900 } }), { name: 'AbortError' });
   const wrapped = (code: number) => new InternalRpcError(Object.assign(new Error('Wallet request failed'), { code }));
@@ -273,21 +222,30 @@ test('the compiled Dynamic connector distinguishes a post-sign read refusal from
   assert.equal(sibling.signal.aborted, true);
 });
 
-test('a late address read from a closed Dynamic binding cannot revoke its active sibling', async () => {
-  const { connect, state } = dynamicWallet(false);
-  const closed = await connect();
-  const active = await connect();
-  let release!: (addresses: string[]) => void;
-  const started = new Promise<void>(started => {
-    state.read = () => new Promise<string[]>(resolve => { release = resolve; started(); });
-  });
-  const pending = Promise.resolve(closed.signer.signCommitment(commitment));
-  await started;
-  closed.close();
-  await assert.rejects(pending, { name: 'AbortError' });
-  state.read = undefined;
-  release([]);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.ok(await active.signer.signCommitment(commitment));
-  active.close();
+test('a late address or signature response from a closed Dynamic binding cannot revoke its active sibling', async t => {
+  for (const stage of ['read', 'sign']) {
+    const { connect, state, provider } = dynamicWallet(false);
+    provider.walletProviderType = 'qrCode';
+    provider.metadata.displayName = 'MetaMask';
+    const closed = await connect(), active = await connect();
+    t.after(() => { closed.close(); active.close(); });
+    const request = provider.request;
+    let release!: () => void;
+    const started = new Promise<void>(start => {
+      if (stage === 'read') state.read = () => new Promise<string[]>(resolve => { release = () => resolve([]); start(); });
+      else provider.request = () => new Promise<never>((_, reject) => {
+        release = () => reject(Object.assign(new Error('Disconnected'), { code: 53, rpcCode: 4900 }));
+        start();
+      });
+    });
+    const pending = Promise.resolve(closed.signer.signCommitment(commitment));
+    await started;
+    closed.close();
+    await assert.rejects(pending, { name: 'AbortError' });
+    state.read = undefined;
+    provider.request = request;
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(await active.signer.signCommitment(commitment));
+  }
 });

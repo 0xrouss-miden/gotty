@@ -11,6 +11,7 @@ The [package manifest](./sdk/package.json) defines the nine supported import pat
 | Code | Responsibility |
 | --- | --- |
 | [EVM session](./sdk/src/evm.ts), [provider](./sdk/src/evm/provider.ts) and [signer](./sdk/src/signer.ts) | Bind the selected account to its EIP-712 callback. Stop using that account on logout, change or disconnect. |
+| [Dynamic connector](./sdk/src/dynamic.ts) | Check the original login and credential. The [external provider](./sdk/src/evm/dynamic-provider.ts) checks account access before and after signing. [Embedded verification](./sdk/src/evm/dynamic-step-up.ts) ties each challenge to one request. |
 | [connectMiden](./sdk/src/index.ts) and [wallet](./sdk/src/miden/wallet.ts) | Open one account, connect its services and close them together. The wallet owns the session lifetime and schedules work through the [account observer](./sdk/src/miden/account/observer.ts). |
 | [Account state](./sdk/src/miden/account/state.ts) and [Guardian](./sdk/src/miden/guardian/authority.ts) | Reconcile the local account with Guardian and the chain. Keep authenticated calls tied to the active wallet. |
 | [Payments](./sdk/src/miden/payments/index.ts), [notes](./sdk/src/miden/notes/private.ts) and [swaps](./sdk/src/miden/swaps/prepare.ts) | Copy caller inputs, validate the intended assets and prepare a review. Private sends and swap offers share [signed approval restoration](./sdk/src/miden/proposals/creation.ts). |
