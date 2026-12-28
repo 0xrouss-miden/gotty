@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { ArrowDownToLine, ArrowRight, ExternalLink } from 'lucide-react';
 import { directArc, testnetRoutes, type FundingAction, type FundingRoute } from '@gotty/bridge';
 import { formatEther, formatUnits } from 'viem';
@@ -112,22 +112,6 @@ function isAction(step: FundingStatus['step']): step is FundingAction {
   return Object.hasOwn(actions, step);
 }
 
-// A touch that began on an expired action can click its replacement. Require
-// the press on this button, except for keyboard and assistive activation.
-function ActionButton({ children, disabled, confirm }: {
-  children: ReactNode; disabled?: boolean; confirm: () => void;
-}) {
-  const pressed = useRef(false);
-  return <button className="button primary" disabled={disabled}
-    onPointerDown={() => { pressed.current = !disabled; }}
-    onPointerCancel={() => { pressed.current = false; }}
-    onClick={event => {
-      const activate = event.detail === 0 || pressed.current;
-      pressed.current = false;
-      if (activate) confirm();
-    }}>{children}</button>;
-}
-
 export function DepositActions({ route, status, editable, disabled, feeMissing, gas, finish, submit, requestAccess }: {
   route: FundingRoute; status: FundingStatus; editable: boolean; disabled: boolean; feeMissing: boolean; gas?: GasReview;
   finish: () => void; submit: (action: FundingAction) => void; requestAccess?: () => void;
@@ -136,7 +120,7 @@ export function DepositActions({ route, status, editable, disabled, feeMissing, 
   const action = isAction(step) ? step : undefined;
   if (gas && action) return <div className="modal-actions">
     <button className="button secondary" onClick={() => gas.finish(false)}>Cancel</button>
-    <ActionButton confirm={() => gas.finish(true)}>{actions[action][1]}</ActionButton>
+    <button className="button primary" onClick={() => gas.finish(true)}>{actions[action][1]}</button>
   </div>;
   if (!editable && !action) return null;
   return <>
@@ -144,8 +128,8 @@ export function DepositActions({ route, status, editable, disabled, feeMissing, 
     <div className="modal-actions">
       {editable && <button className="button secondary" disabled={disabled} onClick={finish}>
         {step === 'expired' ? 'New quote' : 'Edit amount'}</button>}
-      {action && <ActionButton disabled={disabled || (editable && feeMissing)} confirm={() => submit(action)}>
-        {actions[action][0]}{(action === 'approve' || action === 'deposit') && ' ' + route.symbol}</ActionButton>}
+      {action && <button className="button primary" disabled={disabled || (editable && feeMissing)} onClick={() => submit(action)}>
+        {actions[action][0]}{(action === 'approve' || action === 'deposit') && ' ' + route.symbol}</button>}
     </div>
     {action && requestAccess && <button className="button secondary" disabled={disabled} onClick={requestAccess}>Review wallet access</button>}
   </>;

@@ -18,8 +18,8 @@ export async function newArcFixture(t, options) {
   return { page, button, prompts };
 }
 
-export async function savedArcFixture(t, embedded = false) {
-  const { page, origin, button, challenge, sign } = await dynamicFixture(t);
+export async function savedArcFixture(t, { embedded = false, ...options } = {}) {
+  const { page, origin, button, challenge, sign } = await dynamicFixture(t, options);
   page.setDefaultTimeout(10_000);
   const key = arcKey;
   await page.goto(origin + (embedded ? '?bridge' : '?external&bridge'));
@@ -86,4 +86,27 @@ export async function sepoliaFunding(t, fixture, {
   await button('Review deposit').click();
   await button('Approve USDC').waitFor();
   return { page, dialog, button, challenge, reload: () => connect(true) };
+}
+
+export async function holdAction(page, button, gesture) {
+  if (gesture === 'keyboard') {
+    await button.focus();
+    await page.keyboard.down('Space');
+    return () => page.keyboard.up('Space');
+  }
+  if (gesture === 'mouse') {
+    await button.hover({ position: { x: 10, y: 10 } });
+    await page.mouse.down();
+    return () => page.mouse.up();
+  }
+  // Playwright's tap cannot pause between touchstart and touchend.
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await button.scrollIntoViewIfNeeded();
+  const { x, y } = await button.boundingBox();
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 10, y: y + 10 }] });
+  return async () => {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+  };
 }

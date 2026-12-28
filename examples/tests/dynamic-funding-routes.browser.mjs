@@ -4,7 +4,7 @@ import { approvalHash, depositHash } from '../../bridge/tests/arc-fixture.ts';
 import { fixture as circleFixture } from '../../bridge/tests/cctp-fixture.ts';
 import { amount, fixture as epochFixture, word } from '../../bridge/tests/epoch-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
-import { arcKey, sepoliaFunding } from './dynamic/funding-fixture.mjs';
+import { arcKey, holdAction, sepoliaFunding } from './dynamic/funding-fixture.mjs';
 
 const ethRoute = 'agglayer:sepolia:eth:miden-testnet:v1';
 
@@ -322,29 +322,6 @@ test('View deposit stays under the pointer when the saved Epoch status arrives o
   await button('Submit to Epoch').waitFor();
   assert.equal(state.calls.length, 2);
 });
-
-async function holdAction(page, button, gesture) {
-  if (gesture === 'keyboard') {
-    await button.focus();
-    await page.keyboard.down('Space');
-    return () => page.keyboard.up('Space');
-  }
-  if (gesture === 'mouse') {
-    await button.hover({ position: { x: 10, y: 10 } });
-    await page.mouse.down();
-    return () => page.mouse.up();
-  }
-  // Playwright's tap cannot pause between touchstart and touchend.
-  const touch = await page.context().newCDPSession(page);
-  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-  await button.scrollIntoViewIfNeeded();
-  const { x, y } = await button.boundingBox();
-  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + 10, y: y + 10 }] });
-  return async () => {
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await touch.detach();
-  };
-}
 
 for (const gesture of ['mouse', 'keyboard', 'touch']) {
   test('a ' + gesture + ' press on Submit to Epoch cannot start the withdrawal delay after expiry', async t => {

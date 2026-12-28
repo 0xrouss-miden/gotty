@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, Clock3, RefreshCw } from 'lucide-react';
 import { testnetRoutes } from '@gotty/bridge';
 import { formatUnits } from 'viem';
@@ -11,6 +11,29 @@ export type FundAccountProps = FundingOptions & {
   error?: string;
   show: () => void;
 };
+
+// A status refresh can put another button under a held touch. Only accept
+// a pointer click on the button where the press began. Keyboard and
+// assistive activation have no preceding pointer event and use detail zero.
+function FundingControls({ children }: { children: ReactNode }) {
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  const buttonAt = (target: EventTarget) => target instanceof Element ? target.closest('button') : null;
+  return <div className="form-stack funding"
+    onPointerDownCapture={event => {
+      const button = buttonAt(event.target);
+      pressed.current = button?.disabled ? null : button;
+    }}
+    onPointerCancelCapture={() => { pressed.current = null; }}
+    onClickCapture={event => {
+      const button = buttonAt(event.target);
+      const start = pressed.current;
+      pressed.current = null;
+      if (event.detail !== 0 && button && button !== start) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }}>{children}</div>;
+}
 
 function ArchiveTransfer({ id, unreadable, disabled, archive, children }: {
   id: string | undefined; unreadable: boolean; disabled: boolean; archive: () => void; children?: ReactNode;
@@ -67,7 +90,7 @@ export default function FundAccount(props: FundAccountProps) {
   }
 
   return <Modal title="Fund account" onClose={disabled ? undefined : close}>
-    <div className="form-stack funding">
+    <FundingControls>
       {(!pending || status) && <FundingRoutes route={route} disabled={disabled} select={pending ? undefined : funding.selectRoute} />}
       {!status && !pending && <DepositForm key={route.id} route={route} disabled={disabled} feeMissing={feeMissing} review={funding.review} />}
       {!pending && !status && funding.archived.map(item => {
@@ -104,6 +127,6 @@ export default function FundAccount(props: FundAccountProps) {
       {checkError && !actionError?.includes(checkError) && <ErrorMessage>{checkError}</ErrorMessage>}
       {pending && !done && <button className="text-button" disabled={disabled} onClick={funding.check}>Check status</button>}
       <p className="muted">This browser saves your progress. Reconnect the same wallet and Miden account after a reload.</p>
-    </div>
+    </FundingControls>
   </Modal>;
 }

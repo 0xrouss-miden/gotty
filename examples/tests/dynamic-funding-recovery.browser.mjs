@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { arcFixture, depositHash, sender } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicContext, dynamicFixture } from './dynamic/fixture.mjs';
-import { arcKey, delivered, draft, savedArcFixture } from './dynamic/funding-fixture.mjs';
+import { arcKey, delivered, draft, holdAction, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
 const conflict = /A funding request is open in another tab/;
 const fundingChunks = /\/(?:fund-account|bridge)-[^/]+\.js$/;
@@ -212,8 +212,9 @@ test('an offline bridge stops a matching mint before saving a review or promptin
   assert.ok(requested.some(path => path.includes('/bridge-')));
 });
 
-test('a dashboard claim made after archive is still reserved when the transfer resumes', async t => {
-  const { page, button, dialog, prompts, claimFromDashboard, seed, archive, resume } = await savedArcFixture(t);
+async function resumeDashboardClaim(t, options) {
+  const fixture = await savedArcFixture(t, options);
+  const { page, button, dialog, prompts, claimFromDashboard, seed, archive, resume } = fixture;
   await seed();
   await button('Review claim').waitFor();
   await archive();
@@ -228,9 +229,40 @@ test('a dashboard claim made after archive is still reserved when the transfer r
   await dialog.getByText(/Checking the original claim/).or(button('Review claim')).waitFor();
   assert.equal(await button('Review claim').count(), 0);
   await dialog.getByText(/Checking the original claim/).waitFor();
-  await page.evaluate(() => { window.signing.included = true; });
-  await button('Check status').click();
+  return fixture;
+}
+
+test('a dashboard claim made after archive is still reserved when the transfer resumes', async t => {
+  const { button, dialog, prompts } = await resumeDashboardClaim(t);
+  const check = button('Check status');
+  // Keep the automatic poll from resolving the claim before the manual check.
+  await check.evaluate(node => node.addEventListener('click', () => {
+    window.signing.included = true;
+  }, { once: true }));
+  await check.click();
   await dialog.getByText('Block 109').waitFor();
+  assert.deepEqual(await prompts(), ['claim']);
+});
+
+test('a touch press on Check status cannot dismiss a newly confirmed claim', async t => {
+  const { page, key, button, dialog, prompts } = await resumeDashboardClaim(t, {
+    mockClock: true, phone: { width: 390, height: 800 },
+  });
+  const saved = () => page.evaluate(key => localStorage.getItem(key), key);
+  const original = await saved();
+  assert.ok(original);
+  const release = await holdAction(page, button('Check status'), 'touch');
+  await page.evaluate(() => { window.signing.included = true; });
+  await page.clock.fastForward(6_100);
+  const receipt = dialog.getByText('Block 109');
+  await receipt.waitFor();
+  await release();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await receipt.isVisible(), true);
+  assert.equal(await saved(), original);
+  await button('Done').tap();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await saved(), null);
   assert.deepEqual(await prompts(), ['claim']);
 });
 

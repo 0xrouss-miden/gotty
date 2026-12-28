@@ -6,7 +6,7 @@ import { arcKey, savedArcFixture } from './dynamic/funding-fixture.mjs';
 const claimKey = arcKey + '/claim/' + noteId;
 
 async function deliveredClaim(t, { embedded = false, proving } = {}) {
-  const fixture = await savedArcFixture(t, embedded);
+  const fixture = await savedArcFixture(t, { embedded });
   const { page, button } = fixture;
   if (proving) await page.getByLabel('Transaction proving').selectOption(proving);
   await fixture.seed();
