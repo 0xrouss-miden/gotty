@@ -5,7 +5,7 @@ import {
 import { sepolia } from '../../chains.ts';
 import { readClock } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash } from '../../core/validation.ts';
+import { canonicalHash, isHash } from '../../core/validation.ts';
 import type { FundingCall, FundingServices } from '../../core/types.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { compact, lockId, lockTag, routeFor, typehash, type EpochRecord, type WalletAction } from './intent.ts';
@@ -134,7 +134,7 @@ export function epochChain(services: FundingServices) {
 
   async function missing(hash?: Hex) {
     if (!hash) return true;
-    try { await client.getTransaction({ hash }); return false; }
+    try { await client.getTransaction({ hash: canonicalHash(hash) }); return false; }
     catch (error) {
       if (error instanceof TransactionNotFoundError) return true;
       throw error;

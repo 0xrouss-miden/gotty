@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { issuer } from '../../bridge/tests/arc-fixture.ts';
+import { depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 
 test('Fund account recovers an approval, a lost Arc reply and a Miden claim after reload without another signature', async t => {
@@ -47,7 +47,7 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await connect(true);
   // A later matching event alone is ambiguous after archiving. Require the
   // wallet's actual hash, even if the transfer has since been restored.
-  await dialog.getByLabel('Original Arc transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await dialog.getByLabel('Original Arc transaction hash').fill(depositHash.toUpperCase());
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for Circle’s attestation/).waitFor();
   await page.evaluate(() => { sessionStorage.circleOffline = 'yes'; });
@@ -127,7 +127,7 @@ test('Fund account isolates identical Arc deposits and frees the slot after an u
   await page.evaluate(() => { sessionStorage.deposited = 'yes'; });
   await connect(true);
   await dialog.getByText(/Another deposit could match/).waitFor();
-  await dialog.getByLabel('Original Arc transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await dialog.getByLabel('Original Arc transaction hash').fill(depositHash);
   await button('Recover from hash').click();
   await page.evaluate(() => { window.signing.consumed = true; });
   await button('Review claim').click();

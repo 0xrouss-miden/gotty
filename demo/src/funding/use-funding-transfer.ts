@@ -173,8 +173,9 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   function recover(hash: string) {
     if (!status) return;
     void run('Checking transaction…', async signal => {
-      if (!isHex(hash)) throw new BridgeError('Enter the confirmed transaction hash.');
-      const checked = await trackFunding(wallet, status, signal, hash);
+      const normalized = hash.toLowerCase();
+      if (!isHex(normalized)) throw new BridgeError('Enter the confirmed transaction hash.');
+      const checked = await trackFunding(wallet, status, signal, normalized);
       signal.throwIfAborted();
       setView({ status: checked });
     });

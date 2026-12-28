@@ -203,6 +203,7 @@ test('recover a missing deposit hash only from one matching event or a checked t
   await assert.rejects(connect().check(load(), signal, approvalHash), BridgeError);
   state.logs = logs;
   assert.deepEqual(await connect().check(load(), signal, depositHash), status);
+  assert.deepEqual(await connect().check(load(), signal, depositHash.toUpperCase() as Hex), status);
   state.input = '0x';
   await assert.rejects(connect().check(load(), signal, depositHash), /reviewed Arc call/);
   assert.equal(prompts(), 1);
@@ -318,7 +319,7 @@ test('a wallet-adjusted spending cap changes the next review, never the spender'
 
 test('a replacement Arc deposit must match the pending nonce or a dropped original', async () => {
   const { state, connect, load, prompts, options } = fixture();
-  const original = pad('0xfa');
+  const original = pad('0xfA');
   state.approved = true;
   await connect().submit(draft, 'deposit', { ...options, async send(...args) {
     await options.send(...args);

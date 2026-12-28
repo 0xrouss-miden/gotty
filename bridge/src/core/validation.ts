@@ -10,7 +10,12 @@ export function isTransactionHash(value: unknown): value is Hex {
   return isHash(value) && BigInt(value) !== 0n;
 }
 
+// Normalize lookups without changing the host's saved checkpoint.
+export function canonicalHash(hash: Hex): Hex {
+  return hash.toLowerCase() as Hex;
+}
+
 export function midenTransactionId(value: unknown): Hex {
   if (!isTransactionHash(value)) throw new Error('Invalid Miden transaction ID.');
-  return value.toLowerCase() as Hex;
+  return canonicalHash(value);
 }

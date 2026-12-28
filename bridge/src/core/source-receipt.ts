@@ -3,7 +3,7 @@ import {
   type Address, type Hex, type PublicClient, type TransactionReceipt,
 } from 'viem';
 import { BridgeError } from './errors.ts';
-import { isHash, isTransactionHash } from './validation.ts';
+import { canonicalHash, isHash, isTransactionHash } from './validation.ts';
 import type { FundingCall } from './types.ts';
 
 type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
@@ -24,7 +24,7 @@ export function logsAt(receipt: TransactionReceipt, address: Address) {
 }
 
 async function read(client: Source, hash: Hex) {
-  try { return await client.getTransactionReceipt({ hash }); }
+  try { return await client.getTransactionReceipt({ hash: canonicalHash(hash) }); }
   catch (error) { if (!(error instanceof TransactionReceiptNotFoundError)) throw error; }
 }
 
@@ -58,7 +58,7 @@ export async function sourceReceipt(client: Source, provider: string, call: Fund
     }
   }
   if (!hash) return;
-  const tx = await client.getTransaction({ hash });
+  const tx = await client.getTransaction({ hash: canonicalHash(hash) });
   if (receipt.blockNumber <= after || !isHash(receipt.blockHash) || tx.blockNumber !== receipt.blockNumber ||
       !sameHash(tx.blockHash, receipt.blockHash) || !sameHash(receipt.transactionHash, hash) ||
       !sameHash(tx.hash, hash) || tx.value !== call.value || !sameInput(call.data, tx.input) ||
@@ -68,7 +68,7 @@ export async function sourceReceipt(client: Source, provider: string, call: Fund
     throw new BridgeError('This transaction does not match the reviewed ' + provider + ' call.');
   }
   if (original && hash !== original) {
-    const prior = await client.getTransaction({ hash: original }).catch(error => {
+    const prior = await client.getTransaction({ hash: canonicalHash(original) }).catch(error => {
       if (!(error instanceof TransactionNotFoundError)) throw error;
     });
     const sameNonce = prior && prior.hash.toLowerCase() === original.toLowerCase() &&

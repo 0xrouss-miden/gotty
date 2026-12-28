@@ -45,7 +45,7 @@ test('Fund account lists only Testnet routes and recovers the original Agglayer 
   await button('Deposit ETH').click();
   await dialog.getByLabel('Original Sepolia transaction hash').waitFor();
   await connect(true);
-  await dialog.getByLabel('Original Sepolia transaction hash').fill('0x' + '2'.padStart(64, '0'));
+  await dialog.getByLabel('Original Sepolia transaction hash').fill(depositHash);
   await button('Recover from hash').click();
   await dialog.getByText(/Waiting for the exact Agglayer/).waitFor();
   await button('Archive transfer').click();

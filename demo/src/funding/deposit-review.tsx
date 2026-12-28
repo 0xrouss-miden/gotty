@@ -71,8 +71,8 @@ export function DepositTerms({ route, status, address, gas }: {
       </dd></div>}
     </dl>
     {(status.approvalHash || status.sourceHash || status.midenTxId) && <div className="form-links">
-      {source && status.approvalHash && <a target="_blank" rel="noreferrer" href={source + '/tx/' + status.approvalHash}>View approval <ExternalLink size={14} /></a>}
-      {source && status.sourceHash && <a target="_blank" rel="noreferrer" href={source + '/tx/' + status.sourceHash}>View deposit <ExternalLink size={14} /></a>}
+      {source && status.approvalHash && <a target="_blank" rel="noreferrer" href={source + '/tx/' + status.approvalHash.toLowerCase()}>View approval <ExternalLink size={14} /></a>}
+      {source && status.sourceHash && <a target="_blank" rel="noreferrer" href={source + '/tx/' + status.sourceHash.toLowerCase()}>View deposit <ExternalLink size={14} /></a>}
       {status.midenTxId && <a target="_blank" rel="noreferrer" href={explorerUrl + '/tx/' + status.midenTxId}>View Miden transaction <ExternalLink size={14} /></a>}
     </div>}
   </>;

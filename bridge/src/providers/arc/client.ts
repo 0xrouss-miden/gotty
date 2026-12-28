@@ -8,7 +8,7 @@ import {
 } from './terms.ts';
 import { arcTestnet } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isTransactionHash } from '../../core/validation.ts';
+import { canonicalHash, isTransactionHash } from '../../core/validation.ts';
 import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
@@ -119,7 +119,7 @@ export function createArcBridge(services: ArcServices = {}) {
     // Let the host persist a recovered hash before depending on Circle or Miden.
     if (updated) return { step: 'attesting', transfer };
     signal.throwIfAborted();
-    const nonce = readNonce(await attestation(hash, signal), transfer);
+    const nonce = readNonce(await attestation(canonicalHash(hash), signal), transfer);
     if (!nonce) return { step: 'attesting', transfer };
     const noteId = await arcNoteId(transfer, nonce);
     signal.throwIfAborted();

@@ -76,6 +76,34 @@ test('Epoch retains the same nonce after a lost allocation reply and can refund 
   assert.equal(state.calls.length, 3);
 });
 
+test('Epoch recognizes mixed-case wallet hashes for a confirmed deposit and a pending withdrawal request', async () => {
+  const f = fixture();
+  const { state } = f;
+  const send: typeof f.options.send = async (...args) => {
+    await f.options.send(...args);
+    const tx = state.txs.at(-1)!;
+    tx.hash = word(state.txs.length + 9);
+    return `0x${tx.hash.slice(2).toUpperCase()}`;
+  };
+  await f.begin();
+  state.allowance = amount;
+  await f.submit('deposit', { send });
+  state.block++;
+  state.lock = amount;
+  const saved = f.load();
+  const result = await f.check();
+  assert.equal(result.step, 'allocate');
+  assert.deepEqual(result.transfer, saved);
+
+  state.timestamp += 1300;
+  await f.submit('recover', { send });
+  state.block++;
+  state.txs[1].block = state.block + 1;
+  assert.equal((await f.check()).step, 'pending');
+  await assert.rejects(f.submit('resumeRecovery'), BridgeError);
+  assert.equal(state.calls.length, 2);
+});
+
 test('Epoch preserves deposit tracking after a failed recovery and only retries with explicit consent', async () => {
   const f = fixture();
   const { state } = f;

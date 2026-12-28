@@ -5,7 +5,7 @@ import {
 import { arcTestnet } from '../../chains.ts';
 import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash, isTransactionHash } from '../../core/validation.ts';
+import { canonicalHash, isHash, isTransactionHash } from '../../core/validation.ts';
 import { logsAt, transferHashes } from '../../core/source-receipt.ts';
 import { arcNoteId, readNonce } from '../arc/attestation.ts';
 import { readNoteBlock } from '../../miden/note-inclusion.ts';
@@ -16,7 +16,7 @@ import { arcDomain, executor, handler, hook, messenger, object, sourceFor, spend
 const messageAbi = parseAbi(['event MessageSent(bytes message)']);
 const executionAbi = parseAbi(['event Executed(bytes4 indexed transport,uint8 version,address indexed handler,address indexed token,uint256 amount,bytes32 nonce)']);
 
-export async function receiptFor(client: PublicClient, hash: Hex) {
+async function receiptFor(client: PublicClient, hash: Hex) {
   try {
     const receipt = await client.getTransactionReceipt({ hash });
     if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase() || !receipt.blockNumber || !isHash(receipt.blockHash) ||
@@ -60,7 +60,7 @@ function forwarding(response: unknown, source: Hex) {
         !/^0x[\da-f]+$/i.test(message)) continue;
     const attested = message.toLowerCase() as Hex;
     const nonce = sliceHex(attested, 12, 44);
-    if (nonce !== zeroHash && immutable(attested) === expected) matches.push({ hash: forwardTxHash, nonce });
+    if (nonce !== zeroHash && immutable(attested) === expected) matches.push({ hash: canonicalHash(forwardTxHash), nonce });
   }
   if (matches.length > 1) throw new BridgeError('Multiple Circle forwarding transactions match this burn.');
   return matches[0];
@@ -85,7 +85,7 @@ export async function delivery(services: FundingServices, signal: AbortSignal, t
   const sourceHash = t.state.deposit?.hash;
   if (!sourceHash) throw new BridgeError('Missing Circle source hash.');
   const pending = { transfer: t, ...transferHashes(sourceHash, t.state.approval?.hash), step: 'pending' as const };
-  const path = iris + '/messages/' + sourceFor(t.route).domain + '?transactionHash=' + sourceHash;
+  const path = iris + '/messages/' + sourceFor(t.route).domain + '?transactionHash=' + canonicalHash(sourceHash);
   const forward = forwarding(await circle(services, signal, path), source);
   if (!forward) return { ...pending, message: 'Circle is forwarding your USDC to Arc Testnet.' };
   const arc = await connect(services, arcTestnet, signal);

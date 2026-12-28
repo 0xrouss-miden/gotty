@@ -199,6 +199,25 @@ test('Circle keeps placeholder wallet replies recoverable after quote expiry on 
   }
 });
 
+test('Circle looks up mixed-case wallet and forwarding hashes without changing the saved attempt', async () => {
+  const { state, quote, submit, options, load, check } = fixture();
+  await quote();
+  state.allowance = total;
+  const hash = `0x${depositHash.slice(2).toUpperCase()}` as const;
+  await submit('deposit', { ...options, async send(...args) {
+    await options.send(...args);
+    return hash;
+  } });
+  const saved = load();
+  state.deposited = state.indexed = state.executed = state.attested = true;
+  state.forwardHash = `0x${state.forwardHash.slice(2).toUpperCase()}`;
+  const result = await check();
+  assert.equal(result.step, 'delivered');
+  assert.equal(result.sourceHash, hash);
+  assert.deepEqual(result.transfer, saved);
+  assert.equal(state.calls.length, 1);
+});
+
 test('a mismatched source, forwarding message, executor, deposit, attestation or block cannot establish delivery', async () => {
   const { state, quote, submit, check } = fixture();
   await quote();
