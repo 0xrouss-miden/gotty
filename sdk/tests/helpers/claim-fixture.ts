@@ -1,7 +1,7 @@
 import type { TestContext } from 'node:test';
 import { NoteFile } from '@miden-sdk/miden-sdk';
 import type { AccountSigner } from '../../src/miden/guardian/authority.ts';
-import { createGuardianFixture } from './swap-fixture.ts';
+import { createGuardianFixture } from './guardian-fixture.ts';
 
 /** The same input can reopen a Guardian proposal or start a fresh review after the fixture removes that proposal. */
 export async function createClaimFixture(t: TestContext, signCommitmentWithSignal?: AccountSigner['signCommitmentWithSignal']) {

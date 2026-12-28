@@ -14,7 +14,8 @@ import {
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import { openOrderDatabase, sqliteOrders } from '../examples/durable-orders/sqlite.ts';
 import { checkSavedOrder, payOrCheckOrder } from '../guides/durable-payment.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 import { deferred } from './helpers/payment-frame.ts';
 
 async function database(t: TestContext) {

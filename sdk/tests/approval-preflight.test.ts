@@ -9,7 +9,7 @@ import {
 import type { AccountSigner } from '../src/miden/guardian/authority.ts';
 import { createClaimFixture } from './helpers/claim-fixture.ts';
 import { deferred } from './helpers/payment-frame.ts';
-import { useLocalProver } from './helpers/swap-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('expiry after reservation identifies only a fresh, unpublished claim', async t => {
   const { session, controls, prepare, header, drafts, otherDraft, approvals, post } = await createClaimFixture(t);

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { AssetVault } from '@miden-sdk/miden-sdk';
 import { InsufficientBalanceError, PilotError } from '@gotty/miden';
 import { previewWithBaseFee } from './helpers/base-fee.ts';
-import { createGuardianFixture } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
 
 test('each payment and swap review tells a missing asset apart from a missing fee', async t => {
   const { approvals, device, full, maker, noteId, offeredToken, pay, post, session } = await createGuardianFixture(t);

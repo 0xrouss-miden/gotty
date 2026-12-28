@@ -14,7 +14,8 @@ import { openPayments } from '../guides/first-payment.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { captureReports } from './helpers/notification-reports.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('first-payment checkpoints and public outputs survive UI errors and reloads', async t => {
   const {

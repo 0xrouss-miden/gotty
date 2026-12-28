@@ -16,7 +16,8 @@ import { createPaymentJournal } from '../src/dapp/journal.ts';
 import { createPrivatePaymentOutbox } from '../src/dapp/outbox.ts';
 import { transactionIdFromDelta } from '../src/miden/transactions/id.ts';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('a fresh payer session proves delivery of exactly its funded P2ID backup', async t => {
   const {

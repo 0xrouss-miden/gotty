@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { GuardianHttpError, type HistoryOptions } from '@openzeppelin/guardian-client';
 import { AccountSelectionRequiredError, GuardianCompatibilityError, GuardianUnavailableError } from '../src/index.ts';
 import { checkGuardianStatus, chooseAccount } from '../src/miden/account/open.ts';
-import { createGuardianFixture } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
 
 const first = '0x9e7fe3f8af2284c129917616534fdf';
 const second = '0xb9ed5b35ce20a1016f70b64e54aad7';

@@ -7,7 +7,8 @@ import {
 } from '@openzeppelin/guardian-client';
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
-import { createGuardianFixture, useLocalProver } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { useLocalProver } from './helpers/native-execution.ts';
 
 test('a spending prompt still needs its reservation after the final height check', async t => {
   const { session, controls, maker, pay, approvals, header, post } = await createGuardianFixture(t);

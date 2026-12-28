@@ -6,7 +6,8 @@ import type { DeltaObject, ExecutionDelta, ProposalToSign, Signer } from '@openz
 import { MidenPilotWallet } from '@gotty/miden/miden';
 import type { OperationHandle } from '../src/miden/operation-recovery/types.ts';
 import { isSubmissionOutcomeUnknown } from '../src/miden/transactions/submission-error.ts';
-import { createGuardianFixture, unavailableWorker } from './helpers/swap-fixture.ts';
+import { createGuardianFixture } from './helpers/guardian-fixture.ts';
+import { unavailableWorker } from './helpers/native-execution.ts';
 
 test('only the native indeterminate submission for this execution permits a resend', () => {
   const txId = '0x' + '1'.repeat(64);
