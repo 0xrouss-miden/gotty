@@ -41,14 +41,14 @@ type DashboardProps = {
   send: (faucetId: string) => void;
   receive: () => void;
   fund?: () => void;
-  funding?: ReactNode;
+  renderFunding?: (entries: AccountSnapshot['history']) => ReactNode;
   claim: (id: string, faucetId: string) => void;
   downloadNote: (nonce: number, noteId: string) => void;
   deliverNote: (nonce: number, noteId: string, recipientId?: string) => void;
   loadActivity: (cursor: string | undefined, show: (page: HistoryPage) => void) => void;
 };
 
-export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, fund, funding, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
+export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, busy, paused, status, error, noteNotice, refresh, retryProof, retrySubmission, send, receive, fund, renderFunding, claim, downloadNote, deliverNote, loadActivity }: DashboardProps) {
   const [selectedId, setSelectedId] = useState(wallet.tokenId);
   const [activity, setActivity] = useState<{
     wallet: typeof wallet; evmAddress: string; recent: AccountSnapshot['history']; loaded?: HistoryPage;
@@ -79,7 +79,8 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
     const loaded = { ...page, entries: [...(earlier?.entries ?? []), ...page.entries] };
     setActivity(current => current?.wallet === wallet && current.evmAddress === evmAddress ? { ...current, loaded } : current);
   }
-  const history = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])].flatMap(entry => {
+  const entries = [...recent, ...(earlier?.entries.filter(entry => entry.nonce < oldest) ?? [])];
+  const history = entries.flatMap(entry => {
     const received = entry.inputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     const sent = entry.outputNotes.filter(note => note.tag === 'p2id' || note.tag === 'p2ide');
     return [...received.map(note => ({ note, incoming: true })), ...sent.map(note => ({ note, incoming: false }))]
@@ -140,7 +141,7 @@ export function Dashboard({ wallet, evmAddress, snapshot, pendingOperations, bus
       </section>
     </div>
 
-    {funding}
+    {renderFunding?.(entries)}
     <div className="wallet-grid wallet-lists">
       <section className="panel">
         <h2>Notes to claim {Boolean(notes.length) && <span className="count">{notes.length}</span>}</h2>

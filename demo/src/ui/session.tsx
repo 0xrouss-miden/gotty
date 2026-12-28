@@ -653,10 +653,10 @@ export function Session({ user, deviceRequired, initialMetrics, onLogout }: {
         send={faucetId => { setError(undefined); setPanel({ kind: 'send', faucetId }); }}
         receive={() => { setError(undefined); setPanel({ kind: 'receive' }); }}
         fund={showFunding}
-        funding={funding && <FundingPanel key={evmAddress + wallet.id} binding={funding} wallet={wallet}
-          balance={currentSnapshot?.balance ?? 0n} history={currentSnapshot?.history} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
+        renderFunding={funding && (history => <FundingPanel key={evmAddress + wallet.id} binding={funding} wallet={wallet}
+          balance={currentSnapshot?.balance ?? 0n} history={history} canClaim={Boolean(currentSnapshot && !currentSnapshot.pending)}
           open={panel?.kind === 'fund'} paused={Boolean(stage || review || (panel && panel.kind !== 'fund'))} prepare={prepare}
-          show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)} />}
+          show={showFunding} close={() => { setPanel(undefined); setError(undefined); }} error={error} clearError={() => setError(undefined)} />)}
         claim={(id, faucetId) => void prepare(connected => connected.prepareClaim(id, { faucetId, confirmDisclosure }))}
         downloadNote={(nonce, noteId) => void downloadNote(nonce, noteId)}
         deliverNote={(nonce, noteId, recipientId) => { setError(undefined); setNoteNotice(undefined); setPanel({ kind: 'delivery', nonce, noteId, recipientId }); }}

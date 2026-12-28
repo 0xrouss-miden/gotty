@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approvalHash, depositHash, issuer } from '../../bridge/tests/arc-fixture.ts';
+import { approvalHash, depositHash, issuer, noteId } from '../../bridge/tests/arc-fixture.ts';
 import { dynamicFixture } from './dynamic/fixture.mjs';
 import { arcKey, newArcFixture, savedArcFixture } from './dynamic/funding-fixture.mjs';
 
@@ -226,6 +226,44 @@ test('Fund account recovers an approval, a lost Arc reply and a Miden claim afte
   await button('Review deposit').waitFor();
 });
 
+async function showRemoteClaim(page) {
+  await page.evaluate(({ issuer, noteId }) => {
+    window.signing.history = [{
+      nonce: 2, timestamp: '2026-01-02T03:04:05Z', status: 'canonical', outputNotes: [],
+      inputNotes: [{ noteId, tag: 'p2id', noteType: 'public',
+        assets: [{ kind: 'fungible', assetId: issuer, amount: '1000000' }] }],
+    }];
+  }, { issuer, noteId });
+}
+
+test('a history outage keeps a remote claim visible until a successful refresh', async t => {
+  const { page, button, dialog, prompts, seed } = await savedArcFixture(t);
+  await showRemoteClaim(page);
+  await seed();
+  const claimed = dialog.getByText(/history shows this note was claimed/);
+  await claimed.waitFor();
+
+  // A failed refresh must not offer a second claim. The next successful
+  // history read still supersedes the last visible page.
+  await button('Close').click();
+  await page.evaluate(() => { window.signing.historyUnavailable = true; });
+  await button('Refresh').click();
+  const unavailable = page.getByText(/Payment history is temporarily unavailable/);
+  await unavailable.waitFor();
+  await button('View deposit').click();
+  await claimed.or(button('Review claim')).waitFor();
+  assert.equal(await button('Review claim').count(), 0);
+  assert.equal(await claimed.count(), 1);
+  assert.equal(await button('Done').count(), 0);
+  await button('Close').click();
+  await page.evaluate(() => { window.signing.historyUnavailable = false; window.signing.history = []; });
+  await button('Refresh').click();
+  await unavailable.waitFor({ state: 'hidden' });
+  await button('View deposit').click();
+  await button('Review claim').waitFor();
+  assert.deepEqual(await prompts(), []);
+});
+
 test('Fund account isolates identical Arc deposits and frees the slot after an unanswered approval or remote claim', async t => {
   const { page, origin, button } = await dynamicFixture(t);
   page.setDefaultTimeout(15000);
@@ -275,15 +313,8 @@ test('Fund account isolates identical Arc deposits and frees the slot after an u
 
   // The other host holds the receipt. Recent Guardian history can suppress
   // another claim prompt, but must never become a made-up local receipt.
-  const { issuer, noteId } = await import('../../bridge/tests/arc-fixture.ts');
   await page.reload();
-  await page.evaluate(({ issuer, noteId }) => {
-    window.signing.history = [{
-      nonce: 2, timestamp: '2026-01-02T03:04:05Z', status: 'canonical', outputNotes: [],
-      inputNotes: [{ noteId, tag: 'p2id', noteType: 'public',
-        assets: [{ kind: 'fungible', assetId: issuer, amount: '1000000' }] }],
-    }];
-  }, { issuer, noteId });
+  await showRemoteClaim(page);
   await button('Connect to Miden').click();
   await button('View deposit').click();
   await dialog.getByText(/history shows this note was claimed/).waitFor();
