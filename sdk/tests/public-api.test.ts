@@ -16,7 +16,8 @@ test('all nine package entry points retain the named exports used by existing ap
     'SpendingSignatureRejectedError', 'WalletRequestError',
   ] as const;
   const amounts = ['formatAmount', 'parseAmount'] as const;
-  exposes(await import('@gotty/miden'), ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',
+  const root = await import('@gotty/miden');
+  exposes(root, ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',
     'fromEip1193', 'fromTypedDataSigner', 'getPrivateNoteInbox', 'midenTestnet');
   exposes(await import('@gotty/miden/operations'), 'isIncludedReceipt', 'mergeOperationHandle', 'parseOperationHandle', 'waitForInclusion');
   exposes(await import('@gotty/miden/dapp'), 'PaymentHostError', 'attachPaymentFrame', 'connectPaymentHost', 'isPaymentRequestId', 'waitForPaymentStatus',
@@ -25,7 +26,14 @@ test('all nine package entry points retain the named exports used by existing ap
     'GottyPrivateClaimUnavailableError', 'GottyWalletAdapter');
   exposes(await import('@gotty/miden/dynamic'), 'fromDynamicWallet', 'requireDynamicUser', 'verifiedEvmWallets');
   exposes(await import('@gotty/miden/signer'), 'connectGuardianSigner');
-  exposes(await import('@gotty/miden/miden'), ...errors, ...amounts, 'MidenPilotWallet');
+  const miden = await import('@gotty/miden/miden');
+  exposes(miden, ...errors, ...amounts, 'MidenPilotWallet');
   exposes(await import('@gotty/miden/miden/amount'), ...amounts, 'validateAmount');
-  exposes(await import('@gotty/miden/miden/errors'), ...errors);
+  const constructors = await import('@gotty/miden/miden/errors');
+  exposes(constructors, ...errors);
+  // Hosts can catch a session error through any of the three public entry points.
+  for (const name of errors) {
+    assert.equal(root[name], constructors[name]);
+    assert.equal(miden[name], constructors[name]);
+  }
 });
