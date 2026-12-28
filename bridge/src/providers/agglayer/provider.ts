@@ -6,7 +6,7 @@ import { agglayerRoutes } from '../../catalog.ts';
 import { sepolia } from '../../chains.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
-import { logsAt, sourceReceipt } from '../../core/source-receipt.ts';
+import { logsAt, sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { agglayerNetwork, midenHeight, scanAgglayer } from './mint-scan.ts';
@@ -26,6 +26,10 @@ type Attempt = Readonly<{ after: string; hash?: Hex } & (
   | { action: 'deposit'; from: number; approvalHash?: Hex }
 )>;
 type AgglayerRecord = FundingRecord & { state: Attempt | null };
+
+function hashes(state: Attempt | null, hash = state?.hash) {
+  return state?.action === 'deposit' ? transferHashes(hash, state.approvalHash) : transferHashes(undefined, hash);
+}
 
 function routeFor(id: string) {
   const route = agglayerRoutes.find(item => item.id === id);
@@ -116,7 +120,7 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     const hash = state?.hash ?? recoveredHash;
     const deposit = state?.action === 'deposit';
     const waiting: ProviderStatus = { transfer: record, step: 'pending', recoverHash: !hash,
-      ...(deposit ? { sourceHash: hash, approvalHash: state.approvalHash } : { approvalHash: hash }),
+      ...hashes(state, hash),
       message: 'Checking the original Sepolia transaction.' };
     if (state && hash) {
       const receipt = await sourceReceipt(client, 'Agglayer', build(record, state.action), BigInt(state.after), state.hash, recoveredHash);
@@ -154,7 +158,7 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     }
     const message = step === 'reset' ? 'Reset the existing Sepolia allowance before approving the exact amount.'
       : step === 'approve' ? 'Approve only this deposit amount for Agglayer.' : 'Confirm the deposit on Ethereum Sepolia.';
-    return { transfer: record, step, message, approvalHash: record.state?.hash,
+    return { transfer: record, step, message, ...hashes(record.state),
       details: [{ label: 'Agglayer bridge', value: agglayerBridge }] };
   }
 
@@ -162,9 +166,7 @@ export function createAgglayerProvider(host: AgglayerServices = {}): FundingProv
     routes: agglayerRoutes, parse,
     evidence(saved) {
       const { state } = parse(saved, saved);
-      return state?.action === 'deposit'
-        ? { depositAttempted: true, sourceHash: state.hash, ...(state.approvalHash && { approvalHash: state.approvalHash }) }
-        : { depositAttempted: false, approvalHash: state?.hash };
+      return { depositAttempted: state?.action === 'deposit', ...hashes(state) };
     },
     async quote(input, signal) {
       signal.throwIfAborted();

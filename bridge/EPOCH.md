@@ -22,6 +22,8 @@ The adapter follows the Epoch intents SDK 2.2.0 wallet-paid flow. It uses Epoch 
 
 After reconnecting, call `parse(saved, { sender, recipient: session.id })` and resume with read-only checks. Persist a changed `status.transfer` with the same compare-and-replace operation used by the host’s `save`. Keep the record private. Never retry a wallet request or allocation automatically.
 
+If the Sepolia RPC is offline, `provider.evidence(record).details` still lists the saved recovery and refund hashes. Use `check` to confirm the outcome once the RPC is available.
+
 If the device clock moves behind the original quote time, the provider pauses new funding and allocation. It can still save a returned transaction hash, track the deposit and check withdrawal eligibility using Sepolia time.
 
 - A missing deposit hash can be recovered from a unique matching Compact registration in the first 1,000 blocks after the checkpoint. When `recoverHash` is set, the host may also pass the original or sped-up confirmed transaction hash to `check(record, signal, hash)`. The adapter verifies its sender, destination, input, value, receipt and block.

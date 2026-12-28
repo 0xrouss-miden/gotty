@@ -7,7 +7,7 @@ import { verifyArcIssuer } from '../arc/issuer.ts';
 import { WalletRequestDeclinedError, BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
-import { sourceReceipt } from '../../core/source-receipt.ts';
+import { sourceReceipt, transferHashes } from '../../core/source-receipt.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
 import type { FundingProvider, FundingRecord, FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -63,7 +63,7 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
   async function inspect(client: PublicClient, t: Transfer, signal: AbortSignal, deadline: Deadline,
     recoveredHash?: Hex): Promise<ProviderStatus> {
     const { approval, deposit } = t.state;
-    const pending = { transfer: t, approvalHash: approval?.hash, sourceHash: deposit?.hash, step: 'pending' as const };
+    const pending = { transfer: t, ...transferHashes(deposit?.hash, approval?.hash), step: 'pending' as const };
     const attempt = deposit ?? approval;
     if (recoveredHash !== undefined && (!isHash(recoveredHash) || !attempt)) {
       throw new BridgeError('Enter the missing transaction hash from the original wallet.');
@@ -98,7 +98,7 @@ export function createCctpProvider(host: FundingServices = {}): FundingProvider 
     evidence(saved) {
       const t = parse(saved, saved);
       const { approval, deposit, fee } = t.state;
-      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash,
+      return { depositAttempted: !!deposit, ...transferHashes(deposit?.hash, approval?.hash),
         forwardingFee: fee, details: costs(t) };
     },
     quote: (input, signal) => quote(services, input, signal),

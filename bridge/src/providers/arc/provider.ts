@@ -3,6 +3,7 @@ import { arcRoute, parseArcTransfer, prepareArcDeposit, type ArcTransfer } from 
 import { BridgeError } from '../../core/errors.ts';
 import { captureSubmission } from '../../core/dispatch.ts';
 import { captureServices } from '../../core/services.ts';
+import { transferHashes } from '../../core/source-receipt.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { createArcBridge, type ArcStatus } from './client.ts';
 import { directArc } from '../../catalog.ts';
@@ -40,7 +41,7 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
     parse: (value, owner) => wrap(unwrap(value, owner)),
     evidence(saved) {
       const { approval, deposit } = unwrap(saved, saved);
-      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approval?.hash };
+      return { depositAttempted: !!deposit, ...transferHashes(deposit?.hash, approval?.hash) };
     },
     async quote(input, signal) {
       signal.throwIfAborted();
@@ -56,7 +57,7 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
       const details = {
         transfer: wrap(transfer), message: step === 'depositing' && services.discoverArcDeposits === false && !transfer.deposit?.hash
           ? 'Another deposit could match this amount. Enter the original Arc hash from your wallet.' : messages[step],
-        sourceHash: transfer.deposit?.hash, approvalHash: transfer.approval?.hash,
+        ...transferHashes(transfer.deposit?.hash, transfer.approval?.hash),
         recoverHash: step === 'approving' || step === 'depositing',
         details: [{ label: 'Circle fee limit', value: '0 USDC' }, { label: 'Circle xReserve contract', value: arcRoute.xReserve }],
       };

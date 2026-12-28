@@ -4,6 +4,7 @@ import { isHash } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import { captureSubmission, dispatchPrepared } from '../../core/dispatch.ts';
 import { captureFetch } from '../../core/services.ts';
+import { transferHashes } from '../../core/source-receipt.ts';
 import { epochChain, walletCall } from './chain.ts';
 import {
   actions, compact, epochApi, epochRoutes, parse, quoteDeadline, reviewWindow, update, type EpochRecord,
@@ -17,7 +18,7 @@ const date = (seconds: number) => new Date(seconds * 1000).toISOString();
 function evidenceFor(t: EpochRecord) {
   const { reset, approve, deposit, recover, withdraw, expires, claimHash } = t.state;
   return {
-    transfer: t, sourceHash: deposit?.hash, approvalHash: approve?.hash ?? reset?.hash,
+    ...transferHashes(deposit?.hash, approve?.hash ?? reset?.hash),
     details: [
       { label: 'Epoch fee', value: 'Included in the payout. Sepolia gas is separate.' },
       { label: 'Compact spender', value: compact },
@@ -32,7 +33,7 @@ function evidenceFor(t: EpochRecord) {
 
 function status(t: EpochRecord, step: Exclude<ProviderStatus['step'], 'settled' | 'delivered'>,
   message: string, extra?: Pick<ProviderStatus, 'recoverHash'>): ProviderStatus {
-  return { ...evidenceFor(t), step, message, ...extra };
+  return { transfer: t, ...evidenceFor(t), step, message, ...extra };
 }
 
 export function createEpochProvider(services: FundingServices = {}): FundingProvider {
@@ -120,7 +121,7 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
       // Even if /compact lost its response, the nonce was saved before deposit.
       const midenTxId = await api.settlement(t, signal).catch(() => undefined);
       signal.throwIfAborted();
-      if (midenTxId && lock.balance === 0n) return { ...evidenceFor(t), step: 'settled', midenTxId,
+      if (midenTxId && lock.balance === 0n) return { transfer: t, ...evidenceFor(t), step: 'settled', midenTxId,
         message: 'Epoch reports settlement. Verify the payment in your Miden account.' };
       if (lock.balance === 0n) return status(t, 'pending', 'Waiting for Epoch to confirm the Miden transaction.');
     }
@@ -159,8 +160,8 @@ export function createEpochProvider(services: FundingServices = {}): FundingProv
   return {
     routes: epochRoutes, parse, check,
     evidence(saved) {
-      const { approve, reset, deposit } = parse(saved, saved).state;
-      return { depositAttempted: !!deposit, sourceHash: deposit?.hash, approvalHash: approve?.hash ?? reset?.hash };
+      const t = parse(saved, saved);
+      return { depositAttempted: !!t.state.deposit, ...evidenceFor(t) };
     },
     async quote(input, signal) {
       signal.throwIfAborted();

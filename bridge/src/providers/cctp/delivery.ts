@@ -6,7 +6,7 @@ import { arcTestnet } from '../../chains.ts';
 import { arcRoute, embeddedId, xReserveAbi } from '../arc/terms.ts';
 import { BridgeError } from '../../core/errors.ts';
 import { isHash } from '../../core/validation.ts';
-import { logsAt } from '../../core/source-receipt.ts';
+import { logsAt, transferHashes } from '../../core/source-receipt.ts';
 import { arcNoteId, readNonce } from '../arc/attestation.ts';
 import { readNoteBlock } from '../../miden/note-inclusion.ts';
 import type { FundingServices, ProviderStatus } from '../../core/types.ts';
@@ -84,7 +84,7 @@ function verifyArc(receipt: TransactionReceipt, t: Transfer, nonce: Hex) {
 export async function delivery(services: FundingServices, signal: AbortSignal, t: Transfer, source: Hex): Promise<ProviderStatus> {
   const sourceHash = t.state.deposit?.hash;
   if (!sourceHash) throw new BridgeError('Missing Circle source hash.');
-  const pending = { transfer: t, sourceHash, approvalHash: t.state.approval?.hash, step: 'pending' as const };
+  const pending = { transfer: t, ...transferHashes(sourceHash, t.state.approval?.hash), step: 'pending' as const };
   const path = iris + '/messages/' + sourceFor(t.route).domain + '?transactionHash=' + sourceHash;
   const forward = forwarding(await circle(services, signal, path), source);
   if (!forward) return { ...pending, message: 'Circle is forwarding your USDC to Arc Testnet.' };

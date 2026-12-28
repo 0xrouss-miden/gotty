@@ -132,7 +132,7 @@ test('an in-flight submission keeps the original host methods and their receiver
   const submitted = await submitting;
   assert.equal(saved.length, 2);
   assert.deepEqual(saved[1], submitted);
-  assert.deepEqual(bridge.evidence(saved[0]), { depositAttempted: true, sourceHash: undefined });
+  assert.deepEqual(bridge.evidence(saved[0]), { depositAttempted: true });
 });
 
 test('Sepolia ETH requires exact precision, records value, binds the exit and advances the scan cursor across reloads', async () => {
@@ -239,7 +239,7 @@ test('Sepolia token deposits reset partial approvals, never replay a lost reply 
   state.allowed = amount;
   state.lost = true;
   await assert.rejects(bridge.submit(resume(), 'deposit', options), /lost/);
-  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, sourceHash: undefined, approvalHash: pad('0x02') });
+  assert.deepEqual(bridge.evidence(resume()), { depositAttempted: true, approvalHash: pad('0x02') });
   const pending = await bridge.check(resume(), signal);
   assert.equal(pending.recoverHash, true);
   assert.equal(pending.approvalHash, pad('0x02'));

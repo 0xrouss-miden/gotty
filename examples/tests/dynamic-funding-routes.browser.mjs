@@ -170,7 +170,7 @@ test('Fund account restores the CCTP fee, original burn and forwarded USDCx note
   assert.equal(state.calls.length, 2);
 });
 
-test('Fund account preserves the Epoch lock after losing the solver response and separates settlement from credit', async t => {
+async function epochDeposit(t) {
   const { fixture, amount, word } = await import('../../bridge/tests/epoch-fixture.ts');
   const f = fixture();
   const { state } = f;
@@ -185,6 +185,32 @@ test('Fund account preserves the Epoch lock after losing the solver response and
   await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
   state.block++;
   state.lock = amount;
+  return { button, dialog, reload, state, word };
+}
+
+test('Fund account keeps the Epoch recovery and refund hashes through an offline reload', async t => {
+  const { button, dialog, reload, state, word } = await epochDeposit(t);
+  state.timestamp += 1_300;
+  await reload();
+  await button('Start withdrawal delay').click();
+  await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
+  state.block++;
+  state.timestamp += 3_900;
+  state.withdrawal = 2;
+  await reload();
+  await button('Withdraw to wallet').click();
+  await dialog.getByText(/Check the original Sepolia transaction/).waitFor();
+  state.chain = 0;
+  await reload();
+  await dialog.getByText(/Could not verify the saved transfer/).waitFor();
+  await dialog.getByText(word(3), { exact: true }).waitFor();
+  await dialog.getByText(word(4), { exact: true }).waitFor();
+  assert.equal(await button('Withdraw to wallet').count(), 0);
+  assert.equal(state.calls.length, 4);
+});
+
+test('Fund account preserves the Epoch lock after losing the solver response and separates settlement from credit', async t => {
+  const { button, dialog, reload, state, word } = await epochDeposit(t);
   state.loseAllocation = true;
   await reload();
   await button('Submit to Epoch').click();

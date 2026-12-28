@@ -94,8 +94,9 @@ test('a legacy Arc receipt and a new deposit resume through the same provider an
   assert.equal(provider.evidence(restored).depositAttempted, false);
   const lost = provider.parse({ ...old, deposit: { afterBlock: '11' } }, input);
   assert.equal(provider.evidence(lost).depositAttempted, true);
-  assert.equal(provider.evidence(lost).sourceHash, undefined);
+  assert.ok(!('sourceHash' in provider.evidence(lost)));
   const status = await provider.check(restored, signal);
+  assert.ok(!('approvalHash' in status));
   assert.equal(status.recoverHash, true);
   assert.equal(status.step, 'pending');
   state.approved = true;

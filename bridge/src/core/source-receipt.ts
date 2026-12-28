@@ -8,6 +8,11 @@ import type { FundingCall } from './types.ts';
 
 type Source = Pick<PublicClient, 'getTransaction' | 'getTransactionReceipt'>;
 
+/** Missing hashes stay absent in memory as well as after a JSON round trip. */
+export function transferHashes(sourceHash?: Hex, approvalHash?: Hex) {
+  return { ...(sourceHash && { sourceHash }), ...(approvalHash && { approvalHash }) };
+}
+
 function sameHash(actual: unknown, expected: Hex) {
   return isHash(actual) && actual.toLowerCase() === expected.toLowerCase();
 }

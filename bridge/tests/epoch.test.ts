@@ -162,7 +162,8 @@ test('Epoch keeps a wallet-adjusted reset as the approval after depositing and r
   assert.equal(ready.step, 'deposit');
   assert.equal(ready.approvalHash, word(1));
   await f.submit('deposit');
-  assert.deepEqual(f.connect().evidence(f.load()), { depositAttempted: true, sourceHash: word(2), approvalHash: word(1) });
+  const evidence = f.connect().evidence(f.load());
+  assert.deepEqual(evidence, { depositAttempted: true, sourceHash: word(2), approvalHash: word(1), details: (await f.check()).details });
   assert.equal((await f.check()).approvalHash, word(1));
 });
 
@@ -401,7 +402,14 @@ test('Epoch retains the same nonce after a lost allocation reply and can refund 
   await f.submit('withdraw');
   state.block++;
   state.lock = 0n;
-  assert.equal((await f.check()).step, 'refunded');
+  const refund = await f.check();
+  assert.equal(refund.step, 'refunded');
+  const saved = f.connect().evidence(f.load());
+  assert.deepEqual(saved.details, refund.details);
+  assert.deepEqual(saved.details?.slice(-2), [
+    { label: 'Recovery transaction', value: word(2) },
+    { label: 'Refund transaction', value: word(3) },
+  ]);
   state.txs[2].logs[0].blockHash = word(99);
   await assert.rejects(f.check(), /refund/);
   state.txs[2].logs = [];
@@ -485,7 +493,8 @@ test('Epoch separately confirms cancellation of an empty withdrawal and rereads 
     f.state.block++;
     f.state.allowance = amount;
     await f.submit('deposit');
-    assert.deepEqual(f.connect().evidence(f.load()), { depositAttempted: true, sourceHash: word(3), approvalHash: word(2) });
+    const evidence = f.connect().evidence(f.load());
+    assert.deepEqual(evidence, { depositAttempted: true, sourceHash: word(3), approvalHash: word(2), details: (await f.check()).details });
     f.state.block++;
     f.state.withdrawal = 2;
     await assert.rejects(f.submit('disable'), BridgeError);
