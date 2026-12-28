@@ -23,6 +23,7 @@ export type FundingOptions = {
 };
 
 export type GasReview = { fee: bigint; finish: (approved: boolean) => void };
+type FundingFailure = { message: string; submission?: FundingAction; access?: FundingAccessRequired };
 
 function sourceAmount(input: string, route: FundingRoute) {
   const decimals = route.provider === 'agglayer' ? route.destinationDecimals : route.decimals;
@@ -40,7 +41,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   const key = fundingKey(sender, wallet.id);
   const [selection, select] = useState<string>(directArc.id);
   const [{ status: tracked, unreadable, archived = [], checkError }, setView] = useState<FundingView>({});
-  const [failure, setFailure] = useState<string | FundingAccessRequired>('');
+  const [failure, setFailure] = useState<FundingFailure>();
   const [busy, setBusy] = useState('');
   const [gas, setGas] = useState<GasReview>();
   const [revision, setRevision] = useState(0);
@@ -69,6 +70,11 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       if (signal.aborted || running.current) return;
       setView(view);
       const step = view.status?.step;
+      // Keep a lost reply visible until a successful check advances past
+      // that wallet action. Polling cannot resolve unrelated form errors.
+      if (step && step !== 'pending' && step !== 'unverified') {
+        setFailure(previous => previous?.submission && previous.submission !== step ? undefined : previous);
+      }
       const repeat = step && ['pending', 'claiming', 'allocate', 'resumeRecovery'].includes(step);
       if (repeat || (view.checkError && view.unreadable === undefined)) {
         timer = window.setTimeout(() => void read(), 6_000);
@@ -77,7 +83,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     void read();
     window.addEventListener('storage', event => {
       if (!event.key || event.key.startsWith(key)) {
-        setFailure('');
+        setFailure(undefined);
         refresh();
       }
     }, { signal });
@@ -85,12 +91,13 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
   }, [sender, key, wallet, revision, paused, busy]);
 
   function clearFailure() {
-    setFailure('');
+    setFailure(undefined);
     clearError();
   }
 
   async function run(label: string, action: (signal: AbortSignal) => Promise<void>,
-    fallback = 'Could not complete the request. Check the original transaction in your wallet.') {
+    { submission, fallback = 'Could not complete the request. Check the original transaction in your wallet.' }:
+      { submission?: FundingAction; fallback?: string } = {}) {
     if (running.current || paused) return;
     const controller = new AbortController();
     running.current = controller;
@@ -101,8 +108,11 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       signal.throwIfAborted();
       await action(signal);
     } catch (reason) {
-      if (!signal.aborted) setFailure(reason instanceof FundingAccessRequired ? reason : reason instanceof BridgeError ? reason.message :
-        describeError(reason, fallback));
+      if (!signal.aborted) setFailure({
+        message: reason instanceof BridgeError ? reason.message : describeError(reason, fallback),
+        access: reason instanceof FundingAccessRequired ? reason : undefined,
+        submission,
+      });
     } finally {
       running.current = null;
       if (!signal.aborted) { setBusy(''); refresh(); }
@@ -148,7 +158,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       });
       signal.throwIfAborted();
       setView({ status: { ...saved, step: 'pending', ...provider.evidence(saved.transfer), message: 'Checking your transaction…' } });
-    });
+    }, { submission: action });
   }
 
   function recover(hash: string) {
@@ -165,7 +175,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     if (!transfer || !status?.noteId) return;
     const { noteId } = status;
     const review = () => {
-      setFailure('');
+      setFailure(undefined);
       claim(noteId, BigInt(transfer.output), route.faucetId);
     };
     if (status.step === 'delivered') review();
@@ -173,7 +183,7 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
       void run('Checking the previous claim…', async signal => {
         await reopenClaim(wallet, status, noteId, signal);
         review();
-      }, 'Could not verify the previous claim and deposit. Check status before reviewing a new claim.');
+      }, { fallback: 'Could not verify the previous claim and deposit. Check status before reviewing a new claim.' });
     }
   }
 
@@ -197,10 +207,10 @@ export function useFundingTransfer({ wallet, binding, balance, paused, history, 
     });
   }
 
-  const access = failure instanceof FundingAccessRequired ? failure : undefined;
+  const access = failure?.access;
   return {
     route, status, pending, feeMissing, editable, gas, busy, disabled: Boolean(busy || paused),
-    checkError, failure: typeof failure === 'string' ? failure : failure.message, archiveTarget, archived,
+    checkError, failure: failure?.message, archiveTarget, archived,
     review, submit, recover, reviewClaim, finish, archive,
     selectRoute(id: string) { select(id); clearFailure(); },
     check() { clearFailure(); refresh(); },

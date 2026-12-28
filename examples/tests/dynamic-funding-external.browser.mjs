@@ -195,6 +195,30 @@ for (const wallet of ['WalletConnect', 'MetaMask']) {
   });
 }
 
+test('polling clears a lost wallet reply only after the deposit is recovered', async t => {
+  const { page, button, prompts } = await externalFunding(t);
+  await page.clock.install();
+  await button('Approve USDC').click();
+  await page.getByText(/Waiting for the original USDC approval/).waitFor();
+  await page.evaluate(() => { sessionStorage.approved = 'yes'; });
+  await page.clock.fastForward(6_100);
+  await button('Deposit USDC').click();
+  await page.getByLabel('Original Arc transaction hash').waitFor();
+  const warning = page.getByText(/Check the original request in your wallet/);
+  await warning.waitFor();
+  await page.evaluate(() => { sessionStorage.deposited = sessionStorage.circleOffline = 'yes'; });
+  await page.clock.fastForward(6_100);
+  await page.getByText(/Waiting for Circle’s attestation/).waitFor();
+  await page.clock.fastForward(6_100);
+  await page.getByText('Showing your saved transfer.').waitFor();
+  assert.equal(await warning.isVisible(), true);
+  await page.evaluate(() => { delete sessionStorage.circleOffline; });
+  await page.clock.fastForward(6_100);
+  await button('Review claim').waitFor();
+  assert.equal(await warning.count(), 0);
+  assert.deepEqual(await prompts(), ['approve', 'deposit']);
+});
+
 test('a provider abort after handoff keeps the original approval pending through reload', async t => {
   const { page, button, prompts } = await externalFunding(t);
   await page.evaluate(() => { window.signing.lostApproval = 'abort'; });
