@@ -4,6 +4,32 @@ import { keccak256, toBytes } from 'viem';
 import { BridgeError } from '../src/core/errors.ts';
 import { amount, compact, fixture, sender, word } from './epoch-fixture.ts';
 
+test('Epoch needs a single valid destination report before closing a cleared lock', async () => {
+  const f = fixture();
+  const { state } = f;
+  await f.begin();
+  state.allowance = amount;
+  await f.submit('deposit');
+  state.block++;
+  state.lock = amount;
+  await f.submit('allocate');
+  state.lock = 0n;
+
+  const destination = { chainId: 999999999, status: 'completed', transactionHash: word(15) };
+  for (const change of [{ chainId: [999999999] }, { chainId: '999999999.0' }, { status: ['success'] },
+    { transactionHash: word(0).toUpperCase() }]) {
+    state.rows = [{ ...destination, ...change }];
+    const status = await f.check();
+    assert.equal(status.step, 'pending');
+    assert.equal(status.midenTxId, undefined);
+  }
+  state.rows = [{ chainId: 11155111, status: 'success', transactionHash: word(1) },
+    { chainId: '999999999', status: 'SUCCESS', transactionHash: destination.transactionHash.toUpperCase() }];
+  const settled = await f.check();
+  assert.equal(settled.step, 'settled');
+  assert.equal(settled.midenTxId, destination.transactionHash);
+});
+
 test('Epoch retains the same nonce after a lost allocation reply and can refund while the allocator is offline', async () => {
   const f = fixture();
   const { state } = f;

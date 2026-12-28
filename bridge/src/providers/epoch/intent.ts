@@ -6,7 +6,7 @@ import { getAddress, isAddress, keccak256, maxUint256, toBytes, toHex, zeroAddre
 import { sepolia } from '../../chains.ts';
 import { Deadline, type ClockReading } from '../../core/deadline.ts';
 import { BridgeError } from '../../core/errors.ts';
-import { isHash, maxMidenAmount } from '../../core/validation.ts';
+import { isHash, maxMidenAmount, midenTransactionId } from '../../core/validation.ts';
 import { validateRecipient } from '../../miden/recipient.ts';
 import type { FundingOwner, FundingRecord, FundingRequest } from '../../core/types.ts';
 import { epochRoutes } from '../../catalog.ts';
@@ -253,12 +253,13 @@ export function epochApi(fetcher: typeof fetch) {
   }
 
   async function settlement(t: EpochRecord, signal: AbortSignal) {
-    const rows = await request<{ chainId: number; status: string; transactionHash?: string }[]>(
+    const rows = await request<{ chainId: number | string; status: string; transactionHash?: string | null }[]>(
       `/intentStatus/${t.sender}/${t.state.nonce}`, signal);
-    if (!Array.isArray(rows) || rows.some(row => /^(failed|reverted)$/i.test(row?.status))) return;
-    const dest = rows.filter(row => Number(row?.chainId) === MIDEN_CHAIN_ID);
-    if (dest.length === 1 && /^(success|completed)$/i.test(dest[0].status) && isHash(dest[0].transactionHash) && dest[0].transactionHash !== zeroHash) {
-      return dest[0].transactionHash as Hex;
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.status !== 'string' || /^(failed|reverted)$/i.test(row.status) ||
+      (typeof row.chainId !== 'number' && typeof row.chainId !== 'string'))) return;
+    const dest = rows.filter(row => row.chainId === MIDEN_CHAIN_ID || row.chainId === String(MIDEN_CHAIN_ID));
+    if (dest.length === 1 && /^(success|completed)$/i.test(dest[0].status)) {
+      return midenTransactionId(dest[0].transactionHash);
     }
   }
 

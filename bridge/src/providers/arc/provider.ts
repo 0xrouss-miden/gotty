@@ -33,7 +33,7 @@ export function createArcProvider(host: FundingServices = {}): FundingProvider {
   const services = captureServices(host);
   const bridge = createArcBridge({ ...services, transport: services.transport?.(arcTestnet) });
   return {
-    routes: [directArc],
+    routes: Object.freeze([directArc]),
     parse: (value, owner) => wrap(parseArcTransfer(value, owner)),
     evidence(saved) {
       const { approval, deposit } = parseArcTransfer(saved, saved);

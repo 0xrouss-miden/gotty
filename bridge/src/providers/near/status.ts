@@ -1,5 +1,5 @@
 import type { Hex } from 'viem';
-import { maxMidenAmount } from '../../core/validation.ts';
+import { maxMidenAmount, midenTransactionId } from '../../core/validation.ts';
 import { intent, review, time, units, type NearTransfer } from './quote.ts';
 import { nearRoute, sourceHash } from './routes.ts';
 
@@ -13,14 +13,9 @@ export type NearStatus = { transfer: NearTransfer } & (
   | { step: 'refunded'; status: 'REFUNDED'; refundedAmount: string }
 );
 
-function transactionHashes(value: unknown, validate: (hash: unknown) => string) {
+function transactionHashes<T extends string>(value: unknown, validate: (hash: unknown) => T) {
   if (!Array.isArray(value) || value.length > 32) throw new Error('Invalid 1Click transaction list.');
   return value.map(item => ({ hash: validate(item?.hash) }));
-}
-
-function midenHash(hash: unknown): Hex {
-  if (typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash) || !BigInt(hash)) throw new Error('Invalid Miden transaction ID.');
-  return hash.toLowerCase() as Hex;
 }
 
 interface WireStatus {
@@ -51,7 +46,7 @@ export function readStatus(value: unknown, transfer: NearTransfer) {
   }
   const route = nearRoute(transfer.route);
   const origins = transactionHashes(swapDetails.originChainTxHashes, hash => sourceHash(route, hash));
-  const destinations = transactionHashes(swapDetails.destinationChainTxHashes, midenHash);
+  const destinations = transactionHashes(swapDetails.destinationChainTxHashes, midenTransactionId);
   const { amountIn, amountOut, refundedAmount, depositedAmount } = swapDetails;
   if (![amountIn, amountOut, refundedAmount, depositedAmount].every(amount => amount == null || units(amount))) {
     throw new Error('Invalid NEAR settlement amount.');
@@ -83,7 +78,7 @@ export function settlement(transfer: NearTransfer, value: unknown): NearStatus {
     transfer = Object.freeze({ ...transfer, sourceHash: origins[0].hash });
   }
   if (status === 'SUCCESS' && origins.length === 1 && destinations.length === 1 && amountOut) {
-    return { transfer, step: 'settled', status, midenTxId: midenHash(destinations[0].hash), receivedAmount: amountOut };
+    return { transfer, step: 'settled', status, midenTxId: destinations[0].hash, receivedAmount: amountOut };
   }
   if (status === 'REFUNDED' && transfer.sourceHash && origins.length && !destinations.length && refundedAmount && refundedAmount !== '0') {
     return { transfer, step: 'refunded', status, refundedAmount };

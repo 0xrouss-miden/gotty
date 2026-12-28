@@ -19,7 +19,9 @@ test('only enabled Testnet receive routes resolve through the demo entry point',
   for (const route of testnetRoutes) {
     assert.equal(route.chain.testnet, true);
     assert.ok(Object.isFrozen(route));
-    assert.ok((await fundingProvider(route.id)).routes.includes(fundingRoute(route.id)));
+    const { routes } = await fundingProvider(route.id);
+    assert.ok(Object.isFrozen(routes), route.id);
+    assert.ok(routes.includes(fundingRoute(route.id)));
   }
   for (const route of nearRoutes) await assert.rejects(fundingProvider(route.id));
   await assert.rejects(fundingProvider('https://invalid.example'));
