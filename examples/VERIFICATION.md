@@ -2,6 +2,41 @@
 
 Each result applies to the version and digest in its entry. [Add Miden to an existing wallet app](README.md) · [Prepare a private candidate](../CONTRIBUTING.md#prepare-a-private-candidate)
 
+## Development build 0.24.0-dev.12
+
+On 31 December 2026 a clean clone of `b4c1cb2` produced the same 236-file archive twice. The 226,394-byte SDK has SHA-256 `d9c158d5b1102de44828a8ee62bf74111a3f2caed7887e3885d898d268af8e59`. The uncompressed tar has SHA-256 `b0f4769c9cb83600dafba42e59ce223bb80406595adc8cb4533164407ae5308b`. The run used Node 22.23.3, npm 10.9.9 and Chrome 159 on one Apple silicon Mac.
+
+| Check | Result |
+| --- | --- |
+| Full verification | All 1,134 tests in `npm run beta:verify` passed, including the read-only sync below. The API check covered nine entry points. Simulations covered WalletConnect permissions, MetaMask pairing errors, interrupted signing, Dynamic MFA and checkout recovery across tabs. Vite, Next.js with both bundlers and the package performance checks passed. |
+| Separate coverage runs | All 612 SDK tests passed in each run. Line coverage was 86.05% for the TypeScript source and 88.94% for the compiled JavaScript. |
+| Read-only testnet | The installed SDK checked Guardian status, synced Miden Testnet and verified the fee asset in Chrome. This stopped before account lookup. |
+| Funded testnet | `check:payments` used the retained SDK, remote proving, two disposable EVM wallets and a native Miden JS wallet. The 0.01 test USDCx payment appeared in block 2473677. The payer recovered the original receipt twice with no second spend. |
+| Dynamic sandbox | `npm run check:dynamic-mfa` confirmed a signed-out sandbox with TOTP and Wallet Sign protection. No login, enrollment, signing challenge or payment took place in Dynamic. |
+| MetaMask signing code | `check:metamask` used the retained SDK and the published MetaMask libraries. The EIP-712 signatures matched viem. The refusal and wrong-chain checks passed. |
+| iPhone simulator | `check:iphone` ran the retained SDK on MockChain. Safari kept its session, browser lock and store after a 35-second page freeze on a temporary iPhone 17 simulator. |
+| Installed examples | Reown and Privy built against the retained archive. All 44 Node tests passed again. |
+| [First-payment kit](../trials/first-payment/README.md) | The ZIP reproduced with SHA-256 `5d4d8b1d374519b6f2892d501122bf5133c5057cb24e30f2f20099ac219847a7`. Its SDK matched the retained archive byte for byte. A clean app installed Guardian 0.22.0 and Miden JS 0.19.2. Both payment guides and the receipt snippet in `START.md` compiled with strict TypeScript. |
+
+**Beta remains open.** No external integration was timed. Both independent first attempts and recovery on a second physical device remain pending. We skipped live MetaMask Mobile over WalletConnect, live Dynamic MFA, reopening an account from a previous build and a transaction in an independently maintained Miden dapp.
+
+### Payment recovery on the retained archive
+
+The harness dropped the successful submission reply. From payment preparation through reload, receipt and public output verification took 13.392 seconds. This measures a funded automated payment in an installed app. The independent trials start their clocks at installation instructions.
+
+| Action | Test USDCx | Block |
+| --- | ---: | ---: |
+| Claim the faucet note | 1 | 2473669 |
+| Decline the public transfer | No broadcast | |
+| Send a private payment to the native wallet | 0.001 | 2473673 |
+| Send the public payment once and recover it after reload | 0.01 | 2473677 |
+| Claim the public note in a clean recipient profile | 0.01 | 2473683 |
+| Send a private payment to the Gotty recipient | 0.001 | 2473687 |
+| Recover the private file from Guardian and claim it | 0.001 | 2473693 |
+| Claim the earlier private note after delivery through Note Transport | 0.001 | 2473697 |
+
+After the public claim, a clean payer profile connected through the other wallet input with three connection signatures. It read the same proposal, transaction, block and public note, matching the original recipient, issuer and amount. Recovery requested zero spending signatures and made zero submissions. The native wallet received its note 21 blocks after payment. An independent RPC read through block 2473697 found exactly the seven expected transactions. The three balances of 0.987496, 0.010748 and 0.000881 plus 0.000875 in fees account for the original 1 test USDCx.
+
 ## Development build 0.24.0-dev.11
 
 On 23 December 2026 commit `d76ad6f` produced the archive used below. It holds 220 files in 201,514 bytes, with SHA-256 `f759d3041ed1c2d52554c0a5ea47c95f7eb971ee5b5c562f215eeb8849e8e590`. Every check ran unattended on one Mac.
