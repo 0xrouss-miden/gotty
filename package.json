@@ -22,6 +22,7 @@
     "check:performance": "node --test scripts/performance/*.test.mjs",
     "beta:prepare": "node scripts/release/prepare.mjs",
     "beta:verify": "node scripts/verify.mjs --candidate --testnet",
+    "beta:trial": "node trials/first-payment/prepare.mjs",
     "test:release": "node --test scripts/release/release.test.mjs",
     "test:skill": "node --test scripts/skill.test.mjs",
     "verify": "node scripts/verify.mjs",

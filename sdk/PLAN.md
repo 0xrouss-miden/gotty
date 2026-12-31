@@ -1,6 +1,6 @@
 # Finishing the browser SDK
 
-**Private testnet beta · 21 December 2026**
+**Private testnet beta · 31 December 2026**
 
 An app should be able to add **Use Miden** beside its existing EVM login. The app supplies the selected wallet, the user reviews a payment and signs with that wallet, and Guardian co-signs and stores the account state. The user can return from a clean browser with the same key. A new Miden wallet installation would defeat the point.
 
@@ -12,7 +12,7 @@ Finish the browser payment path first. Give two independent teams the [same pack
 | --- | --- |
 | One EVM owner plus Guardian | [Two sessions](../demo/README.md#sdk-021-with-two-active-sessions) can recover the same account without rotating signers. Apps retain their login. A new session still needs wallet approval. |
 | Provider or signing callback | [Reown, Privy, Dynamic and ethers examples](../examples/README.md#tested-wallets-and-environments) exercise two inputs. Other compatible wallets can use those inputs. Certification applies only to the environments recorded. |
-| Send, claim and recover | [The dev.3 live payment](../examples/VERIFICATION.md#development-build-0240-dev3) recovered the same receipt after losing a successful submission response. [Private transfers](./guides/private-notes.md) support standard notes and need the original file for independent delivery. |
+| Send, claim and recover | [The dev.12 funded run](../examples/VERIFICATION.md#payment-recovery-on-the-retained-archive) recovered a 0.01 test USDCx receipt after a lost reply and again after the claim in a fresh payer profile. [Private transfers](./guides/private-notes.md) can recover the note file from Guardian. |
 | Device or remote proof | [0.23 on testnet](../examples/VERIFICATION.md#a-faucet-claim-proved-on-the-device-in-0230) recorded a locally proved claim and recovery. Remote proving remains the default. Local proving keeps the witness off the remote prover. Guardian and RPC still receive the data described in [the disclosure](./guides/wallet.md#generate-the-transaction-proof-on-the-users-device). |
 | More than the first payment | [Private swaps](./guides/swaps.md), [checkout permissions](./guides/checkout.md), [React integration](./guides/react.md), [operation recovery](./guides/recovery.md) and [standard NFT transfers](../examples/VERIFICATION.md#a-private-non-fungible-transfer-from-privy-to-reown-in-0200) have specific supported flows. Arbitrary contract calls need separate review logic. |
 
@@ -20,12 +20,14 @@ The [0.23.0 archive](../CONTRIBUTING.md#reproduce-the-historical-0230-release) i
 
 ## First release decision
 
+**The dev.12 beta remains open.** [The verified archive and trial ZIP](../examples/VERIFICATION.md#development-build-0240-dev12) passed internal checks on one Mac. The physical wallet and device checks, live signing MFA, independent dapp and both first integrations remain outstanding.
+
 **Phase 2 closed for dev.3 with seven wallet checks passed and one skipped.** The [recorded run](../examples/VERIFICATION.md#development-build-0240-dev3) covered a funded send and claim, cross-version recovery, a lost submission response, an independent native round trip and a payment to Bread. [MetaMask Mobile over WalletConnect](../examples/VERIFICATION.md#phone-rejection-retry-and-authenticator-claim) covered reconnection, rejection and a successful retry. Brave recovered both accounts and their balances on the same Mac. We skipped repeating that order on a second physical computer. Cross-computer recovery remains unverified for this run.
 
-**Phase 3 starts with [two independent teams](../trials/first-payment/README.md).** The archived dev.3 build rejects Guardian 0.22. Preserve its results and [repeat the wallet checks](#when-to-repeat-internal-checks) on the compatible build before updating the trial ZIP. Agree on the participants before sharing it. Public distribution is a separate decision.
+**Phase 3 starts with [two independent teams](../trials/first-payment/README.md).** The [candidate workflow](../CONTRIBUTING.md#prepare-a-private-candidate) generates a versioned trial ZIP from the SDK that synced with Guardian. Keep the dev.3 ZIP for historical evidence only. [Repeat the wallet checks](#when-to-repeat-internal-checks) on the current build and agree on the participants before sharing it. Public distribution is a separate decision.
 
 1. **Recruit and prepare.** Choose one app with an EIP-1193 provider and another with a typed-data signer. Each team prepares its own funded test wallet and recipient before its developer sees the exercise.
-2. **Time the first integration.** Give both teams the same ZIP. Each developer has 30 minutes from opening the instructions to show a Miden address and obtain a matching receipt for one public payment of 0.01 test USDCx. Include prompts and network delays. Both first attempts must succeed without help.
+2. **Time the first integration.** Give both teams the same ZIP. Each developer must show a Miden address and obtain a matching receipt for one public payment of 0.01 test USDCx in less than 30 minutes from opening the instructions. Include prompts and network delays. Both first attempts must succeed without help.
 3. **Verify each team's order.** Time recovery separately in a clean browser on a second physical device. Match the address, receipt and balance after fees. Confirm a single payment and no unresolved attempts. [Score reruns separately](../trials/first-payment/README.md#score-the-first-attempts).
 
 For each run, record time to address, time to receipt, number of prompts by purpose, proof mode, proof duration, first point of confusion and any intervention. Keep identifiers and private files out of shared logs. The earlier [pilot](../demo/README.md#testnet-evidence) saw five prompts to first confirmation in one flow. Measure each connector separately. Separate key discovery, lookup and session approval from the spending signature. Reuse the live session for reads. If onboarding dominates, investigate fewer Guardian prompts before adding more signers.

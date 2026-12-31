@@ -4,13 +4,13 @@ import { join } from 'node:path';
 
 const sdk = '@gotty/miden';
 const heading = '## Unreleased';
-const installGuides = ['README.md', 'sdk/README.md'];
+const installGuides = ['README.md', 'sdk/README.md', 'trials/first-payment/START.md'];
 const archive = version => 'gotty-miden-' + version + '.tgz';
 const read = (root, path) => fs.readFileSync(join(root, path), 'utf8');
 
 function parts(version) {
   assert.match(version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-dev\.(?:0|[1-9]\d*)$/,
-    'Choose a private version such as 0.24.0-dev.3.');
+    'Choose a private version such as 0.24.0-dev.12.');
   return version.replace('-dev.', '.').split('.').map(BigInt);
 }
 
@@ -31,6 +31,9 @@ export function verifyVersion(root = '.') {
     // Join shell line continuations in the narrow-screen example.
     const guide = read(root, path).replace(/\\\r?\n[ \t]*/g, '');
     assert.ok(guide.includes('npm install ./vendor/' + archive(version)), 'Update the install command in ' + path);
+    for (const [filename] of guide.matchAll(/gotty-miden-[\w.-]+\.tgz/g)) {
+      assert.equal(filename, archive(version), 'Stale SDK archive in ' + path);
+    }
   }
   const sections = read(root, 'CHANGELOG.md').split(/^## /m);
   assert.equal(sections[1]?.split('\n')[0], 'Unreleased');

@@ -52,11 +52,11 @@ const session = await connectMiden({
 
 ## Run a connector
 
-Use Node.js 22.13+ on the 22.x line or Node.js 24+. From the repository root, pack the SDK and install the examples' independent dependencies. The funding journal tests also load the compiled bridge. Repeat the bridge build after changing its source.
+Use Node.js 22.13+ on the 22.x line or Node.js 24+. From the repository root, build the SDK and install the examples' independent dependencies. The funding journal tests also load the compiled bridge. Repeat the bridge build after changing its source.
 
 ```sh
 npm ci
-npm run pack:sdk
+npm run build --workspace ./sdk
 npm run build --workspace ./bridge
 cd examples
 npm ci
@@ -73,6 +73,22 @@ The development origin is normally `http://localhost:5173`. To test WalletConnec
 After selecting the EVM wallet, choose **Transaction proving** before connecting to Miden. **Remote prover** sends the witness to the displayed service. **This browser** generates the proof in a worker on the device. Private reviews also show what Guardian receives, what the RPC looks up and what validators can read. The selection applies to this Miden session. [Proving options and disclosures](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
 
 After a delay, use **Check status** while a new review is open. Signing stops at the approval deadline. A previously signed transaction can still land in that block. If an account update remains pending, follow **Review recovery options**. Inspect the saved operation before deciding whether to request abandonment.
+
+### Run the verified candidate
+
+The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. For the [verified candidate](../CONTRIBUTING.md#prepare-a-private-candidate), use the retained archive from `artifacts/`. Run these commands from `examples/` after installing the example dependencies.
+
+```sh
+sdk_version=$(node -p "require('../sdk/package.json').version")
+candidate="../artifacts/$sdk_version"
+(cd "$candidate" && shasum -a 256 -c SHA256SUMS) &&
+  npm install --no-save --package-lock=true "$candidate/gotty-miden-$sdk_version.tgz" &&
+  npm test &&
+  npm run build &&
+  npm run preview
+```
+
+Both entry pages share a Vite configuration. Set the public IDs before a production build. [Vite configuration](vite.config.ts)
 
 ### Request a payment from a separate checkout
 
@@ -163,26 +179,15 @@ Set `VITE_CHECKOUT_RECIPIENT` to the merchant’s Miden testnet account in both 
 3. After inclusion, select **Receive private note** in the checkout. The wallet shows the merchant origin, recipient, private note ID and funding transaction. **Share note with merchant** sends the file to that origin. The checkout writes it to IndexedDB before acknowledging delivery. If delivery is interrupted, receive the same note again.
 4. Reload the same checkout tab and browser storage partition. **Saved private notes** shows the local file and its note ID even while the payer is offline. Reconnect the same account and grant to check the funding receipt or finish delivery. The merchant’s recipient can use that file and ID to claim the payment. This example keeps the merchant copy in the receiving browser profile. Download the file before clearing its site data.
 
-The examples install a packed copy of `../sdk` using npm's `install-links` setting and resolve the package's public exports in both development and production. To run against the exact release archive generated in the first step, use these commands from `examples/`.
-
-```sh
-sdk_version=$(node -p "require('../sdk/package.json').version")
-npm install --no-save --package-lock=true "../sdk/gotty-miden-$sdk_version.tgz"
-npm test
-npm run build
-npm run preview
-```
-
-Both entry pages share a Vite configuration. Set the public IDs before a production build. [Vite configuration](vite.config.ts)
-
 ## Try a payment
 
 [Recover one public order across devices](../sdk/examples/durable-orders/README.md) with a server-side SQLite store.
 
 1. Select **Connect to Miden** from an authenticated host wallet. If Guardian finds multiple compatible Miden accounts, choose one. The panel shows its Miden address and balance.
 2. Obtain a public testnet faucet note at that address. Select **Check status**, then **Review claim**. Check the recipient, amount and fee before selecting **Authorize with wallet**. Approving a new claim shares the note with Guardian.
-3. Use a second wallet to obtain a recipient Miden address. In the funded account enter that address and an amount, then select **Review transfer**. Canceling the review returns to the form. Authorizing it submits the reviewed payment.
-4. Select **Check status** until the account reports confirmation. Open the transaction link when available. The recipient checks their own notes and claims the payment. Each claim has its own fee and confirmation.
+3. Use a second wallet to obtain a recipient Miden address. Record the opening balance. Enter that address and `0.01` USDCx, then select **Review transfer**. Verify the public payment, issuer and fee. Canceling the review returns to the form. Authorize the reviewed payment once.
+4. Select **Check status** until the account reports confirmation. Open the transaction link and check the original block. The recipient can check their own notes. A claim has its own fee and confirmation.
+5. For the two-device check, follow the handle transfer below. Use a clean browser on a second physical device, reconnect the same wallet and check the saved operation. Compare the account, proposal, transaction, block, history and balance after one payment and fee. Stop if recovery requests another spend.
 
 If a wallet request closes without a clear result, choose **Check status** before trying again. A lost response can follow a successful signature. If the check fails, new transfers, merchant checkout and recallable payments stay blocked. If the account refreshed but the transaction lookup failed, the panel shows the updated balance. Check status again for the receipt.
 
@@ -339,4 +344,4 @@ If the signed approval has expired and the original proposal still holds the non
 
 ### Current private candidate
 
-Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. Record each run in the [verification log](VERIFICATION.md).
+Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive and the [first-payment ZIP](../trials/first-payment/README.md). The ZIP includes the single-tab and durable order examples from that archive. Use the same archive for the [wallet checklist](../scripts/release/checklist.md). Record each run in the [verification log](VERIFICATION.md). The [changelog](../CHANGELOG.md) records the SDK changes.
