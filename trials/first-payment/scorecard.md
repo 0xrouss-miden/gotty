@@ -5,7 +5,7 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | Setup | A · Provider | B · Typed data |
 | --- | --- | --- |
 | Date, run number, first attempt or diagnostic rerun | | |
-| SDK version, ZIP digest | | |
+| SDK version, SDK SHA-256 and ZIP SHA-256 | | |
 | App framework, bundler, Node and npm | | |
 | Browser, OS and wallet versions | | |
 | Existing login, funded sender ID, distinct recipient, spendable balance, private order store and second device ready? | | |
@@ -29,19 +29,20 @@ Keep this sheet private. Use one column per independent developer and a fresh co
 | Included proposal, transaction and block match? | | |
 | Public output on that exact transaction and block matches recipient, issuer and 0.01 amount? | | |
 | Sender balance fell by 0.01 plus actual send fee? | | |
-| Address and matching receipt within 30 minutes, unassisted? | | |
+| Address and matching receipt before 30:00, unassisted? | | |
 
 | Separate recovery | A | B |
 | --- | --- | --- |
 | Other physical device, clean browser and time to recover | | |
 | Same wallet and Miden address? | | |
 | Same order, proposal, transaction and block? | | |
+| Zero spending signatures and broadcasts during recovery? | | |
 | Same settled balance and no additional spend? | | |
 | Final history and balance show exactly one payment and fee across both devices? | | |
 | All saved trial operations checked read-only and none left unresolved? | | |
 | What would the developer change first? | | |
 | First attempt outcome and reason (blocked before opening, pass or miss) | Not run | Not run |
 
-**Joint decision** — Pending both first attempts. Apply the [pass criteria](./README.md#score-the-first-attempts) to each team separately. Include outage time. Report diagnostic reruns separately and exclude them from this decision.
+**Joint decision** — Pending both first attempts. Verify that both teams used the same SDK and ZIP digests. Apply the [pass criteria](./README.md#score-the-first-attempts) to each team separately. Include outage time. Report diagnostic reruns separately and exclude them from this decision.
 
 **Next change and owner** — Pending observations.

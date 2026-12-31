@@ -44,6 +44,7 @@ test('the repository and agent instructions link to existing files and sections'
   const docs = [
     'README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'ARCHITECTURE.md', 'CHANGELOG.md', 'demo/README.md', 'examples/README.md',
     'examples/VERIFICATION.md', 'scripts/api/README.md', 'sdk/HISTORY.md', 'sdk/PLAN.md', 'trials/first-payment/README.md',
+    'trials/first-payment/START.md', 'trials/first-payment/scorecard.md',
     ...readdirSync(join(root, 'sdk/guides')).filter(name => name.endsWith('.md')).map(name => 'sdk/guides/' + name),
   ];
   for (const doc of docs) checkLinks(realpathSync(root), doc);

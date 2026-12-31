@@ -111,6 +111,7 @@ try {
   if (commit) {
     assert.equal(cleanCommit('The checkout changed during verification.'), commit, 'HEAD changed during verification.');
     console.log('Verified private testnet candidate in ' + retainCandidate(archive, commit));
+    run(['run', 'beta:trial']);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

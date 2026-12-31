@@ -1,8 +1,8 @@
 # First payment trial
 
-Can two independent teams each add Miden to an existing EVM app, show an address and obtain a matching receipt in **30 minutes**, then recover the same order on a second device? Run both sessions on one private build. A clean install or an internal rehearsal cannot count as either team.
+Can two independent teams each add Miden to an existing EVM app, show an address and confirm one public payment of **0.01 test USDCx in under 30 minutes**, then recover the same order on a second physical device? Run both sessions on one private build. A clean install or an internal rehearsal cannot count as either team.
 
-**The archived dev.3 trial ZIP cannot open accounts on Guardian 0.22.** The preparation script below reproduces that ZIP. Before sharing a new trial, repeat the [wallet checks](../../sdk/PLAN.md#when-to-repeat-internal-checks) on a compatible build and update the trial archive, digest and participant instructions together. Each team tests recovery of its own order in its own app.
+**Use the participant ZIP from the [current candidate](../../CONTRIBUTING.md#prepare-a-private-candidate).** The archived dev.3 ZIP cannot open accounts on Guardian 0.22. The candidate workflow generates the new ZIP locally. Repeat the [wallet checks](../../sdk/PLAN.md#when-to-repeat-internal-checks) on its exact SDK archive before sharing. Each team tests recovery of its own order in its own app.
 
 ## Prepare both sessions
 
@@ -13,7 +13,7 @@ Can two independent teams each add Miden to an existing EVM app, show an address
    - Retain the funded sender's hex Miden account ID and the two Miden addresses privately. The demo's **Saved operations on this device → Download operation handle** for the confirmed faucet claim contains `accountId`. Only the team needs those values. Keep the claim record out of the new order.
    - For either funding path, have the owner confirm that the selected EVM wallet opens that exact funded ID on the [default Miden Testnet Guardian](../../sdk/src/miden/network.ts) at `https://guardian-testnet.openzeppelin.com`. The starter uses those defaults. If the account belongs to another Guardian or access is unverified, mark setup blocked before sharing the exercise.
    - Check that the app builds and its login reaches the same EVM account on both devices. Confirm the team can recover a private order record on the second device through its store or a private transfer. Reserve SDK integration and recovery for the session. If the signer cannot use the demo and no funded account is available, mark setup blocked.
-4. From the repository root run `sh trials/first-payment/prepare.sh`. It uses the [retained candidate](../../CONTRIBUTING.md#prepare-a-private-candidate), checks the dev.3 digest and packages the original archive, its guides and the [participant brief](./START.md). The local tools are `shasum`, `tar` and `zip`. Keep the ZIP digest and use **the same ZIP** for both teams. A version change calls for a new trial.
+4. From the repository root run `npm run beta:trial` (or `sh trials/first-payment/prepare.sh`). This checks the verified SDK, its embedded version and dependencies, the [participant brief](./START.md) and the reproducibility of `artifacts/trials/<version>/gotty-trial.zip`. Run `shasum -a 256 -c SHA256SUMS` in that directory. Record both SDK and ZIP digests. Give **the same ZIP** to both teams. A version change calls for a new trial.
 
 ### Invitation draft
 
@@ -37,7 +37,7 @@ Use a private copy of the [scorecard](./scorecard.md). Run the sessions separate
 ### Score the first attempts
 
 - **Blocked** applies only before the developer sees the exercise. Record the missing prerequisite and reschedule once ready. No attempt has started.
-- **Pass** requires the assigned adapter, an unassisted address and matching receipt within 30 minutes, both saves in the required order, correct output, successful recovery, exactly one payment and fee and no unresolved attempt. Every required check must be yes. A timeout can resolve on the original order within the time limit.
+- **Pass** requires the assigned adapter, an unassisted address and matching receipt before 30:00, both saves in the required order, correct output, successful recovery, exactly one payment and fee and no unresolved attempt. Every required check must be yes. A timeout can resolve on the original order within the time limit.
 - **Miss** applies if a started attempt falls short, including missing evidence. Outages count toward elapsed time. Record the cause separately and keep the original result.
 
 Both independent first attempts must pass on the same ZIP. Reruns are for diagnosis only. A rerun cannot replace a miss. Use fresh teams for a new trial.

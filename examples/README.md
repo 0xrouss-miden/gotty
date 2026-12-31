@@ -339,4 +339,4 @@ If the signed approval has expired and the original proposal still holds the non
 
 ### Current private candidate
 
-Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive. Follow the [checklist](../scripts/release/checklist.md) for tests requiring wallets. The [changelog](../CHANGELOG.md) records the SDK changes. Record each run in the [verification log](VERIFICATION.md).
+Use the [versioned verification workflow](../CONTRIBUTING.md#prepare-a-private-candidate) to create a local archive and the [first-payment ZIP](../trials/first-payment/README.md). The ZIP includes the single-tab and durable order examples from that archive. Use the same archive for the [wallet checklist](../scripts/release/checklist.md). Record each run in the [verification log](VERIFICATION.md). The [changelog](../CHANGELOG.md) records the SDK changes.

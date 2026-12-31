@@ -112,9 +112,23 @@ This mode only reads public Sepolia data from PublicNode. It checks the registra
 
 ## Prepare a private candidate
 
-1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, both READMEs and changelog. Skip this step for an existing version.
-2. From a clean checkout with Chrome and public testnet access, run `npm ci` and `npm run beta:verify`. This includes read-only sync. It saves the archive tested by the browser consumers, its checksums, the Git commit and the checklist under `artifacts/<version>/`.
-3. From that directory run `shasum -a 256 -c SHA256SUMS`. Run the [wallet checks](#check-wallets-without-a-person) on that exact archive. Complete the [checklist](./scripts/release/checklist.md) and record the [candidate results](./examples/VERIFICATION.md).
+1. Write the changes for integrators under **Unreleased** in the [changelog](./CHANGELOG.md). Run `npm run beta:prepare -- <version>` with a newer development version. Review and commit the updated SDK, demo dependency, lockfiles, both READMEs, [participant instructions](./trials/first-payment/START.md) and changelog. Skip this step for an existing version.
+2. From a clean checkout with Chrome, public testnet access, `tar`, `zip` and `unzip`, run `npm ci` and `npm run beta:verify`. This includes read-only sync. It saves the archive tested by the browser consumers, its checksums, the Git commit and the checklist under `artifacts/<version>/`. It then stages the participant ZIP and its checksum under `artifacts/trials/<version>/`.
+3. Check both digests. Run the [wallet checks](#check-wallets-without-a-person) on that exact SDK archive. Complete the [checklist](./scripts/release/checklist.md) and record the [candidate results](./examples/VERIFICATION.md). Keep the ZIP private until the [trial prerequisites](./trials/first-payment/README.md#prepare-both-sessions) are met.
+
+From the repository root, use the candidate selected by the SDK manifest.
+
+```sh
+version=$(node -p "require('./sdk/package.json').version")
+export GOTTY_SDK_TARBALL="$PWD/artifacts/$version/gotty-miden-$version.tgz"
+(cd "artifacts/$version" && shasum -a 256 -c SHA256SUMS) &&
+  (cd "artifacts/trials/$version" && shasum -a 256 -c SHA256SUMS) &&
+  npm run check:payments &&
+  npm run check:metamask &&
+  npm run check:iphone
+```
+
+Use `npm run beta:trial` to reproduce the ZIP from the retained archive offline. It checks the original verification record, archive and checksums, and refuses to replace a different ZIP for the same version. The ZIP includes only the SDK, its checksum, its quickstart and guides, and the participant instructions. Record its digest in both scorecards.
 
 The scripts preserve earlier evidence. A different commit or digest needs a fresh output directory or a new version. Tagging, publishing and pushing are separate steps.
 

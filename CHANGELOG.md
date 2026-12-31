@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.24.0-dev.12
+
+- Install the [first-payment trial](./trials/first-payment/README.md) from the verified Guardian 0.22 candidate. The ZIP now includes the matching SDK archive, checksum and read-only order example.
+- Check the WalletConnect signing grant on the active network before handing a prompt to the wallet.
 - Check `unsignedProposalId` on `ReviewCanceledError`, `ReviewExpiredError` and `ReviewPreflightError`. A claim UI can release a matching unsigned reservation after cancellation, expiry or a failed block or wallet check before signing.
 - Keep a reservation after a custom signer forwards a fallback wallet’s refusal. A Dynamic provider replacement now ends sessions tied to the previous provider, even if the account address is unchanged.
 - Keep a signed approval available for recovery if publication is interrupted. A new checkout respects an open wallet review. Local proving checks the worker and its WebAssembly runtime before a spending signature.

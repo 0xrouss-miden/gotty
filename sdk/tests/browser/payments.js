@@ -56,7 +56,10 @@ window.gotty = {
   authorize: id => session.authorize(id).then(() => 'submitted', ({ code, message }) => code ?? message),
   cancel: id => session.cancelReview(id),
   confirm: handle => waitForInclusion(session, parseOperationHandle(handle, session.id)),
-  output: payment => session.getPublicPaymentOutput(payment).then(output => output?.noteId),
+  async output(payment) {
+    const output = await session.getPublicPaymentOutput(payment);
+    if (output) return { noteId: output.noteId, txId: output.txId, block: output.block };
+  },
   close: () => session.close(),
 };
 
