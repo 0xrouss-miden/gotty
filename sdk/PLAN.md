@@ -57,4 +57,4 @@ Contract-only ERC-1271 validation, P-256 passkeys, multiple user signers and Eth
 ## Distribution and mainnet
 
 - **Public npm beta** needs a chosen license, release owner, migration instructions from the archive, versioned compatibility notes, reproducible package checks and a deliberate decision to publish under a beta tag.
-- **Mainnet** needs verified network and protocol support, named owners for Guardian, RPC, note transport and proving, practiced outage and Guardian rotation procedures, and independent review of authorization, recovery and data disclosure. Keep testnet as the supported network until those decisions are made.
+- **Mainnet integration** uses [explicit deployment profiles and Guardian rotation](./guides/networks.md). Public probes and simulated outage tests can run without funds. For production, name owners for Guardian, RPC, note transport and proving. Rehearse a funded send, claim and rotation with recovery on a fresh device under live conditions. Require independent human review of authorization, recovery and data disclosure. Keep Testnet as the supported pilot until those decisions are made.

@@ -1,8 +1,11 @@
 import type { MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { sessionSignal } from '../../lifetime.ts';
+import { isNetworkUnavailable } from '../account/verify.ts';
 import type { AccountObserver } from '../account/observer.ts';
-import { accountId } from '../address.ts';
+import type { MidenNetworkName } from '../network.ts';
+import { recordScope } from '../deployment.ts';
+import { accountId, assetId } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
 import { findPrivateClaim, relayPrivateNote } from '../notes/private.ts';
@@ -22,6 +25,7 @@ import type { OperationHandle, OperationStatus } from './types.ts';
 type PrivateNoteOptions = { nonce: number; noteId: string; signal?: AbortSignal };
 
 type LookupServices = Pick<AccountObserver<unknown>, 'read'> & {
+  network: MidenNetworkName;
   accountId: string;
   guardianCommitment: string;
   tokenId: string;
@@ -46,7 +50,13 @@ export class OperationRecovery {
   async status(saved: OperationHandle): Promise<OperationStatus> {
     this.#io.check();
     const operation = this.#readOperation(saved);
-    return this.#io.read(() => this.#io.transactions.status(operation));
+    try { return await this.#io.read(() => this.#io.transactions.status(operation)); }
+    catch (error) {
+      this.#io.check();
+      // A temporary outage is inconclusive evidence. Keep the original poll alive without authorizing any action.
+      if (isNetworkUnavailable(error)) return { status: 'unknown' };
+      throw error;
+    }
   }
 
   async publicOutput({
@@ -59,7 +69,7 @@ export class OperationRecovery {
     if (typeof txId !== 'string' || txId.length !== 66 || !/^0x[0-9a-f]{64}$/i.test(txId)) {
       throw new PilotError('Supply the original Miden transaction ID.');
     }
-    const terms = { recipientId: accountId(recipientId), faucetId: accountId(faucetId), amount: validateAmount(amount) };
+    const terms = { recipientId: accountId(recipientId, this.#io.network), faucetId: assetId(faucetId, this.#io.network), amount: validateAmount(amount) };
     if (operation.txId !== txId.toLowerCase() || operation.txExpiresAt === undefined) return null;
     return this.#io.read(() =>
       publicPaymentOutput(this.#io.guardian, this.#io.rpc, operation, terms, this.#io.tokenId, check), signal);
@@ -97,7 +107,7 @@ export class OperationRecovery {
       check();
       const file = await privateNoteFile(this.#io.guardian, this.#io.accountId, nonce, noteId.toLowerCase());
       check();
-      return file && use(file, check);
+      return file && use(Object.freeze({ ...file, ...recordScope(this.#io.network) }), check);
     }, signal);
   }
 
@@ -111,6 +121,6 @@ export class OperationRecovery {
   }
 
   #readOperation(saved: OperationHandle): OperationHandle {
-    return readOperationHandle(saved, this.#io.accountId, this.#io.guardianCommitment);
+    return readOperationHandle(saved, this.#io.accountId, this.#io.guardianCommitment, this.#io.network);
   }
 }

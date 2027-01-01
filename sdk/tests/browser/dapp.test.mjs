@@ -25,9 +25,9 @@ const hostHtml = `<!doctype html><meta charset="utf-8">
   <div id="choice" hidden><output></output><button id="yes">Allow</button><button id="no">Decline</button></div>
   <script type="module" src="/host.js"></script>`;
 
-async function bundle(dir, signal) {
+async function bundle(dir, signal, archive = process.env.GOTTY_DAPP_TARBALL) {
   await installConsumer(dir, signal, {
-    archive: process.env.GOTTY_DAPP_TARBALL,
+    archive,
     dependencies: [
       '@miden-sdk/miden-wallet-adapter-base@0.19.0', '@miden-sdk/miden-wallet-adapter-react@0.19.0',
       '@miden-sdk/react@0.19.0', 'react@19.2.7', 'react-dom@19.2.7',
@@ -195,12 +195,18 @@ test('the installed on-device prover allows cancellation and retries the same ex
   await testLocalProver(page, origin);
 });
 
-test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once', { timeout: 240_000 },
+// A legacy merchant and host can upgrade in either order. Build the two versions in independent consumers.
+const testnetMerchant = process.env.GOTTY_TESTNET_MERCHANT_TARBALL;
+test('the packaged payment bridge authenticates the requesting frame and authorizes each order at most once',
+  { timeout: testnetMerchant ? 480_000 : 240_000 },
   async t => {
     const { dir, open } = await consumerProject(t, 'gotty-dapp-browser-', bundle);
     const dist = join(dir, 'dist');
-    const third = await open(() => serve(dist));
-    const merchant = await open(() => serve(dist, third.origin));
+    const partner = testnetMerchant && await consumerProject(t, 'gotty-testnet-merchant-',
+      (path, signal) => bundle(path, signal, testnetMerchant));
+    const merchantDist = partner ? join(partner.dir, 'dist') : dist;
+    const third = await open(() => serve(merchantDist));
+    const merchant = await open(() => serve(merchantDist, third.origin));
     const host = await open(() => serve(dist));
     const origins = { host: host.origin, merchant: merchant.origin, third: third.origin };
     const browser = await open(launchChrome);
@@ -220,6 +226,35 @@ test('the packaged payment bridge authenticates the requesting frame and authori
       const page = await context.newPage();
       try { await run(page); assert.deepEqual(forbidden, []); } finally { await context.close(); }
     }
+    const grantTest = testnetMerchant ? 'a mixed Testnet pairing refuses a Mainnet connection'
+      : 'an installed Mainnet adapter needs a fresh grant after Testnet and new consent for every balance read';
+    await subtest(t, grantTest, () => fresh(async page => {
+      const { partner } = await start(page, origins);
+      const testnet = { network: 'testnet', address: sender.address, faucetId: issuer.address + '_qr7qqq9wr6w' };
+      const mainnet = { network: 'mainnet', address: 'mm1azd2pvhmh0ms6strzru42028wg0tk7v6',
+        genesisCommitment: '0x059cbb0195177b6e39f64f489912ef503cd8d3dffdf1a38b31f3cb504d1ebcef',
+        faucetId: 'mm1arnfum9xuwwlrvgvrefejwvlavn3vk24_qr7qqq9wr6w' };
+      const attach = profile => page.evaluate(profile => window.lab.grantBalances(profile), profile);
+      const open = network => partner.evaluate(network => window.merchant.assetAdapter(network).catch(() => null), network);
+      await attach(testnet);
+      assert.equal(await open('mainnet'), null);
+      assert.equal(await open('testnet'), sender.address);
+      if (testnetMerchant) return;
+      await partner.evaluate(() => { window.original = window.assetAdapter; });
+      await attach(mainnet);
+      await partner.waitForFunction(() => window.original.address === null);
+      assert.equal(await partner.evaluate(() => window.original.requestAssets().then(() => true, () => false)), false);
+      assert.equal(await open('testnet'), null);
+      assert.equal(await open('mainnet'), mainnet.address);
+      for (const allow of [false, true]) {
+        await partner.evaluate(() => { window.read = window.assetAdapter.requestAssets().catch(() => null); });
+        const disclosure = await decide(page, 'balances', allow);
+        assert.deepEqual(disclosure, { origin: origins.merchant, accountId: sender.id, address: mainnet.address,
+          network: 'mainnet', genesisCommitment: mainnet.genesisCommitment });
+        assert.deepEqual(await partner.evaluate(() => window.read), allow ? [{ faucetId: mainnet.faucetId, amount: '18000001' }] : null);
+      }
+      assert.equal(await page.evaluate(() => window.lab.effects.balanceReads), 1);
+    }));
     await subtest(t, 'WalletProvider clears the former payer when its document resumes from a persisted lifecycle', () => fresh(async page => {
       const { partner } = await start(page, origins);
       await page.evaluate(() => {

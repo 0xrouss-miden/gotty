@@ -196,8 +196,8 @@ test('a late check by a custom signer cannot label a signed claim as unsigned', 
   }
 });
 
-test('a later refusal, height failure or expiry cannot clear an earlier lost signer reply', async t => {
-  const { session, controls, prepare, header, drafts, otherDraft, approvals, post } = await createClaimFixture(t);
+test('a later refusal, outage or expiry cannot clear an earlier lost signer reply', async t => {
+  const { session, controls, prepare, header, drafts, otherDraft, approvals, post, device } = await createClaimFixture(t);
   controls.allowJournal = controls.walletAllowed = true;
   drafts.delete(otherDraft.id);
   const writes = post.mock.callCount();
@@ -219,6 +219,12 @@ test('a later refusal, height failure or expiry cannot clear an earlier lost sig
   await assert.rejects(session.authorize(review.id), error => {
     assert.ok(error instanceof WalletRequestError);
     assert.ok(!(error instanceof SpendingSignatureRejectedError));
+    return true;
+  });
+  t.mock.method(device, 'checkHealth').mock.mockImplementationOnce(async () => { throw offline; });
+  await assert.rejects(session.authorize(review.id), error => {
+    assert.ok(error instanceof Error && !('unsignedProposalId' in error));
+    assert.equal(Reflect.get(error, 'code'), 'rpc_unavailable');
     return true;
   });
   unavailable = true;

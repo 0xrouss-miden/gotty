@@ -10,6 +10,7 @@ import {
 import {
   AllowedPrivateData, PrivateDataPermission, WalletAdapterNetwork,
 } from '@miden-sdk/miden-wallet-adapter-base/dist/types.js';
+import { networkScope, type MidenNetworkName, type NetworkScope } from '../miden/deployment.ts';
 import { accountIdHex } from '../dapp/account-id.ts';
 import {
   connectPaymentHost, type ConnectedPaymentHost, type PersistPrivatePayment, type PrivateSendHostConnection,
@@ -29,11 +30,11 @@ import type {
 } from './types.ts';
 
 function invoiceTransaction<V extends 'public' | 'private'>(
-  payment: { type: 'send'; payload: SendPayload<V> } | undefined, payer: string,
+  payment: { type: 'send'; payload: SendPayload<V> } | undefined, payer: string, network: MidenNetworkName,
 ): SendTransaction<V> {
-  if (!payment || accountIdHex(payment.payload.senderAddress) !== accountIdHex(payer)) throw new PaymentHostError('invalid_request');
-  accountIdHex(payment.payload.recipientAddress);
-  accountIdHex(payment.payload.faucetId);
+  if (!payment || accountIdHex(payment.payload.senderAddress, network) !== accountIdHex(payer, network)) throw new PaymentHostError('invalid_request');
+  accountIdHex(payment.payload.recipientAddress, network);
+  accountIdHex(payment.payload.faucetId, network);
   return Object.freeze({ type: payment.type as TransactionType.Send, payload: Object.freeze({ ...payment.payload, senderAddress: payer }) });
 }
 
@@ -57,6 +58,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
   /** Request a funded purchase's original file. Call from an explicit delivery action and save it before acknowledging. */
   declare readonly receivePrivatePayment?: PrivateSendHostConnection['receivePrivatePayment'];
   readonly #hostOrigin: string;
+  readonly #scope: NetworkScope;
   readonly #getRequestId?: GottyWalletAdapterOptions['getRequestId'];
   readonly #findInvoice?: FindInvoice;
   readonly #reserveClaim?: ReserveClaim;
@@ -68,9 +70,10 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
   #connection?: AdapterConnection;
   #restore?: AbortController;
 
-  constructor({ hostOrigin, getRequestId, publicPaymentOutput, privateP2idClaim, privateP2idSend, fungibleAssets }: Options) {
+  constructor({ hostOrigin, network = 'testnet', getRequestId, publicPaymentOutput, privateP2idClaim, privateP2idSend, fungibleAssets }: Options) {
     super();
     this.#hostOrigin = paymentOrigin(hostOrigin);
+    this.#scope = networkScope(network);
     if (fungibleAssets !== undefined && typeof fungibleAssets !== 'boolean') throw new TypeError('Set fungibleAssets to true to offer balance reads.');
     if (typeof getRequestId === 'function') {
       this.#getRequestId = getRequestId;
@@ -97,7 +100,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
     }
     if (privateP2idSend !== undefined) {
       if (typeof privateP2idSend?.getRequestId !== 'function') throw new TypeError('Provide a durable private purchase request ID callback.');
-      this.#privateSend = { recipientId: accountIdHex(privateP2idSend.recipientId), reserve: privateP2idSend.getRequestId.bind(privateP2idSend) };
+      this.#privateSend = { recipientId: accountIdHex(privateP2idSend.recipientId, network), reserve: privateP2idSend.getRequestId.bind(privateP2idSend) };
       features.push('privateP2idSend');
       this.receivePrivatePayment = (id, persistOriginal) => this.#receivePrivatePayment(id, persistOriginal);
     }
@@ -122,7 +125,8 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
 
   async connect(permission: PrivateDataPermission, network: WalletAdapterNetwork, allowed = AllowedPrivateData.None): Promise<void> {
     if (this.readyState !== WalletReadyState.Loadable) throw this.#report(new WalletNotReadyError('Open this dApp inside its configured payment host.'));
-    if (network !== WalletAdapterNetwork.Testnet) throw this.#report(new WalletConnectionError('Select Miden Testnet.'));
+    if (network !== this.#scope.network) throw this.#report(new WalletConnectionError(
+      this.#scope.network === 'testnet' ? 'Select Miden Testnet.' : 'Select Miden Mainnet.'));
     if (permission !== PrivateDataPermission.UponRequest ||
         (allowed !== AllowedPrivateData.None && !(this.#assetFeatures && allowed === AllowedPrivateData.Assets))) {
       throw this.#report(new WalletPrivateDataPermissionError(this.#assetFeatures
@@ -149,7 +153,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
     // Observe the live grant before the payment client closes it on pagehide.
     window.addEventListener('pagehide', hide);
     try {
-      const options = { hostOrigin: this.#hostOrigin, signal: controller.signal };
+      const options = { hostOrigin: this.#hostOrigin, network: this.#scope.network, signal: controller.signal };
       const features = allowed === AllowedPrivateData.Assets ? this.#assetFeatures : this.#requiredFeatures;
       const connection = features
         ? await connectPaymentHost({ ...options, requiredFeatures: features, expectedRecipientId: this.#privateSend?.recipientId })
@@ -157,7 +161,10 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
       opened = connection;
       controller.signal.throwIfAborted();
       connection.signal.throwIfAborted();
-      accountIdHex(connection.address);
+      if (connection.network !== this.#scope.network || connection.genesisCommitment !== this.#scope.genesisCommitment) {
+        throw new PaymentHostError('invalid_request');
+      }
+      accountIdHex(connection.address, this.#scope.network);
       this.#connection = connection;
       connection.signal.addEventListener('abort', () => {
         window.removeEventListener('pagehide', hide);
@@ -219,25 +226,25 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
       const reserve = this.#reserveClaim;
       const request = connection.requestPrivateClaim;
       if (!reserve || !request) throw new PaymentHostError('unsupported_feature');
-      const claim = copyPrivateConsume(transaction);
+      const claim = copyPrivateConsume(transaction, this.#scope.network);
       if (!claim) throw new PaymentHostError('invalid_request');
       const { noteId, faucetId, amount } = claim.payload;
-      const terms = Object.freeze({ accountId: accountIdHex(connection.address), faucetId: accountIdHex(faucetId), noteId, amount });
-      return { reserve: () => reserve(terms, connection.signal), submit: (id: string) => request(id, claim) };
+      const terms = Object.freeze({ accountId: accountIdHex(connection.address, this.#scope.network), faucetId: accountIdHex(faucetId, this.#scope.network), noteId, amount });
+      return { reserve: () => reserve(terms, connection.signal, this.#scope), submit: (id: string) => request(id, claim) };
     }
     const send = this.#privateSend;
-    const privatePayment = send && copyPrivatePayment(transaction);
+    const privatePayment = send && copyPrivatePayment(transaction, this.#scope.network);
     if (privatePayment) {
       const request = connection.requestPrivatePayment;
       if (!request) throw new PaymentHostError('unsupported_feature');
-      const invoice = invoiceTransaction(privatePayment, connection.address);
-      if (accountIdHex(invoice.payload.recipientAddress) !== send.recipientId) throw new PaymentHostError('invalid_request');
-      return { reserve: () => send.reserve(invoice, connection.signal), submit: (id: string) => request(id, invoice) };
+      const invoice = invoiceTransaction(privatePayment, connection.address, this.#scope.network);
+      if (accountIdHex(invoice.payload.recipientAddress, this.#scope.network) !== send.recipientId) throw new PaymentHostError('invalid_request');
+      return { reserve: () => send.reserve(invoice, connection.signal, this.#scope), submit: (id: string) => request(id, invoice) };
     }
     const reserve = this.#getRequestId;
     if (!reserve) throw new PaymentHostError('unsupported_feature');
-    const invoice = invoiceTransaction(copyPublicPayment(transaction), connection.address);
-    return { invoice, reserve: () => reserve.call(this, invoice, connection.signal),
+    const invoice = invoiceTransaction(copyPublicPayment(transaction, this.#scope.network), connection.address, this.#scope.network);
+    return { invoice, reserve: () => reserve.call(this, invoice, connection.signal, this.#scope),
       submit: (id: string) => connection.requestPayment(id, invoice) };
   }
 
@@ -269,7 +276,7 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
         throw error;
       }
       if (result.status !== 'included') throw new GottyPaymentStatusError(id, result.status);
-      if (this.#findInvoice && order.invoice) this.#includedInvoices.set(result.txId.toLowerCase(), { requestId: id, transaction: order.invoice });
+      if (this.#findInvoice && order.invoice) this.#includedInvoices.set(result.txId.toLowerCase(), { ...this.#scope, requestId: id, transaction: order.invoice });
       return result.txId;
     } catch (reason) {
       const error = asWalletError(reason, WalletTransactionError);
@@ -314,19 +321,20 @@ export class GottyWalletAdapter<Options extends AdapterOptions = GottyWalletAdap
       signal.throwIfAborted();
     };
     try {
-      const invoice = this.#includedInvoices.get(hash) ?? await whileActive(signal, () => lookup(hash, connection.address, signal));
+      const invoice = this.#includedInvoices.get(hash) ?? await whileActive(signal, () => lookup(hash, connection.address, signal, this.#scope));
       check();
       const requestId = invoice?.requestId;
-      if (!invoice || !isPaymentRequestId(requestId)) throw new GottyPaymentOutputError(hash, 'unavailable');
-      const transaction = invoiceTransaction(copyPublicPayment(invoice.transaction), connection.address);
+      if (!invoice || (invoice.network ?? 'testnet') !== this.#scope.network || invoice.genesisCommitment !== this.#scope.genesisCommitment ||
+          !isPaymentRequestId(requestId)) throw new GottyPaymentOutputError(hash, 'unavailable');
+      const transaction = invoiceTransaction(copyPublicPayment(invoice.transaction, this.#scope.network), connection.address, this.#scope.network);
       check();
       const output = await whileActive(signal, () => readOutput(requestId, hash, transaction, signal));
       check();
       if (!output || output.txId !== hash) throw new GottyPaymentOutputError(hash, 'unavailable');
       const payment = transaction.payload;
       const { deserializePaymentOutput } = await whileActive(signal, () => import('./output.ts'));
-      const note = await deserializePaymentOutput(output, { payer: accountIdHex(connection.address),
-        recipient: accountIdHex(payment.recipientAddress), faucet: accountIdHex(payment.faucetId), amount: BigInt(payment.amount) }, signal, check);
+      const note = await deserializePaymentOutput(output, { payer: accountIdHex(connection.address, this.#scope.network),
+        recipient: accountIdHex(payment.recipientAddress, this.#scope.network), faucet: accountIdHex(payment.faucetId, this.#scope.network), amount: BigInt(payment.amount) }, signal, check);
       try {
         check();
         return { txHash: hash, outputNotes: [note] };

@@ -30,10 +30,46 @@ test('a spending prompt still needs its reservation after the final height check
   assert.equal(post.mock.callCount(), writes);
 });
 
+test('a late final reservation read cannot outlive the review before the wallet prompt', async t => {
+  const { session, controls, maker, pay, approvals, header, post } = await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  const review = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n,
+    reusePendingProposal: false });
+  const expiry = review.expiresAt;
+  assert.ok(expiry !== undefined);
+  const writes = post.mock.callCount();
+  let checked = false, tipRead = false, expired = false;
+  t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async (block?: number) => {
+    if (block === undefined && checked) tipRead = true;
+    return block === undefined && expired ? { blockNum: () => expiry } : header;
+  });
+  await assert.rejects(session.authorize(review.id, undefined, undefined, () => {
+    checked = true;
+    if (tipRead) expired = true;
+  }), { code: 'review_expired', unsignedProposalId: review.id });
+  assert.equal(expired, true);
+  assert.equal(approvals.mock.callCount(), 0);
+  assert.equal(post.mock.callCount(), writes);
+});
+
+test('a different genesis ends recovery of an uncertain approval without a second write', async t => {
+  const { session, controls, maker, pay, approvals, device, post } = await createGuardianFixture(t);
+  controls.allowJournal = controls.walletAllowed = true;
+  const review = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n });
+  const writes = post.mock.callCount();
+  post.mock.mockImplementationOnce(async () => { throw new Error('Reply lost'); });
+  await assert.rejects(session.authorize(review.id), { code: 'approval_publication_unknown' });
+  t.mock.method(device, 'checkHealth', async () => ({ reachable: true, genesisCommitment: '0x' + '0'.repeat(64) }));
+  await assert.rejects(session.resumeSignedApproval(review.id), /different Miden genesis/i);
+  await assert.rejects(session.resumeSignedApproval(review.id), /no retained signed approval/i);
+  assert.equal(approvals.mock.callCount(), 1);
+  assert.equal(post.mock.callCount(), writes + 1);
+});
+
 test('each Guardian write still needs its order after the client authenticates the request', async t => {
   const { session, controls, maker, pay, guardianApi, signer, approvals, publishOverHttp, header } = await createGuardianFixture(t);
   controls.allowJournal = controls.walletAllowed = true;
-  for (const boundary of ['approval', 'replay', 'height', 'execution'] as const) {
+  for (const boundary of ['approval', 'replay', 'height', 'key', 'execution'] as const) {
     await t.test(boundary, async t => {
       const preflight = t.mock.method(guardianApi, 'getStateTail');
       const review = await session.prepareSend({ to: maker.id().toString(), faucetId: pay.faucetId, amount: 7n,
@@ -53,11 +89,15 @@ test('each Guardian write still needs its order after the client authenticates t
       let reserved = true;
       const auth = t.mock.method(grant, 'signRequest', async (...args: Parameters<typeof sign>) => {
         const signature = await sign(...args);
-        if (boundary !== 'height' && (boundary !== 'replay' || sent.length)) reserved = false;
+        if (boundary !== 'height' && boundary !== 'key' && (boundary !== 'replay' || sent.length)) reserved = false;
         return signature;
       });
-      if (boundary === 'height') t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => {
-        if (auth.mock.callCount()) reserved = false;
+      let tipRead = false;
+      if (boundary === 'height' || boundary === 'key') t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => {
+        if (auth.mock.callCount()) {
+          tipRead = true;
+          if (boundary === 'height') reserved = false;
+        }
         return header;
       });
       t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL) => {
@@ -71,10 +111,12 @@ test('each Guardian write still needs its order after the client authenticates t
       const error = await session.authorize(review.id, undefined, undefined, handle => {
         assert.deepEqual(handle, review.operation);
         if (!reserved) throw lost;
+        if (boundary === 'key' && tipRead) t.mock.method(client, 'getPubkey', async () => ({ commitment: 'different' }));
       }).catch(error => error);
       assert.equal(auth.mock.callCount(), boundary === 'replay' ? 2 : 1);
       assert.deepEqual(sent, boundary === 'replay' ? ['/delta/proposal'] : []);
-      assert.equal(error, lost);
+      if (boundary === 'key') assert.match(error.message, /Guardian signing key differs/i);
+      else assert.equal(error, lost);
       assert.equal(approvals.mock.callCount(), before + 1);
     });
   }

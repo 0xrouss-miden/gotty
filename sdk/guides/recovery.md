@@ -9,16 +9,18 @@
 
 ## Check for an exact transaction and block
 
+For Guardian rotation use the separate [private switch backup](./networks.md#change-guardian). An operation handle cannot restore private state or unspent notes.
+
 An order can have two checkpoints. The first identifies the reviewed proposal. The second adds the transaction ID and expiry before broadcast. Save both or merge them without losing the second one. The [single-tab example](./first-payment.ts) uses these helpers from `@gotty/miden/operations`.
 
-- `parseOperationHandle(value, session.id)` validates the JSON fields and account and returns a frozen copy. A session also checks its Guardian on lookup. Only use records your own app associates with the expected order.
+- `parseOperationHandle(value, session.id, session.network)` validates the JSON fields, [deployment](./networks.md#amounts-and-saved-data) and account and returns a frozen copy. A session also checks its Guardian on lookup. Only use records your own app associates with the expected order.
 - `mergeOperationHandle(previous, update)` keeps the transaction ID if a review-only update arrives later. It rejects a different proposal, signer account, Guardian, approval window or execution. Use an atomic read and update in a shared store.
 - `waitForInclusion(session, handle, options)` requires the checkpoint with `txId` and `txExpiresAt`. It checks status every three seconds by default. It returns `included` only when the same proposal, transaction and block window match. `expired` and `replaced` are terminal outcomes. A proposal-only confirmation, `pending` or `unknown` keeps the wait open.
 
 ```ts
 import { parseOperationHandle, waitForInclusion } from '@gotty/miden/operations'
 
-const saved = parseOperationHandle(JSON.parse(storedRecord), session.id)
+const saved = parseOperationHandle(JSON.parse(storedRecord), session.id, session.network)
 if (saved.proposalId !== order.proposalId) throw new Error('Unexpected proposal')
 if (saved.txId) {
   const outcome = await waitForInclusion(session, saved, {
@@ -43,7 +45,7 @@ Only `SpendingSignatureRejectedError` for this proposal confirms refusal of a fr
 
 For `ReviewExpiredError` and `ReviewPreflightError`, check `unsignedProposalId`. A matching ID means the SDK stopped before signing or publishing that fresh proposal. A claim UI can release the exact reservation and offer a new review if the saved operation still has no transaction ID. If the ID is absent or different, keep the reservation and check the original operation.
 
-`ReviewPreflightError` distinguishes a failed block check (`review_height_unavailable`) from a failed wallet check (`review_wallet_unavailable`). For example, a provider can interrupt its own account lookup or Dynamic can fail to load its verification requirements. Check `cause` for the original failure. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
+`ReviewPreflightError` identifies which check failed before the spending prompt. `review_height_unavailable` covers block height, `review_service_unavailable` covers an RPC or Guardian outage and `review_wallet_unavailable` covers the wallet. For example, a provider can interrupt its own account lookup or Dynamic can fail to load its verification requirements. Check `cause` for the original failure. The same account read can also fail after signing. A generic wallet error or timeout leaves the outcome unresolved.
 
 When the user cancels an open review, call `session.cancelReview(review.id)` before aborting the caller’s signal. If the SDK stopped a fresh proposal before handing it to the signer, `authorize` rejects with `ReviewCanceledError`. Its name remains `AbortError`. Apply the same `unsignedProposalId` and transaction checks before releasing the reservation.
 
@@ -53,7 +55,7 @@ If you pass a custom Guardian signer to `MidenPilotWallet.open`, the SDK treats 
 
 If the signer’s reply is lost, check the original operation. A later refusal, expiry or failed block check on the same review cannot establish whether the earlier request was signed.
 
-An `ApprovalPublicationError` can leave a signature in memory even when the account shows no pending transaction. Offer to resume that exact approval in the current session, or let the owner cancel its review. If the local worker fails to start during resume, the signature remains available for another attempt in that session. When retrying a proof for a claim or swap, the SDK rechecks the input before proving and again before the final height and reservation checks.
+An `ApprovalPublicationError` can leave a signature in memory even when the account shows no pending transaction. Offer to resume that exact approval in the current session, or let the owner cancel its review. If the local worker fails to start during resume, or a temporary RPC or Guardian outage interrupts reconciliation, the signature remains available for another attempt in that session. A changed network or Guardian identity ends that review. Keep the original reservation and check the saved operation on its original deployment. When retrying a proof for a claim or swap, the SDK rechecks the input before proving and again before the final height and reservation checks.
 
 Closing the session discards the in-memory signature. After reload, reconcile the original order with its saved handle, Guardian and the recipient's records. An unpublished proposal may remain `unknown` indefinitely. If a signed proposal has no transaction checkpoint, elapsed time alone cannot establish that no other device submitted it. Keep the reservation for manual reconciliation. Only offer a separate purchase after resolving the original outcome and obtaining fresh consent.
 
@@ -74,7 +76,8 @@ const session = await connectMiden({
   signal: lifetime.signal,
   onOperationUpdate(handle) {
     // Separate keys preserve the richer checkpoint across tabs and retries.
-    const key = ['gotty', handle.network, handle.guardianCommitment, handle.accountId,
+    const key = ['gotty', handle.network, ...(handle.network === 'mainnet' ? [handle.genesisCommitment] : []),
+      handle.guardianCommitment, handle.accountId,
       handle.proposalId, handle.txId ?? 'review'].join('/')
     localStorage.setItem(key, JSON.stringify(handle))
   },
@@ -83,7 +86,7 @@ const session = await connectMiden({
 // After reopening the same account, read a checkpoint selected from your app's journal.
 const entry = localStorage.getItem(checkpointKey)
 if (entry) {
-  const operation = parseOperationHandle(JSON.parse(entry), session.id)
+  const operation = parseOperationHandle(JSON.parse(entry), session.id, session.network)
   const result = await session.getOperationStatus(operation)
   if (result.status === 'confirmed') showReceipt(result.receipt)
   else showOperationStatus(result.status)
@@ -126,7 +129,8 @@ else showCandidateStatus(inspection)
 
 async function saveCheckpoint(value: CandidateAbandonmentCheckpoint, signal: AbortSignal) {
   signal.throwIfAborted()
-  const key = ['gotty', 'candidate', value.network, value.guardianCommitment, value.accountId,
+  const key = ['gotty', 'candidate', value.network, ...(value.network === 'mainnet' ? [value.genesisCommitment] : []),
+    value.guardianCommitment, value.accountId,
     value.proposalId, value.candidateTimestamp, value.phase].join('/')
   localStorage.setItem(key, JSON.stringify(value))
 }

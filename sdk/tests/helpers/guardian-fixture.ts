@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
+import { mockUndeployed } from './network.ts';
 import { FetchedNote, MidenClient, RpcClient, TransactionSummary, type NoteId } from '@miden-sdk/miden-sdk';
 import { EcdsaSigner, MultisigClient } from '@openzeppelin/miden-multisig-client';
 import {
@@ -80,8 +81,10 @@ export async function createGuardianFixture(t: TestContext, signCommitmentWithSi
     return delta;
   });
   const guardianId = base.guardian.publicKey().toCommitment().toHex();
+  t.mock.method(guardianApi, 'getPubkey', async () => ({ commitment: guardianId, pubkey: new EcdsaSigner(base.guardian).publicKey }));
   t.mock.method(MultisigClient.prototype, 'startSession', async () => ({ storeId: `${guardianId}:${signer.commitment}`.toLowerCase() }));
   t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
+  mockUndeployed(t);
   t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));
   const approvals = t.mock.method(signer, 'signCommitment', async (id: string) => {
     if (!controls.walletAllowed) throw new Error('Wallet declined');

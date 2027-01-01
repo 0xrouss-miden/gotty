@@ -1,32 +1,33 @@
-import { PilotError } from './errors.ts';
+import { PilotError } from './connection-errors.ts';
 
-const DECIMALS = 6;
-const SCALE = 10n ** BigInt(DECIMALS);
-// Miden AssetAmount's largest positive value is (Goldilocks field modulus − 1) / 2.
-const MAX_ASSET_AMOUNT = 2n ** 63n - 2n ** 31n;
+// Miden's standard fungible faucet supports 0–12 decimals. USDCx uses six on both deployments.
+function scale(decimals: number) {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 12) throw new PilotError('Invalid asset decimals.');
+  return 10n ** BigInt(decimals);
+}
 
-/** Read decimal text with a point or a comma. Thousands may be grouped only as formatAmount prints them, with a decimal point. */
-export function parseAmount(input: string): bigint {
+/** Use the verified issuer's precision. Only a decimal point disambiguates grouped thousands. */
+export function parseAmount(input: string, decimals = 6): bigint {
+  const unit = scale(decimals);
   const text = input.trim();
-  // “1,000” is one thousand to some people and one to others, with or without leading zeros. “0,125” can only mark decimals.
   if (/^0*[1-9]\d{0,2},\d{3}$/.test(text)) {
-    throw new PilotError('This amount is ambiguous. Use a point for decimals and no thousands separator, such as 1000 or 1.25.');
+    throw new PilotError('This amount is ambiguous. Use 1000 or 1.25.');
   }
-  const plain = /^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,6}$/.test(text) ? text.replaceAll(',', '') : text;
-  const match = /^(\d{1,13})(?:[.,](\d{1,6}))?$/.exec(plain);
-  if (!match) throw new PilotError('Enter an amount with up to six decimal places.');
-  const amount = BigInt(match[1]) * SCALE + BigInt((match[2] ?? '').padEnd(DECIMALS, '0'));
-  return validateAmount(amount);
+  const plain = /^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,12}$/.test(text) ? text.replaceAll(',', '') : text;
+  const match = /^(\d{1,19})(?:[.,](\d{1,12}))?$/.exec(plain);
+  if (!match || (match[2]?.length ?? 0) > decimals) throw new PilotError('Invalid amount or decimal precision.');
+  return validateAmount(BigInt(match[1]) * unit + BigInt((match[2] ?? '').padEnd(decimals, '0')));
 }
 
 export function validateAmount(amount: bigint): bigint {
-  if (typeof amount !== 'bigint' || amount <= 0n || amount > MAX_ASSET_AMOUNT) throw new PilotError('The amount is outside the allowed range.');
+  if (typeof amount !== 'bigint' || amount <= 0n || amount > 9_223_372_034_707_292_160n) throw new PilotError('The amount is outside the allowed range.');
   return amount;
 }
 
-export function formatAmount(value: bigint): string {
-  if (value < 0n) return `-${formatAmount(-value)}`;
-  const integer = new Intl.NumberFormat('en-US').format(value / SCALE);
-  const fraction = (value % SCALE).toString().padStart(DECIMALS, '0').replace(/0+$/, '').padEnd(2, '0');
-  return `${integer}.${fraction}`;
+export function formatAmount(value: bigint, decimals = 6): string {
+  const unit = scale(decimals);
+  if (!decimals) return value.toString();
+  if (value < 0n) return `-${formatAmount(-value, decimals)}`;
+  const fraction = (value % unit).toString().padStart(decimals, '0').replace(/0+$/, '').padEnd(Math.min(2, decimals), '0');
+  return `${new Intl.NumberFormat('en-US').format(value / unit)}.${fraction}`;
 }

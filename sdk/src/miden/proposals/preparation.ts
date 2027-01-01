@@ -3,6 +3,7 @@ import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import type { Multisig, Proposal } from '@openzeppelin/miden-multisig-client';
 import type { AccountState } from '../account/state.ts';
 import type { createAccountAuthority } from '../guardian/authority.ts';
+import { operationDeployment } from '../operation-recovery/deployment.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
 import type { ProvingMode, ProvingServices } from '../proving/policy.ts';
 import type { TransactionLifecycle } from '../transactions/lifecycle.ts';
@@ -44,7 +45,7 @@ export function proposalFor(io: Preparation, intent: StandardIntent, nonce: numb
 
 export function operationFor(io: Preparation, proposal: Proposal, scanFrom: number, approvalExpiresAt?: number): OperationHandle {
   return Object.freeze({
-    version: 1, network: 'testnet', guardianCommitment: io.accountState.guardianCommitment,
+    ...operationDeployment(io.config.network), guardianCommitment: io.accountState.guardianCommitment,
     accountId: io.id, proposalId: proposal.id, nonce: proposal.nonce, scanFrom, approvalExpiresAt,
   });
 }

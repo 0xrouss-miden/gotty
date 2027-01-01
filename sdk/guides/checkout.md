@@ -10,7 +10,9 @@
 
 ## Accept a payment request from a Miden dapp
 
-The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and testnet network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
+The optional `@gotty/miden/dapp` entry lets an EVM app present a Miden checkout from another origin. The wallet stays in the top-level app. The user first chooses to share the selected Miden address and network with the checkout's origin. They review the actual payment in the wallet host before the EVM spend prompt.
+
+The examples use the Testnet default. For [Mainnet checkout](./networks.md#amounts-and-saved-data) select the same network on the session, host and frame. Disconnect on every change of wallet, network or Guardian. Include deployment, payer and origin in invoice storage. A Testnet permission cannot grant Mainnet access.
 
 Create one host-side journal per connected wallet session. Pass the same instance to the frame and the wallet checkpoint callback. Its IndexedDB rows are shared across tabs. The built-in journal ignores unrelated wallet operations. Keep it connected for the entire wallet session, even when the frame closes. Pass the session returned by this version of `connectMiden`. If your app wraps `authorize` or `resumeSignedApproval`, forward every argument, including the host's checkpoint verifier. The host can keep using its existing checkpoint storage for its own operations.
 
@@ -49,7 +51,7 @@ For each new order, `reviewRequest` displays the requesting origin, selected acc
 
 Validate each request ID with `isPaymentRequestId` from `@gotty/miden/dapp` before reserving an order. Use 1–128 characters from `[A-Za-z0-9._:-]`. Keep the same ID and terms when checking an interrupted order.
 
-In the embedded dapp, use the official Miden 0.19.0 send transaction. The amount is a positive, safe JavaScript integer in the asset's base units. This entry supports public fungible P2ID payments on testnet. Private transfers, recalls and custom transactions have different review and delivery requirements. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
+In the embedded dapp, use the official Miden 0.19.0 send transaction. The amount is a positive, safe JavaScript integer in the asset's base units. This entry supports public fungible P2ID payments on the selected network. Private transfers, recalls and custom transactions have different review and delivery requirements. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
 ```ts
 import { Transaction } from '@miden-sdk/miden-wallet-adapter-base'

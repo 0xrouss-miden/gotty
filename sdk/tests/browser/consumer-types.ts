@@ -1,7 +1,10 @@
-import { connectMiden, fromEip1193, fromTypedDataSigner, InsufficientBalanceError, type ConnectMidenOptions, type EvmWallet,
+import { checkMidenNetwork, getMidenAsset, inspectGuardianSwitch, midenMainnet, parseAmount,
+  type GuardianIdentity, type GuardianRegistration, type GuardianSwitchOptions, type NetworkScope,
+  connectMiden, fromEip1193, fromTypedDataSigner, InsufficientBalanceError, type ConnectMidenOptions, type EvmWallet,
   type MidenSession, type ProvingMode } from '@gotty/miden';
 import { attachPaymentFrame, connectPaymentHost, createPaymentJournal, type PaymentApproval, type RequestedPayment,
   type PrivateSwapFillPermission } from '@gotty/miden/dapp';
+import { isIncludedReceipt, parseOperationHandle, type IncludedReceipt, type OperationHandle } from '@gotty/miden/operations';
 import type { Address, EIP1193Provider, TypedDataDefinition } from 'viem';
 
 export function shareCheckout(frame: HTMLIFrameElement, session: MidenSession, signal: AbortSignal,
@@ -91,4 +94,40 @@ export async function connectWithProving(wallet: EvmWallet, signal: AbortSignal,
       return disclosure.prover.mode === 'local' || new URL(disclosure.prover.url).protocol === 'https:';
     } },
   })] as const;
+}
+
+// A legacy checkpoint still compiles without a genesis field. A Mainnet checkpoint always requires one.
+export function readCheckpoint(value: unknown, legacy: Extract<OperationHandle, { version: 1 }>, scope: NetworkScope,
+  receipt: IncludedReceipt) {
+  const operation = parseOperationHandle(value, legacy.accountId, scope.network);
+  const old: OperationHandle = { version: 1, network: 'testnet', accountId: legacy.accountId, nonce: legacy.nonce,
+    guardianCommitment: legacy.guardianCommitment, proposalId: legacy.proposalId, scanFrom: legacy.scanFrom };
+  // @ts-expect-error Mainnet checkpoints cannot use the legacy deployment shape.
+  const unbound: OperationHandle = { version: 2, network: 'mainnet', accountId: old.accountId, nonce: old.nonce, guardianCommitment: old.guardianCommitment, proposalId: old.proposalId, scanFrom: old.scanFrom };
+  void unbound;
+  return isIncludedReceipt(operation, receipt) ? receipt.block : undefined;
+}
+
+export async function inspectMainnet(signal: AbortSignal) {
+  const profile = await checkMidenNetwork(midenMainnet, signal);
+  const asset = getMidenAsset(profile.network, profile.tokenId);
+  if (!asset) throw new Error('Unlisted issuer.');
+  return parseAmount('1.2', asset.decimals);
+}
+
+export async function switchAndRecover(wallet: EvmWallet, signal: AbortSignal, target: GuardianIdentity,
+  confirmSwitch: GuardianSwitchOptions<'local'>['confirmSwitch'], saveCheckpoint: GuardianSwitchOptions['saveCheckpoint'],
+  readLatest: () => Promise<Uint8Array>, confirmRegistration: (request: GuardianRegistration, signal: AbortSignal) => Promise<boolean>) {
+  const session = await connectMiden({ wallet, signal, network: midenMainnet, proving: 'local' });
+  try {
+    const submitted = await session.switchGuardian({ target, signal, saveCheckpoint, confirmSwitch });
+    const checkpoint = await readLatest();
+    const network = { ...midenMainnet, ...target };
+    const status = await inspectGuardianSwitch({ network, checkpoint, signal });
+    if (status.status !== 'included' || status.txId !== submitted.txId) return status;
+    const restored = await connectMiden({ wallet, signal, network, proving: 'local', accountId: session.id,
+      recoverGuardianSwitch: { checkpoint, confirmRegistration } });
+    try { return await restored.refresh(); }
+    finally { await restored.close(); }
+  } finally { await session.close(); }
 }

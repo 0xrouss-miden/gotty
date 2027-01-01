@@ -1,3 +1,4 @@
+import type { SavedNetwork } from '../deployment.ts';
 import type { HistoryEntry } from '@openzeppelin/guardian-client';
 import type { Receipt } from '../operation-recovery/types.ts';
 
@@ -39,7 +40,7 @@ export type Snapshot = {
   recoveryIncomplete: boolean;
 };
 
-export type AccountSnapshot = Snapshot & {
+export type AccountSnapshot = Snapshot & SavedNetwork & {
   /** Reason earlier payments could not all be restored. A later refresh retries the unfinished work. */
   recoveryError?: 'missing_notes' | 'search_failed' | 'import_failed';
   /** History could not be fetched for this snapshot. An empty history here says nothing about past payments. */

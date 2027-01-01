@@ -28,12 +28,13 @@ test('a proof can only be resent under the original reservation', async t => {
   // Guardian's HTTP responses are controlled; each device signs, executes and proves its actual fill.
   const unrelatedDraft = drafts.get(otherDraft.id)!;
   for (const mode of [
-    'resend', 'lost response', 'late index', 'late confirmation', 'late conflict', 'included during scan',
+    'resend', 'lost response', 'refresh before index', 'refresh at expiry', 'late index', 'late confirmation', 'late conflict', 'included during scan', 'consumed during scan',
     'filled by another account', 'other executor', 'replaced', 'second failure',
     'spent locally', 'spent before proof retry', 'spent during proof retry', 'proof retry', 'mismatched proof',
     'reservation lost during input read', 'expires during input read',
     'apply failure', 'cancel after acceptance', 'expired', 'expires during scan', 'session ended', 'logout during retry save', 'checkpoint failure', 'missing transaction reservation', 'rejected',
-    'expires checking checkout', 'expires checking checkout resend', 'reservation lost during height read', 'local prover unavailable',
+    'expires checking checkout', 'expires checking checkout resend', 'expires at final reservation', 'expires at final resend reservation',
+    'reservation lost during height read', 'local prover unavailable',
   ] as const) {
     await t.test(`explicit proof submission recovery: ${mode}`, async t => {
       drafts.clear();
@@ -45,7 +46,9 @@ test('a proof can only be resent under the original reservation', async t => {
       const signingWallet = new EcdsaSigner(owner), ack = new EcdsaSigner(guardian);
       const signatures = t.mock.method(signingWallet, 'signCommitment');
       const signProposal = t.mock.fn((proposal: ProposalToSign) => signingWallet.signCommitment(proposal.commitment));
-      if (mode === 'lost response') Object.assign(signingWallet, { signProposal });
+      const deliveredDuringScan = mode === 'included during scan' || mode === 'consumed during scan';
+      const delayedReceipt = mode === 'lost response' || mode === 'refresh before index' || mode === 'refresh at expiry';
+      if (delayedReceipt) Object.assign(signingWallet, { signProposal });
       const walletAuth = t.mock.method(signingWallet, 'signAccountIdWithTimestamp');
       let guarded!: Signer, requestAuth = false;
       t.mock.method(MultisigClient.prototype, 'startSession', async (signer: Signer) => {
@@ -81,6 +84,7 @@ test('a proof can only be resent under the original reservation', async t => {
       let indexed = true, head = header.blockNum(), spentAt: number | undefined;
       let reservationAvailable = true, dropOnNextTip = false;
       const interruptedInput = mode === 'reservation lost during input read' || mode === 'expires during input read';
+      let released = 0, finalReservation = false;
       let proofs = 0, remoteProofs = 0, submissions = 0, applies = 0;
       const nullifiers = t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async (id: Word, from: number) => {
         assert.equal(id.toHex(), note.nullifier().toHex());
@@ -131,6 +135,8 @@ test('a proof can only be resent under the original reservation', async t => {
           if (proofRetry && proofs === 1) throw new Error('Prover offline');
           const proven = await prove(); // MockChain's prover, with no remote connection.
           if (mode === 'spent during proof retry') spentAt = head;
+          const free = proven.proof.free?.bind(proven.proof);
+          Object.defineProperty(proven.proof, 'free', { value: () => { released++; free?.(); } });
           const submit = proven.submit.bind(proven);
           const id = proven.proof.id().toHex();
           assert.equal(proven.result.id().toHex(), id);
@@ -142,12 +148,12 @@ test('a proof can only be resent under the original reservation', async t => {
             submissions++;
             if (mode === 'rejected') throw new Error('Invalid transaction proof');
             const unknown = new Error(`failed to submit proven transaction: submission of transaction ${id} came back without a definite outcome, so the node may or may not have accepted it`);
-            const loseReply = mode === 'lost response' || mode === 'late index' || mode === 'late confirmation' || mode === 'late conflict';
-            if (mode === 'second failure' || (submissions === 1 && !loseReply && !proofRetry && mode !== 'included during scan' && mode !== 'apply failure' && mode !== 'cancel after acceptance')) throw unknown;
+            const loseReply = delayedReceipt || mode === 'late index' || mode === 'late confirmation' || mode === 'late conflict';
+            if (mode === 'second failure' || (submissions === 1 && !loseReply && !proofRetry && !deliveredDuringScan && mode !== 'apply failure' && mode !== 'cancel after acceptance')) throw unknown;
             const accepted = await submit();
             deliveredId = id;
             if (mode === 'cancel after acceptance') caller.abort();
-            if (mode === 'included during scan') throw unknown;
+            if (deliveredDuringScan) throw unknown;
             if (loseReply) {
               await advance(local);
               head = await local.getSyncHeight();
@@ -205,6 +211,27 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal(signatures.mock.callCount(), 1);
         // A later startup can reuse the retained signature. Even a ready worker may fail during proving.
         allowStartup!();
+        // A live probe can fail after Guardian reports that the first signed upload is missing.
+        const unknown = { code: 'approval_publication_unknown', proposalId: review.id };
+        const getProposal = guardianApi.getDeltaProposal;
+        const reconcile = t.mock.method(guardianApi, 'getDeltaProposal');
+        const interruptRead = (arm: () => void) => reconcile.mock.mockImplementationOnce(async function (
+          this: typeof guardianApi, ...args: Parameters<typeof getProposal>) {
+          try { return await getProposal.apply(this, args); } finally { arm(); }
+        });
+        interruptRead(() => t.mock.method(local, 'checkHealth').mock.mockImplementationOnce(async () => { throw new Error('RPC offline'); }));
+        await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+        interruptRead(() => t.mock.method(guardianApi, 'getStatus').mock.mockImplementationOnce(async () => { throw new Error('Guardian offline'); }));
+        await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+        interruptRead(() => t.mock.method(local, 'syncChain').mock.mockImplementationOnce(async () => { throw new Error('RPC sync interrupted'); }));
+        await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+        interruptRead(() => t.mock.method(guardianApi, 'getCanonicalNonce').mock.mockImplementationOnce(async () => {
+          throw new Error('Guardian connection interrupted');
+        }));
+        await assert.rejects(session.resumeSignedApproval(review.id), unknown);
+        assert.equal(reconcile.mock.callCount(), 4);
+        assert.equal(post.mock.callCount(), priorCreates + 1);
+        assert.equal(signatures.mock.callCount(), 1);
         const verify = () => { if (!reservationAvailable) throw new Error('Order reservation lost'); };
         await assert.rejects(session.resumeSignedApproval(review.id, undefined, undefined, verify), /local proving failed/i);
         assert.equal((await session.refresh()).retryProof, true);
@@ -255,17 +282,21 @@ test('a proof can only be resent under the original reservation', async t => {
         if (mode === 'missing transaction reservation') throw new Error('Order lost its transaction');
         if (mode === 'expires checking checkout' || (mode === 'expires checking checkout resend' && submissions > 0)) head = handle.txExpiresAt;
         if (mode === 'reservation lost during height read') dropOnNextTip = true;
+        if (finalReservation) head = handle.txExpiresAt;
       };
       const stoppedAtCheckpoint = mode === 'checkpoint failure' || mode === 'missing transaction reservation' ||
-        mode === 'expires checking checkout' || mode === 'reservation lost during height read';
+        mode === 'expires checking checkout' || mode === 'expires at final reservation' || mode === 'reservation lost during height read';
       const reason = mode === 'apply failure' ? /local store failed/i : mode === 'checkpoint failure' ? /could not save/i :
         mode === 'missing transaction reservation' || mode === 'reservation lost during height read' ? /order lost its transaction/i :
-        mode === 'expires checking checkout' ? /expired before submission/i :
+        mode === 'expires checking checkout' || mode === 'expires at final reservation' ? /expired before submission/i :
         mode === 'rejected' ? /invalid transaction proof/i : /without a definite outcome/i;
-      const authorization = session.authorize(review.id, caller.signal, undefined, verify);
+      const authorization = session.authorize(review.id, caller.signal, step => {
+        if (step === 'submitting' && mode === 'expires at final reservation') finalReservation = true;
+      }, verify);
       if (mode === 'mismatched proof') {
         await assert.rejects(authorization, /proof does not match the reviewed execution/i);
         assert.deepEqual(checkpoints, [review.operation]);
+        assert.equal(released, 1);
         assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies], [1, 1, 0, 0]);
         return;
       }
@@ -318,6 +349,7 @@ test('a proof can only be resent under the original reservation', async t => {
         await authorization;
         assert.ok(caller.signal.aborted);
       } else await assert.rejects(authorization, reason);
+      if (stoppedAtCheckpoint) assert.equal(released, 1);
       assert.equal(post.mock.callCount(), priorCreates + 1);
       assert.equal(put.mock.callCount(), priorApprovals);
       const published = post.mock.calls.at(-1)!.arguments[0];
@@ -375,6 +407,18 @@ test('a proof can only be resent under the original reservation', async t => {
         base = Word.fromHex(secondId).toHex();
         await assert.rejects(session.retrySubmission(txId));
         base = commitment;
+        const healthy = local.checkHealth.bind(local);
+        const health = t.mock.method(local, 'checkHealth');
+        for (const changed of [false, true]) {
+          const outcome = session.retrySubmission(txId, undefined, stage => {
+            if (stage === 'submitting') health.mock.mockImplementationOnce(async () => {
+              if (!changed) throw new Error('RPC offline just before resend');
+              return { ...await healthy(), genesisCommitment: '0x' + '0'.repeat(64) };
+            });
+          });
+          await assert.rejects(outcome, changed ? /different Miden genesis/ : /RPC is unavailable/);
+          assert.deepEqual([signatures.mock.callCount(), proofs, submissions, released], [1, 1, 1, 0]);
+        }
         const beforeRewind = head;
         afterRange = async () => { head = beforeRewind - 1; };
         await assert.rejects(session.retrySubmission(txId));
@@ -410,22 +454,30 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: head });
         assert.equal(await local.accounts.getBalance(taker.id(), offeredToken.id()), receive.amount);
         assert.equal(await local.accounts.getBalance(taker.id(), requestedToken.id()), 100n - pay.amount);
-      } else if (mode === 'included during scan' || mode === 'expires during scan') {
+      } else if (deliveredDuringScan || mode === 'expires during scan') {
         const before = head;
         ranges.length = 0;
         afterRange = async () => {
           if (head === before) {
             await mineBlock();
-            if (mode === 'included during scan') {
+            if (deliveredDuringScan) {
+              if (mode === 'consumed during scan') indexed = false;
               assert.equal(deliveredId, txId);
               landed = { id: deliveredId, block: head };
             }
           } else if (mode === 'expires during scan') head = txExpiresAt;
         };
-        await assert.rejects(session.retrySubmission(txId), mode === 'included during scan' ? /already been confirmed/i : /expired/i);
+        const expected = mode === 'included during scan' ? /already been confirmed/i
+          : mode === 'consumed during scan' ? /cannot be resent/i : /expired/i;
+        await assert.rejects(session.retrySubmission(txId), expected);
         afterRange = undefined;
         assert.deepEqual(ranges, [[review.operation.scanFrom, before], [before + 1, before + 1]]);
-        if (mode === 'included during scan') {
+        if (deliveredDuringScan) {
+          if (!indexed) {
+            assert.equal(released, 1);
+            assert.equal((await session.refresh()).receipt, undefined);
+            indexed = true;
+          }
           assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: before + 1 });
         }
       } else if (mode === 'cancel after acceptance' || mode === 'apply failure') {
@@ -455,8 +507,11 @@ test('a proof can only be resent under the original reservation', async t => {
           assert.deepEqual((await session.refresh()).receipt, included);
         }
       } else if (mode === 'late index') {
+        // Without positive spend evidence the cursor can advance, but expiry requires a complete rescan.
+        t.mock.method(local.notes, 'get', async () => undefined);
         indexed = false;
         assert.equal((await session.refresh()).receipt, undefined);
+        assert.equal(released, 0, 'a missing input is not proof of consumption');
         indexed = true;
         await advance(local);
         head = await local.getSyncHeight();
@@ -468,12 +523,27 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal(last.expired, false);
         assert.equal(last.receipt, undefined);
         assert.deepEqual(ranges, [[review.operation.scanFrom, landed!.block], [landed!.block + 1, landed!.block + 1],
-          [landed!.block + 2, txExpiresAt], [review.operation.scanFrom, txExpiresAt]]);
+          [review.operation.scanFrom, txExpiresAt]]);
         assert.equal((await session.getOperationStatus(checkpoints[1])).status, 'unknown');
-      } else if (mode === 'lost response') {
+      } else if (delayedReceipt) {
         // The consumed note is visible locally before the transaction index returns its block.
         indexed = false;
-        await assert.rejects(session.retrySubmission(txId));
+        if (mode === 'refresh before index' || mode === 'refresh at expiry') {
+          if (mode === 'refresh at expiry') {
+            head = txExpiresAt;
+            t.mock.method(local, 'getSyncHeight', async () => head);
+          }
+          const pending = await session.refresh();
+          assert.equal(pending.retrySubmission, undefined);
+          assert.equal(pending.receipt, undefined);
+          assert.equal((await session.refresh()).receipt, undefined);
+          if (mode === 'refresh at expiry') {
+            assert.equal(status, 'candidate');
+            const window = [review.operation.scanFrom, txExpiresAt];
+            assert.deepEqual(ranges, [window, window], 'each refresh at expiry rereads the full signed window');
+          }
+        } else await assert.rejects(session.retrySubmission(txId));
+        assert.equal(released, 1, 'a consumed local input precludes another delivery before the receipt is indexed');
         indexed = true;
         await assert.rejects(session.retrySubmission(txId));
         assert.deepEqual((await session.refresh()).receipt, { proposalId: review.id, txId, block: landed!.block });
@@ -526,13 +596,18 @@ test('a proof can only be resent under the original reservation', async t => {
         assert.equal((await reopened.getOperationStatus(saved)).status, 'pending');
       } else if (mode === 'expired') {
         head = txExpiresAt;
-      } else if (mode === 'expires checking checkout resend') {
+      } else if (mode === 'expires checking checkout resend' || mode === 'expires at final resend reservation') {
         assert.deepEqual((await session.refresh()).retrySubmission, { txId, txExpiresAt });
-        await assert.rejects(session.retrySubmission(txId), /expired/i);
+        await assert.rejects(session.retrySubmission(txId, undefined, step => {
+          if (step === 'submitting' && mode === 'expires at final resend reservation') finalReservation = true;
+        }), /expired/i);
       }
       await assert.rejects(session.retrySubmission(txId));
       if (!session.signal.aborted) assert.equal((await session.refresh()).retrySubmission, undefined);
       assert.equal(walletAuth.mock.callCount(), 0);
+      // If the final status is still unknown, closing invalidates and releases the retained proof.
+      await session.close();
+      assert.equal(released, 1, 'release the native proof exactly once, including after a retry');
       assert.deepEqual([signatures.mock.callCount(), proofs, submissions, applies, checkpoints.length],
         [1, 1, stoppedAtCheckpoint ? 0 : mode === 'resend' || mode === 'second failure' ? 2 : 1,
           mode === 'resend' || mode === 'apply failure' || mode === 'cancel after acceptance' ? 1 : 0, 2]);

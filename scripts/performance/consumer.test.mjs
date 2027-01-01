@@ -10,8 +10,8 @@ import { consumerProject, installConsumer, launchChrome, subtest } from '../../s
 // dependency changes. An entry without lazy code must keep that cost at zero.
 const consumers = [
   { path: '', imports: 'connectMiden,fromEip1193',
-    initialJS: 24_500, initialGzip: 9_900, deferredJS: 1_020_000, deferredGzip: 265_000, workersJS: 1_550_000 },
-  { path: '/operations', imports: 'waitForInclusion', initialJS: 4_000, initialGzip: 1_900 },
+    initialJS: 24_500, initialGzip: 9_900, deferredJS: 1_020_000, deferredGzip: 280_000, workersJS: 1_550_000 },
+  { path: '/operations', imports: 'waitForInclusion', initialJS: 5_000, initialGzip: 2_150 },
   // Vite emits host assets while traversing the shared barrel, even when it
   // removes all host JS. The frame must never request these orphan assets.
   { path: '/dapp', imports: 'connectPaymentHost', initialJS: 23_500, initialGzip: 8_000, workersJS: 975_000 },
@@ -92,8 +92,8 @@ async function revokedLogin() {
   const { connectMiden, fromEip1193 } = globalThis.gottySample;
   const address = '0x' + '1'.repeat(40);
   const reconnect = { profile: 'fixture', session: 'reload' };
-  const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
-    tokenId: 'fixture', proverUrl: 'https://prover.invalid' };
+  const network = { guardianUrl: 'https://guardian-testnet.openzeppelin.com', rpcUrl: 'https://rpc.invalid',
+    tokenId: 'mtst1apxtmjhlua0s5vt5sg3ymtnyxclasaf0', proverUrl: 'https://prover.invalid' };
   const fields = [reconnect.profile, address, network.guardianUrl, network.rpcUrl, network.tokenId, network.proverUrl, ''];
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(fields)));
   const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -173,7 +173,7 @@ async function measure(t, archive, enforce) {
     const tarball = await installConsumer(dir, signal, { archive, dependencies: ['@miden-sdk/miden-wallet-adapter-base@0.19.0'] });
     const archiveBytes = (await stat(tarball)).size;
     t.diagnostic(JSON.stringify({ archiveBytes, enforce }));
-    if (enforce) budget({ archiveBytes }, { archiveBytes: 230_000 });
+    if (enforce) budget({ archiveBytes }, { archiveBytes: 270_000 });
     for (const consumer of consumers) {
       signal.throwIfAborted();
       const root = await mkdtemp(join(dir, 'build-'));

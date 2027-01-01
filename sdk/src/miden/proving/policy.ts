@@ -1,3 +1,4 @@
+import type { MidenNetworkName } from '../network.ts';
 import { LocalProverUnavailableError, PilotError } from '../errors.ts';
 
 type Provers = {
@@ -9,6 +10,10 @@ type Provers = {
 export type ProvingMode = keyof Provers;
 export type ProverDisclosure<Mode extends ProvingMode = 'remote'> = Provers[Mode];
 export type ProvingServices<Mode extends ProvingMode> = Readonly<{
+  network: MidenNetworkName;
+  tokenDecimals?: number;
+  /** Session-supplied check after a host consent dialog, before sharing private identifiers. */
+  verifyNetwork?: (signal: AbortSignal) => Promise<string>;
   guardianUrl: string;
   rpcUrl: string;
   prover: ProverDisclosure<Mode>;

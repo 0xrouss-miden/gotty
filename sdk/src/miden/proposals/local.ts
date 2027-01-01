@@ -5,12 +5,13 @@ import {
 } from '@openzeppelin/guardian-client';
 import {
   buildConsumeNotesTransactionRequestFromNotes, buildP2idTransactionRequest, CONSUME_NOTES_METADATA_VERSION_V2,
-  EcdsaFormat, executeForSummaryAtTip, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum, summarySalt,
+  EcdsaFormat, executeForSummaryAtTip, isLikelyNetworkError, MAX_CONSUME_NOTES_METADATA_BYTES, noteToBase64, summaryBoundBlockNum, summarySalt,
   type Multisig, type Proposal, type ProposalMetadata,
 } from '@openzeppelin/miden-multisig-client';
 import { hashTypedData, hexToBytes, recoverPublicKey, type Hex } from 'viem';
 import { WalletPromptRefusedError } from '../../evm/prompt.ts';
-import { ApprovalPublicationError, PilotError, SpendingSignatureRejectedError } from '../errors.ts';
+import { isNetworkUnavailable } from '../account/verify.ts';
+import { ApprovalPublicationError, PilotError, ReviewPreflightError, SpendingSignatureRejectedError } from '../errors.ts';
 import { expectedNoteFile, storeAuthenticatedNote, verifyPrivateInclusion } from '../notes/private.ts';
 import { nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { validateReclaimAtBlock } from '../notes/recallable.ts';
@@ -216,11 +217,20 @@ function inconclusiveResponse(error: unknown): boolean {
 }
 
 /** A read can leave an earlier signed write unresolved. Policy, account and session refusals keep their own errors. */
-export function approvalReadError(draft: ReviewedProposal, error: unknown): unknown {
+export function approvalReadError(draft: ReviewedProposal, error: unknown, unsigned?: string,
+  read: 'service' | 'nullifier' = 'service'): unknown {
   const limited = error instanceof GuardianHttpError && error.status === 429 && error.isRetryable() &&
     (error.code === null || error.code === 'rate_limit_exceeded');
-  return draft.publicationUnknown && (limited || inconclusiveResponse(error))
-    ? new ApprovalPublicationError(draft.proposal.id, error) : error;
+  const outage = isNetworkUnavailable(error);
+  if (!limited && !outage && !inconclusiveResponse(error)) return error;
+  if (draft.publicationUnknown) return new ApprovalPublicationError(draft.proposal.id, error);
+  // Only service reads before the first wallet prompt can release a fresh reservation.
+  // A nullifier lookup has typed validation errors. The native RPC can discard HTTP status on a failed read.
+  if (unsigned && (read === 'nullifier' || outage || error instanceof GuardianHttpError || isLikelyNetworkError(error) ||
+      (error instanceof TypeError && error.message === 'fetch failed'))) {
+    return new ReviewPreflightError('review_service_unavailable', unsigned, error);
+  }
+  return error;
 }
 
 export async function publishApproval(draft: ReviewedProposal, account: Multisig, guardian: GuardianHttpClient,

@@ -1,3 +1,4 @@
+import { matchesRecordScope, recordScope } from '../deployment.ts';
 import { sessionSignal, whileActive } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
 import { AccountConflictError, InsufficientBalanceError, PilotError } from '../errors.ts';
@@ -18,7 +19,7 @@ export async function prepareSwapOffer<Mode extends ProvingMode>(io: Preparation
   options: SwapOfferOptions<Mode>): Promise<SwapOfferReview> {
   const caller = options.signal, signal = sessionSignal(io.authority.signal, caller);
   io.check(signal);
-  const offer = swapAsset(options.offer), request = swapAsset(options.request);
+  const offer = swapAsset(options.offer, io.config.network), request = swapAsset(options.request, io.config.network);
   const saveOfferFiles = bindOption(options, options.saveOfferFiles);
   const confirmDisclosure = bindOption(options, options.confirmDisclosure);
   return io.prepareNote(signal, async () => {
@@ -36,7 +37,8 @@ export async function restoreSwapOffer<Mode extends ProvingMode>(io: Preparation
   const caller = options.signal, signal = sessionSignal(io.authority.signal, caller);
   io.check(signal);
   const operation = readCreationApproval(io, options.operation);
-  const files = copyOfferFiles(options.files);
+  const files = copyOfferFiles(options.files, io.config.network);
+  if (!matchesRecordScope(files, operation.network)) throw new PilotError('This swap backup belongs to a different network.');
   const confirmDisclosure = bindOption(options, options.confirmDisclosure);
   return io.prepareNote(signal, async () => {
     if (caller && io.transactions.pending) throw new AccountConflictError('account_busy');
@@ -57,11 +59,12 @@ async function confirmOffer<Mode extends ProvingMode>(io: Preparation<Mode>, off
   confirm: SwapOfferOptions<Mode>['confirmDisclosure'], signal: AbortSignal) {
   if (offer.faucetId === request.faucetId) throw new PilotError('Choose two different fungible assets for the swap.');
   if (typeof confirm !== 'function' || await whileActive(signal, () => confirm({
-    action: 'swap-offer', accountId: io.id, offer, request,
+    ...recordScope(io.config.network), action: 'swap-offer', accountId: io.id, offer, request,
     guardian: { url: io.config.guardianUrl, receives: 'full-private-offer-and-signed-summary' },
     rpc: { url: io.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
     prover: { ...io.config.prover }, validators: { receives: 'transaction-inputs' },
   }, signal)) !== true) throw new PilotError('Permission is required before sharing the private offer.');
+  await io.config.verifyNetwork?.(signal);
   io.check(signal);
 }
 
@@ -71,7 +74,7 @@ function stageOffer(io: Preparation, built: Awaited<ReturnType<typeof buildSwapO
   const operation = operationFor(io, draft.proposal, boundBlock, expiresAt);
   const review: SwapOfferReview = Object.freeze({ kind: 'swap-offer', id: draft.proposal.id, operation, makerId: io.id,
     noteId: files.noteId, offer: files.offer, request: files.request, fee, feeFaucetId: io.tokenId, expiresAt });
-  io.approvals.stage({ draft, review, intent: { kind: 'swap-offer', files, requestBytes, ...source } }, caller);
+  io.approvals.stage({ draft, review, intent: { kind: 'swap-offer', files: { ...files, ...recordScope(operation.network) }, requestBytes, ...source } }, caller);
   return review;
 }
 

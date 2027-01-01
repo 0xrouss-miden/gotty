@@ -4,7 +4,9 @@ import {
 } from '@miden-sdk/miden-sdk';
 import { noteToBase64 } from '@openzeppelin/miden-multisig-client';
 import { whileActive } from '../../lifetime.ts';
-import { accountId, isMidenDecodeError } from '../address.ts';
+import { recordScope } from '../deployment.ts';
+import type { MidenNetworkName } from '../network.ts';
+import { accountId, assetId, isMidenDecodeError } from '../address.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../errors.ts';
 import { matchesSerializedBytes, noteAssetCount, nativeHandleScope, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
@@ -120,14 +122,14 @@ export function inspectPrivateClaim(bytes: Uint8Array, noteId: string, recipient
 }
 
 /** Snapshot exact base units per issuer and preserve the order chosen for the private P2ID. */
-export function canonicalFungibles(assets: readonly FungibleAmount[]): readonly FungibleAmount[] {
+export function canonicalFungibles(assets: readonly FungibleAmount[], network?: MidenNetworkName): readonly FungibleAmount[] {
   if (!Array.isArray(assets) || assets.length < 1 || assets.length > 16) {
     throw new InvalidPrivatePaymentInput('Supply between one and sixteen fungible assets for this note.');
   }
   const issuers = new Set<string>();
   const canonical: FungibleAmount[] = [];
   for (const asset of assets) {
-    const faucetId = accountId(asset?.faucetId);
+    const faucetId = assetId(asset?.faucetId, network);
     if (issuers.has(faucetId)) throw new InvalidPrivatePaymentInput('Each fungible issuer must appear exactly once.');
     issuers.add(faucetId);
     canonical.push(Object.freeze({ faucetId, amount: validateAmount(asset.amount) }));
@@ -144,11 +146,11 @@ function checkSuppliedNote(bytes: Uint8Array, noteId: string) {
 
 /** A recipient matches terms by issuer. A sender's saved descriptor also records the committed order. */
 export function inspectPrivateFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string,
-  expectedAssets: readonly FungibleAmount[], order: 'any' | 'original' = 'any') {
+  expectedAssets: readonly FungibleAmount[], order: 'any' | 'original' = 'any', network?: MidenNetworkName) {
   checkSuppliedNote(bytes, noteId);
-  const listed = canonicalFungibles(expectedAssets);
+  const listed = canonicalFungibles(expectedAssets, network);
   const expected = new Map(listed.map(({ faucetId, amount }) => [faucetId, amount]));
-  const note = readPayment(bytes, noteId, accountId(recipientId), expected);
+  const note = readPayment(bytes, noteId, accountId(recipientId, network), expected);
   if (order === 'original' && listed.some((asset, index) => asset.faucetId !== note.assets[index].faucetId)) {
     throw new InvalidPrivatePaymentInput('The asset order in the backup differs from the original payment note.');
   }
@@ -169,15 +171,15 @@ function nonFungible(assets: NoteAssets, own: OwnNativeHandle) {
 }
 
 /** Inspect one standard asset before the user decides whether the wallet may look up this private note. */
-export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expected: NonFungibleAsset) {
+export function inspectPrivateNonFungibleClaim(bytes: Uint8Array, noteId: string, recipientId: string, expected: NonFungibleAsset, network?: MidenNetworkName) {
   checkSuppliedNote(bytes, noteId);
   const { issuerId: suppliedIssuer, vaultKey, value } = expected ?? {};
   const isWord = (text: unknown): text is string => typeof text === 'string' && text.length === 66 && /^0x[0-9a-f]{64}$/i.test(text);
   if (!isWord(vaultKey) || !isWord(value)) {
     throw new InvalidPrivatePaymentInput('Supply the expected non-fungible asset’s complete vault key and value as 32-byte hex words.');
   }
-  const issuerId = accountId(suppliedIssuer);
-  return readPrivateP2id(bytes, noteId, accountId(recipientId), true, (assets, own) => {
+  const issuerId = assetId(suppliedIssuer, network);
+  return readPrivateP2id(bytes, noteId, accountId(recipientId, network), true, (assets, own) => {
     const asset = nonFungible(assets, own);
     if (asset.issuerId !== issuerId || asset.vaultKey !== vaultKey.toLowerCase() || asset.value !== value.toLowerCase()) {
       throw new InvalidPrivatePaymentInput('The non-fungible asset differs from the expected issuer, vault key or value.');
@@ -197,7 +199,7 @@ function inboxAssets(noteAssets: NoteAssets, own: OwnNativeHandle) {
 }
 
 /** Only explicit reads return note bytes. A claim will still check the RPC proof and current spend status. */
-export async function listPrivatePayments(client: MidenClient, recipientId: string, signal: AbortSignal): Promise<readonly PrivateInboxNote[]> {
+export async function listPrivatePayments(client: MidenClient, recipientId: string, signal: AbortSignal, network?: MidenNetworkName): Promise<readonly PrivateInboxNote[]> {
   signal.throwIfAborted();
   (await client.sync()).free?.();
   signal.throwIfAborted();
@@ -217,7 +219,7 @@ export async function listPrivatePayments(client: MidenClient, recipientId: stri
         if (!payment.senderId || payment.senderId !== keep(metadata.sender()).toString()) return [];
         const noteBytes = Uint8Array.from(full.serialize());
         checkPrivateClaimFileSize(noteBytes);
-        return [Object.freeze({ ...payment, senderId: payment.senderId, noteBytes })];
+        return [Object.freeze({ ...recordScope(network), ...payment, senderId: payment.senderId, noteBytes })];
       } catch (error) {
         if (error instanceof InvalidPrivatePaymentInput) return [];
         throw error;
@@ -369,7 +371,7 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
 ): Promise<VerifiedClaimInput> {
   signal.throwIfAborted();
   const disclosure: Omit<PrivateClaimDisclosure<Mode>, 'faucetId' | 'amount'> = {
-    action: 'claim', accountId: recipientId, recipientId, noteId,
+    ...recordScope(network.network), action: 'claim', accountId: recipientId, recipientId, noteId,
     guardian: { url: network.guardianUrl, receives: 'full-input-note' },
     rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
     prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
@@ -377,6 +379,7 @@ async function authenticateInput<Mode extends ProvingMode, T extends { assets: r
   if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure({ ...disclosure, ...terms }, signal)) !== true) {
     throw new PilotError('Permission is required before looking up this private note.');
   }
+  await network.verifyNetwork?.(signal);
   signal.throwIfAborted();
   const scope = nativeHandleScope(), { own } = scope;
   try {

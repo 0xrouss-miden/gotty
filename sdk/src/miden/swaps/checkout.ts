@@ -2,6 +2,7 @@ import {
   AccountId, Felt, FeltArray, FungibleAsset, Note, NoteAssets, NoteMetadata,
   NoteRecipient, NoteScript, NoteStorage, NoteTag, NoteType, Word,
 } from '@miden-sdk/miden-sdk';
+import type { MidenNetworkName } from '../network.ts';
 import { accountId } from '../address.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { expectedPayback, isNoteId, readSwapOffer, type readTerms } from './offer.ts';
@@ -26,10 +27,10 @@ function offerIdForMaker(terms: Terms, maker: AccountId): string {
 }
 
 /** Inspect the offer locally. Its inclusion and availability are checked later by prepareSwapFill. */
-export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, takerId: string): CheckoutSwap {
-  const taker = accountId(takerId);
+export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, takerId: string, network: MidenNetworkName): CheckoutSwap {
+  const taker = accountId(takerId, network);
   const { terms, known, expectedId } = withNativeHandles(own => {
-    const { terms, known, noteId: expectedId } = readSwapOffer(Uint8Array.from(noteBytes), noteId, taker, own);
+    const { terms, known, noteId: expectedId } = readSwapOffer(Uint8Array.from(noteBytes), noteId, taker, own, network);
     return { terms, known, expectedId };
   });
   // The verifier keeps ordinary JS values. The caller can release or overwrite the original note bytes.
@@ -38,7 +39,7 @@ export function inspectCheckoutSwap(noteBytes: Uint8Array, noteId: string, taker
     verifyReturn(makerId: string, paybackNoteId: string): boolean {
       if (!isNoteId(paybackNoteId)) return false;
       try {
-        const maker = accountId(makerId);
+        const maker = accountId(makerId, network);
         const payback = paybackNoteId.toLowerCase();
         if (known) return maker === known.maker && payback === known.payback;
         return withNativeHandles(own => {

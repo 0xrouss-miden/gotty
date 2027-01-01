@@ -1,4 +1,5 @@
-export { accountIdHex as toTestnetAccountId } from './dapp/account-id.ts';
+export type { NetworkScope } from './miden/deployment.ts';
+export { accountIdHex as toMidenAccountId, toTestnetAccountId } from './dapp/account-id.ts';
 export { isPaymentRequestId } from './dapp/protocol.ts';
 export { connectPaymentHost, waitForPaymentStatus, PaymentHostError, type FungibleAssetHostConnection, type PaymentHostConnection, type ConnectedPaymentHost, type SwapPaymentHostConnection,
   type PublicPaymentOutputHostConnection, type PublicPaymentOutput, type PrivateClaimHostConnection, type PrivatePaymentHostConnection, type PrivateSendHostConnection, type PrivatePaymentDeliveryStatus,

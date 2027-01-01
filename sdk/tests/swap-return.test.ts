@@ -99,6 +99,13 @@ test('a fresh maker recovers the private P2ID from the block that filled the sav
   } };
   const recover = (changes: Partial<SwapReturnOptions> = {}, device = fresh, account = makerId) =>
     importSwapReturn(device, rpc, network, account, { ...options, ...changes }, new AbortController().signal);
+  let approved = false;
+  await assert.rejects(importSwapReturn(fresh, rpc, network, makerId, { ...options, confirmDisclosure: () => { approved = true; return true; } },
+    new AbortController().signal, async () => {
+      assert.equal(approved, true);
+      throw new Error('RPC changed after consent');
+    }), /RPC changed after consent/);
+  assert.equal(nullifierLookup.mock.callCount(), 0);
   const incorrect = new NoteDetails(new NoteAssets([new FungibleAsset(give.id(), 23n)]), expected.noteDetails.recipient());
   await assert.rejects(recover({ returnFile: file(incorrect) }), /requested swap asset/i);
   await assert.rejects(recover({ noteId: otherNote.id().toString() }), /original offer ID/i);

@@ -1,16 +1,18 @@
+import { matchesRecordScope, networkScope, type NetworkScope } from '../miden/deployment.ts';
+import { matchesDeployment } from '../miden/operation-recovery/deployment.ts';
 import { inOperationWindow, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import type { MidenSession, OperationHandle, ProvingMode, PrivateNoteDisclosure, Review } from '../index.ts';
 import { withHostDecision } from './decision.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import type { PaymentJournal, PaymentRequestKey, SavedPayment } from './journal.ts';
 import { copySavedPrivatePayment, sameDeliveryKey, sameOutboxOperation, samePrivatePayment, type PrivatePaymentOutbox, type SavedPrivatePayment } from './outbox.ts';
-import { requestFingerprint } from './payment.ts';
+import { intentDomain, requestFingerprint } from './payment.ts';
 import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
 
 export type PrivateSendReview = Extract<Review, { kind: 'send'; visibility: 'private' }>;
-export type PrivateSendApproval = Readonly<{ origin: string; requestId: string; review: PrivateSendReview }>;
-export type RequestedSendDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{ origin: string; requestId: string; disclosure: PrivateNoteDisclosure<Mode> }>;
-export type RequestedPrivateDelivery = Readonly<{
+export type PrivateSendApproval = NetworkScope & Readonly<{ origin: string; requestId: string; review: PrivateSendReview }>;
+export type RequestedSendDisclosure<Mode extends ProvingMode = 'remote'> = NetworkScope & Readonly<{ origin: string; requestId: string; disclosure: PrivateNoteDisclosure<Mode> }>;
+export type RequestedPrivateDelivery = NetworkScope & Readonly<{
   origin: string; requestId: string; senderId: string; recipientId: string; faucetId: string; amount: bigint;
   noteId: string; txId: string; block: number;
 }>;
@@ -27,20 +29,20 @@ export type PrivateSendPermission<Mode extends ProvingMode = 'remote'> = {
 
 export async function privateRecipientScope(key: PaymentRequestKey, recipient: string): Promise<string> {
   const { accountId } = await import('../miden/address.ts');
-  return 'privateP2idSend:' + await requestFingerprint(['miden:checkout:private-recipient', key.origin, key.network,
-    key.accountId, key.requestId, accountId(recipient)]) + ':';
+  return 'privateP2idSend:' + await requestFingerprint(['miden:checkout:private-recipient', key.origin, key.network, ...(key.genesisCommitment ? [key.genesisCommitment] : []),
+    key.accountId, key.requestId, accountId(recipient, key.network)]) + ':';
 }
 
 export async function privateSendFingerprint(key: PaymentRequestKey, recipientId: string, faucetId: string, amount: bigint): Promise<string> {
-  return await privateRecipientScope(key, recipientId) + await requestFingerprint(['miden:testnet:p2id:private', recipientId, faucetId, amount.toString()]);
+  return await privateRecipientScope(key, recipientId) + await requestFingerprint([intentDomain(key.network, 'p2id:private'), recipientId, faucetId, amount.toString()]);
 }
 
 /** Match both file formats locally before saving or releasing a note. */
 export async function checkPrivatePayment(payment: SavedPrivatePayment, key: PaymentRequestKey, recipient: string): Promise<void> {
   const { file, operation } = payment;
   const { accountId } = await import('../miden/address.ts');
-  if (!sameDeliveryKey(key, payment.key) || operation.accountId !== key.accountId || operation.network !== key.network ||
-      file.senderId !== key.accountId || file.proposalId !== operation.proposalId || file.recipientId !== accountId(recipient) ||
+  if (!sameDeliveryKey(key, payment.key) || operation.accountId !== key.accountId || !matchesDeployment(operation, key.network) ||
+      file.senderId !== key.accountId || file.proposalId !== operation.proposalId || file.recipientId !== accountId(recipient, key.network) ||
       payment.fingerprint !== await privateSendFingerprint(key, file.recipientId, file.faucetId, file.amount)) {
     throw new PaymentHostError('unavailable');
   }
@@ -153,6 +155,7 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
     const { saved, operation } = source;
     const proof = await session.getPrivateSendReceipt!({ operation: { ...operation }, file: copySavedPrivatePayment(saved).file, signal });
     check();
+    if (proof && !matchesRecordScope(proof, key.network)) throw new PaymentHostError('unavailable');
     const funded = proof && { noteId: proof.noteId, txId: proof.txId, block: proof.block };
     const current = await stillBound(key, source);
     if (!current) throw new PaymentHostError('unavailable');
@@ -175,7 +178,7 @@ export function privateDelivery(permission: Pick<PrivateSendPermission, 'recipie
     const { funded, current } = await receipt(key, entry);
     if (!funded) return awaiting;
     check();
-    const request = Object.freeze({ origin: key.origin, requestId: key.requestId, senderId: file.senderId,
+    const request = Object.freeze({ ...networkScope(key.network), origin: key.origin, requestId: key.requestId, senderId: file.senderId,
       recipientId: file.recipientId, faucetId: file.faucetId, amount: file.amount, ...funded });
     const allowed = await withHostDecision(sessionLifetime, signal, () => permission.confirmDelivery(request, signal));
     if (allowed !== true) throw new PaymentHostError('denied');

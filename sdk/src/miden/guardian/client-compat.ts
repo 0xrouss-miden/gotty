@@ -49,7 +49,30 @@ function guardCall<C extends object>(target: C, name: MethodName<C>, check: () =
 
 type GuardianTransport = (path: string, init: RequestInit) => Promise<Response>;
 
-/** The only access to the pinned client's private transport. Retain its signing and response handling. */
+/** Apply only to a newly constructed session-owned client. No redirect may receive signed headers or private state. */
+export function secureGuardian(guardian: GuardianHttpClient, lifetime?: AbortSignal, verifyIdentity?: () => Promise<unknown>) {
+  const request: unknown = Reflect.get(guardian, 'fetch');
+  if (typeof request !== 'function') throw new PilotError('This Guardian client cannot restrict redirects.');
+  const send = request.bind(guardian) as GuardianTransport;
+  const dispatch: GuardianTransport = async (path, init) => {
+    // These signed reads/grants follow a wallet prompt which can outlast the opening checks.
+    if (verifyIdentity && (path.startsWith('/state/lookup?') || path === '/session')) {
+      lifetime?.throwIfAborted();
+      await verifyIdentity();
+    }
+    // Logout revokes a captured grant after the session has ended. Give it its own deadline.
+    const signals = [AbortSignal.timeout(35_000)];
+    if (init.signal) signals.push(init.signal);
+    if (lifetime && path !== '/session/logout') signals.push(lifetime);
+    const signal = AbortSignal.any(signals);
+    signal.throwIfAborted();
+    return send(path, { ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
+  };
+  Object.defineProperty(guardian, 'fetch', { configurable: true, writable: true, value: dispatch });
+  return guardian;
+}
+
+/** Preserve the pinned client's signing and response handling. */
 function withGuardianTransport<T>(guardian: GuardianHttpClient, wrap: (send: GuardianTransport) => GuardianTransport,
   run: () => Promise<T>): Promise<T> {
   return withOverrides([{ target: guardian, name: 'fetch', wrap: method => wrap(method as GuardianTransport) }], run);
@@ -115,7 +138,7 @@ type CandidatePost = {
 export async function postCandidateRequest({
   guardianUrl, accountId, nonce, proposalId, signer, signRequest, prepare, check, signal, onDispatch,
 }: CandidatePost) {
-  const guardian = new GuardianHttpClient(guardianUrl);
+  const guardian = secureGuardian(new GuardianHttpClient(guardianUrl), signal);
   const body = JSON.stringify({ account_id: accountId, nonce, proposal_id: proposalId });
   let prompted = false;
   let signed = false;
@@ -171,4 +194,27 @@ export async function postCandidateRequest({
     if (!dispatched) throw error;
     return null;
   }
+}
+
+/** A registration may share private state once. Check the owner and canonical state again after the wallet prompt. */
+export function guardGuardianRegistration<T>(guardian: GuardianHttpClient, verify: () => Promise<void>, register: () => Promise<T>,
+  onDispatch?: () => void) {
+  let dispatched = false;
+  return withGuardianTransport(guardian, send => async (path, init) => {
+    if (init.method === 'GET') return send(path, init);
+    if (dispatched || path !== '/configure' || init.method !== 'POST') {
+      throw new PilotError('Check the existing Guardian registration before trying again.');
+    }
+    dispatched = true;
+    await verify();
+    onDispatch?.();
+    try { return await send(path, init); }
+    catch (error) {
+      // Upstream retries this response with a fresh owner signature. Registration consent covers one request.
+      if (error instanceof GuardianHttpError && error.code === 'authentication_replay') {
+        throw new PilotError('Check the existing Guardian registration before trying again.', { cause: error });
+      }
+      throw error;
+    }
+  }, register);
 }

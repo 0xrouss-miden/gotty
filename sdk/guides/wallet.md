@@ -192,7 +192,9 @@ A Next.js 16.4.6 production build with Turbopack prerendered the wallet action. 
 
 ## Recover or choose an account
 
-The default network is `midenTestnet`. To point at a different testnet service, pass `network: { ...midenTestnet, guardianUrl }`. The client checks Guardian’s network, [supported version](#upgrade-from-dev3), v2 session support and the native testnet asset.
+The default network is `midenTestnet`. For a custom Testnet Guardian, use `network: { ...midenTestnet, guardianUrl, guardianCommitment }` with an independently verified key commitment. The client checks Guardian’s environment, signing key, [supported version](#upgrade-from-dev3), v2 session support, RPC genesis and fee asset. See [network selection and Guardian changes](./networks.md) before changing providers or connecting to Mainnet. Opening a different Guardian by URL alone cannot migrate an account.
+
+If the public RPC probe, initial chain sync or block-zero request fails, `RpcUnavailableError` (`rpc_unavailable`) means the selected service could not be reached. Retry the public check. A mismatched genesis or fee issuer requires checking the configuration.
 
 If Guardian’s status check fails, `GuardianUnavailableError` (`guardian_unavailable`) means the request failed or the service reported that it was unhealthy. Offer another attempt. A `GuardianCompatibilityError` (`guardian_incompatible`) identifies the setting that needs attention in `reason`, one of `environment`, `version` or `sessions`. Both errors are available from `@gotty/miden`.
 

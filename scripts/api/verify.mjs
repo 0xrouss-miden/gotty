@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 const here = import.meta.dirname;
 const sdk = resolve(process.argv[2] ?? resolve(here, '../../sdk'));
-const baseline = resolve(here, 'dev.1.d.ts');
+const baseline = resolve(here, 'networks.d.ts');
 const additions = resolve(here, 'additions.d.ts');
 const probe = resolve(here, 'consumer.ts');
 const manifest = JSON.parse(readFileSync(resolve(sdk, 'package.json'), 'utf8'));
@@ -158,17 +158,7 @@ for (const [i, entry] of entries.entries()) {
       const variants = prior.typeParameters?.[0].name.text === 'Mode' ? modes : [''];
       for (const mode of variants) {
         const type = '.' + name + mode;
-        // Check reviewed additive fields explicitly. All prior fields and overloads remain bidirectional.
-        const extra = entry === './dapp' && name === 'PaymentFrameOptions'
-          ? ' & { onPreparationError?: (error: unknown) => void }'
-          : entry === '.' && name === 'ConnectMidenOptions'
-          ? ' & { reconnect?: { profile: string; session?: string } }'
-          : entry === '.' && ['SwapOfferOptions', 'RestoreSwapOfferOptions', 'SwapReturnOptions'].includes(name)
-          ? ' & { signal?: AbortSignal }'
-          : name === 'AccountSnapshot'
-            ? " & { recoveryError?: 'missing_notes' | 'search_failed' | 'import_failed'; historyUnavailable?: true; guardianSessionExpiresAt?: number }"
-            : '';
-        lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + extra + ', New' + i + type + '>>; // ' + label);
+        lines.push('type Contract' + ++types + '_' + name + ' = Assert<Compatible<Old' + i + type + ', New' + i + type + '>>; // ' + label);
       }
     }
   }
@@ -182,4 +172,4 @@ const getSourceFile = host.getSourceFile.bind(host);
 host.getSourceFile = (file, ...args) => resolve(file) === probe ? source : getSourceFile(file, ...args);
 const consumer = ts.createProgram({ rootNames: [baseline, additions, probe], options, host });
 validate(consumer, [consumer.getSourceFile(probe)]);
-console.log('API verified against dev.1 · ' + entries.length + ' entries · ' + names + ' names · ' + types + ' bidirectional type checks');
+console.log('API verified against the network-aware reference · ' + entries.length + ' entries · ' + names + ' names · ' + types + ' bidirectional type checks');

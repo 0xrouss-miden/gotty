@@ -1,3 +1,4 @@
+import { mockDeployment } from './helpers/network.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -67,9 +68,9 @@ test('a second device authenticates and consumes one private P2ID carrying two d
   await device.syncChain();
   await device.accounts.import({ file: await chain.accounts.export(receiver) });
   assert.equal(await device.notes.get(id), null);
-  const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+  const network = { guardianCommitment: guardian.publicKey().toCommitment().toHex(), guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
     proverUrl: 'https://prover.invalid', tokenId: (await chain.feeFaucetId()).toString() };
-  const services = { ...network, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
+  const services = { ...network, network: 'testnet' as const, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
   // The native MockChain has no public RpcClient handle. Serve its mined proof/header and its committed transaction index.
   const rpc = {
     async getNotesById(ids: NoteId[]) {
@@ -172,11 +173,13 @@ test('a second device authenticates and consumes one private P2ID carrying two d
       nonce: Number(canonical.nonce().asInt()) }));
     const tail = t.mock.method(guardianApi, 'getStateTail', async () => ({ state: state(), queue: [], acceptsSubmissions: true }));
     const accountDetails = t.mock.method(RpcClient.prototype, 'getAccountDetails', async () => ({ commitment: () => chainCommitment }));
-    const rpcProof = () => ({ accountId: () => account.id(), accountCommitment: () => chainCommitment });
+    const rpcProof = () => ({ blockNum: () => 1, accountId: () => account.id(), accountCommitment: () => chainCommitment });
     const proofs = t.mock.method(RpcClient.prototype, 'getAccountProof', async () => rpcProof());
     // Reconnection serves EVM wallets, which have no Miden key to bind.
     const signer = new EcdsaSigner(owner), guardianId = guardian.publicKey().toCommitment().toHex();
     Reflect.set(signer, 'bindAccountKey', undefined);
+    mockDeployment(t, chain);
+    t.mock.method(guardianApi, 'getPubkey', async () => ({ commitment: guardianId, pubkey: new EcdsaSigner(guardian).publicKey }));
     t.mock.method(MultisigClient.prototype, 'startSession', async () => ({ storeId: `${guardianId}:${signer.commitment}`.toLowerCase() }));
     t.mock.method(MultisigClient.prototype, 'endSession', async () => true);
     const listed = t.mock.method(RpcClient.prototype, 'syncNotes', async () => ({ notes: () => [] }));

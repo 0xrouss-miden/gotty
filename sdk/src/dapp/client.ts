@@ -1,9 +1,10 @@
+import { networkScope, recordScope, type MidenNetworkName, type SavedNetwork } from '../miden/deployment.ts';
 import { createReadDeadline, pollUntil, whileActive } from '../lifetime.ts';
 import { readAssetsFromHost } from './assets.ts';
 import { accountIdHex } from './account-id.ts';
 import { privatePaymentDigest } from './delivery-digest.ts';
 import {
-  PAYMENT_PROTOCOL, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, featureOrder, fungibleAssetFeatures, isPaymentRequestId, isWordId,
+  paymentProtocol, PAYMENT_REQUEST_TIMEOUT, PaymentHostError, bothPrivateFeatures, canonicalFeatures, featureOrder, fungibleAssetFeatures, isPaymentRequestId, isWordId,
   paymentOrigin, privateClaimFeatures, privateSendFeatures, privateSwapFeatures, publicOutputFeatures, readPaymentResponse,
   type FungibleBalance, type PaymentAccount, type PaymentFeature, type PaymentRequestFrame, type PaymentRequestStatus,
   type PrivateAckResult, type PrivateFileResult, type PublicPaymentOutput, type PublicOutputResult, type RequestedFeatures,
@@ -43,7 +44,7 @@ type ClaimMethod = {
 };
 export type PrivatePaymentDeliveryStatus = { state: 'awaiting-funding' | 'unavailable' | 'acknowledged' };
 /** Persist the original for this order before resolving. Repeated deliveries may contain the same note. */
-export type PersistPrivatePayment = (file: Readonly<{ noteId: string; bytes: Uint8Array }>, signal: AbortSignal) => void | Promise<void>;
+export type PersistPrivatePayment = (file: SavedNetwork & Readonly<{ noteId: string; bytes: Uint8Array }>, signal: AbortSignal) => void | Promise<void>;
 type SendMethod = {
   /** Canonical recipient ID echoed by the host when requested at connect. */
   readonly expectedRecipientId?: string;
@@ -85,7 +86,7 @@ type PendingPayment = {
   resolve(result: OrderResult): void;
   reject(error: unknown): void;
 };
-type HostOptions = { hostOrigin: string; signal: AbortSignal };
+type HostOptions = { hostOrigin: string; network?: MidenNetworkName; signal: AbortSignal };
 
 /** Call from the merchant's iframe after the user chooses to connect to its payment host. */
 export function connectPaymentHost(options: HostOptions & { requiredFeatures?: undefined; expectedRecipientId?: never }): Promise<ConnectedPaymentHost>;
@@ -95,25 +96,27 @@ export function connectPaymentHost<const F extends RequestedFeatures>(options: H
 /** Additional methods become available only after the host grants the complete requested set. */
 export function connectPaymentHost<const F extends RequestedFeatures>(options: HostOptions & { requiredFeatures: F;
   expectedRecipientId?: 'privateP2idSend' extends F[number] ? string : never }): Promise<ConnectedPaymentHost<GrantedConnection<F>>>;
-export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures, expectedRecipientId }: HostOptions & {
+export async function connectPaymentHost({ hostOrigin, network = 'testnet', signal, requiredFeatures, expectedRecipientId }: HostOptions & {
   requiredFeatures?: RequestedFeatures; expectedRecipientId?: string;
 }): Promise<ConnectedPaymentHost> {
   signal.throwIfAborted();
+  const protocol = paymentProtocol(network);
+  const scope = networkScope(network);
   const features = canonicalFeatures(requiredFeatures);
   if (requiredFeatures !== undefined && !features) throw new PaymentHostError('invalid_request');
   let pin: string | undefined;
   if (expectedRecipientId !== undefined) {
-    if (!features?.some(feature => feature === 'privateP2idSend') || typeof expectedRecipientId !== 'string') throw new PaymentHostError('invalid_request');
-    try { pin = accountIdHex(expectedRecipientId); } catch { throw new PaymentHostError('invalid_request'); }
+    if (!features?.some(feature => feature === 'privateP2idSend')) throw new PaymentHostError('invalid_request');
+    pin = accountIdHex(expectedRecipientId, network);
   }
   const origin = paymentOrigin(hostOrigin);
   if (typeof window === 'undefined' || window.parent === window || window.origin === 'null' ||
       origin === paymentOrigin(window.location.origin)) throw new PaymentHostError('invalid_request');
   const host = window.parent;
-  const helloFields = { protocol: PAYMENT_PROTOCOL, nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), type: 'request', method: 'connect' } as const;
+  const helloFields = { protocol, nonce: crypto.randomUUID(), messageId: crypto.randomUUID(), type: 'request', method: 'connect' } as const;
   const connect: PaymentRequestFrame = features
     ? { ...helloFields, version: 2, requiredFeatures: features, ...(pin !== undefined && { expectedRecipientId: pin }) } : { ...helloFields, version: 1 };
-  const base = { protocol: PAYMENT_PROTOCOL, version: connect.version, nonce: connect.nonce } as const;
+  const base = { protocol, version: connect.version, nonce: connect.nonce } as const;
   const granted: readonly PaymentFeature[] = features ?? [];
   const lifetime = new AbortController();
   const pending = new Map<string, PendingPayment>();
@@ -153,17 +156,23 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
   function close() { stop(true, new PaymentHostError('disconnected')); }
   function aborted() { stop(true, signal.reason); }
   function receive(event: MessageEvent) {
-    if (closed || event.source !== host || event.origin !== origin || (base.version === 2 && !event.isTrusted)) return;
+    if (closed || event.source !== host || event.origin !== origin || ((base.version === 2 || network === 'mainnet') && !event.isTrusted)) return;
     const data = event.data;
+    if (data?.protocol !== protocol) return;
+    if (!connected && data?.method === 'connect' && data.nonce === base.nonce && data.messageId === connect.messageId &&
+        data.type === 'result' && (data.result?.network !== network || data.result?.genesisCommitment !== scope.genesisCommitment)) {
+      stop(true, new PaymentHostError('invalid_request'));
+      return;
+    }
     // A correlated reply with a missing or noncanonical recipient ends this handshake, even if its body is malformed.
-    if (!connected && base.version === 2 && data?.protocol === PAYMENT_PROTOCOL && data.version === 2 &&
+    if (!connected && base.version === 2 && data.version === 2 &&
         data.nonce === connect.nonce && data.messageId === connect.messageId && data.type === 'result' &&
         data.method === 'connect' && data.result?.expectedRecipientId !== pin) {
       stop(true, new PaymentHostError('unsupported_feature'));
       return;
     }
     const reply = readPaymentResponse(data);
-    if (!reply || reply.version !== base.version || reply.nonce !== base.nonce) return;
+    if (!reply || reply.protocol !== protocol || reply.version !== base.version || reply.nonce !== base.nonce) return;
     if (reply.type === 'event') { stop(false, new PaymentHostError('disconnected')); return; }
     if (reply.method === 'connect') {
       if (connected || reply.messageId !== connect.messageId) return;
@@ -241,9 +250,9 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
         (method === 'requestPrivatePayment' && !granted.includes('privateP2idSend'))) throw new PaymentHostError('unsupported_feature');
     let copy;
     try {
-      if (method === 'requestPayment') copy = copyPublicPayment(transaction);
-      else if (method === 'requestPrivatePayment') copy = copyPrivatePayment(transaction);
-      else copy = copyPrivateConsume(transaction);
+      if (method === 'requestPayment') copy = copyPublicPayment(transaction, network);
+      else if (method === 'requestPrivatePayment') copy = copyPrivatePayment(transaction, network);
+      else copy = copyPrivateConsume(transaction, network);
     } catch { throw new PaymentHostError('invalid_request'); }
     if (!copy) throw new PaymentHostError('invalid_request');
     // A transaction getter can close the grant. exchange checks it again immediately before posting.
@@ -276,7 +285,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
     }
     try {
       let copy;
-      try { copy = copyPublicPayment(transaction); } catch { throw new PaymentHostError('invalid_request'); }
+      try { copy = copyPublicPayment(transaction, network); } catch { throw new PaymentHostError('invalid_request'); }
       checkRead();
       if (!copy) throw new PaymentHostError('invalid_request');
       const result = await exchange({ ...fields, version: 2, method: 'getPublicPaymentOutput', txId: hash, transaction: copy }, signal, checkRead);
@@ -285,7 +294,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
       const { noteId, block, noteBytes } = result;
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       checkRead();
-      return { txId: result.txId, block, noteId, bytes };
+      return { ...recordScope(network), txId: result.txId, block, noteId, bytes };
     } catch (error) {
       checkRead();
       throw error;
@@ -300,7 +309,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
     if (file.state !== 'ready') return file;
     const bytes = Uint8Array.from(atob(file.noteBytes), character => character.charCodeAt(0));
     const digest = await privatePaymentDigest(bytes);
-    await whileActive(lifetime.signal, () => persistOriginal({ noteId: file.noteId, bytes }, lifetime.signal));
+    await whileActive(lifetime.signal, () => persistOriginal({ ...recordScope(network), noteId: file.noteId, bytes }, lifetime.signal));
     return exchange({ ...order(requestId), version: 2, method: 'ackPrivatePaymentFile', noteId: file.noteId, digest });
   }
 
@@ -314,7 +323,7 @@ export async function connectPaymentHost({ hostOrigin, signal, requiredFeatures,
   const selected = await account;
   signal.throwIfAborted();
   if (closed) throw new PaymentHostError('disconnected');
-  const connection: ConnectedPaymentHost = { address: selected.address, network: selected.network, signal: lifetime.signal,
+  const connection: ConnectedPaymentHost = { address: selected.address, ...scope, signal: lifetime.signal,
     requestPayment: (id, transaction) => query('requestPayment', id, transaction),
     getPaymentStatus: id => query('getPaymentStatus', id), close };
   if (!features) return Object.freeze(connection);

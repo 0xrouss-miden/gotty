@@ -14,10 +14,10 @@ test('the packaged SDK can sync the live testnet before account lookup', { timeo
   await page.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
-    const status = url.origin === 'https://guardian-testnet.openzeppelin.com' && url.pathname === '/status' &&
+    const status = url.origin === 'https://guardian-testnet.openzeppelin.com' && ['/status', '/pubkey'].includes(url.pathname) &&
       ['GET', 'OPTIONS'].includes(request.method());
     const sync = url.origin === 'https://rpc.testnet.miden.io' &&
-      /^\/miden\.node\.v1\.NodeService\/(?:Get|Sync)[a-zA-Z0-9]+$/.test(url.pathname);
+      /^\/miden\.node\.v1\.NodeService\/(?:Get|Sync|Status)[a-zA-Z0-9]*$/.test(url.pathname);
     if (url.origin === origin || status || sync) return route.continue();
     blocked.push(url.origin + url.pathname);
     return route.abort();

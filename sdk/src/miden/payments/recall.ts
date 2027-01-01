@@ -19,13 +19,13 @@ export async function prepareRecallableSend(io: Preparation, options: Recallable
   const prototype = Object.getPrototypeOf(options);
   if ((prototype !== null && prototype !== Object.prototype) || 'visibility' in options || 'faucetId' in options ||
       Reflect.ownKeys(options).some(key => typeof key !== 'string' || !recallableSendFields.has(key))) {
-    throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal in a plain options object for a public USDCx payment.');
+    throw new PilotError('prepareRecallableSend accepts only to, amount, reclaimAtBlock and signal in a plain options object for a public fee-token payment.');
   }
   const { to, amount, reclaimAtBlock, signal: caller } = options;
   const signal = sessionSignal(io.authority.signal, caller);
   const check = () => io.check(signal);
   check();
-  const recipient = accountId(typeof to === 'string' ? to.trim() : ''), units = validateAmount(amount);
+  const recipient = accountId(typeof to === 'string' ? to.trim() : '', io.config.network), units = validateAmount(amount);
   if (recipient === io.id) throw new PilotError('Enter a different Miden account address.');
   const height = validateReclaimAtBlock(reclaimAtBlock);
   return io.prepareNote(signal, async () => {
@@ -42,7 +42,7 @@ export async function prepareRecall(io: Preparation,
   const signal = sessionSignal(io.authority.signal, caller);
   const check = () => io.check(signal);
   check();
-  const operation = readOperationHandle(saved, io.id, io.accountState.guardianCommitment);
+  const operation = readOperationHandle(saved, io.id, io.accountState.guardianCommitment, io.config.network);
   if (typeof expectedNoteId !== 'string' || !/^0x[0-9a-f]{64}$/i.test(expectedNoteId)) throw new PilotError('Supply the original payment note ID.');
   const noteId = expectedNoteId.toLowerCase();
   return io.prepareNote(signal, async () => {

@@ -1,11 +1,31 @@
-import { isBasicWalletAddress } from './account-encoding.ts';
+import { mainnetGenesis, networkScope, testnetGenesis, type MidenNetworkName, type NetworkScope } from '../miden/deployment.ts';
+import { isNetworkAddress } from '../miden/asset-metadata.ts';
 import { validateAmount } from '../miden/amount.ts';
 import { isNoteFile } from './swap.ts';
 
 export const PAYMENT_PROTOCOL = 'gotty:payment';
 export const PAYMENT_REQUEST_TIMEOUT = 60_000;
 
-export type PaymentAccount = Readonly<{ address: string; network: 'testnet' }>;
+// The original wire format is Testnet only. Every Mainnet frame (including a port reply or a
+// disconnect) carries the deployment in its protocol, before any address or private data is shared.
+export const MAINNET_PAYMENT_PROTOCOL = `gotty:payment:mainnet:${mainnetGenesis}` as const;
+type PaymentProtocol = typeof PAYMENT_PROTOCOL | typeof MAINNET_PAYMENT_PROTOCOL;
+export function paymentProtocol(network: MidenNetworkName): PaymentProtocol {
+  if (network === 'mainnet') return MAINNET_PAYMENT_PROTOCOL;
+  if (network === 'testnet') return PAYMENT_PROTOCOL;
+  throw new PaymentHostError('invalid_request');
+}
+function protocolNetwork(protocol: PaymentProtocol) {
+  return protocol === MAINNET_PAYMENT_PROTOCOL ? 'mainnet' : 'testnet';
+}
+
+export function sessionScope({ network = 'testnet', genesisCommitment }: { network?: MidenNetworkName; genesisCommitment?: string }) {
+  if (network === 'testnet' ? genesisCommitment !== undefined && genesisCommitment !== testnetGenesis
+    : network !== 'mainnet' || genesisCommitment !== mainnetGenesis) throw new PaymentHostError('invalid_request');
+  return networkScope(network);
+}
+
+export type PaymentAccount = NetworkScope & Readonly<{ address: string }>;
 export const privateSwapFeatures = Object.freeze(['privateSwapFill'] as const);
 export const privateClaimFeatures = Object.freeze(['privateP2idClaim'] as const);
 export const bothPrivateFeatures = Object.freeze(['privateSwapFill', 'privateP2idClaim'] as const);
@@ -30,7 +50,7 @@ type GrantErrorCode = PublicErrorCode | 'unsupported_feature';
 export type PaymentErrorCode = GrantErrorCode | 'note_unavailable';
 
 type Version = 1 | 2;
-type Header<V extends Version = Version> = { protocol: typeof PAYMENT_PROTOCOL; version: V; nonce: string; messageId: string };
+type Header<V extends Version = Version> = { protocol: PaymentProtocol; version: V; nonce: string; messageId: string };
 type PublicRequest =
   | { method: 'disconnect' }
   | { method: 'getPaymentStatus'; requestId: string }
@@ -105,7 +125,7 @@ function exact(value: Record<string, unknown>, keys: readonly string[]): boolean
   return actual.length === keys.length && actual.every(key => keys.includes(key));
 }
 function hasHeader(value: unknown): value is Record<string, unknown> & Header {
-  return isRecord(value) && value.protocol === PAYMENT_PROTOCOL && (value.version === 1 || value.version === 2) &&
+  return isRecord(value) && (value.protocol === PAYMENT_PROTOCOL || value.protocol === MAINNET_PAYMENT_PROTOCOL) && (value.version === 1 || value.version === 2) &&
     typeof value.nonce === 'string' && value.nonce.length === 36 && uuid.test(value.nonce) &&
     typeof value.messageId === 'string' && value.messageId.length === 36 && uuid.test(value.messageId);
 }
@@ -134,11 +154,13 @@ function isFeatureGrant(value: Record<string, unknown>, featureKey: 'requiredFea
   return exact(value, [...fields, featureKey, 'expectedRecipientId']) && features.some(feature => feature === 'privateP2idSend') &&
     typeof value.expectedRecipientId === 'string' && value.expectedRecipientId.length === 32 && /^0x[0-9a-f]{30}$/.test(value.expectedRecipientId);
 }
-function isAccount(value: unknown, version: Version): value is PaymentAccount {
-  return isRecord(value) && (version === 1 ? exact(value, ['address', 'network'])
-    : isFeatureGrant(value, 'features', ['address', 'network'])) && value.network === 'testnet' &&
-    typeof value.address === 'string' && value.address.length <= 160 && value.address === value.address.trim() &&
-    /^(?:mtst1[023456789acdefghjklmnpqrstuvwxyz]+|0x[0-9a-f]{30})$/.test(value.address);
+function isAccount(value: unknown, version: Version, protocol: PaymentProtocol): value is PaymentAccount {
+  const network = protocolNetwork(protocol);
+  const fields = network === 'testnet' ? ['address', 'network'] : ['address', 'network', 'genesisCommitment'];
+  if (!isRecord(value) || value.network !== network || value.genesisCommitment !== networkScope(network).genesisCommitment ||
+      !(version === 1 ? exact(value, fields) : isFeatureGrant(value, 'features', fields))) return false;
+  const { address } = value;
+  return isNetworkAddress(address, network) && address === address.toLowerCase();
 }
 function isStatus(value: unknown): value is PaymentRequestStatus {
   if (!isRecord(value)) return false;
@@ -233,7 +255,7 @@ export function assetResult(frame: AssetReadFrame, data: unknown): Extract<Asset
     const asset: unknown = data[i];
     if (!isRecord(asset) || !exact(asset, ['faucetId', 'amount'])) throw new PaymentHostError('unavailable');
     const { faucetId, amount } = asset;
-    if (!isBasicWalletAddress(faucetId) || issuers.has(faucetId) || typeof amount !== 'string' ||
+    if (!isNetworkAddress(faucetId, protocolNetwork(frame.protocol), true) || issuers.has(faucetId) || typeof amount !== 'string' ||
         amount.length > 19 || !/^[1-9][0-9]*$/.test(amount)) throw new PaymentHostError('unavailable');
     try { validateAmount(BigInt(amount)); } catch { throw new PaymentHostError('unavailable'); }
     issuers.add(faucetId);
@@ -243,7 +265,7 @@ export function assetResult(frame: AssetReadFrame, data: unknown): Extract<Asset
 }
 
 export function readAssetResult(frame: AssetReadFrame, data: unknown): FungibleBalance[] {
-  if (hasHeader(data) && data.version === 2 && data.nonce === frame.nonce && data.messageId === frame.messageId &&
+  if (hasHeader(data) && data.protocol === frame.protocol && data.version === 2 && data.nonce === frame.nonce && data.messageId === frame.messageId &&
       data.method === 'requestAssets' && data.sequence === frame.sequence) {
     if (data.type === 'result' && exact(data, [...common, 'sequence', 'result'])) return assetResult(frame, data.result).result;
     if (data.type === 'error' && exact(data, [...common, 'sequence', 'code']) &&
@@ -269,12 +291,12 @@ export function readPaymentResponse(value: unknown): PaymentResponseFrame | unde
   if (value.type !== 'result' || !exact(value, [...keys, 'result'])) return;
   if (output) {
     const result = copyOutputResult(value.result);
-    if (result !== undefined) return { ...header(value.nonce, value.messageId, 2), type: 'result', method: 'getPublicPaymentOutput',
+    if (result !== undefined) return { ...header(value.nonce, value.messageId, 2, value.protocol), type: 'result', method: 'getPublicPaymentOutput',
       requestId: value.requestId as string, result };
     return;
   }
   if (delivery) {
-    const base = { ...header(value.nonce, value.messageId, 2), type: 'result' as const, requestId: value.requestId as string };
+    const base = { ...header(value.nonce, value.messageId, 2, value.protocol), type: 'result' as const, requestId: value.requestId as string };
     if (value.method === 'getPrivatePaymentFile') {
       const result = copyFileResult(value.result);
       if (result) return { ...base, method: 'getPrivatePaymentFile', result };
@@ -284,18 +306,18 @@ export function readPaymentResponse(value: unknown): PaymentResponseFrame | unde
     }
     return;
   }
-  if (payment ? isStatus(value.result) : isAccount(value.result, value.version)) return value as PaymentResponseFrame;
+  if (payment ? isStatus(value.result) : isAccount(value.result, value.version, value.protocol)) return value as PaymentResponseFrame;
 }
 
-function header<V extends Version>(nonce: string, messageId: string, version: V): Header<V> {
-  return { protocol: PAYMENT_PROTOCOL, version, nonce, messageId };
+function header<V extends Version>(nonce: string, messageId: string, version: V, protocol: PaymentProtocol): Header<V> {
+  return { protocol, version, nonce, messageId };
 }
 
 /** Construct the public response explicitly so neither the payment payload nor host state can be echoed back. */
 export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount | GrantedAccount | PaymentRequestStatus): PaymentResponseFrame {
-  const base = header(frame.nonce, frame.messageId, frame.version);
-  if (frame.method === 'connect' && isAccount(result, frame.version)) {
-    const account = { address: result.address, network: 'testnet' } as const;
+  const base = header(frame.nonce, frame.messageId, frame.version, frame.protocol);
+  if (frame.method === 'connect' && isAccount(result, frame.version, frame.protocol)) {
+    const account = { address: result.address, ...networkScope(result.network) } as const;
     if (frame.version === 1) return { ...base, version: 1, type: 'result', method: 'connect', result: account };
     const features = canonicalFeatures(frame.requiredFeatures);
     if (features && 'features' in result && canonicalFeatures(result.features) === features &&
@@ -320,23 +342,23 @@ export function paymentReply(frame: PaymentRequestFrame, result: PaymentAccount 
 export function publicOutputReply(frame: Extract<PaymentRequestFrame, { method: 'getPublicPaymentOutput' }>, source: PublicOutputResult): PaymentResponseFrame {
   const result = copyOutputResult(source);
   if (result === undefined || (result !== null && result.txId !== frame.txId)) throw new PaymentHostError('unavailable');
-  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
+  return { ...header(frame.nonce, frame.messageId, 2, frame.protocol), type: 'result', method: frame.method, requestId: frame.requestId, result };
 }
 
 /** The private note can leave the host only through the dedicated delivery result. */
 export function privateFileReply(frame: PaymentRequestFrame, source: PrivateFileResult): PaymentResponseFrame {
   const result = copyFileResult(source);
   if (frame.version !== 2 || frame.method !== 'getPrivatePaymentFile' || !result) throw new PaymentHostError('invalid_request');
-  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
+  return { ...header(frame.nonce, frame.messageId, 2, frame.protocol), type: 'result', method: frame.method, requestId: frame.requestId, result };
 }
 export function privateAckReply(frame: PaymentRequestFrame, source: PrivateAckResult): PaymentResponseFrame {
   const result = copyAckResult(source);
   if (frame.version !== 2 || frame.method !== 'ackPrivatePaymentFile' || !result) throw new PaymentHostError('invalid_request');
-  return { ...header(frame.nonce, frame.messageId, 2), type: 'result', method: frame.method, requestId: frame.requestId, result };
+  return { ...header(frame.nonce, frame.messageId, 2, frame.protocol), type: 'result', method: frame.method, requestId: frame.requestId, result };
 }
 
 export function paymentError(frame: PaymentRequestFrame, code: PaymentErrorCode): PaymentResponseFrame {
-  const base = header(frame.nonce, frame.messageId, frame.version);
+  const base = header(frame.nonce, frame.messageId, frame.version, frame.protocol);
   if (frame.method === 'cancelPublicPaymentOutput' || !isErrorCode(code, frame.version, frame.method)) throw new PaymentHostError('invalid_request');
   if (code === 'note_unavailable') {
     if (frame.method !== 'requestPrivateClaim') throw new PaymentHostError('invalid_request');
@@ -354,6 +376,6 @@ export function paymentError(frame: PaymentRequestFrame, code: PaymentErrorCode)
   throw new PaymentHostError('invalid_request');
 }
 
-export function paymentDisconnect(nonce: string, version: Version = 1): PaymentResponseFrame {
-  return { ...header(nonce, crypto.randomUUID(), version), type: 'event', method: 'disconnect' };
+export function paymentDisconnect(nonce: string, version: Version = 1, protocol: PaymentProtocol = PAYMENT_PROTOCOL): PaymentResponseFrame {
+  return { ...header(nonce, crypto.randomUUID(), version, protocol), type: 'event', method: 'disconnect' };
 }

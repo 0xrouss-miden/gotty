@@ -30,6 +30,8 @@
     "test:examples": "node --experimental-strip-types --test --test-concurrency=2 examples/tests/*.browser.mjs",
     "test:demo": "node --test demo/tests/*.test.mjs",
     "check:testnet": "node --test sdk/tests/browser/testnet.test.mjs",
+    "check:mainnet": "node --test sdk/tests/browser/mainnet.test.mjs",
+    "check:assets": "node --experimental-strip-types --test sdk/tests/live/issuers.ts",
     "check:bridge": "npm run build --workspace ./bridge && npm run build --workspace ./sdk && node bridge/scripts/live/check.mjs",
     "check:epoch-refund": "npm run build --workspace ./bridge && node bridge/scripts/live/refund.mjs",
     "check:dynamic-mfa": "npm run build --workspace ./sdk && npm run build --workspace ./bridge && node demo/scripts/check-dynamic-mfa.mjs",

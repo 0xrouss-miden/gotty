@@ -6,6 +6,9 @@ import {
 import { matchesSerializedBytes, nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle as Own } from '../native-handles.ts';
 import { GOLDILOCKS_MODULUS } from '../notes/serial.ts';
 import { whileActive } from '../../lifetime.ts';
+import { recordScope } from '../deployment.ts';
+import { checkIssuer } from '../asset-metadata.ts';
+import type { MidenNetworkName } from '../deployment.ts';
 import { validateAmount } from '../amount.ts';
 import { PilotError } from '../errors.ts';
 import { reviewFungibleEffects } from '../transactions/vault-effects.ts';
@@ -75,7 +78,7 @@ export function expectedPayback(terms: ReturnType<typeof readTerms>, maker: Acco
 export const isNoteId = (id: unknown): id is string => typeof id === 'string' && id.length === 66 && /^0x[0-9a-f]{64}$/i.test(id);
 
 /** Checkout and direct fills inspect the same canonical file before asking for disclosure. */
-export function readSwapOffer(bytes: Uint8Array, originalId: string, takerId: string, own: Own) {
+export function readSwapOffer(bytes: Uint8Array, originalId: string, takerId: string, own: Own, network: MidenNetworkName) {
   if (!isNoteId(originalId)) throw new PilotError('Supply the original swap note ID.');
   const noteId = originalId.toLowerCase();
   let file: NoteFile;
@@ -88,6 +91,8 @@ export function readSwapOffer(bytes: Uint8Array, originalId: string, takerId: st
   const details = full ?? file.noteDetails();
   if (!details) throw new PilotError('The swap file has no offer details.');
   const terms = readTerms(own(details));
+  checkIssuer(terms.pay.faucetId, network);
+  checkIssuer(terms.receive.faucetId, network);
   if (full) {
     const metadata = own(full.metadata());
     if (own(full.id()).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
@@ -112,10 +117,10 @@ export async function authenticateSwapOffer<Mode extends ProvingMode>(
   signal.throwIfAborted();
   const scope = nativeHandleScope(), { own } = scope;
   try {
-    const { file, noteId, details, terms } = readSwapOffer(noteBytes, originalId, accountId, own);
+    const { file, noteId, details, terms } = readSwapOffer(noteBytes, originalId, accountId, own, network.network);
     const { pay, receive } = terms;
     const disclosure: SwapFillDisclosure<Mode> = {
-      action: 'swap-fill', accountId, noteId, pay, receive,
+      ...recordScope(network.network), action: 'swap-fill', accountId, noteId, pay, receive,
       guardian: { url: network.guardianUrl, receives: 'full-input-note' },
       rpc: { url: network.rpcUrl, receives: 'sync-queries-and-proven-transaction', noteLookup: 'input-note-id' },
       prover: { ...network.prover }, validators: { receives: 'transaction-inputs' },
@@ -123,11 +128,12 @@ export async function authenticateSwapOffer<Mode extends ProvingMode>(
     if (typeof confirmDisclosure !== 'function' || await whileActive(signal, () => confirmDisclosure(disclosure, signal)) !== true) {
       throw new PilotError('Permission is required before sharing the private swap offer.');
     }
+    await network.verifyNetwork?.(signal);
     signal.throwIfAborted();
     // The browser RPC takes ownership of all IDs in this array.
     const [fetched, extra] = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();
-    if (!fetched) throw new PilotError('This swap offer has not been included on Miden Testnet yet.');
+    if (!fetched) throw new PilotError('This swap offer has not been included on the selected Miden network yet.');
     const metadata = own(fetched.metadata);
     if (extra || own(fetched.noteId).toString() !== noteId || metadata.noteType() !== NoteType.Private ||
         own(metadata.tag()).asU32() !== terms.tag || fetched.attachments.map(own).length) {

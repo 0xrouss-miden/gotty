@@ -1,4 +1,4 @@
-import { Transaction } from '@miden-sdk/miden-wallet-adapter-base';
+import { AllowedPrivateData, PrivateDataPermission, Transaction, WalletAdapterNetwork } from '@miden-sdk/miden-wallet-adapter-base';
 import { connectPaymentHost } from '@gotty/miden/dapp';
 import { recipient, issuer } from './accounts.js';
 import { encodedOffer, offerId } from './swap-offer.js';
@@ -8,6 +8,14 @@ const hostOrigin = new URL(location.href).searchParams.get('host');
 const lifetime = new AbortController();
 let connection;
 window.merchant = {
+  async assetAdapter(network) {
+    const { GottyWalletAdapter } = await import('@gotty/miden/wallet-adapter');
+    const adapter = new GottyWalletAdapter({ network, hostOrigin, fungibleAssets: true });
+    const selection = network === 'mainnet' ? WalletAdapterNetwork.Mainnet : WalletAdapterNetwork.Testnet;
+    await adapter.connect(PrivateDataPermission.UponRequest, selection, AllowedPrivateData.Assets);
+    window.assetAdapter = adapter;
+    return adapter.address;
+  },
   async connect(features = false) {
     connection = await connectPaymentHost({ hostOrigin, signal: lifetime.signal,
       ...(features && { requiredFeatures: Array.isArray(features) ? features : ['privateSwapFill'] }) });

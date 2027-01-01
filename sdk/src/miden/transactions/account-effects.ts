@@ -32,7 +32,7 @@ function matchesInitialStorage(initial: AccountStorage, patch: AccountStoragePat
 
 // The 0.19.0 bindings expose the delta's storage and vault but omit its optional code.
 // Protocol 0.19.0 serializes AccountDelta as ID | storage | vault | optional code | nonce.
-function matchesCode(delta: AccountDelta, storageBytes: number, vaultBytes: number, initial: Account | undefined, own: Own): boolean {
+export function matchesCode(delta: AccountDelta, storageBytes: number, vaultBytes: number, initial: Account | undefined, own: Own): boolean {
   const bytes = delta.serialize();
   const idBytes = 15;
   const nonceBytes = 8;

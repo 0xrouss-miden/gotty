@@ -204,3 +204,28 @@ test('connecting removes the private store a reload abandoned and leaves every o
   assert.match(await second.evaluate(() => window.openSession.signal.reason?.message), /ended when the browser suspended this page/,
     'A session must not outlive the lock that protects its store.');
 });
+
+test('the installed SDK changes Guardian with a local proof, then restores private notes in a new browser store', { timeout: 300_000 }, async t => {
+  const { page, origin } = await launchConsumer(t, 'rotate.js');
+  const external = [];
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin && route.request().method() === 'GET') return route.continue();
+    external.push(url.origin);
+    return route.abort();
+  });
+  const signer = privateKeyToAccount(generatePrivateKey());
+  let approvals = 0;
+  await page.exposeFunction('signForTest', data => {
+    if (data.primaryType === 'MidenTransaction') approvals++;
+    else assert.equal(data.domain.name, 'Guardian Key Discovery');
+    return signer.signTypedData(data);
+  });
+  await page.goto(origin);
+  await page.waitForFunction(() => typeof window.rotateOnDevice === 'function');
+  const change = await page.evaluate(address => window.rotateOnDevice(address), signer.address);
+  assert.deepEqual(external, []);
+  assert.equal(approvals, 2, 'One private claim and one Guardian change');
+  assert.deepEqual(change, { sameAccount: true, recovered: true, registered: true, phases: ['before-signing', 'before-submission'],
+    preserved: true, balance: 10_000n, nonce: 2n });
+});

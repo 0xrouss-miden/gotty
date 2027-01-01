@@ -468,3 +468,47 @@ test('each payment interruption reopens just the original order in a clean sessi
     } finally { reopened.close(); }
   });
 });
+
+test('the SQLite store preserves a legacy order and reserves the same identifiers on Mainnet independently', async t => {
+  const { midenMainnet } = await import('@gotty/miden');
+  const { db, close } = await database(t);
+  const signal = new AbortController().signal;
+  const order = { id: 'customer-order', accountId: '0x' + '11'.repeat(15), recipient: '0x' + '22'.repeat(15), usdcx: '0.01' };
+  const handle = { accountId: order.accountId, version: 1, network: 'testnet', nonce: 2,
+    guardianCommitment: '0x' + '33'.repeat(32), proposalId: '0x' + '44'.repeat(32), scanFrom: 5 } as const;
+  const scope = { network: 'mainnet', genesisCommitment: midenMainnet.genesisCommitment } as const;
+  const main = { ...order, ...scope };
+  const request = { ...handle, ...scope, version: 2 } as const;
+  const store = sqliteOrders(db, 'customer');
+  try {
+    await store.reserve(order, handle, signal);
+    assert.equal(await store.load(main, signal), null);
+    await assert.rejects(store.reserve(main, handle, signal));
+    await assert.rejects(store.load({ ...main, genesisCommitment: handle.proposalId }, signal));
+    await store.reserve(main, request, signal);
+    await assert.rejects(store.update(order, request, signal));
+    assert.deepEqual(await store.load(main, signal), request);
+    assert.equal(await store.denyUnsigned!(main, request, signal), true);
+    assert.deepEqual(await store.load(order, signal), handle);
+    const reader = { id: order.accountId, tokenId: order.recipient, signal,
+      getOperationStatus: async () => ({ status: 'pending' } as const),
+      getPublicPaymentOutput: async () => assert.fail('No transaction has been saved.'),
+    };
+    await assert.rejects(checkSavedOrder(reader, main, store), /network/);
+    await assert.rejects(checkSavedOrder({ ...reader, network: 'mainnet' }, main, store), /network/);
+    assert.deepEqual(await checkSavedOrder({ ...reader, ...scope }, main, store), { status: 'declined' });
+
+    const payment = { ...request, txId: '0x' + '66'.repeat(32), txExpiresAt: 12 };
+    const receipt = { ...scope, proposalId: payment.proposalId, txId: payment.txId, block: 6 };
+    const status = { status: 'confirmed', receipt } as const;
+    const raw = { txId: payment.txId, block: 6, noteId: '0x' + '77'.repeat(32), bytes: new Uint8Array() };
+    const mainReader = { ...reader, ...scope, getOperationStatus: async () => status };
+    const saved = { load: async () => payment };
+    for (const output of [raw, { ...raw, ...scope, genesisCommitment: payment.txId }]) {
+      assert.deepEqual(await checkSavedOrder({ ...mainReader, getPublicPaymentOutput: async () => output }, main, saved),
+        { status: 'unverified' });
+    }
+    assert.deepEqual(await checkSavedOrder({ ...mainReader, getPublicPaymentOutput: async () => ({ ...raw, ...scope }) },
+      main, saved), { status: 'included', receipt });
+  } finally { close(); }
+});

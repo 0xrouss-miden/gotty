@@ -44,7 +44,7 @@ export function walletSelection(wallet: EvmWallet) {
 }
 
 export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, publicKey?: string, forgetInvalidKey?: () => void,
-  selected = walletSelection(wallet)):
+  selected = walletSelection(wallet), beforeDiscovery?: (signal: AbortSignal) => Promise<unknown>):
   Promise<EvmSignerSession & { signer: { readonly publicKey: string }; checkWallet(): Promise<void> }> {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([hostSignal, lifetime.signal]);
@@ -116,6 +116,10 @@ export async function bindEvmWallet(wallet: EvmWallet, hostSignal: AbortSignal, 
       assertActive();
     };
     if (publicKey) await whileActive(signal, checkWallet);
+    else if (beforeDiscovery) {
+      await whileActive(signal, () => beforeDiscovery(signal));
+      assertActive();
+    }
     const signer = await whileActive(signal, async () => {
       const { address } = wallet;
       const { bindGuardianSigner } = await import('./evm/guardian.ts');

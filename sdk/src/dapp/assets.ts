@@ -2,7 +2,7 @@ import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { HostDecisionBusy, withHostDecision } from './decision.ts';
 import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, assetResult, readAssetResult, type AssetReadFrame, type AssetResultFrame, type FungibleBalance } from './protocol.ts';
 
-export type RequestedAssetDisclosure = Readonly<{ origin: string; accountId: string; address: string; network: 'testnet' }>;
+export type RequestedAssetDisclosure = import('../miden/deployment.ts').NetworkScope & Readonly<{ origin: string; accountId: string; address: string }>;
 export type FungibleAssetsPermission = { confirmDisclosure(request: RequestedAssetDisclosure, signal: AbortSignal): boolean | Promise<boolean> };
 export type AssetReader = (options: { signal: AbortSignal }) => Promise<FungibleBalance[]>;
 

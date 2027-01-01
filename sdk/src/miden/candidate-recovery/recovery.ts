@@ -1,3 +1,4 @@
+import type { MidenNetworkName } from '../network.ts';
 import type { RpcClient } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { sessionSignal } from '../../lifetime.ts';
@@ -17,6 +18,7 @@ import type {
 } from './types.ts';
 
 type RecoveryServices = Pick<AccountObserver<unknown>, 'read' | 'exclusive'> & {
+  network: MidenNetworkName;
   accountId: string;
   accountState: Pick<AccountState, 'guardianCommitment' | 'matchesCandidateAccount'>;
   authority: Pick<ReturnType<typeof createAccountAuthority>, 'signal' | 'signer' | 'readOnly'>;
@@ -24,6 +26,7 @@ type RecoveryServices = Pick<AccountObserver<unknown>, 'read' | 'exclusive'> & {
   guardian: GuardianHttpClient;
   rpc: RpcClient;
   check: (signal: AbortSignal) => void;
+  verifyNetwork: (signal: AbortSignal) => Promise<string>;
 };
 
 /** A checkpoint is portable. Permission to request abandonment and evidence of dispatch belong to one open session. */
@@ -44,7 +47,7 @@ export class CandidateRecovery {
   /** Inspect the original proposal, including from a handle saved on an earlier device. */
   inspect(saved: OperationHandle, { signal: caller }: { signal?: AbortSignal } = {}): Promise<ExpiredCandidateInspection> {
     const signal = sessionSignal(this.#io.authority.signal, caller);
-    const operation = readOperationHandle(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
+    const operation = readOperationHandle(saved, this.#io.accountId, this.#io.accountState.guardianCommitment, this.#io.network);
     return this.#io.read(async () => {
       const result = await this.#evidence(operation, signal);
       this.#io.check(signal);
@@ -71,6 +74,8 @@ export class CandidateRecovery {
       const check = () => this.#io.check(signal);
       const revalidate = async () => {
         check();
+        await this.#io.verifyNetwork(signal);
+        check();
         const current = await this.#io.authority.readOnly(() => this.#evidence(operation, signal, review));
         check();
         if (current.status !== 'eligible' || !sameCandidate(current.review, review)) throw new AccountConflictError('account_state_changed');
@@ -87,7 +92,7 @@ export class CandidateRecovery {
   /** Check a portable request without obtaining another owner signature. */
   status(saved: CandidateAbandonmentCheckpoint, { signal: caller }: { signal?: AbortSignal } = {}): Promise<CandidateAbandonmentStatus> {
     const signal = sessionSignal(this.#io.authority.signal, caller);
-    const checkpoint = readCandidateCheckpoint(saved, this.#io.accountId, this.#io.accountState.guardianCommitment);
+    const checkpoint = readCandidateCheckpoint(saved, this.#io.accountId, this.#io.accountState.guardianCommitment, this.#io.network);
     const operation = candidateOperation(checkpoint);
     return this.#io.read(async () => {
       const result = await this.#evidence(operation, signal, checkpoint);

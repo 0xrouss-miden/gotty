@@ -1,8 +1,9 @@
+import type { SavedNetwork } from '../deployment.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
 import type { ProverDisclosure, ProvingMode } from '../proving/policy.ts';
 
-export type PrivateNoteFile = Readonly<{
+export type PrivateNoteFile = SavedNetwork & Readonly<{
   proposalId: string;
   noteId: string;
   senderId: string;
@@ -18,7 +19,7 @@ export type PrivateFungibleNoteFile = Omit<PrivateNoteFile, 'amount' | 'faucetId
 export type PrivateNonFungibleNoteFile = Omit<PrivateFungibleNoteFile, 'assets'> & Readonly<{ asset: NonFungibleAsset }>;
 export type PrivateNoteImport = Readonly<{ noteId: string; status: 'awaiting-inclusion' | 'imported' | 'consumed' }>;
 
-export type PrivateNoteDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{
+export type PrivateNoteDisclosure<Mode extends ProvingMode = 'remote'> = SavedNetwork & Readonly<{
   action: 'send' | 'claim';
   accountId: string;
   recipientId: string;

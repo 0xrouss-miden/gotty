@@ -81,7 +81,10 @@ test('one reviewed candidate produces one owner-authenticated maintenance POST a
   assert.equal(url, 'https://guardian.invalid/delta/candidate/abandon');
   assert.equal(init.method, 'POST');
   assert.equal(init.redirect, 'error');
-  assert.equal(init.signal, f.operation.signal);
+  assert.equal(init.signal?.aborted, false);
+  assert.equal(init.credentials, 'omit');
+  assert.equal(init.cache, 'no-store');
+  assert.equal(init.referrerPolicy, 'no-referrer');
   const body = JSON.parse(String(init.body));
   assert.deepEqual(body, { account_id: review.accountId, nonce: review.nonce, proposal_id: review.proposalId });
   const headers = new Headers(init.headers);
@@ -227,7 +230,9 @@ test('cancellation after dispatch returns the saved identity for reconciliation'
   }));
   const result = f.run();
   await dispatched;
-  f.operation.abort();
+  const reason = new Error('Cancel this candidate operation.');
+  f.operation.abort(reason);
+  assert.equal(f.posts[0].init.signal?.reason, reason);
   assert.deepEqual(await result, { status: 'requestUnknown', checkpoint: { ...identity, phase: 'prepared' } });
   assert.deepEqual(f.saved.map(record => record.phase), ['prepared']);
   assert.equal(f.posts.length, 1);

@@ -18,6 +18,7 @@ function retire(folder, moved) {
 
 retire('.', ['wallet-output']);
 retire('evm', ['preflight']);
+retire('dapp', ['account-encoding']);
 retire('miden', [
   'account-state', 'accounts', 'assets', 'authority', 'candidate-checkpoint', 'candidate-evidence',
   'candidate-request', 'candidate-time', 'candidate-types', 'checkout-swap', 'client-compat', 'custom-send',

@@ -4,20 +4,20 @@ Run `npm run check:api` from the repository root after `npm ci`. The comparison 
 
 The compiler enables exact optional property types. The structural check detects `any` on top-level fields and on immediate callback arguments and return types. A separate syntax check rejects explicit `any` at any depth in the SDK’s reachable emitted declarations. It skips external dependencies, comments and string literals. The installed consumer also checks the contextual type of the progress callback.
 
-The [reference declarations](./dev.1.d.ts) come from the [dev.1 package](../../examples/VERIFICATION.md#development-build-0240-dev1) built at `4de250e`. Internal paths are in a separate namespace so both versions resolve the same external dependencies. These declarations are test data and never ship in the SDK.
+The [multi-network reference](./networks.d.ts) comes from the reviewed local declarations after dev.12. This tree still has the dev.12 package version. The retained dev.12 release archive predates the new network-aware contract. Keep [the original dev.1 declarations](./dev.1.d.ts) as historical test data. These files never ship in the SDK. Internal paths are in a separate namespace so both versions resolve the same external dependencies.
 
 The check compares export names and kinds, signatures and overloads, and public class members. It also compiles an application against both versions, checking mutual assignability and writable keys for exported types. The checker also compares constructor arguments, all public static overloads and the asset-only adapter. Generic proof options and wallet instances run at their defaults and with local, remote and mixed modes. It checks the printed signature of every overload. A diagnostic such as `Contract23_Receipt` identifies the affected exported name. Each union variant retains its own property names and writable keys. These checks catch a new `readonly` modifier that TypeScript assignment permits. Runtime behavior, nested property modifiers and changes in external peers need separate tests.
 
-To reproduce the reference, first check the original archive against its published development checksum. From the repository root run
+To compare the reference with a local build run
 
 ```sh
+npm run build --workspace ./sdk
 reference=$(mktemp -d)
-tar xzf sdk/gotty-miden-0.24.0-dev.1.tgz -C "$reference"
-node scripts/api/snapshot.mjs "$reference/package" > "$reference/observed.d.ts"
-diff -u scripts/api/dev.1.d.ts "$reference/observed.d.ts"
+node scripts/api/snapshot.mjs sdk > "$reference/observed.d.ts"
+diff -u scripts/api/networks.d.ts "$reference/observed.d.ts"
 ```
 
-The diff lists the changes accepted since dev.1. These are `getPrivateNoteFile`, `deliverPrivateNote` and `isPrivateNoteClaimed` on the session and an optional `saveNoteFile`.
+The [network migration](../../sdk/guides/networks.md) retains the nine public entries. Existing Testnet operation records remain valid. Account handles and checkout keys now discriminate the deployment. Supply a Mainnet genesis on v2 handles. Use the exported `IncludedReceipt` from `@gotty/miden/operations` for a confirmed transaction and block. `Required<Receipt>` also requires the new optional network metadata, which older Testnet receipts omit. The two amount helpers accept a precision. Network probes, Guardian rotation and note restoration are checked by the [installed TypeScript consumer](../../sdk/tests/browser/consumer-types.ts). The new baseline includes previously reviewed additions so the comparison requires no per-type exceptions.
 
 To add an export and keep the rest of the contract, declare its exact shape in [additions.d.ts](./additions.d.ts). The check merges that file into the reference, so a later change to the new export also fails.
 

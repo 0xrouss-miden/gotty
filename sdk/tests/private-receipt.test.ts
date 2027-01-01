@@ -144,6 +144,7 @@ test('a fresh payer session proves delivery of exactly its funded P2ID backup', 
 
   await t.test('a restored merchant file needs fresh delivery consent, never a new spending signature', async t => {
     globalThis.indexedDB = new IDBFactory();
+    assert.equal(minimal.network, 'testnet');
     const key = { network: minimal.network, accountId, origin: 'https://merchant.example', requestId: 'original' };
     const { recipientId, faucetId, amount, noteId, bytes } = file;
     const fingerprint = await privateSendFingerprint(key, recipientId, faucetId, amount);

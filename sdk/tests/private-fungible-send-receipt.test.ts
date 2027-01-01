@@ -1,3 +1,4 @@
+import { mockDeployment, mockUndeployed } from './helpers/network.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
@@ -139,7 +140,7 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
     t.mock.method(rpc, 'getNotesById', async () => fetched());
     const unused = () => assert.fail('Delivery cannot execute a transaction');
     const delivery = new OperationRecovery({
-      accountId, guardianCommitment, tokenId: native.toString(), guardian, rpc, notes: chain.notes, signal: new AbortController().signal,
+      network: 'testnet', accountId, guardianCommitment, tokenId: native.toString(), guardian, rpc, notes: chain.notes, signal: new AbortController().signal,
       read: action => action(), check() {}, transactions: { status: unused, privateReceipt: unused },
     });
     await t.test('a sender does not record a final claim from an impossible consumption height', async t => {
@@ -182,7 +183,10 @@ async function verifyReceipt(t: TestContext, kind: 'fungible' | 'nonFungible') {
     t.mock.method(RpcClient.prototype, 'getBlockHeaderByNumber', async () => included);
     t.mock.method(RpcClient.prototype, 'getNullifierCommitHeight', async () => undefined);
     const byId = t.mock.method(RpcClient.prototype, 'getNotesById', async () => fetched());
-    const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+    mockDeployment(t, device);
+    mockUndeployed(t);
+    t.mock.method(api, 'getPubkey', async () => ({ commitment: guardianCommitment, pubkey: new EcdsaSigner(guardianKey).publicKey }));
+    const network = { guardianCommitment, guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
       proverUrl: 'https://prover.invalid', tokenId: (await chain.feeFaucetId()).toString() };
     const signer = new EcdsaSigner(receiverKey);
     const session = await MidenPilotWallet.open(network, signer, () => {});
