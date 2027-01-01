@@ -2,6 +2,8 @@ import {
   AccountId, Note, NoteFile, NoteId, NoteMetadata, NoteTag, NoteType,
   type BlockHeader, type MidenClient, type NoteInclusionProof, type RpcClient,
 } from '@miden-sdk/miden-sdk';
+import { recordScope, matchesRecordScope, type MidenNetworkName } from '../deployment.ts';
+import { checkIssuer } from '../asset-metadata.ts';
 import { whileActive } from '../../lifetime.ts';
 import { PilotError } from '../errors.ts';
 import { matchesSerializedBytes, nativeHandleScope, noteAssetCount, withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
@@ -82,21 +84,27 @@ function included(note: Note, proof: NoteInclusionProof, header: BlockHeader): b
 
 /** Recover only a uniquely authenticated return in the block which consumed the maker's original offer. */
 export async function importSwapReturn(
-  client: MidenClient, rpc: ReturnRpc, network: { rpcUrl: string }, makerId: string,
-  options: SwapReturnOptions, signal: AbortSignal,
+  client: MidenClient, rpc: ReturnRpc, network: { rpcUrl: string; network?: MidenNetworkName }, makerId: string,
+  options: SwapReturnOptions, signal: AbortSignal, verifyDeployment?: () => Promise<string>,
 ): Promise<SwapReturnImport> {
   signal.throwIfAborted();
   const scope = nativeHandleScope(), { own } = scope;
   try {
+    const selected = network.network ?? 'testnet';
+    if (!matchesRecordScope(options, selected)) throw new PilotError('This swap backup belongs to a different network.');
     const { offer, noteId, accountId, offeredAsset, expectedAsset, recipient, assets, tag, boundBlock } = readFiles(makerId, options, own);
+    checkIssuer(offeredAsset.faucetId, selected);
+    checkIssuer(expectedAsset.faucetId, selected);
     const disclosure: SwapReturnDisclosure = {
-      action: 'swap-return', accountId, noteId, offeredAsset, expectedAsset,
+      ...recordScope(selected), action: 'swap-return', accountId, noteId, offeredAsset, expectedAsset,
       rpc: { url: network.rpcUrl, receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' },
     };
     if (typeof options.confirmDisclosure !== 'function' ||
         await whileActive(signal, () => options.confirmDisclosure(disclosure, signal)) !== true) {
       throw new PilotError('Permission is required before looking up this private swap return.');
     }
+    signal.throwIfAborted();
+    await verifyDeployment?.();
     signal.throwIfAborted();
     const fetched = (await rpc.getNotesById([NoteId.fromHex(noteId)])).map(own);
     signal.throwIfAborted();

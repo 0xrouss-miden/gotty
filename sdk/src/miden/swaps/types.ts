@@ -1,3 +1,4 @@
+import type { SavedNetwork } from '../deployment.ts';
 import type { FungibleAmount } from '../account/types.ts';
 import type { PrivateNoteDisclosure } from '../notes/types.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
@@ -11,10 +12,10 @@ export type SwapOfferDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<
   request: SwapAsset;
   guardian: { url: string; receives: 'full-private-offer-and-signed-summary' };
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction' };
-}> & Pick<PrivateNoteDisclosure<Mode>, 'prover' | 'validators'>;
+}> & Pick<PrivateNoteDisclosure<Mode>, 'network' | 'genesisCommitment' | 'prover' | 'validators'>;
 
 /** Save both files before signing. Share the offer with the taker once creation is confirmed. */
-export type SwapOfferFiles = Readonly<{
+export type SwapOfferFiles = SavedNetwork & Readonly<{
   makerId: string;
   proposalId: string;
   noteId: string;
@@ -62,7 +63,7 @@ export type SwapFillDisclosure<Mode extends ProvingMode = 'remote'> = Readonly<{
   receive: SwapAsset;
   guardian: { url: string; receives: 'full-input-note' };
   rpc: { url: string; receives: 'sync-queries-and-proven-transaction'; noteLookup: 'input-note-id' };
-}> & Pick<PrivateNoteDisclosure<Mode>, 'prover' | 'validators'>;
+}> & Pick<PrivateNoteDisclosure<Mode>, 'network' | 'genesisCommitment' | 'prover' | 'validators'>;
 export type SwapFillOptions<Mode extends ProvingMode = 'remote'> = {
   /** The original offer ID supplied by the maker or the host's order. */
   noteId: string;
@@ -89,7 +90,7 @@ export type SwapFillReview = Readonly<{
   expiresAt: number;
 }>;
 
-export type SwapReturnDisclosure = Readonly<{
+export type SwapReturnDisclosure = SavedNetwork & Readonly<{
   action: 'swap-return';
   accountId: string;
   noteId: string;
@@ -98,7 +99,7 @@ export type SwapReturnDisclosure = Readonly<{
   rpc: { url: string; receives: 'offer-id-nullifier-prefix-return-tag-and-chain-sync' };
 }>;
 
-export type SwapReturnOptions = {
+export type SwapReturnOptions = SavedNetwork & {
   signal?: AbortSignal;
   /** The original SWAP offer ID and the two files saved before its creation was authorized. */
   noteId: string;

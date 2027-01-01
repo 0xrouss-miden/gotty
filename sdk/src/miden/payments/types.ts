@@ -20,7 +20,7 @@ export type Review = Readonly<{
 } & ReviewDetails>;
 
 /** One recipient and one standard private P2ID, with each amount in the issuer's base units. */
-export type PrivateFungibleSendDisclosure<Mode extends ProvingMode = 'remote'> = Pick<PrivateNoteDisclosure<Mode>, 'accountId' | 'recipientId' | 'prover' | 'validators'> & Readonly<{
+export type PrivateFungibleSendDisclosure<Mode extends ProvingMode = 'remote'> = Pick<PrivateNoteDisclosure<Mode>, 'network' | 'genesisCommitment' | 'accountId' | 'recipientId' | 'prover' | 'validators'> & Readonly<{
   action: 'send';
   assets: readonly FungibleAmount[];
   guardian: { url: string; receives: 'full-private-note-and-signed-summary' };

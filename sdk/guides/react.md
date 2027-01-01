@@ -12,6 +12,8 @@
 
 A Miden dapp embedded in an EVM app can use its existing `WalletProvider` and `useWallet` for a public P2ID payment. The EVM app opens the selected wallet's Miden account and grants its address to the checkout frame with `attachPaymentFrame`. The user chooses when to connect and approve a payment. [Set up the wallet host](./checkout.md#accept-a-payment-request-from-a-miden-dapp) · [Run the two-origin React example](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#use-the-miden-react-walletprovider-for-a-public-purchase)
 
+These examples default to Testnet. For [Mainnet integration checks](./networks.md#amounts-and-saved-data), pass `network: 'mainnet'` to both `GottyWalletAdapter` and the host's `attachPaymentFrame`. Use `WalletAdapterNetwork.Mainnet` when connecting. When the user changes networks, close the current connection, clear the former account and balances, and create a new adapter with a fresh host grant. Persist each invoice with the network and genesis supplied to its reservation callback.
+
 In the merchant app, install the adapter's peer alongside your Miden React dependencies.
 
 ```sh

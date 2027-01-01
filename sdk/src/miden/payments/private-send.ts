@@ -1,4 +1,5 @@
 import type { Account } from '@miden-sdk/miden-sdk';
+import { matchesRecordScope, recordScope } from '../deployment.ts';
 import { sessionSignal, whileActive } from '../../lifetime.ts';
 import { accountId } from '../address.ts';
 import { AccountConflictError, PilotError } from '../errors.ts';
@@ -40,7 +41,7 @@ type PrivateSendSource<F extends SendFile> = {
 export async function preparePrivateFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: PrivateFungibleSendOptions<Mode>): Promise<PrivateFungibleSendReview> {
   const { to, assets, saveNoteFile, confirmDisclosure, signal } = options;
-  const recipient = accountId(to), terms = { assets: normalizeFungibleSendAssets(assets) };
+  const recipient = accountId(to, io.config.network), terms = { assets: normalizeFungibleSendAssets(assets, io.config.network) };
   return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
     saveNoteFile: saveNoteFile && bindOption(options, saveNoteFile), copyFile: copyPrivateFungibleSendFile,
     build: (local, nonce) => buildPrivateFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.assets, io.tokenId) });
@@ -49,7 +50,7 @@ export async function preparePrivateFungibleSend<Mode extends ProvingMode>(io: P
 export async function preparePrivateNonFungibleSend<Mode extends ProvingMode>(io: Preparation<Mode>,
   options: PrivateNonFungibleSendOptions<Mode>): Promise<PrivateNonFungibleSendReview> {
   const { to, asset, saveNoteFile, confirmDisclosure, signal } = options;
-  const recipient = accountId(to), terms = { asset: normalizeNonFungibleSendAsset(asset) };
+  const recipient = accountId(to, io.config.network), terms = { asset: normalizeNonFungibleSendAsset(asset, io.config.network) };
   return openPrivateSend(io, recipient, terms, bindOption(options, confirmDisclosure), signal, {
     saveNoteFile: saveNoteFile && bindOption(options, saveNoteFile), copyFile: copyPrivateNonFungibleSendFile,
     build: (local, nonce) => buildPrivateNonFungibleSendProposal(io.client, io.account, local, nonce, recipient, terms.asset, io.tokenId) });
@@ -71,9 +72,10 @@ export async function restoreSignedPrivateNonFungibleSend<Mode extends ProvingMo
     restore: (local, nonce, summary) => restorePrivateNonFungibleSendProposal(io.client, io.account, local, nonce, file, summary, io.tokenId) });
 }
 
-function readPrivateSendBackup<F extends SendFile>(io: Preparation, saved: OperationHandle, original: F, copy: (file: F, bound: number) => F) {
+function readPrivateSendBackup<F extends SendFile>(io: Preparation, saved: OperationHandle, original: F, copy: (file: F, bound: number, network?: import('../network.ts').MidenNetworkName) => F) {
   const operation = readCreationApproval(io, saved);
-  const file = copy(original, operation.scanFrom);
+  if (!matchesRecordScope(original, operation.network)) throw new PilotError('This private note backup belongs to a different network.');
+  const file = copy(original, operation.scanFrom, io.config.network);
   if (file.senderId !== io.id || file.proposalId !== operation.proposalId) {
     throw new PilotError('The note backup does not match the sender account or proposal. Choose the original sender backup for this payment.');
   }
@@ -93,7 +95,7 @@ function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extend
     check();
     if (io.transactions.pending) throw new AccountConflictError('account_busy');
     const disclosure: Omit<PrivateFungibleSendDisclosure<Mode>, 'assets'> = {
-      action: 'send', accountId: io.id, recipientId,
+      ...recordScope(io.config.network), action: 'send', accountId: io.id, recipientId,
       guardian: { url: io.config.guardianUrl, receives: 'full-private-note-and-signed-summary' },
       prover: { ...io.config.prover },
       rpc: { url: io.config.rpcUrl, receives: 'sync-queries-and-proven-transaction' },
@@ -102,6 +104,7 @@ function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extend
     if (typeof confirm !== 'function' || await whileActive(signal, () => confirm({ ...disclosure, ...terms }, signal)) !== true) {
       throw new PilotError('Permission is required before preparing the private transfer.');
     }
+    await io.config.verifyNetwork?.(signal);
     check();
     const { draft, file, requestBytes, boundBlock, expiresAt, fee } = await io.accountState.withReadyAccount(signal, ({ nonce, local }) =>
       'build' in source
@@ -115,7 +118,7 @@ function openPrivateSend<Mode extends ProvingMode, T extends SendTerms, F extend
     Object.freeze(review);
     const rawProposalType = 'asset' in terms ? 'private_non_fungible_send' : 'private_fungible_send';
     const intent: PrivateSendIntent = 'build' in source
-      ? { kind: 'private-send', rawProposalType, requestBytes, restored: false, saveNoteFile: save && (signal => save(source.copyFile(file), signal)) }
+      ? { kind: 'private-send', rawProposalType, requestBytes, restored: false, saveNoteFile: save && (signal => save({ ...source.copyFile(file), ...recordScope(operation.network) }, signal)) }
       : { kind: 'private-send', rawProposalType, requestBytes, restored: true };
     io.approvals.stage({ draft, review, intent }, caller);
     return review;

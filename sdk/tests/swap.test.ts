@@ -52,7 +52,7 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       expectedReturn.recipient()).id().toString();
     for (const source of [full, tagged, bare]) {
       const bytes = Uint8Array.from(source);
-      const inspected = inspectCheckoutSwap(bytes, noteId, accountId);
+      const inspected = inspectCheckoutSwap(bytes, noteId, accountId, 'testnet');
       bytes.fill(0);
       assert.deepEqual(inspected.pay, pay);
       assert.deepEqual(inspected.receive, receive);
@@ -62,21 +62,21 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       assert.equal(inspected.verifyReturn(makerId, wrongReturn), false);
       assert.equal(inspected.verifyReturn('invalid', returnId), false);
       const extra = Uint8Array.from([...source, 0xa2, 0x06, 0x03, 1, 2, 3]);
-      assert.throws(() => inspectCheckoutSwap(extra, noteId, accountId), /canonical encoding/i);
+      assert.throws(() => inspectCheckoutSwap(extra, noteId, accountId, 'testnet'), /canonical encoding/i);
     }
     // Expected files omit the maker. Substituting either the registered offer or its price must fail when that maker becomes known.
     const changedOffer = NoteFile.fromExpectedNote(new NoteDetails(new NoteAssets([new FungibleAsset(offeredToken.id(), receive.amount + 1n)]),
       note.recipient()), note.metadata().tag(), 0);
-    const alteredPrice = inspectCheckoutSwap(changedOffer.serialize(), noteId, accountId);
+    const alteredPrice = inspectCheckoutSwap(changedOffer.serialize(), noteId, accountId, 'testnet');
     assert.equal(alteredPrice.receive.amount, receive.amount + 1n);
     assert.equal(alteredPrice.verifyReturn(makerId, returnId), false);
-    assert.equal(inspectCheckoutSwap(tagged, secondId, accountId).verifyReturn(makerId, returnId), false);
-    assert.throws(() => inspectCheckoutSwap(full, secondId, accountId), /offer ID/i);
-    assert.throws(() => inspectCheckoutSwap(NoteFile.fromNoteId(note.id()).serialize(), noteId, accountId), /no offer details/i);
-    assert.throws(() => inspectCheckoutSwap(NoteFile.fromOutputNote(OutputNote.full(expectedReturn)).serialize(), returnId, accountId), /standard SWAP/i);
+    assert.equal(inspectCheckoutSwap(tagged, secondId, accountId, 'testnet').verifyReturn(makerId, returnId), false);
+    assert.throws(() => inspectCheckoutSwap(full, secondId, accountId, 'testnet'), /offer ID/i);
+    assert.throws(() => inspectCheckoutSwap(NoteFile.fromNoteId(note.id()).serialize(), noteId, accountId, 'testnet'), /no offer details/i);
+    assert.throws(() => inspectCheckoutSwap(NoteFile.fromOutputNote(OutputNote.full(expectedReturn)).serialize(), returnId, accountId, 'testnet'), /standard SWAP/i);
     const wrongTag = new NoteTag((note.metadata().tag().asU32() ^ 1) >>> 0);
     const badHint = NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), wrongTag, 0).serialize();
-    assert.throws(() => inspectCheckoutSwap(badHint, noteId, accountId), /file tag/i);
+    assert.throws(() => inspectCheckoutSwap(badHint, noteId, accountId, 'testnet'), /file tag/i);
     const attached = Note.withAttachments(note.assets(), note.metadata(), note.recipient(), [new NoteAttachment()]);
     const attachedId = attached.id().toString();
     for (const [invalid, reason] of [
@@ -86,9 +86,9 @@ test('a fresh Guardian account reviews and fills a private standard SWAP', async
       [new Note(note.assets(), new NoteMetadata(taker.id(), NoteType.Private, note.metadata().tag()), note.recipient()), /target the maker/i],
     ] as const) {
       const wrapped = NoteFile.fromInputNote(InputNote.authenticated(invalid, proof)).serialize();
-      assert.throws(() => inspectCheckoutSwap(wrapped, invalid.id().toString(), accountId), reason);
+      assert.throws(() => inspectCheckoutSwap(wrapped, invalid.id().toString(), accountId, 'testnet'), reason);
     }
-    assert.equal(inspectCheckoutSwap(tagged, attachedId, accountId).verifyReturn(makerId, returnId), false);
+    assert.equal(inspectCheckoutSwap(tagged, attachedId, accountId, 'testnet').verifyReturn(makerId, returnId), false);
   });
 
   await t.test('disclosure can decline the quoted terms before any note lookup or local import', async () => {

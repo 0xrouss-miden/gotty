@@ -279,6 +279,15 @@ function shareFrame(selected = session) {
     onClose: () => { if (endWalletOnClose) lifetime.abort(); } });
 }
 window.lab = {
+  grantBalances({ network, genesisCommitment, address, faucetId }) {
+    const session = { network, genesisCommitment, id: sender.id, address, signal: lifetime.signal,
+      async getFungibleBalances() {
+        effects.balanceReads = (effects.balanceReads ?? 0) + 1;
+        return [{ faucetId, amount: '18000001' }];
+      } };
+    stopSharing = attachPaymentFrame({ frame, expectedOrigin: merchantOrigin, session, network, signal: lifetime.signal,
+      fungibleAssets: { confirmDisclosure: (request, signal) => prompt('balances', request, signal) } });
+  },
   setPublicOutput(note) { publicOutput = note; },
   effects, ownsBarrier: id => barriers.has(id),
   async interruptIssuerDecoder() {

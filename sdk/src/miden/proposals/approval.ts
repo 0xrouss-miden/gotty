@@ -45,6 +45,7 @@ function unsignedProposalId(current: PendingReview) {
 export type ReviewPolicy = 'exclusive' | 'replace-unsigned' | 'reopen-send';
 
 type ApprovalServices = {
+  verifyNetwork: (signal: AbortSignal) => Promise<string>;
   notes: MidenClient['notes'];
   account: Multisig;
   authority: ReturnType<typeof createAccountAuthority>;
@@ -187,6 +188,10 @@ export class ReviewApproval {
     const { proposal } = draft;
     const check = () => this.#io.check(signal);
     const readFailed = (error: unknown): never => { check(); throw approvalReadError(draft, error); };
+    const serviceFailed = (active: AbortSignal) => (error: unknown): never => {
+      this.#io.check(active);
+      throw approvalReadError(draft, error, unsignedProposalId(current));
+    };
     const suppliedClaim = intent.kind === 'claim' ? intent.authenticated : undefined;
     const isRecall = review.kind === 'recall';
     const verifyInput = suppliedClaim && ((active: AbortSignal) => checkClaimUnspent(this.#io.rpc, suppliedClaim, active).catch(error => {
@@ -194,7 +199,7 @@ export class ReviewApproval {
       if (isRecall && error instanceof PrivateClaimUnavailableError && error.reason === 'consumed') {
         throw new RecallUnavailableError(suppliedClaim.noteId, { reason: 'spent' });
       }
-      throw error;
+      throw approvalReadError(draft, error, unsignedProposalId(current), 'nullifier');
     }));
     const reclaim = intent.kind === 'send' ? intent.reclaimAtBlock : undefined;
     const requireReviewWindow = (height: number, funding: boolean) => {
@@ -204,21 +209,28 @@ export class ReviewApproval {
       throw new ReviewExpiredError(pastRecovery ? 'recovery_block_reached' : 'review_expired', unsignedProposalId(current));
     };
     const hasHeightLimit = review.expiresAt !== undefined || reclaim !== undefined;
-    const needsPreflight = Boolean(verifyCheckpoint || verifyInput || hasHeightLimit);
     type Check = 'prompt' | 'approval' | 'execution';
+    const checkWindow = async (active: AbortSignal, kind: Check) => {
+      const tip = await rpcTip(this.#io.rpc).catch(error => {
+        this.#io.check(active);
+        const unsigned = kind === 'prompt' && unsignedProposalId(current);
+        if (unsigned) throw new ReviewPreflightError('review_height_unavailable', unsigned, error);
+        throw approvalReadError(draft, error);
+      });
+      this.#io.check(active);
+      requireReviewWindow(tip, kind !== 'execution');
+    };
     const checkConditions = async (active: AbortSignal, kind?: Check) => {
       this.#io.check(active);
-      if (kind && hasHeightLimit) {
-        const tip = await rpcTip(this.#io.rpc).catch(error => {
-          this.#io.check(active);
-          const unsigned = kind === 'prompt' && unsignedProposalId(current);
-          if (unsigned) throw new ReviewPreflightError('review_height_unavailable', unsigned, error);
-          throw approvalReadError(draft, error);
-        });
-        this.#io.check(active);
-        requireReviewWindow(tip, kind !== 'execution');
+      if (kind) {
+        await this.#io.verifyNetwork(active).catch(serviceFailed(active));
+        if (hasHeightLimit) await checkWindow(active, kind);
       }
-      if (verifyInput) await verifyInput(active).catch(readFailed);
+      if (verifyInput) {
+        // Avoid disclosing a nullifier for an expired review. An unspent response can itself arrive too late.
+        await verifyInput(active);
+        if (kind && hasHeightLimit) await checkWindow(active, kind);
+      }
       this.#io.check(active);
     };
     const verifyReservation = verifyCheckpoint && ((active: AbortSignal) =>
@@ -227,13 +239,18 @@ export class ReviewApproval {
       this.#io.check(active);
       if (verifyReservation) await verifyReservation(active);
       await checkConditions(active, kind);
-      // The last chain read can outlast the reservation, even before the spending prompt.
-      if (verifyReservation && ((kind && hasHeightLimit) || verifyInput)) await verifyReservation(active);
+      // A chain read can outlast the reservation. Its final read can also outlast the deployment or approval.
+      if (verifyReservation && (kind || verifyInput)) {
+        await verifyReservation(active);
+        if (kind) await checkConditions(active, kind);
+      }
     };
-    // A fresh Guardian read here would supersede the signed request timestamp.
-    const beforeDispatch = needsPreflight ? verify : undefined;
+    // Verify only public status and key here. A delegated read would supersede the signed request timestamp.
+    const beforeDispatch = verify;
     const validateState = async (beforeWrite = false) => {
-      const { pending, nonce, localCommitment, syncHeight } = await this.#io.sync(signal).catch(readFailed);
+      // Account sync discloses identifiers. Verify the deployment first, independently of any funding deadline.
+      await this.#io.verifyNetwork(signal).catch(serviceFailed(signal));
+      const { pending, nonce, localCommitment, syncHeight } = await this.#io.sync(signal).catch(serviceFailed(signal));
       if (nonce + 1 !== proposal.nonce || localCommitment !== draft.baseCommitment) {
         throw new AccountConflictError('account_state_changed');
       }

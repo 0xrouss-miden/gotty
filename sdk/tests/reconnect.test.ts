@@ -10,9 +10,10 @@ import { AccountInspector, MultisigClient, type Multisig, type SessionKeyStore, 
 import { connectMiden } from '../src/index.ts';
 import { bindEvmWallet, fromEip1193, fromTypedDataSigner } from '../src/evm.ts';
 import { browserReconnection, grantStore, type Reconnection } from '../src/evm/reconnect.ts';
+import { mockUndeployed } from './helpers/network.ts';
 import { openAccount } from '../src/miden/account/open.ts';
 import { createAccountAuthority } from '../src/miden/guardian/authority.ts';
-import { midenTestnet, type MidenNetwork } from '../src/miden/network.ts';
+import { midenMainnet, midenTestnet, type MidenNetwork } from '../src/miden/network.ts';
 
 function storage(): Storage {
   const values = new Map<string, string>();
@@ -35,7 +36,7 @@ function database() {
 
 const id = '0x9e7fe3f8af2284c129917616534fdf';
 const otherId = '0xb9ed5b35ce20a1016f70b64e54aad7';
-const guardianCommitment = '0x' + '01'.repeat(32);
+const guardianCommitment = midenTestnet.guardianCommitment;
 
 async function fixture() {
   const account = privateKeyToAccount(generatePrivateKey());
@@ -52,6 +53,9 @@ async function fixture() {
   const tab = storage();
   const client = {
     syncChain: async () => ({ free() {} }),
+    chain: { getBlockHeader: async () => ({ blockNum: () => 0, commitment: () => ({ toHex: () => midenTestnet.genesisCommitment }) }) },
+    checkHealth: async () => ({ reachable: true, genesisCommitment: midenTestnet.genesisCommitment }),
+    protocolConfig: async () => ({ feeFaucetId: () => Address.fromBech32(midenTestnet.tokenId).accountId() }),
     feeFaucetId: async () => Address.fromBech32(midenTestnet.tokenId).accountId(),
   } as unknown as MidenClient;
   let forgotten = 0;
@@ -63,12 +67,12 @@ async function fixture() {
     const guardian = multisigs.guardianClient;
     guardian.getStatus = async () => ({ status: 'ok', environment: 'testnet', version: '0.22.0',
       sessions: { requestAuthVersion: 2, maxTtlSeconds: 3600 } } as Awaited<ReturnType<typeof guardian.getStatus>>);
-    guardian.getPubkey = async () => ({ commitment: guardianCommitment } as Awaited<ReturnType<typeof guardian.getPubkey>>);
+    guardian.getPubkey = async () => ({ commitment: guardianCommitment, pubkey: '0x02d2190fce12065f8e0d4933cd84687e68a644a5e5d39e497a65b7b1a769f5c11e' } as Awaited<ReturnType<typeof guardian.getPubkey>>);
     guardian.createSession = async () => ({
       signerCommitment: binding.signer.commitment, requestAuthVersion: 2, expiresAt: new Date(Date.now() + 3600000).toISOString(),
     });
     guardian.lookupAccountByKeyCommitment = async () => { throw Error('unexpected lookup'); };
-    const policy = { accountId: id, account: { id: () => AccountId.fromHex(id) }, guardianCommitment,
+    const policy = { accountId: id, guardianScheme: 'ecdsa', account: { id: () => AccountId.fromHex(id), nonce: () => ({ asInt: () => 1n }) }, guardianCommitment,
       threshold: 1, signers: [{ scheme: 'ecdsa', commitment: binding.signer.commitment }] };
     multisigs.load = async selected => {
       assert.equal(selected, id);
@@ -77,7 +81,7 @@ async function fixture() {
     };
     const reconnect: Reconnection = { hint, store: grantStore(db, currentTab, 'profile', login, binding.signal),
       remember() { assert.fail(); }, forget() { forgotten++; } };
-    const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet.tokenId, { accountId }, () => {}, reconnect);
+    const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet, { accountId }, () => {}, reconnect);
     return { open, host, authority, guardian, policy, multisigs, client };
   }
   return { connect, calls, records, account, tab, hint, forgotten: () => forgotten };
@@ -91,9 +95,9 @@ test('choosing B after remembering A invalidates the shortcut and restores the c
   const lookup = t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: ids.map(accountId => ({ accountId })) }));
   t.mock.method(guardian, 'getState', async () => ({ stateJson: { data: 'fixture' } }));
   t.mock.method(AccountInspector, 'fromBase64', () => ({ ...policy, guardianScheme: 'ecdsa', numSigners: 1 }));
-  t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId, account: { id: () => AccountId.fromHex(accountId) } }));
+  t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId, account: { ...policy.account, id: () => AccountId.fromHex(accountId) } }));
   const choose = t.mock.fn((choices: readonly string[]) => { assert.deepEqual(choices, ids); return otherId; });
-  const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet.tokenId,
+  const open = (accountId?: string) => openAccount(client, multisigs, authority, midenTestnet,
     { accountId, selectAccount: choose }, () => {}, {
       hint, forget() { hint = undefined; }, remember() { assert.fail('A multi-account selection cannot be remembered'); },
     });
@@ -107,6 +111,7 @@ test('choosing B after remembering A invalidates the shortcut and restores the c
 
 test('a concurrent registration uses the latest Guardian lookup to choose and remember accounts', async t => {
   const f = await fixture();
+  mockUndeployed(t);
   for (const ids of [[id, otherId], [id, id]]) {
     const { client, guardian, authority, multisigs, policy } = await f.connect();
     let first = true;
@@ -115,13 +120,20 @@ test('a concurrent registration uses the latest Guardian lookup to choose and re
       first = false;
       return { accounts };
     });
-    t.mock.method(multisigs, 'create', async () => ({ ...policy, async registerOnGuardian() { throw Error('already registered'); } }));
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'already_registered' }, { status: 409 }));
+    t.mock.method(multisigs, 'create', async () => ({ ...policy,
+      account: { ...policy.account, nonce: () => ({ asInt: () => 0n }) },
+      async registerOnGuardian() {
+        await guardian.configure({ accountId: id, auth: { MidenEcdsa: { cosigner_commitments: [authority.signer.commitment] } },
+          initialState: { accountId: id, data: 'fixture' } });
+      },
+    }));
     t.mock.method(guardian, 'getState', async () => ({ stateJson: { data: 'fixture' } }));
     t.mock.method(AccountInspector, 'fromBase64', () => ({ ...policy, guardianScheme: 'ecdsa', numSigners: 1 }));
-    t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId, account: { id: () => AccountId.fromHex(accountId) } }));
+    t.mock.method(multisigs, 'load', async (accountId: string) => ({ ...policy, accountId, account: { ...policy.account, id: () => AccountId.fromHex(accountId) } }));
     const selectAccount = t.mock.fn((choices: readonly string[]) => { assert.deepEqual(choices, ids); return otherId; });
     const forget = t.mock.fn(), remember = t.mock.fn();
-    const result = await openAccount(client, multisigs, authority, midenTestnet.tokenId, { selectAccount }, () => {}, { forget, remember });
+    const result = await openAccount(client, multisigs, authority, midenTestnet, { selectAccount }, () => {}, { forget, remember });
     const multiple = ids.includes(otherId);
     assert.equal(result.recovered, true);
     assert.equal(result.account.accountId, multiple ? otherId : id);
@@ -142,7 +154,7 @@ test('a fresh lookup checks the chosen ID, native account and grant before remem
     }));
     Object.assign(policy, change);
     const remember = t.mock.fn();
-    await assert.rejects(openAccount(client, multisigs, authority, midenTestnet.tokenId, { accountId: id },
+    await assert.rejects(openAccount(client, multisigs, authority, midenTestnet, { accountId: id },
       () => {}, { remember, forget() {} }), /does not match|different signing policy/);
     assert.equal(remember.mock.callCount(), 0);
   }
@@ -153,7 +165,7 @@ test('multiple spellings of one account neither force a chooser nor suppress its
   const { client, guardian, authority, multisigs } = await f.connect();
   t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: id.toUpperCase() }, { accountId: id }] }));
   const read = t.mock.method(guardian, 'getState', async () => assert.fail('Unexpected second account'));
-  const result = await openAccount(client, multisigs, authority, midenTestnet.tokenId, {}, () => {},
+  const result = await openAccount(client, multisigs, authority, midenTestnet, {}, () => {},
     { remember(hint) { assert.deepEqual(hint, f.hint); }, forget() { assert.fail('Only one account'); } });
   assert.deepEqual(result.remembered, f.hint);
   assert.equal(read.mock.callCount(), 0);
@@ -188,22 +200,35 @@ test('multi-account discovery invalidates concurrent first-use hints in either o
   }
 });
 
+test('a remembered account cannot reopen on a stale undeployed snapshot', async t => {
+  const f = await fixture();
+  const { open, policy } = await f.connect();
+  let deployed = true;
+  mockUndeployed(t, () => '0x' + (deployed ? '11' : '00').repeat(32));
+  Object.assign(policy.account, { nonce: () => ({ asInt: () => 0n }), to_commitment: () => ({ toHex: () => '0x' + '22'.repeat(32) }) });
+  await assert.rejects(open(), { code: 'account_state_changed' });
+  assert.equal(f.forgotten(), 0);
+  deployed = false;
+  assert.equal((await open()).recovered, true);
+});
+
 test('only a registration covered by the new grant can create a reconnect hint', async t => {
+  mockUndeployed(t);
   const f = await fixture();
   for (const matches of [false, true]) {
     const { client, guardian, authority, multisigs, policy } = await f.connect();
     t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: [] }));
     const registerOnGuardian = t.mock.fn(async () => {});
     t.mock.method(multisigs, 'create', async () => ({
-      ...policy, registerOnGuardian, guardianCommitment: matches ? guardianCommitment : '0x' + '02'.repeat(32),
+      ...policy, account: { ...policy.account, nonce: () => ({ asInt: () => 0n }) }, registerOnGuardian, guardianCommitment: matches ? guardianCommitment : '0x' + '02'.repeat(32),
     }));
     const remember = t.mock.fn();
-    const opening = openAccount(client, multisigs, authority, midenTestnet.tokenId, {}, () => {}, { remember, forget() {} });
+    const opening = openAccount(client, multisigs, authority, midenTestnet, {}, () => {}, { remember, forget() {} });
     if (matches) {
       assert.equal((await opening).recovered, false);
       assert.deepEqual(remember.mock.calls[0].arguments, [f.hint]);
     } else await assert.rejects(opening, /does not match/);
-    assert.equal(registerOnGuardian.mock.callCount(), 1);
+    assert.equal(registerOnGuardian.mock.callCount(), Number(matches));
     assert.equal(remember.mock.callCount(), Number(matches));
   }
 });
@@ -277,7 +302,7 @@ test('canceling from opening progress starts no new service calls', async t => {
     const status = t.mock.method(guardian, 'getStatus');
     const sync = t.mock.method(client, 'syncChain');
     const start = t.mock.method(multisigs, 'startSession');
-    await assert.rejects(openAccount(client, multisigs, authority, midenTestnet.tokenId, {}, next => {
+    await assert.rejects(openAccount(client, multisigs, authority, midenTestnet, {}, next => {
       if (next === stage) host.abort();
     }, { hint: f.hint, forget() {}, remember() {} }), { name: 'AbortError' });
     assert.equal(start.mock.callCount(), 0);
@@ -689,4 +714,32 @@ test('successive interruptions during a write cannot carry a discarded selection
   }
   (await open()).remember({ ...f.hint, accountId: otherId });
   assert.equal((await open()).hint?.accountId, otherId);
+});
+
+test('a Mainnet reconnect cannot load, repair or retire a Testnet hint or session marker, even with identical endpoints', async t => {
+  const f = await fixture();
+  const localStorage = storage(), sessionStorage = storage();
+  Object.defineProperty(globalThis, 'window', { value: { localStorage, sessionStorage }, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const access = (deployment: MidenNetwork) => browserReconnection({ profile: 'user', session: 'login' }, deployment,
+    f.account.address, new AbortController().signal);
+  const old = await access(midenTestnet);
+  old!.remember(f.hint);
+  const oldKey = localStorage.key(0)!;
+  assert.ok(oldKey.startsWith('gotty:reconnect:1:'));
+  const original = localStorage.getItem(oldKey);
+  sessionStorage.setItem(oldKey, 'existing login');
+  const same = { ...midenTestnet, network: 'mainnet', genesisCommitment: midenMainnet.genesisCommitment } as const;
+  const main = (await access(same))!;
+  assert.equal(main.hint, undefined);
+  assert.equal(await main.store!.load('session'), null);
+  main.remember({ ...f.hint, accountId: otherId });
+  assert.equal((await access(same))?.hint?.accountId, otherId);
+  assert.equal((await access({ ...same, tokenId: same.tokenId.toUpperCase() }))?.hint?.accountId, otherId);
+  assert.equal((await access({ ...same, guardianCommitment: midenMainnet.guardianCommitment }))?.hint, undefined);
+  assert.equal((await access({ ...same, genesisCommitment: midenTestnet.genesisCommitment }))?.hint, undefined);
+  main.forget();
+  assert.equal(localStorage.getItem(oldKey), original);
+  assert.equal(sessionStorage.getItem(oldKey), 'existing login');
+  assert.equal((await access(midenTestnet))?.hint?.accountId, f.hint.accountId);
 });

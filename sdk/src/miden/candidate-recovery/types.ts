@@ -1,7 +1,8 @@
+import type { SavedNetwork } from '../deployment.ts';
+import type { OperationDeployment } from '../operation-recovery/deployment.ts';
+
 /** Identifiers shared by the reviewed Guardian candidate and its portable checkpoint. */
-export type CandidateIdentity = Readonly<{
-  version: 1;
-  network: 'testnet';
+export type CandidateIdentity = OperationDeployment & Readonly<{
   guardianCommitment: string;
   accountId: string;
   nonce: number;
@@ -25,7 +26,7 @@ export type ExpiredCandidateReview = CandidateIdentity & Readonly<{
 
 type CandidateLanded = Readonly<{
   status: 'landed';
-  receipt: Readonly<{ proposalId: string; txId: string; block: number }>;
+  receipt: SavedNetwork & Readonly<{ proposalId: string; txId: string; block: number }>;
 }>;
 
 export type ExpiredCandidateInspection =

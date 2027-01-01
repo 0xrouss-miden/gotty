@@ -23,8 +23,8 @@ export type SendOptions<Mode extends ProvingMode = 'remote'> = {
 );
 
 /** Read once before queuing the review. Object spread would lose inherited visibility and cancellation. */
-export function readSendOptions<Mode extends ProvingMode>(value: SendOptions<Mode> | string, decimal?: string): SendOptions<Mode> {
-  if (typeof value === 'string') return { to: value, amount: parseAmount(decimal ?? ''), visibility: 'public' };
+export function readSendOptions<Mode extends ProvingMode>(value: SendOptions<Mode> | string, decimal?: string, decimals?: number): SendOptions<Mode> {
+  if (typeof value === 'string') return { to: value, amount: parseAmount(decimal ?? '', decimals), visibility: 'public' };
   if (!value || typeof value !== 'object') throw new PilotError('Supply the payment terms.');
   if ('reclaimAtBlock' in value) {
     throw new PilotError('Use prepareRecallableSend with an absolute recovery block for this payment.');

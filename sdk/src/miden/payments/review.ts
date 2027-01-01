@@ -1,8 +1,9 @@
 import type { Account, TransactionSummary } from '@miden-sdk/miden-sdk';
+import { recordScope } from '../deployment.ts';
 import { summaryApprovalExpirationBlockNum } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal } from '../../lifetime.ts';
 import { readBalance } from '../account/assets.ts';
-import { testnetAddress } from '../address.ts';
+import { networkAddress } from '../address.ts';
 import { InsufficientBalanceError, PilotError } from '../errors.ts';
 import { validateReclaimAtBlock, verifyRecallableFundingOutput } from '../notes/recallable.ts';
 import type { PrivateFungibleClaimReview, PrivateNonFungibleClaimReview, PrivateNoteFile } from '../notes/types.ts';
@@ -90,7 +91,7 @@ export async function reviewPayment(io: Preparation, intent: ReviewIntent, reuse
         review = claimReview(common, intent);
       } else {
         const { faucetId, amount } = intent;
-        const payment = { ...common, kind: 'send' as const, recipient: testnetAddress(intent.recipient), faucetId, amount };
+        const payment = { ...common, kind: 'send' as const, recipient: networkAddress(intent.recipient, io.config.network), faucetId, amount };
         if (intent.reclaimAtBlock !== undefined) {
           validateReclaimAtBlock(intent.reclaimAtBlock, bound);
           if (expiresAt === undefined) throw new PilotError('The recallable payment must have a signed approval expiry.');
@@ -102,7 +103,7 @@ export async function reviewPayment(io: Preparation, intent: ReviewIntent, reuse
             const bytes = draft.noteFile?.bytes ?? (caller
               ? await pendingPrivateP2idFile(io.client, io.id, intent, summary, noteId, signal)
               : Uint8Array.from(await io.account.exportP2idNoteToBytes(proposal)));
-            file = { proposalId: proposal.id, noteId, senderId: io.id, recipientId: intent.recipient, faucetId, amount, bytes };
+            file = { ...recordScope(io.config.network), proposalId: proposal.id, noteId, senderId: io.id, recipientId: intent.recipient, faucetId, amount, bytes };
           } else requireFullOutput(summary, noteId);
           review = Object.freeze({ ...payment, visibility: 'private', noteId });
         } else {

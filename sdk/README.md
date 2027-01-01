@@ -4,6 +4,8 @@ Give an existing EVM user a Miden Testnet account. Your app keeps its login, wal
 
 **Browser SDK · Testnet · Private development build 0.24.0-dev.12.** Use this build for current testnet sync. The [0.23.0 release](https://github.com/0xrouss-miden/gotty/releases/tag/sdk-v0.23.0) predates the validator change. It cannot read the current chain and lacks the new `@gotty/miden/operations` entry. [Upgrade notes](./guides/wallet.md#upgrade-from-0230)
 
+**Unreleased network support.** In a new build from this tree, use [the network and Guardian guide](./guides/networks.md) to check Mainnet without a wallet, isolate records and dapp permissions, or change Guardian with a recoverable private backup. Testnet remains the default. Mainnet fund movement still requires production approval. The retained dev.12 archive lacks these additions.
+
 If you are [upgrading from dev.3](./guides/wallet.md#upgrade-from-dev3), refresh the Guardian and Miden dependencies. Keep the same public imports, saved operation handles and original note files. The internal modules have moved since dev.1. Import only the public paths in the package’s `exports` map.
 
 For private payments, swaps and candidate recovery, the SDK captures `confirmDisclosure`, `saveNoteFile`, `saveOfferFiles` and `saveCheckpoint` when you start the operation. If you provide a method, `this` is the original options object. Use the details passed to the method to show the reviewed terms. Your app can change its own state while the wallet is open.

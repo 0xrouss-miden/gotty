@@ -1,3 +1,4 @@
+import { mockDeployment } from './helpers/network.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
@@ -57,7 +58,7 @@ async function transitions(t: TestContext) {
       included: Number(await chain.getSyncHeight()) });
   }
   assert.equal(all.length, 2);
-  return { all, owner };
+  return { all, owner, guardianPublicKey: new EcdsaSigner(guardian).publicKey };
 }
 
 type Transition = Awaited<ReturnType<typeof transitions>>['all'][number];
@@ -86,7 +87,7 @@ function service(tx: Transition) {
           accountId: () => AccountId.fromHex(handle.accountId), blockNum: () => r.block, id: () => TransactionId.fromHex(r.id),
         }));
       },
-      getAccountProof: async (id: AccountId, _storage: unknown, height: number) => ({
+      getAccountProof: async (id: AccountId, _storage: unknown, height = answers.tip) => ({
         accountId: () => AccountId.fromHex(id.toString()), blockNum: () => height + answers.proofHeightOffset, accountCommitment: () => Word.fromHex(answers.onChain),
       }),
     } as unknown as RpcClient,
@@ -106,11 +107,12 @@ function service(tx: Transition) {
 }
 
 test('expired candidate inspection reconciles the signed window against the guarded account and its queue', async t => {
-  const { all: [creation, next], owner } = await transitions(t);
+  const { all: [creation, next], owner, guardianPublicKey } = await transitions(t);
   await t.test('candidate recovery scopes reviews, acknowledgements and cancellation to the open session', async t => {
     const { sources } = service(creation);
     const { handle } = creation;
     const guardian = GuardianHttpClient.prototype;
+    t.mock.method(guardian, 'getPubkey', async () => ({ commitment: handle.guardianCommitment, pubkey: guardianPublicKey }));
     t.mock.method(guardian, 'getStatus', async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0',
       sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } }));
     t.mock.method(guardian, 'lookupAccountByKeyCommitment', async () => ({ accounts: [{ accountId: handle.accountId }] }));
@@ -128,7 +130,8 @@ test('expired candidate inspection reconciles the signed window against the guar
     async function openSession(t: TestContext) {
       const device = await MidenClient.createMock();
       t.mock.method(MidenClient, 'create', async () => device);
-      const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+      mockDeployment(t, device);
+      const network = { guardianCommitment: handle.guardianCommitment, guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
         proverUrl: 'https://prover.invalid', tokenId: (await device.feeFaucetId()).toString() };
       const signer = new EcdsaSigner(owner);
       const approval = t.mock.method(signer, 'signRequest');

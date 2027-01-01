@@ -1,3 +1,5 @@
+import type { MidenNetworkName } from '../miden/deployment.ts';
+import { accountIdHex } from './account-id.ts';
 import type { ProvingMode } from '../miden/proving/policy.ts';
 import { createReadDeadline, whileActive } from '../lifetime.ts';
 import { assetReads, type AssetReader, type FungibleAssetsPermission } from './assets.ts';
@@ -5,12 +7,14 @@ import { AccountConflictError } from '../miden/errors.ts';
 import { notify } from '../notifications.ts';
 import { checkoutOrders } from './checkout.ts';
 import type { CheckoutOptions } from './permissions.ts';
-import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentReply,
+import { PAYMENT_REQUEST_TIMEOUT, PaymentHostError, canonicalFeatures, paymentDisconnect, paymentError, paymentOrigin, paymentProtocol, paymentReply, sessionScope,
   privateAckReply, privateFileReply, publicOutputReply, readPaymentRequest, type GrantedFeatures, type PaymentRequestFrame, type PaymentRequestStatus } from './protocol.ts';
 
 type FrameOptions = {
   frame: HTMLIFrameElement;
   expectedOrigin: string;
+  /** A grant predating explicit network selection can authorize Testnet only. */
+  network?: MidenNetworkName;
   signal: AbortSignal;
   onClose?: () => void;
 };
@@ -21,7 +25,7 @@ export type PaymentFrameOptions<Mode extends ProvingMode = 'remote'> = FrameOpti
 };
 /** Authorize only consented fungible reads without granting access to any checkout orders. */
 export type FungibleAssetsFrameOptions = FrameOptions & {
-  session: Pick<CheckoutOptions['session'], 'address' | 'id' | 'signal'> & { getFungibleBalances: AssetReader };
+  session: Pick<CheckoutOptions['session'], 'address' | 'id' | 'network' | 'genesisCommitment' | 'signal'> & { getFungibleBalances: AssetReader };
   fungibleAssets: FungibleAssetsPermission;
   journal?: never;
   reviewRequest?: never;
@@ -35,15 +39,23 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
 export function attachPaymentFrame(options: FungibleAssetsFrameOptions): () => void;
 export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode> | FungibleAssetsFrameOptions): () => void;
 export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options: PaymentFrameOptions<Mode> | FungibleAssetsFrameOptions): () => void {
-  const { frame, expectedOrigin, session, signal: hostSignal, onClose } = options;
+  const { frame, expectedOrigin, network = 'testnet', session, signal: hostSignal, onClose } = options;
   const origin = paymentOrigin(expectedOrigin);
   const peer = frame.contentWindow;
   if (!peer || !frame.isConnected || frame.ownerDocument.defaultView !== window || window.top !== window ||
       origin === window.location.origin) throw new PaymentHostError('invalid_request');
   const lifetime = new AbortController();
   const selectedSession = session.signal, selectedId = session.id, selectedAddress = session.address;
+  const selectedNetwork = session.network, genesisCommitment = session.genesisCommitment;
+  const tokenId = 'tokenId' in session ? session.tokenId : undefined;
+  const scope = sessionScope({ network: selectedNetwork, genesisCommitment });
+  const protocol = paymentProtocol(network);
+  if (scope.network !== network || accountIdHex(selectedAddress, network) !== selectedId) {
+    throw new PaymentHostError('invalid_request');
+  }
   function selected() {
-    return session.id === selectedId && session.address === selectedAddress && session.signal === selectedSession;
+    return session.network === selectedNetwork && session.genesisCommitment === genesisCommitment &&
+      ('tokenId' in session ? session.tokenId : undefined) === tokenId && session.id === selectedId && session.address === selectedAddress && session.signal === selectedSession;
   }
   const signal = AbortSignal.any([hostSignal, selectedSession, lifetime.signal]);
   signal.throwIfAborted();
@@ -57,7 +69,7 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
   let declinedUnpinned = false;
   const orders = options.journal && checkoutOrders(options, origin, signal, check);
   const permission = options.fungibleAssets;
-  const balances = assetReads(Object.freeze({ origin, accountId: selectedId, address: selectedAddress, network: 'testnet' }),
+  const balances = assetReads(Object.freeze({ origin, accountId: selectedId, address: selectedAddress, ...scope }),
     permission, permission && session.getFungibleBalances?.bind(session), selectedSession, signal, check);
   const supported = { privateSwapFill: orders?.supportsSwap, privateP2idClaim: orders?.supportsPrivateClaim,
     privateP2idSend: orders?.supportsPrivateSend, publicPaymentOutput: orders?.supportsPublicPaymentOutput, fungibleAssets: () => balances.enabled };
@@ -72,7 +84,7 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
     signal.removeEventListener('abort', close);
     observer.disconnect();
     lifetime.abort();
-    try { if (connection) peer?.postMessage(paymentDisconnect(connection.nonce, connection.version), origin); }
+    try { if (connection) peer?.postMessage(paymentDisconnect(connection.nonce, connection.version, protocol), origin); }
     finally { if (onClose) notify(onClose); }
   }
   function check() {
@@ -170,6 +182,10 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
     if (!selected()) { close(); return; }
     const message = readPaymentRequest(event.data);
     if (!message) return;
+    if (message.protocol !== protocol) {
+      if (message.method === 'connect') peer?.postMessage(paymentError(message, 'denied'), origin);
+      return;
+    }
     if (message.method === 'connect') {
       if (message.version === 1 && !orders) { peer?.postMessage(paymentError(message, 'denied'), origin); return; }
       if (connection && (message.nonce !== connection.nonce || message.version !== connection.version)) return;
@@ -188,7 +204,7 @@ export function attachPaymentFrame<Mode extends ProvingMode = 'remote'>(options:
         return;
       }
       connection = { nonce: message.nonce, version: message.version, features, expectedRecipientId: pin };
-      const account = { network: 'testnet', address: selectedAddress } as const;
+      const account = { ...scope, address: selectedAddress } as const;
       peer?.postMessage(paymentReply(message, features ? { ...account, features, ...(pin !== undefined && { expectedRecipientId: pin }) } : account), origin);
     } else if (connection?.nonce === message.nonce && connection.version === message.version) {
       if (message.method === 'requestAssets') {

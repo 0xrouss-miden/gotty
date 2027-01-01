@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { MidenSession, OperationHandle, OperationStatus, ProvingMode, Receipt } from '@gotty/miden';
+import type { MidenSession, OperationHandle, OperationStatus, ProvingMode } from '@gotty/miden';
 import { pastApprovalWindow } from '../../../examples/shared/ApprovalWindow.tsx';
 import { CandidateRecovery } from '../../../examples/shared/CandidateRecovery.tsx';
 import { DownloadOperationHandle } from '../../../examples/shared/DownloadOperationHandle.tsx';
-import { isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
+import { type IncludedReceipt, isIncludedReceipt, parseOperationHandle } from '@gotty/miden/operations';
 import { operationKey, operationPrefix } from '../operation-store.ts';
 import { explorerUrl } from '../config.ts';
 
 type Row = { operation: OperationHandle; result: OperationStatus };
 
-async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal, included: Map<string, Required<Receipt>>) {
+async function checkSaved(wallet: MidenSession<ProvingMode>, signal: AbortSignal, included: Map<string, IncludedReceipt>) {
   const proposals = new Map<string, OperationHandle[]>();
   let incomplete = false;
   for (const key of Object.keys(localStorage)) {
@@ -60,7 +60,7 @@ type Journal = Awaited<ReturnType<typeof checkSaved>>;
 // Recheck when the account settles, without querying every operation on each block.
 export function useSavedOperations(wallet: MidenSession<ProvingMode> | undefined, busy: boolean, pending?: boolean) {
   const [read, setRead] = useState<{ signal: AbortSignal; journal: Journal }>();
-  const included = useMemo(() => new Map<string, Required<Receipt>>(), [wallet]);
+  const included = useMemo(() => new Map<string, IncludedReceipt>(), [wallet]);
   useEffect(() => {
     if (!wallet) { setRead(undefined); return; }
     if (busy) return;

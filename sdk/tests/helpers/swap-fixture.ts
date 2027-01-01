@@ -1,3 +1,4 @@
+import { mockDeployment } from './network.ts';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import {
@@ -33,13 +34,13 @@ export async function createSwapChain(t: TestContext) {
   const options = { accountId, approvalExpirationDelta: 40 };
 
   // Both approvals belong to this in-memory chain. Rebuild with the salt and block of the reviewed summary.
-  async function consume(client: MidenClient, note: Note, check?: (summary: TransactionSummary) => void) {
+  async function consume(client: MidenClient, note: Note, check?: (summary: TransactionSummary) => void, operator = guardian) {
     const { request, salt } = await buildConsumeNotesTransactionRequestFromNotes(client, [note], options);
     const summary = await executeForSummaryAtTip(client, accountId, request);
     check?.(TransactionSummary.deserialize(summary.serialize()));
     const commitment = summary.toCommitment();
     const advice = new AdviceMap();
-    for (const key of [owner, guardian]) {
+    for (const key of [owner, operator]) {
       const index = Poseidon2.hashElements(new FeltArray([...key.publicKey().toCommitment().toFelts(), ...commitment.toFelts()]));
       advice.insert(index, new FeltArray(key.sign(commitment).toPreparedSignature(commitment)));
     }
@@ -79,14 +80,15 @@ export async function createSwapChain(t: TestContext) {
   assert.equal(otherProof.location().blockNum(), header.blockNum());
   assert.notEqual(otherProof.location().blockNoteTreeIndex(), proof.location().blockNoteTreeIndex());
   const rpcNote = new FetchedNote(note.id(), note.metadata(), proof);
-  const network = { guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
+  const network = { guardianCommitment: guardian.publicKey().toCommitment().toHex(), guardianUrl: 'https://guardian.invalid', rpcUrl: 'https://rpc.invalid',
     proverUrl: 'https://prover.invalid', tokenId: pay.faucetId };
-  const services = { ...network, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
+  const services = { ...network, network: 'testnet' as const, prover: { url: network.proverUrl, receives: 'transaction-witness' as const } };
   async function openDevice(source: MidenClient, file: AccountFile) {
     const client = await MidenClient.createMock({ serializedMockChain: Uint8Array.from(await source.serializeMockChain()) });
     t.after(() => client[Symbol.asyncDispose]());
     await client.syncChain();
     await client.accounts.import({ file });
+    mockDeployment(t, client);
     return client;
   }
   const accountFile = await chain.accounts.export(taker.id());

@@ -1,5 +1,6 @@
 import { AccountId, TransactionSummary, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type DeltaObject, type DeltaStatus, type GuardianHttpClient } from '@openzeppelin/guardian-client';
+import { recordScope } from '../deployment.ts';
 import { PilotError } from '../errors.ts';
 import { matchesSerializedBytes, withNativeHandles } from '../native-handles.ts';
 import { inOperationWindow, isBlock } from './handle.ts';
@@ -49,7 +50,7 @@ export async function rpcTip(rpc: Pick<RpcClient, 'getBlockHeaderByNumber'>): Pr
 }
 
 /** An invalid response cannot prove absence, even if none of its rows match. */
-async function scanOperation(
+export async function scanOperation(
   rpc: RpcClient, operation: OperationHandle, from: number, tip: number,
 ): Promise<ChainEvidence | undefined> {
   if (!isBlock(tip)) return;
@@ -130,11 +131,11 @@ export function resolveOperation(
   if (boundToProposal && chain && inOperationWindow(handle, chain.block) &&
       (reference === undefined || chain.block > reference) &&
       (!delta?.signedWindow || inOperationWindow(delta.signedWindow, chain.block))) {
-    return { status: 'confirmed', receipt: { proposalId: handle.proposalId, txId: handle.txId, block: chain.block } };
+    return { status: 'confirmed', receipt: { ...recordScope(handle.network), proposalId: handle.proposalId, txId: handle.txId, block: chain.block } };
   }
   if (same && delta?.status === 'canonical') {
     // A competing executor may have landed the same proposal with another transaction ID.
-    return { status: 'confirmed', receipt: { proposalId: handle.proposalId } };
+    return { status: 'confirmed', receipt: { ...recordScope(handle.network), proposalId: handle.proposalId } };
   }
   if (same && (delta?.status === 'candidate' || delta?.status === 'retained' || delta?.status === 'pending')) {
     return { status: 'pending' };

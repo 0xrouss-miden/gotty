@@ -6,7 +6,7 @@ import { readMakerApproval, type ReviewedProposal } from './local.ts';
 import type { Preparation } from './preparation.ts';
 
 export function readCreationApproval(io: Preparation, saved: OperationHandle): OperationHandle {
-  const operation = readOperationHandle(saved, io.id, io.accountState.guardianCommitment);
+  const operation = readOperationHandle(saved, io.id, io.accountState.guardianCommitment, io.config.network);
   // Some status handles omit the height. A creation backup always captured it before the first signature.
   if (operation.approvalExpiresAt === undefined || operation.txId !== undefined) {
     throw new PilotError('Check the saved operation first. To restore a signature, use its original handle with the approval expiry and no transaction ID.');

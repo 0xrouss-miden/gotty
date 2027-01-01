@@ -1,6 +1,6 @@
 import { BridgeError, directArc, fundingProvider, fundingRoute, type ProviderStatus } from '@gotty/bridge';
-import type { HistoryEntry, MidenSession, ProvingMode, Receipt } from '@gotty/miden';
-import { isIncludedReceipt } from '@gotty/miden/operations';
+import type { HistoryEntry, MidenSession, ProvingMode } from '@gotty/miden';
+import { type IncludedReceipt, isIncludedReceipt } from '@gotty/miden/operations';
 import type { Hex } from 'viem';
 import { midenConfig } from '../config.ts';
 import { savedExecution } from '../operation-store.ts';
@@ -17,7 +17,7 @@ export const providerFor = (id: string, discoverArcDeposits = true) =>
 
 export type FundingStatus = TransferSnapshot & Omit<ProviderStatus, 'step' | 'transfer'> & {
   step: ProviderStatus['step'] | 'unverified' | 'claiming' | 'claimed' | 'retryClaim' | 'inHistory';
-  receipt?: Required<Receipt>;
+  receipt?: IncludedReceipt;
 };
 
 function matchesClaim(entry: HistoryEntry, { transfer, noteId }: Pick<ProviderStatus, 'transfer' | 'noteId'>) {

@@ -1,3 +1,4 @@
+import type { MidenNetworkName, NetworkScope } from '../miden/deployment.ts';
 import type { MidenSendTransaction, MidenTransaction, TransactionType } from '@miden-sdk/miden-wallet-adapter-base';
 import type {
   ConnectedPaymentHost, FungibleAssetHostConnection, PrivateClaimHostConnection, PrivateSendHostConnection,
@@ -11,21 +12,23 @@ export type SendTransaction<V extends 'public' | 'private'> = {
 };
 export type GottyPaymentTransaction = SendTransaction<'public'>;
 export type GottyPrivatePaymentTransaction = SendTransaction<'private'>;
-export type GottyPaymentInvoice = Readonly<{ requestId: string; transaction: MidenTransaction }>;
-export type FindInvoice = (txHash: string, payer: string, signal: AbortSignal) =>
+export type GottyPaymentInvoice = (NetworkScope | { readonly network?: undefined; readonly genesisCommitment?: never }) & Readonly<{ requestId: string; transaction: MidenTransaction }>;
+export type FindInvoice = (txHash: string, payer: string, signal: AbortSignal, scope: NetworkScope) =>
   GottyPaymentInvoice | undefined | Promise<GottyPaymentInvoice | undefined>;
 /** The app's payout locator. Account and faucet IDs use canonical hex and the amount is in base units. */
 export type GottyPrivateClaim = Readonly<{ accountId: string; noteId: string; faucetId: string; amount: number }>;
-export type ReserveClaim = (claim: GottyPrivateClaim, signal: AbortSignal) => string | Promise<string>;
-export type ReservePrivatePayment = (transaction: GottyPrivatePaymentTransaction, signal: AbortSignal) => string | Promise<string>;
+export type ReserveClaim = (claim: GottyPrivateClaim, signal: AbortSignal, scope: NetworkScope) => string | Promise<string>;
+export type ReservePrivatePayment = (transaction: GottyPrivatePaymentTransaction, signal: AbortSignal, scope: NetworkScope) => string | Promise<string>;
 export type AdapterConnection = ConnectedPaymentHost & Partial<Pick<PublicPaymentOutputHostConnection, 'getPublicPaymentOutput'>> &
   Partial<Pick<PrivateClaimHostConnection, 'requestPrivateClaim'>> &
   Partial<Pick<PrivateSendHostConnection, 'requestPrivatePayment' | 'receivePrivatePayment'>> &
   Partial<Pick<FungibleAssetHostConnection, 'requestAssets'>>;
 export type GottyWalletAdapterOptions = {
   hostOrigin: string;
+  /** A new network requires a new adapter, connection and grant. Defaults to Testnet. */
+  network?: MidenNetworkName;
   /** Persist or recover this invoice's ID before returning it. Distinct purchases can have identical terms. */
-  getRequestId(transaction: GottyPaymentTransaction, signal: AbortSignal): string | Promise<string>;
+  getRequestId(transaction: GottyPaymentTransaction, signal: AbortSignal, scope: NetworkScope): string | Promise<string>;
   /** Offer waitForTransaction for this merchant's public invoices, including after reload. */
   publicPaymentOutput?: { findInvoice: FindInvoice };
   /** Offer requestConsume for a private P2ID payout supplied by the app. Persist its own request ID before returning. */
@@ -38,6 +41,8 @@ export type GottyWalletAdapterOptions = {
 /** Select just the official requestAssets method, without enabling payment or invoice methods. */
 export type GottyAssetAdapterOptions = {
   hostOrigin: string;
+  /** A new network requires a new adapter, connection and grant. Defaults to Testnet. */
+  network?: MidenNetworkName;
   fungibleAssets: true;
   getRequestId?: never;
   publicPaymentOutput?: never;

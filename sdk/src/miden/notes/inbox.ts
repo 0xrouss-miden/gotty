@@ -1,3 +1,4 @@
+import type { SavedNetwork } from '../deployment.ts';
 import type { MidenSession } from '../../index.ts';
 import { sessionSignal } from '../../lifetime.ts';
 import type { FungibleAmount, NonFungibleAsset } from '../account/types.ts';
@@ -5,7 +6,7 @@ import { PilotError } from '../errors.ts';
 import type { ProvingMode } from '../proving/policy.ts';
 
 /** A private P2ID in this account's store. Keep noteBytes confidential. */
-export type PrivateInboxNote = Readonly<{
+export type PrivateInboxNote = SavedNetwork & Readonly<{
   noteId: string;
   senderId: string;
   recipientId: string;

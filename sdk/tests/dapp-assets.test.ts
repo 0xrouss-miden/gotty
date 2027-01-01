@@ -191,7 +191,7 @@ test('a balances-only host rejects invoice reads, serializes consent and never r
   assert.deepEqual(await second.received, { ...second.header, type: 'error', code: 'busy' });
   decision.resolve(true);
   assert.deepEqual(await first.received, { ...fields, type: 'result', result: [asset] });
-  assert.equal(accountIdHex(asset.faucetId), '0x4cbdcaffe75f0a317482224dae6436');
+  assert.equal(accountIdHex(asset.faucetId, 'testnet'), '0x4cbdcaffe75f0a317482224dae6436');
   assert.deepEqual(await frame.request(1, fields).received, { ...fields, type: 'error', code: 'unavailable' });
   assert.equal(confirm.mock.callCount(), 1);
   assert.equal(read.mock.callCount(), 1);

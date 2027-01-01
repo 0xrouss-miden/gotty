@@ -1,6 +1,8 @@
 import type {
   OperationUpdate, PrivateClaimReview, PrivateNoteDisclosure, ProvingMode, Review, SwapAsset, SwapFillReview,
 } from '../index.ts';
+import { matchesRecordScope, type NetworkScope, type SavedNetwork } from '../miden/deployment.ts';
+import { matchesDeployment } from '../miden/operation-recovery/deployment.ts';
 import { PilotError, PrivateClaimUnavailableError } from '../miden/errors.ts';
 import { inOperationWindow, sameReviewedOperation } from '../miden/operation-recovery/handle.ts';
 import { notify } from '../notifications.ts';
@@ -10,9 +12,9 @@ import { checkPrivatePayment, privateDelivery, privateSendFingerprint, type Priv
 import { UnavailableReservation } from './journal.ts';
 import { createOrders, privateIntents, reservation } from './orders.ts';
 import { copySavedPrivatePayment, samePrivatePayment, type SavedPrivatePayment } from './outbox.ts';
-import { paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
+import { intentDomain, paymentFingerprint, readDappPayment, readDappPrivatePayment, requestFingerprint } from './payment.ts';
 import type { CheckoutOptions, Confirm } from './permissions.ts';
-import { PaymentHostError, isWordId, type PublicOutputResult } from './protocol.ts';
+import { PaymentHostError, isWordId, sessionScope, type PublicOutputResult } from './protocol.ts';
 import { copyPrivateConsume } from './swap.ts';
 
 const invalid = () => new PaymentHostError('invalid_request');
@@ -21,6 +23,12 @@ const sameAsset = (a: SwapAsset, b: SwapAsset) => a.amount === b.amount && a.fau
 /** Match a frame request to a prepared review before asking the host to approve it. */
 export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOptions<Mode>, origin: string, signal: AbortSignal, check: () => void) {
   const { session, journal, reviewRequest, confirmPayment, confirmApprovalRetry } = options;
+  const scope = sessionScope(session);
+  const { network } = scope;
+  async function loadAccountId() {
+    const { assetId } = await import('../miden/address.ts');
+    return (input: string) => assetId(input, network);
+  }
   const reportFailure = options.onPreparationError?.bind(options);
   function preparationFailed(error: unknown): never {
     check();
@@ -43,11 +51,11 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
   async function publicOrder(requestId: string, transaction: unknown, checkActive = check) {
     const intent = readDappPayment(transaction, session);
     if (!intent) throw invalid();
-    const { accountId } = await import('../miden/address.ts');
+    const accountId = await loadAccountId();
     checkActive();
     try { intent.to = accountId(intent.to); intent.faucetId = accountId(intent.faucetId); }
     catch { throw invalid(); }
-    const fingerprint = await paymentFingerprint(intent);
+    const fingerprint = await paymentFingerprint(intent, network);
     checkActive();
     return { intent, accountId, order: { key: orders.keyFor(requestId), fingerprint } };
   }
@@ -55,7 +63,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
   async function requestPayment(requestId: string, transaction: unknown) {
     const { intent, order, accountId } = await publicOrder(requestId, transaction);
     return orders.place(order, async () => {
-      const inspect = await withHostDecision(sessionLifetime, signal, () => reviewRequest(Object.freeze({ origin, requestId, sender: session.id,
+      const inspect = await withHostDecision(sessionLifetime, signal, () => reviewRequest(Object.freeze({ ...scope, origin, requestId, sender: session.id,
         recipient: intent.to, faucetId: intent.faucetId, amount: intent.amount }), signal));
       check();
       if (inspect !== true) return orders.deny(order);
@@ -89,7 +97,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
       // A shared outbox may already identify this invoice as private even without a journal row.
       if (delivery.observedPayment(requestId)) return;
       const op = row?.operation;
-      if (!op || row.denied || row.fingerprint !== order.fingerprint || op.version !== 1 || op.network !== order.key.network ||
+      if (!op || row.denied || row.fingerprint !== order.fingerprint || !matchesDeployment(op, network) ||
           op.accountId !== order.key.accountId || op.txId !== txId || op.txExpiresAt === undefined ||
           !Number.isInteger(op.txExpiresAt) || op.txExpiresAt < op.scanFrom || op.txExpiresAt > 0xffffffff) return;
       return Object.freeze({ ...op, txExpiresAt: op.txExpiresAt });
@@ -102,7 +110,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
     checkRead();
     if (output === null) return null;
     const { txId: verifiedId, block, noteId, bytes } = output;
-    if (verifiedId !== txId || !isWordId(noteId) || !inOperationWindow(operation, block) ||
+    if (!matchesRecordScope(output, network) || verifiedId !== txId || !isWordId(noteId) || !inOperationWindow(operation, block) ||
         !(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 64 * 1024) throw new PaymentHostError('unavailable');
     const noteBytes = btoa(Array.from(new Uint8Array(bytes), byte => String.fromCharCode(byte)).join(''));
     // Another tab can replace or delete the original reservation while Guardian and the node are being read.
@@ -128,13 +136,13 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
 
   function matchesPrivateRecipient(expected: string): boolean {
     if (!send) return false;
-    try { return accountIdHex(send.recipientId) === expected; } catch { return false; }
+    try { return accountIdHex(send.recipientId, network) === expected; } catch { return false; }
   }
 
   async function privateOrder(requestId: string, feature: keyof typeof privateIntents, transaction: unknown) {
-    const payload = copyPrivateConsume(transaction)?.payload;
+    const payload = copyPrivateConsume(transaction, network)?.payload;
     if (!payload) throw invalid();
-    const { accountId } = await import('../miden/address.ts');
+    const accountId = await loadAccountId();
     check();
     const { faucetId, amount, noteId, noteBytes } = payload;
     let issuer = faucetId, invalidIssuer = false;
@@ -144,22 +152,22 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
       if (feature !== 'privateP2idClaim') throw invalid();
       invalidIssuer = true;
     }
-    const identity = [privateIntents[feature], noteId, issuer, String(amount), noteBytes];
+    const identity = [intentDomain(network, privateIntents[feature]), noteId, issuer, String(amount), noteBytes];
     if (invalidIssuer) identity.unshift('invalid-faucet');
     const fingerprint = feature + ':' + await requestFingerprint(identity);
     return { order: { key: orders.keyFor(requestId), fingerprint }, issuer, invalidIssuer, amount: BigInt(amount), noteId, noteBytes, accountId };
   }
 
-  function disclosure<T>(requestId: string, ask: Confirm<{ origin: string; requestId: string; disclosure: T }>, matches: (info: T) => boolean) {
+  function disclosure<T extends SavedNetwork>(requestId: string, ask: Confirm<NetworkScope & { origin: string; requestId: string; disclosure: T }>, matches: (info: T) => boolean) {
     let asked = false, allowed: boolean | undefined;
     return {
       get allowed() { return allowed; },
       async confirm(info: T, preparation: AbortSignal) {
         check();
-        if (asked || !matches(info)) throw invalid();
+        if (asked || !matchesRecordScope(info, network) || !matches(info)) throw invalid();
         asked = true;
         const lifetime = AbortSignal.any([preparation, signal]);
-        allowed = (await withHostDecision(sessionLifetime, lifetime, () => ask(Object.freeze({ origin, requestId, disclosure: info }), lifetime))) === true;
+        allowed = (await withHostDecision(sessionLifetime, lifetime, () => ask(Object.freeze({ ...scope, origin, requestId, disclosure: info }), lifetime))) === true;
         return allowed;
       },
     };
@@ -173,7 +181,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
       check();
       const bytes = Uint8Array.from(atob(noteBytes), c => c.charCodeAt(0));
       let terms: ReturnType<typeof inspectCheckoutSwap>;
-      try { terms = inspectCheckoutSwap(bytes, noteId, session.id); } catch { throw invalid(); }
+      try { terms = inspectCheckoutSwap(bytes, noteId, session.id, network); } catch { throw invalid(); }
       if (!sameAsset(terms.receive, { faucetId: issuer, amount })) throw invalid();
       const consent = disclosure(requestId, swap.confirmDisclosure, info => info.action === 'swap-fill' && info.noteId === noteId &&
         info.accountId === session.id && sameAsset(terms.pay, info.pay) && sameAsset(terms.receive, info.receive));
@@ -251,7 +259,7 @@ export function checkoutOrders<Mode extends ProvingMode>(options: CheckoutOption
     if (!send || !supportsPrivateSend()) throw new PaymentHostError('unsupported_feature');
     const intent = readDappPrivatePayment(transaction, session);
     if (!intent) throw invalid();
-    const { accountId } = await import('../miden/address.ts');
+    const accountId = await loadAccountId();
     let recipient: string, issuer: string;
     try {
       recipient = accountId(intent.to);

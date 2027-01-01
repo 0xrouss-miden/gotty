@@ -12,6 +12,7 @@ import { hasSpend } from '../notes/spend.ts';
 import { notify } from '../../notifications.ts';
 import { sameReviewedOperation } from '../operation-recovery/handle.ts';
 import { inspectOperation, rpcTip } from '../operation-recovery/chain.ts';
+import { recordScope } from '../deployment.ts';
 import { isSubmissionOutcomeUnknown } from './submission-error.ts';
 import { privateSendReceipt, type readPrivateSendFile } from '../operation-recovery/private-receipt.ts';
 import type { ProverDisclosure, ProvingMode } from '../proving/policy.ts';
@@ -19,6 +20,7 @@ import type { Progress, Snapshot } from '../account/types.ts';
 import type { OperationHandle, OperationStatus, OperationUpdate, PrivateSendReceipt, Receipt } from '../operation-recovery/types.ts';
 
 type TransactionServices = {
+  verifyNetwork: (signal: AbortSignal) => Promise<string>;
   client: Pick<MidenClient, 'transactions' | 'getSyncHeight' | 'notes'>;
   guardian: GuardianHttpClient;
   rpc: RpcClient;
@@ -40,7 +42,7 @@ type ApprovedOperation = {
 type Phase =
   | { kind: 'preparing' }
   | { kind: 'executed'; execution: TransactionExecution; eligible: boolean; checkpoint?: OperationHandle }
-  | { kind: 'tracking' }
+  | { kind: 'tracking' | 'input-consumed' }
   | { kind: 'uncertain'; proof: TransactionProof; txId: string; txExpiresAt: number; eligible: boolean };
 
 type Attempt = ApprovedOperation & { scanFrom: number; phase: Phase };
@@ -49,6 +51,13 @@ type State =
   | { kind: 'pending'; attempt: Attempt }
   | { kind: 'confirmed'; receipt: Receipt }
   | { kind: 'expired' };
+
+// A proof survives only an ambiguous first delivery while the exact transaction is still eligible for recovery.
+function trackOnly(attempt: Attempt, kind: 'tracking' | 'input-consumed' = 'tracking') {
+  const { phase } = attempt;
+  attempt.phase = { kind };
+  if (phase.kind === 'uncertain') phase.proof.proof.free?.();
+}
 
 /** Owns the attempt and its outcome. The session serializes all calls on its account observer. */
 export class TransactionLifecycle {
@@ -65,7 +74,13 @@ export class TransactionLifecycle {
 
   get pending(): boolean { return this.#state.kind === 'pending'; }
 
-  close(): void { this.#state = { kind: 'idle' }; }
+  #finish(state: Exclude<State, { kind: 'pending' }>) {
+    const attempt = this.#attempt;
+    this.#state = state;
+    if (attempt?.phase.kind === 'uncertain') trackOnly(attempt);
+  }
+
+  close(): void { this.#finish({ kind: 'idle' }); }
 
   snapshot(): Pick<Snapshot, 'receipt' | 'expired' | 'retryProof' | 'retrySubmission'> {
     const phase = this.#attempt?.phase;
@@ -146,40 +161,59 @@ export class TransactionLifecycle {
     if (verify) await whileActive(signal, () => verify(phase.checkpoint ?? attempt.operation, signal));
     check();
     const prover = this.#io.prover;
+    if (prover.mode !== 'local') await this.#io.verifyNetwork(signal);
+    check();
     const proof = prover.mode === 'local'
       ? await proveLocally(execution, signal, worker)
       : await execution.prove({ prover: TransactionProver.newRemoteProver(prover.url, 35_000n) });
-    check();
-    const txId = withNativeHandles(own => own(execution.id).toHex());
-    // The local worker checks this before returning. Bind remote results before saving an execution or submitting it.
-    if (prover.mode !== 'local' && withNativeHandles(own => own(proof.proof.id()).toHex()) !== txId) {
+    let txId: string, expiration: number;
+    try {
+      check();
+      txId = withNativeHandles(own => own(execution.id).toHex());
+      // The local worker checks this before returning. Bind remote results before saving or submitting.
+      if (prover.mode !== 'local' && withNativeHandles(own => own(proof.proof.id()).toHex()) !== txId) {
+        throw new PilotError('The proof does not match the reviewed execution.');
+      }
+      expiration = proof.proof.expirationBlockNumber();
+      const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
+      await this.saveOperation(operation, signal);
+      phase.checkpoint = operation;
+      check();
+      if (checkInput) await checkInput(signal);
+      check();
+      const ready = async () => {
+        if (verify) await whileActive(signal, () => verify(operation, signal));
+        check();
+        await this.#io.verifyNetwork(signal);
+        check();
+        if (await rpcTip(this.#io.rpc) >= expiration) throw new PilotError('The proof expired before submission.');
+        check();
+      };
+      // A height read can outlive the order. The final host read can also outlive the proof.
+      await ready();
+      check();
+      notify(() => progress('submitting'));
+      if (verify) await ready();
+      check();
+      attempt.operation = operation;
+    } catch (error) {
+      // Retain the execution for a possible retry, never a proof that did not cross dispatch.
       proof.proof.free?.();
-      throw new PilotError('The proof does not match the reviewed execution.');
+      throw error;
     }
-    const expiration = proof.proof.expirationBlockNumber();
-    const operation = Object.freeze({ ...attempt.operation, txId, txExpiresAt: expiration });
-    await this.saveOperation(operation, signal);
-    phase.checkpoint = operation;
-    check();
-    // Both the store and the input lookup can outlast the proof or the reservation.
-    if (checkInput) await checkInput(signal);
-    check();
-    if (verify) await whileActive(signal, () => verify(operation, signal));
-    check();
-    if (await rpcTip(this.#io.rpc) >= expiration) throw new PilotError('The proof expired before submission.');
-    check();
-    notify(() => progress('submitting'));
-    if (verify) await whileActive(signal, () => verify(operation, signal));
-    check();
-    attempt.operation = operation;
     // From this point on, a local exception cannot establish that the payment failed.
     attempt.phase = { kind: 'tracking' };
-    const submission = await proof.submit().catch((error: unknown) => {
+    let submission;
+    try {
+      submission = await proof.submit();
+    } catch (error) {
       if (this.#attempt === attempt && !signal.aborted && isSubmissionOutcomeUnknown(error, txId)) {
         attempt.phase = { kind: 'uncertain', proof, txId, txExpiresAt: expiration, eligible: false };
       }
       throw error;
-    });
+    } finally {
+      if (attempt.phase.kind !== 'uncertain') proof.proof.free?.();
+    }
     await submission.apply();
     this.#io.check();
     notify(() => progress('confirming'));
@@ -207,7 +241,7 @@ export class TransactionLifecycle {
       const tip = await rpcTip(this.#io.rpc);
       check();
       if (tip >= submission.txExpiresAt) {
-        attempt.phase = { kind: 'tracking' };
+        trackOnly(attempt);
         throw new PilotError('The original proof expired. Check the transaction status.');
       }
       if (tip < attempt.scanFrom - 1) {
@@ -217,6 +251,8 @@ export class TransactionLifecycle {
       return tip;
     };
     // Re-read the complete inclusion window. A restored handle alone never carries a proof.
+    await this.#io.verifyNetwork(active);
+    check();
     await sync('full');
     requireEligible();
     const tip = await checkTip();
@@ -241,23 +277,31 @@ export class TransactionLifecycle {
     check();
     notify(() => progress('submitting'));
     if (verify) await whileActive(active, () => verify(attempt.operation, active));
-    check();
+    requireEligible();
+    // Reconciliation and the last reservation read can both span a service change or expiry.
+    await this.#io.verifyNetwork(active);
+    requireEligible();
+    await checkTip();
+    requireEligible();
     // Spend the single retry before crossing the network, including if its acknowledgement is lost.
     attempt.phase = { kind: 'tracking' };
     // Either delivery may be indexed later. Keep the original window for the next receipt read.
     attempt.scanFrom = attempt.operation.scanFrom;
-    const accepted = await submission.proof.submit();
+    const { proof } = submission;
+    const accepted = await proof.submit().finally(() => proof.proof.free?.());
     this.#io.check();
     await accepted.apply();
     this.#io.check();
     notify(() => progress('confirming'));
   }
 
-  async #inputAvailable(attempt: Attempt) {
-    if (!attempt.inputNoteId) return true;
+  async #inputStatus(attempt: Attempt) {
+    if (!attempt.inputNoteId) return 'available';
     const note = await this.#io.client.notes.get(attempt.inputNoteId);
-    try { return Boolean(note?.isAuthenticated() && !note.isConsumed()); }
-    finally { note?.free?.(); }
+    try {
+      if (note?.isConsumed()) return 'consumed';
+      return note?.isAuthenticated() ? 'available' : 'unknown';
+    } finally { note?.free?.(); }
   }
 
   // A different account may have consumed this note above the local store's sync height.
@@ -265,7 +309,7 @@ export class TransactionLifecycle {
     if (!attempt.inputNoteId) return;
     this.#io.check(signal);
     const consumed = (): never => {
-      attempt.phase = { kind: 'tracking' };
+      trackOnly(attempt, 'input-consumed');
       throw new PilotError('The input note was already consumed. Check the transaction status.');
     };
     const note = await this.#io.client.notes.get(attempt.inputNoteId);
@@ -289,7 +333,7 @@ export class TransactionLifecycle {
     const active = attempt.operation;
     if (!sameReviewedOperation(active, operation) || active.proposalId !== receipt.proposalId ||
         active.txId !== operation.txId || active.txExpiresAt !== operation.txExpiresAt) return;
-    this.#state = { kind: 'confirmed', receipt: { ...receipt } };
+    this.#finish({ kind: 'confirmed', receipt: { ...receipt, ...recordScope(operation.network) } });
   }
 
   async reconcile(canonical: { nonce: number; commitment: string }, localCommitment: string | undefined, forResubmission: boolean): Promise<void> {
@@ -300,9 +344,12 @@ export class TransactionLifecycle {
     const tip = forResubmission ? await rpcTip(this.#io.rpc) : localTip;
     const operation = attempt.operation;
     const previouslyScanned = attempt.scanFrom - 1;
-    // Only this in-memory attempt observed execution.id directly before submitting.
+    // A spend can precede indexing, including when first observed at expiry. Once the window closes,
+    // a forward cursor can never find an earlier block. Recheck only the original signed window.
+    const full = forResubmission || attempt.phase.kind === 'input-consumed' ||
+      (operation.txExpiresAt !== undefined && tip >= operation.txExpiresAt);
     const { delta, chain, result } = await inspectOperation(
-      operation, this.#io.guardian, this.#io.rpc, forResubmission ? operation.scanFrom : attempt.scanFrom, { tip, canonicalNonce },
+      operation, this.#io.guardian, this.#io.rpc, full ? operation.scanFrom : attempt.scanFrom, { tip, canonicalNonce },
     );
     if (this.#attempt !== attempt) return;
     if (chain && chain.block === undefined) attempt.scanFrom = chain.scannedThrough + 1;
@@ -311,13 +358,13 @@ export class TransactionLifecycle {
       return;
     }
     if (result.status === 'expired' || result.status === 'replaced') {
-      this.#state = result.status === 'expired' ? { kind: 'expired' } : { kind: 'idle' };
+      this.#finish(result.status === 'expired' ? { kind: 'expired' } : { kind: 'idle' });
       return;
     }
     if (!operation.txId && delta !== undefined && (delta?.proposalId !== operation.proposalId || delta.status === 'discarded' ||
         (operation.approvalExpiresAt !== undefined && tip >= operation.approvalExpiresAt))) {
       // This client did not broadcast. Future prepares still check the authoritative queue.
-      this.#state = { kind: 'idle' };
+      this.#finish({ kind: 'idle' });
       return;
     }
 
@@ -328,7 +375,7 @@ export class TransactionLifecycle {
     phase.eligible = false;
     if (phase.kind === 'uncertain') {
       if (tip >= phase.txExpiresAt || localTip >= phase.txExpiresAt) {
-        attempt.phase = { kind: 'tracking' };
+        trackOnly(attempt);
         return;
       }
       if (chain?.scannedThrough !== tip || chain.block !== undefined || tip < Math.max(localTip, operation.scanFrom, previouslyScanned)) return;
@@ -336,6 +383,11 @@ export class TransactionLifecycle {
     if (delta?.proposalId !== operation.proposalId || delta.status !== 'candidate' ||
         canonicalNonce + 1 !== operation.nonce || canonicalWord(canonical.commitment) !== attempt.initialCommitment ||
         localCommitment !== attempt.initialCommitment) return;
-    phase.eligible = await this.#inputAvailable(attempt);
+    const input = await this.#inputStatus(attempt);
+    if (input === 'consumed') {
+      trackOnly(attempt, 'input-consumed');
+      return;
+    }
+    phase.eligible = input === 'available';
   }
 }

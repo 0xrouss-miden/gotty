@@ -208,8 +208,8 @@ export function PaymentCheckout({ session, ethereumAddress, journal, onApprove, 
         setApproval({ ...prompt, decide });
       });
     }
-    function askPayment(step: 'payment' | 'retry', { origin, requestId, review }: PaymentApproval, signal: AbortSignal) {
-      const terms = { origin, requestId, sender: review.operation.accountId, recipient: review.recipient, faucetId: review.faucetId, amount: review.amount };
+    function askPayment(step: 'payment' | 'retry', { review, ...request }: PaymentApproval, signal: AbortSignal) {
+      const terms = { ...request, sender: review.operation.accountId, recipient: review.recipient, faucetId: review.faucetId, amount: review.amount };
       return ask({ step, terms, review }, signal);
     }
     function askSwap(step: 'swapFill' | 'swapRetry', origin: string, requestId: string, review: SwapFillReview, signal: AbortSignal) {

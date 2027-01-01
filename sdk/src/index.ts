@@ -2,7 +2,8 @@ import { bindEvmWallet, walletSelection, type EvmWallet } from './evm.ts';
 import type { ReconnectOptions } from './evm/types.ts';
 import { whileActive } from './lifetime.ts';
 import { PilotError } from './miden/errors.ts';
-import { midenTestnet, snapshotNetwork } from './miden/network.ts';
+import { captureRecovery, copyBackup } from './miden/guardian-switch/input.ts';
+import type { GuardianSwitchInspection, GuardianSwitchRecovery, GuardianSwitchStatus } from './miden/guardian-switch/types.ts';
 import { assertLocalProvingAvailable, readProvingMode, type ProvingMode } from './miden/proving/policy.ts';
 import type { AccountSelection, MidenNetwork, MidenPilotWallet, NoteFaucets, OperationUpdate, Progress } from './miden/index.ts';
 
@@ -13,9 +14,10 @@ export {
 export {
   AccountConflictError, AccountSelectionRequiredError, ApprovalPublicationError, GuardianCompatibilityError,
   GuardianSessionEndedError, GuardianUnavailableError, InsufficientBalanceError, LocalProverUnavailableError, PilotError,
-  PrivateClaimUnavailableError, RecallUnavailableError, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError,
+  PrivateClaimUnavailableError, RecallUnavailableError, ReviewCanceledError, ReviewExpiredError, ReviewPreflightError, RpcUnavailableError,
   SpendingSignatureRejectedError, WalletRequestError,
 } from './miden/errors.ts';
+export { getMidenAsset, type MidenAsset } from './miden/asset-metadata.ts';
 export { formatAmount, parseAmount } from './miden/amount.ts';
 export type { ProvingMode, ProverDisclosure } from './miden/proving/policy.ts';
 export type {
@@ -47,7 +49,12 @@ export type {
   ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './miden/candidate-recovery/index.ts';
 
-export { midenTestnet } from './miden/network.ts';
+export { midenMainnet, midenTestnet } from './miden/profiles.ts';
+export type { MidenNetworkName, NetworkScope } from './miden/network.ts';
+export type {
+  GuardianIdentity, GuardianRegistration, GuardianSwitchCheckpoint, GuardianSwitchInspection, GuardianSwitchOptions,
+  GuardianSwitchRecovery, GuardianSwitchReview, GuardianSwitchStatus, GuardianSwitchSubmission,
+} from './miden/guardian-switch/types.ts';
 export { getPrivateNoteInbox, type PrivateInboxNote } from './miden/notes/inbox.ts';
 
 /** The browser API. Keep provider clients and approval state private to the session. */
@@ -64,12 +71,44 @@ export type MidenSession<Mode extends ProvingMode = 'remote'> = Pick<MidenPilotW
   | 'getPublicPaymentOutput'
   | 'inspectExpiredCandidate' | 'requestCandidateAbandonment' | 'getCandidateAbandonment'
 > & {
+  /** Available on sessions opened with the multi-network SDK. */
+  switchGuardian?: MidenPilotWallet<Mode>['switchGuardian'];
+  /** Omitted only on older Testnet sessions. */
+  readonly network?: import('./miden/network.ts').MidenNetworkName;
+  readonly genesisCommitment?: string;
+  readonly tokenDecimals?: number;
   /** Sessions predating explicit policy selection use the remote default. */
   readonly proving?: Mode;
 };
 
 /** Every session opened by this version exposes its selected policy. */
-type ConnectedSession<Mode extends ProvingMode = 'remote'> = MidenSession<Mode> & Pick<MidenPilotWallet<Mode>, 'proving'>;
+type ConnectedSession<Mode extends ProvingMode = 'remote'> = MidenSession<Mode> & Pick<MidenPilotWallet<Mode>, 'proving' | 'network' | 'genesisCommitment' | 'tokenDecimals' | 'switchGuardian'>;
+
+// Capture the host's getters before the first await. Custom deployment validation loads only on connection.
+async function selectNetwork(input: MidenNetwork) {
+  const { network, genesisCommitment, guardianCommitment, guardianUrl, rpcUrl, proverUrl, tokenId, tokenDecimals, noteTransportUrl } = input;
+  const { snapshotNetwork } = await import('./miden/network.ts');
+  return snapshotNetwork({ network, genesisCommitment, guardianCommitment, guardianUrl, rpcUrl, proverUrl, tokenId, tokenDecimals, noteTransportUrl });
+}
+
+/** Validate the public ECDSA Guardian and synced RPC without selecting a wallet or looking up an account. */
+export async function checkMidenNetwork(network: MidenNetwork, signal: AbortSignal = new AbortController().signal) {
+  signal.throwIfAborted();
+  const config = await selectNetwork(network);
+  signal.throwIfAborted();
+  const { verifyPublicNetwork } = await import('./miden/account/services.ts');
+  return verifyPublicNetwork(config, signal);
+}
+
+/** Check only the original switch transaction and account commitment. No wallet or Guardian session is required. */
+export async function inspectGuardianSwitch({ network, checkpoint, signal = new AbortController().signal }: GuardianSwitchInspection): Promise<GuardianSwitchStatus> {
+  signal.throwIfAborted();
+  const bytes = copyBackup(checkpoint);
+  const config = await selectNetwork(network);
+  signal.throwIfAborted();
+  const { inspectChange } = await import('./miden/guardian-switch/recovery.ts');
+  return inspectChange(config, bytes, signal);
+}
 
 interface MidenConnectionOptions extends AccountSelection {
   /** The wallet the user has already selected in the host application. */
@@ -77,6 +116,8 @@ interface MidenConnectionOptions extends AccountSelection {
   /** Abort on sign-out, wallet switch or teardown. */
   signal: AbortSignal;
   network?: MidenNetwork;
+  /** Ensure the original switched account is opened on the selected Guardian and restore its saved notes. */
+  recoverGuardianSwitch?: GuardianSwitchRecovery;
   /** Opt in after host authentication. Use a stable profile ID and a new session ID per login, never a token. */
   reconnect?: ReconnectOptions;
   /** UI notifications are never awaited. Use the signal to cancel or onOperationUpdate to require a save. */
@@ -89,7 +130,7 @@ interface MidenConnectionOptions extends AccountSelection {
 export type ConnectMidenOptions<Mode extends ProvingMode = 'remote'> = MidenConnectionOptions &
   ('remote' extends Mode ? { proving?: Mode } : { proving: Mode });
 
-/** Open or recover a testnet account using the existing EVM wallet. Call from a user action. */
+/** Open or recover an account on the selected Miden deployment using the existing EVM wallet. Call from a user action. */
 export function connectMiden(options: ConnectMidenOptions): Promise<ConnectedSession>;
 export function connectMiden<Mode extends ProvingMode>(options: ConnectMidenOptions<Mode> & { proving: Mode }): Promise<ConnectedSession<Mode>>;
 export function connectMiden(options: ConnectMidenOptions<ProvingMode>): Promise<ConnectedSession<ProvingMode>>;
@@ -97,21 +138,29 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new PilotError('Supply the Miden connection options.');
   const proving = readProvingMode(options.proving);
   if (proving === 'local') assertLocalProvingAvailable();
-  const { wallet, signal, reconnect: preference, network = midenTestnet, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
-  const config = snapshotNetwork(network);
+  const { wallet, signal, reconnect: preference, network, onProgress, onOperationUpdate, accountId, selectAccount, noteFaucets } = options;
+  const recoverGuardianSwitch = captureRecovery(options.recoverGuardianSwitch);
   const selectedFaucets = typeof noteFaucets === 'string' || noteFaucets === undefined ? noteFaucets : [...noteFaucets];
   signal.throwIfAborted();
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   const selected = walletSelection(wallet);
-  const reconnect = preference === undefined ? undefined : await whileActive(active, async () => {
-    const { address } = wallet;
-    const { profile, session } = preference;
+  const login = preference && { profile: preference.profile, session: preference.session, address: wallet.address };
+  const config = network === undefined ? (await import('./miden/profiles.ts')).midenTestnet : await selectNetwork(network);
+  active.throwIfAborted();
+  // Verify Mainnet before key discovery, with disconnect monitoring already active. A returning wallet
+  // with a cached public key has no discovery prompt and checks access before loading WASM.
+  const beforeDiscovery = config.network === 'mainnet' ? async (signal: AbortSignal) => {
+    const { verifyPublicNetwork } = await import('./miden/account/services.ts');
+    return verifyPublicNetwork(config, signal);
+  } : undefined;
+  const reconnect = login === undefined ? undefined : await whileActive(active, async () => {
+    const { profile, session, address } = login;
     const { browserReconnection } = await import('./evm/reconnect.ts');
     active.throwIfAborted();
     return browserReconnection({ profile, session }, config, address, active);
   });
-  const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey, reconnect?.forget, selected).catch(error => {
+  const binding = await bindEvmWallet(wallet, active, reconnect?.hint?.publicKey, reconnect?.forget, selected, beforeDiscovery).catch(error => {
     lifetime.abort();
     throw error;
   });
@@ -120,7 +169,7 @@ export async function connectMiden(options: ConnectMidenOptions<ProvingMode>): P
     return await whileActive(binding.signal, async () => {
       const { MidenPilotWallet } = await import('./miden/wallet.ts');
       const preferences = {
-        reconnect,
+        reconnect, recoverGuardianSwitch,
         accountId, selectAccount: selectAccount?.bind(options), signal: binding.signal, onClose: binding.close,
         onOperationUpdate: onOperationUpdate?.bind(options), noteFaucets: selectedFaucets, proving,
       };

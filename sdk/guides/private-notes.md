@@ -12,6 +12,8 @@
 
 ## Deliver a private payment
 
+Use the [selected network](./networks.md#amounts-and-saved-data) on both sides. Retain the complete returned file record, including the network and genesis on Mainnet. Agree on the deployment, recipient, issuer, amount and note ID through a trusted channel before sharing or importing the raw bytes. A native note file alone cannot identify its chain.
+
 Set `visibility: 'private'` to create a private P2ID note. Present the provider URLs and the following disclosures before returning `true` from `confirmDisclosure`.
 
 - **Guardian and prover.** When a new proposal is approved, Guardian receives the recipient, faucet, amount and salt for a send, or the full input note for a claim. After a payment it keeps the whole note in the account history. With local proving the browser worker generates the proof. With remote proving the configured service receives the transaction witness. [Guardian proposal builders](https://github.com/OpenZeppelin/guardian/blob/v0.20.0/packages/miden-multisig-client/src/multisig.ts#L2134-L2256) · [Miden remote prover](https://github.com/0xMiden/miden-client/blob/v0.17.5/crates/rust-client/src/remote_prover/tx_prover.rs)
@@ -107,7 +109,7 @@ const claimed = await sender.isPrivateNoteClaimed({ nonce, noteId })
 
 ## Send one private note with several fungible assets
 
-With Gotty 0.18 or later, a wallet host can fund one private P2ID note for one Miden testnet recipient. Pass one to sixteen distinct fungible issuers and a positive `bigint` amount in each issuer’s base units. Hex and testnet Bech32 addresses can identify the same issuer. The host can use this API with the selected Reown, Privy or Dynamic wallet. The official Miden React adapter at 0.19.0 represents a send with one issuer and one amount. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
+With Gotty 0.18 or later, a wallet host can fund one private P2ID note for one recipient on the selected Miden network. Pass one to sixteen distinct fungible issuers and a positive `bigint` amount in each issuer’s base units. Hex and testnet Bech32 addresses can identify the same issuer. The host can use this API with the selected Reown, Privy or Dynamic wallet. The official Miden React adapter at 0.19.0 represents a send with one issuer and one amount. [Miden send transaction](https://github.com/0xMiden/web-sdk/blob/v0.17.8/packages/adapter/base/transaction.ts#L6-L35)
 
 Connect the session with a durable `onOperationUpdate` handler. Save newer handles by sender and proposal, retaining the transaction ID and expiry across retries and concurrent tabs. In the example below, `transfers` is the wallet host’s private store. Its promises resolve when storage has committed. `saveNoteFile` is optional. The SDK calls it during authorization, before requesting a spend signature. A storage error stops the operation at that checkpoint. With this copy, another device can reopen a payment that was signed and never submitted. [Operation updates](./recovery.md#recover-an-operation-after-a-reload) · [Example sender store](https://github.com/0xrouss-miden/gotty/blob/main/examples/shared/fungibleSendBackup.ts)
 
@@ -180,14 +182,14 @@ If the original open session raises `ApprovalPublicationError` after signing, it
 For delivery, check the funding receipt against the **same original file** or the one from `getPrivateNoteFile`. A confirmed proposal alone can lack a verified transaction or block. Hold the recipient download until `getPrivateSendReceipt` returns the funding transaction, block and matching note ID. Ask the user to confirm the intended recipient and explicitly deliver the original bytes through the recipient’s chosen private channel.
 
 ```ts
-import { toTestnetAccountId } from '@gotty/miden/dapp'
+import { toMidenAccountId } from '@gotty/miden/dapp'
 
 const { operation, file } = await transfers.readSelectedBackup()
 const status = await session.getOperationStatus(operation)
 if (status.status === 'confirmed') {
   const receipt = await session.getPrivateSendReceipt({ operation, file, signal: screen.signal })
   if (receipt?.noteId === file.noteId &&
-      toTestnetAccountId(confirmedRecipient) === file.recipientId) {
+      toMidenAccountId(confirmedRecipient, session.network) === file.recipientId) {
     ui.offerNoteDownload(file.bytes, receipt)
   }
 }
@@ -197,7 +199,7 @@ Give the recipient the canonical note ID and its expected issuers and gross amou
 
 ## Send one private non-fungible asset
 
-In Gotty 0.20.0, a wallet host can send one owned piece to a Miden testnet account. Read the selected sender's refreshed `account.assets`, let the user choose a non-fungible entry, and retain its issuer, full vault key and full value. A name or display label can identify several pieces across collections. The sender needs testnet USDCx for the fee. This API supports standard P2ID transfers from issuers with transfer callbacks disabled. [Runnable Reown and Privy hosts](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#send-one-private-non-fungible-asset)
+In Gotty 0.20.0, a wallet host can send one owned piece to an account on the selected Miden network. Read the selected sender's refreshed `account.assets`, let the user choose a non-fungible entry, and retain its issuer, full vault key and full value. A name or display label can identify several pieces across collections. The sender needs testnet USDCx for the fee. This API supports standard P2ID transfers from issuers with transfer callbacks disabled. [Runnable Reown and Privy hosts](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#send-one-private-non-fungible-asset)
 
 Use the host's private store for the operation handle and, if you pass `saveNoteFile`, the original note file. In this example `selected` is the inventory row the user chose, `recipient` is the intended Miden address, and `screen.signal` expires when the user leaves the screen or changes wallet. The app opens the session with a durable `onOperationUpdate` handler to record later transaction IDs and deadlines. [Set up operation storage](./recovery.md#recover-an-operation-after-a-reload)
 
@@ -262,9 +264,9 @@ If publishing a signed approval returns `ApprovalPublicationError`, the same ope
 Use `session.preparePrivateNonFungibleClaim` to receive one piece from a standard private pay-to-ID note. The delivery supplies the original note ID and its serialized note or `.miden` file (up to 64 KiB). Take the expected issuer, vault key and value from the order the user accepted. Both words are complete 32-byte hex strings. Two pieces can share the same visible label, and a different value can occupy the same vault key. [Miden asset identity](https://github.com/0xMiden/protocol/blob/v0.17.1/crates/miden-protocol/src/asset/vault/asset_id.rs#L309-L350) · [Runnable Reown and Privy example](https://github.com/0xrouss-miden/gotty/blob/main/examples/README.md#claim-one-private-non-fungible-asset)
 
 ```ts
-import { toTestnetAccountId } from '@gotty/miden/dapp'
+import { toMidenAccountId } from '@gotty/miden/dapp'
 
-const expectedSender = toTestnetAccountId(order.sellerMidenAddress)
+const expectedSender = toMidenAccountId(order.sellerMidenAddress, session.network)
 const review = await session.preparePrivateNonFungibleClaim({
   noteId: delivery.noteId,
   noteBytes: originalFile,

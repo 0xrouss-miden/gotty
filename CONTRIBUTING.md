@@ -24,7 +24,7 @@ The [SDK workflow](./.github/workflows/sdk.yml) runs this verification on Node 2
 | `npm run pack:bridge` | Build a private `@gotty/bridge` archive in `bridge/` |
 | `npm run check` | TypeScript across the demo, SDK, guides and tests |
 | `npm run lint` | ESLint across the SDK, demo, examples and tests |
-| `npm run check:api` | Public types against the [dev.1 baseline](./scripts/api/README.md) and runtime exports |
+| `npm run check:api` | Public types against the [multi-network reference](./scripts/api/README.md) and runtime exports |
 | `npm run test:orders` | Recover the [same order](./sdk/examples/durable-orders/README.md) after reopening SQLite and the wallet |
 | `npm run test:coverage` | Run the Node suite twice with separate V8 reports for loaded SDK TypeScript and compiled JavaScript |
 | `npm run check:performance` | Install the archive in a clean Vite app, measure five entries and check the first local wallet prompt in Chrome |
@@ -44,15 +44,21 @@ The examples use a separate install. Run `npm run build --workspace ./sdk`, `npm
 | `npm run test:package` | TypeScript, Vite, both wallet inputs and a local proof in Chrome |
 | `npm run test:next` | Next.js with Turbopack and webpack, reloads and browser storage cleanup |
 | `npm run test:dapp` | Checkout permissions, duplicate requests and recovery across tabs |
+| `npm run check:mainnet` | Install the SDK and check Mainnet in Chrome with an allowlist for public RPC and Guardian reads. No wallet, private lookup or submission. |
+| `npm run check:assets` | Read the ten pinned public issuer contracts and compare their IDs, commitments, symbols and decimals on both chains. |
 | `npm run check:testnet` | Live Guardian status, Miden sync and fee asset, stopping before account lookup |
 
 To include the last check in a full run, use `npm run verify -- --testnet` or select **Also verify read-only testnet sync** in the manual GitHub workflow.
+
+To check an upgrade between two Testnet releases, set `GOTTY_DAPP_TARBALL` to the host archive and `GOTTY_TESTNET_MERCHANT_TARBALL` to the merchant archive. Run `npm run test:dapp` and repeat with the archives reversed. Each origin uses its own install. These pairings must refuse a Mainnet connection. Full verification always uses the same new archive on both sides and exercises the Mainnet grant.
 
 ### Coverage and performance
 
 The [coverage job](./.github/workflows/sdk.yml) pins Node 22.23.3. Some tests import source and others exercise the builds. The reports overlap and neither includes browser code that only runs in Chromium, Safari or a worker. Compare like filters on the same Node version. At `81904bd` the source run covered 78.53% of lines and the compiled run covered 64.81%. The floors in [package.json](./package.json) allow for small differences in branches reached between runs. The storage tests use an in-memory IndexedDB in Node. The browser suites separately hold a real connection past the deletion deadline and switch the checkout between two payers.
 
 Full verification applies [consumer budgets](./scripts/performance/consumer.test.mjs) to the same archive it installs for Next.js and checkout. To compare two local archives, set `GOTTY_BASELINE_TARBALL` to the earlier one and `GOTTY_SDK_TARBALL` to the current one and run `npm run check:performance`. Only the current build has to meet the size and time limits. Initial JS follows static imports. Deferred chunks, worker assets and the 22,111,842-byte Miden WASM are reported separately. Vite can emit worker and WASM assets while tree-shaking the host out of the frame. The Chrome checks measure actual requests and reject a simulated key discovery prompt before account lookup. The broad time limits catch stalls on shared runners. Use the byte and request counts to compare changes.
+
+The multi-network work keeps the original startup, discovery, worker and WASM ceilings. The operations reader now validates the selected genesis and scoped receipts. Its minified budget is 5,000 bytes, including 2,150 bytes compressed. Deferred root code, including Guardian rotation, has a 280,000-byte compressed limit. The install archive, including declarations and recovery guides, has a 270,000-byte limit. Keep all five entry measurements when reviewing a change.
 
 ### Build diagnostics
 

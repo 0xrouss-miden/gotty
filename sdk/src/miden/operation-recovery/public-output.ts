@@ -4,6 +4,7 @@ import {
 } from '@miden-sdk/miden-sdk';
 import type { GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { summaryApprovalExpirationBlockNum, summarySalt } from '@openzeppelin/miden-multisig-client';
+import { recordScope } from '../deployment.ts';
 import { withNativeHandles, type OwnNativeHandle } from '../native-handles.ts';
 import { findPaymentBlock, readOperationDelta } from './chain.ts';
 import { reviewPayment } from '../transactions/vault-effects.ts';
@@ -65,5 +66,5 @@ export async function publicPaymentOutput(guardian: GuardianHttpClient, rpc: Rpc
   if (!evidence) return null;
   const block = await findPaymentBlock(rpc, operation, evidence, check);
   check();
-  return block === null ? null : Object.freeze({ txId: evidence.txId, block, noteId: evidence.noteId, bytes: evidence.bytes });
+  return block === null ? null : Object.freeze({ ...recordScope(operation.network), txId: evidence.txId, block, noteId: evidence.noteId, bytes: evidence.bytes });
 }

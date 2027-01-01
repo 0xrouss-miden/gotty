@@ -14,13 +14,16 @@ export class ReviewCanceledError extends DOMException {
 
 /** A required check stopped a fresh proposal before the spending prompt. */
 export class ReviewPreflightError extends PilotError {
-  readonly code: 'review_height_unavailable' | 'review_wallet_unavailable';
+  readonly code: 'review_height_unavailable' | 'review_service_unavailable' | 'review_wallet_unavailable';
   readonly unsignedProposalId: string;
 
   constructor(code: ReviewPreflightError['code'], unsignedProposalId: string, cause: unknown) {
-    super(code === 'review_height_unavailable'
-      ? 'Could not check the current Miden block before signing. Check your connection and review the transaction again.'
-      : 'Could not verify the wallet before signing. Check your wallet and review the transaction again.', { cause });
+    const messages = {
+      review_height_unavailable: 'Could not check the current Miden block before signing. Check your connection and review the transaction again.',
+      review_service_unavailable: 'Could not reach the Miden RPC or Guardian before signing. Check the service and review the transaction again.',
+      review_wallet_unavailable: 'Could not verify the wallet before signing. Check your wallet and review the transaction again.',
+    };
+    super(messages[code], { cause });
     this.name = 'ReviewPreflightError';
     this.code = code;
     this.unsignedProposalId = unsignedProposalId;
@@ -131,6 +134,15 @@ export class GuardianCompatibilityError extends PilotError {
     super(message);
     this.name = 'GuardianCompatibilityError';
     this.reason = reason;
+  }
+}
+
+export class RpcUnavailableError extends PilotError {
+  readonly code = 'rpc_unavailable';
+
+  constructor(cause?: unknown) {
+    super('The Miden RPC is unavailable.', { cause });
+    this.name = 'RpcUnavailableError';
   }
 }
 

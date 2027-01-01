@@ -12,16 +12,16 @@ test('all nine package entry points retain the named exports used by existing ap
   const errors = [
     'AccountConflictError', 'AccountSelectionRequiredError', 'ApprovalPublicationError', 'GuardianCompatibilityError',
     'GuardianSessionEndedError', 'GuardianUnavailableError', 'InsufficientBalanceError', 'LocalProverUnavailableError', 'PilotError',
-    'PrivateClaimUnavailableError', 'RecallUnavailableError', 'ReviewCanceledError', 'ReviewExpiredError', 'ReviewPreflightError',
+    'PrivateClaimUnavailableError', 'RecallUnavailableError', 'ReviewCanceledError', 'ReviewExpiredError', 'ReviewPreflightError', 'RpcUnavailableError',
     'SpendingSignatureRejectedError', 'WalletRequestError',
   ] as const;
   const amounts = ['formatAmount', 'parseAmount'] as const;
   const root = await import('@gotty/miden');
-  exposes(root, ...errors, ...amounts, 'connectEvmSigner', 'connectMiden',
-    'fromEip1193', 'fromTypedDataSigner', 'getPrivateNoteInbox', 'midenTestnet');
+  exposes(root, ...errors, ...amounts, 'checkMidenNetwork', 'inspectGuardianSwitch', 'connectEvmSigner', 'connectMiden',
+    'fromEip1193', 'fromTypedDataSigner', 'getPrivateNoteInbox', 'getMidenAsset', 'midenTestnet', 'midenMainnet');
   exposes(await import('@gotty/miden/operations'), 'isIncludedReceipt', 'mergeOperationHandle', 'parseOperationHandle', 'waitForInclusion');
   exposes(await import('@gotty/miden/dapp'), 'PaymentHostError', 'attachPaymentFrame', 'connectPaymentHost', 'isPaymentRequestId', 'waitForPaymentStatus',
-    'createPaymentJournal', 'createPrivatePaymentOutbox', 'toTestnetAccountId');
+    'createPaymentJournal', 'createPrivatePaymentOutbox', 'toMidenAccountId', 'toTestnetAccountId');
   exposes(await import('@gotty/miden/wallet-adapter'), 'GottyPaymentOutputError', 'GottyPaymentStatusError',
     'GottyPrivateClaimUnavailableError', 'GottyWalletAdapter');
   exposes(await import('@gotty/miden/dynamic'), 'fromDynamicWallet', 'requireDynamicUser', 'verifiedEvmWallets');

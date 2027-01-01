@@ -1,7 +1,10 @@
 import { Account, AccountInterface, NetworkId, type MidenClient, type RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type GuardianHttpClient } from '@openzeppelin/guardian-client';
 import { AccountInspector, isLikelyNetworkError, type Multisig } from '@openzeppelin/miden-multisig-client';
+import type { MidenNetworkName } from '../network.ts';
+import { recordScope } from '../deployment.ts';
 import { supportsSigner } from './open.ts';
+import { syncPublicChain } from './verify.ts';
 import { canonicalWord } from '../address.ts';
 import { whileActive } from '../../lifetime.ts';
 import { listFungibleNotes, readVault } from './assets.ts';
@@ -19,6 +22,7 @@ type AccountServices = {
   guardian: GuardianHttpClient;
   rpc: RpcClient;
   transactions: Pick<TransactionLifecycle, 'pending' | 'reconcile' | 'snapshot'>;
+  network: MidenNetworkName;
   address: string;
   tokenId: string;
   noteFaucets?: 'all' | ReadonlySet<string>;
@@ -108,7 +112,7 @@ export class AccountState {
       if (tail.queue.length || tail.acceptsSubmissions !== true) throw new AccountConflictError('account_busy');
       if (tail.state.accountId !== this.#id || canonicalWord(tail.state.commitment) !== commitment) throw changed();
       return vault.fungibleAssets().map(own).map(asset => ({
-        faucetId: own(asset.faucetId()).toBech32(NetworkId.testnet(), AccountInterface.BasicWallet),
+        faucetId: own(asset.faucetId()).toBech32(NetworkId[this.#io.network](), AccountInterface.BasicWallet),
         amount: asset.amount().toString(),
       }));
     } finally { scope.close(); }
@@ -160,6 +164,7 @@ export class AccountState {
     this.#io.authority.assertActive();
     const recoveryError = recoveryIncomplete && this.#search?.error;
     return {
+      ...recordScope(this.#io.network),
       account: { id: this.#id, address: this.#io.address, nonce, commitment: localCommitment, assets },
       guardian: { nonce: canonical.nonce, commitment: canonical.commitment }, syncHeight,
       ...(selected === undefined ? {} : { fungibleNotes: selected === 'all' ? available : available.filter(note => selected.has(note.faucetId)) }),
@@ -191,7 +196,7 @@ export class AccountState {
     read: (state: SyncedState, local?: Account) => T | Promise<T>,
   ): Promise<T> {
     signal.throwIfAborted();
-    const summary = await (fetchPrivateNotes ? this.#io.client.sync() : this.#io.client.syncChain());
+    const summary = await (fetchPrivateNotes ? this.#io.client.sync() : syncPublicChain(this.#io.client));
     const syncHeight = withNativeHandles(own => own(summary).blockNum());
     signal.throwIfAborted();
     await this.#io.account.syncState();

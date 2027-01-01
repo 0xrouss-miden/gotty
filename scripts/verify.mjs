@@ -101,7 +101,8 @@ try {
   }
   const rebuilt = pack('sdk', join(dir, 'second'));
   assert.equal(rebuilt.digest, archive.digest, 'Packing the SDK twice produced different bytes.');
-  const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path };
+  // A separate compatibility run must never replace the same-archive Mainnet checks.
+  const env = { ...process.env, GOTTY_SDK_TARBALL: archive.path, GOTTY_DAPP_TARBALL: archive.path, GOTTY_TESTNET_MERCHANT_TARBALL: '' };
   run(['run', 'test:skill'], env);
   run(['run', 'check:performance'], env);
   run(['run', 'test:package'], env);

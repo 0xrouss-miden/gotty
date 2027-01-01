@@ -154,7 +154,7 @@ test('a fresh payer recovers one publicly funded P2IDE and its authenticated inp
   await submit(reclaim.request);
   await t.test('a pending local recovery stops before opening another review while the RPC still reports unspent', async () => {
     assert.equal((await chain.notes.get(noteId))?.isProcessing(), true);
-    const io = { id: senderId, tokenId: faucetId, guardian, rpc, client: chain, transactions: { pending: false },
+    const io = { id: senderId, tokenId: faucetId, config: { network: 'testnet' }, guardian, rpc, client: chain, transactions: { pending: false },
       authority: { signal: new AbortController().signal }, check() {},
       accountState: { guardianCommitment, withReadyAccount: () => assert.fail('Attempted to prepare a second recovery') },
       prepareNote: (_signal: AbortSignal, prepare: () => Promise<unknown>) => prepare(),

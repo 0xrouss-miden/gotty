@@ -2,30 +2,35 @@
 
 [SDK quickstart](../README.md)
 
+Use [the selected network and issuer](./networks.md#amounts-and-saved-data) for all balance formatting. Keep the integer amount in base units for unlisted assets.
+
 - [Read the account's fungible balances](#read-the-accounts-fungible-balances)
 - [Watch an account](#watch-an-account)
 - [Read account history](#read-account-history)
 
 ## Read the account's fungible balances
 
-Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a testnet Bech32 `faucetId` and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A payment received as a note enters the vault when the account claims it. [Account and note state](#watch-an-account)
+Inside your wallet host, call `session.getFungibleBalances({ signal })` to read the selected account's fungible vault. Each entry has a Bech32 `faucetId` for the selected network and an integer `amount` in base units as a decimal string. Use `BigInt(amount)` for arithmetic and the faucet ID to identify a currency. A payment received as a note enters the vault when the account claims it. [Account and note state](#watch-an-account)
 
 ```ts
-import { formatAmount } from '@gotty/miden'
-import { toTestnetAccountId } from '@gotty/miden/dapp'
+import { formatAmount, getMidenAsset } from '@gotty/miden'
+import { toMidenAccountId } from '@gotty/miden/dapp'
 
 const balances = await session.getFungibleBalances({ signal: panelLifetime.signal })
 for (const { faucetId, amount } of balances) {
-  const issuer = toTestnetAccountId(faucetId)
+  const issuer = toMidenAccountId(faucetId, session.network)
+  const asset = getMidenAsset(session.network, issuer)
   const units = BigInt(amount)
-  const display = issuer === session.tokenId ? formatAmount(units) + ' USDCx' : units + (units === 1n ? ' base unit' : ' base units')
+  const display = asset
+    ? formatAmount(units, asset.decimals) + ' ' + asset.symbol
+    : units + (units === 1n ? ' base unit' : ' base units')
   showBalance(issuer, display)
 }
 ```
 
-The official adapter uses a Bech32 address with the BasicWallet routing suffix for each faucet. The wallet session's `tokenId` is hex. Normalize IDs when matching your token registry. `formatAmount` and `parseAmount` use the six decimals of testnet USDCx. Use the issuer's own scale for other assets, or show their integer base units if you do not know it.
+The official adapter uses a Bech32 address with the BasicWallet routing suffix for each faucet. The wallet session's `tokenId` is hex. Normalize IDs when matching your token registry. `formatAmount` and `parseAmount` default to six decimals, the precision of USDCx on both networks. Use the issuer's own scale for other assets, or show their integer base units if you do not know it.
 
-The read checks the selected account with Guardian and the testnet RPC. When another device has advanced the account, it verifies the newer state in memory. If the wallet and the services disagree, the promise rejects. A successful empty array means the account holds no fungibles. For a separate app, the wallet host can ask the user before sharing these balances. [Share balances with a Miden dapp](./react.md#share-fungible-balances-with-usewallet)
+The read checks the selected account with Guardian and the selected network's RPC. When another device has advanced the account, it verifies the newer state in memory. If the wallet and the services disagree, the promise rejects. A successful empty array means the account holds no fungibles. For a separate app, the wallet host can ask the user before sharing these balances. [Share balances with a Miden dapp](./react.md#share-fungible-balances-with-usewallet)
 
 After a payment, `getFungibleBalances()` can return `account_busy` until the session reconciles the transaction. Call `session.refresh()` or [check the original operation](./recovery.md#recover-an-operation-after-a-reload) and retry the balance read once the account is ready. If another device advances the account during preparation, `account_state_changed` means the app should refresh and show the updated terms for review.
 
@@ -60,7 +65,7 @@ The watcher uses the existing Guardian grant. A transient read failure reaches `
 
 | Field | Meaning |
 | --- | --- |
-| `account.id`, `account.address` | Account ID in hex and testnet address in Bech32. |
+| `account.id`, `account.address` | Account ID in hex and address in Bech32 for the selected network. |
 | `account.nonce`, `account.commitment` | Nonce as a `bigint` and commitment of the synchronized local Miden account. |
 | `guardian.nonce`, `guardian.commitment` | Nonce as a `number` and commitment of Guardian's canonical state at the time of the read. |
 | `guardianSessionExpiresAt` | When available, the grant expiry in Unix seconds. Multiply by 1,000 to compare with `Date.now()`. Guardian can end a grant shortly before expiry. Continue listening to `session.signal`. |

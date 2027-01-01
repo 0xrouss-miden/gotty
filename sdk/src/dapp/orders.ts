@@ -1,6 +1,8 @@
 import type { OperationHandle, OperationUpdate } from '../index.ts';
 import { whileActive } from '../lifetime.ts';
 import { ApprovalPublicationError, PrivateClaimUnavailableError, SpendingSignatureRejectedError } from '../miden/errors.ts';
+import { matchesRecordScope } from '../miden/deployment.ts';
+import { matchesDeployment } from '../miden/operation-recovery/deployment.ts';
 import { isIncludedReceipt } from '../miden/operation-recovery/handle.ts';
 import { withHostDecision } from './decision.ts';
 import { keepsReservation, privateRecipientScope, type PrivateSendPermission, type privateDelivery } from './delivery.ts';
@@ -8,9 +10,9 @@ import {
   checkJournalConnection, UnavailableReservation, type PaymentDecision, type PaymentJournal, type PaymentRequestKey, type SavedPayment,
 } from './journal.ts';
 import type { Approval, CheckoutReview, CheckoutSession, Confirm } from './permissions.ts';
-import { PaymentHostError, type PaymentRequestStatus } from './protocol.ts';
+import { PaymentHostError, sessionScope, type PaymentRequestStatus } from './protocol.ts';
 
-export const privateIntents = { privateSwapFill: 'miden:testnet:swap:private', privateP2idClaim: 'miden:testnet:claim:p2id:private' } as const;
+export const privateIntents = { privateSwapFill: 'swap:private', privateP2idClaim: 'claim:p2id:private' } as const;
 const digest = /^[0-9a-f]{64}$/;
 const unknown = { status: 'unknown' } as const;
 type Order = { key: PaymentRequestKey; fingerprint: string };
@@ -31,7 +33,7 @@ function checkoutCheckpoint(journal: PaymentJournal, order: Order, initial: Oper
   const verify: OperationUpdate = async (handle, signal) => {
     const next = Object.freeze({ ...handle });
     if (verifyFile) await verifyFile(next, signal);
-    checkJournalConnection(journal, next.proposalId);
+    checkJournalConnection(journal, next);
     const saved = await reservation(journal, order, next, signal);
     if (!keepsReservation(operation, saved) || next.txId !== saved.txId || next.txExpiresAt !== saved.txExpiresAt) {
       throw new PaymentHostError('unavailable');
@@ -42,7 +44,7 @@ function checkoutCheckpoint(journal: PaymentJournal, order: Order, initial: Oper
 }
 
 type OrderContext = {
-  session: Pick<CheckoutSession, 'id' | 'getOperationStatus' | 'authorize' | 'resumeSignedApproval'>;
+  session: Pick<CheckoutSession, 'network' | 'genesisCommitment' | 'id' | 'getOperationStatus' | 'authorize' | 'resumeSignedApproval'>;
   journal: PaymentJournal;
   origin: string;
   sessionLifetime: AbortSignal;
@@ -57,21 +59,23 @@ export function createOrders(context: OrderContext) {
   const { session, journal, origin, sessionLifetime, signal, check, send, delivery } = context;
   let active: { order: Order; result: Promise<PaymentRequestStatus> } | undefined;
   const recovering = new Map<string, number>();
-  const keyFor = (requestId: string): PaymentRequestKey => ({ origin, network: 'testnet', accountId: session.id, requestId });
+  const scope = sessionScope(session);
+  const accountId = session.id;
+  const keyFor = (requestId: string): PaymentRequestKey => Object.freeze({ origin, ...scope, accountId, requestId });
 
   async function statusOf(operation: OperationHandle): Promise<PaymentRequestStatus> {
     check();
     const state = await session.getOperationStatus(operation);
     check();
     if (state.status !== 'confirmed') return { status: state.status };
-    if (state.receipt.proposalId !== operation.proposalId) return unknown;
+    if (!matchesRecordScope(state.receipt, scope.network) || state.receipt.proposalId !== operation.proposalId) return unknown;
     if (!isIncludedReceipt(operation, state.receipt)) return { status: 'confirmed' };
     return { status: 'included', txId: state.receipt.txId, block: state.receipt.block };
   }
 
   async function reconcile(order: Order, saved: OperationHandle): Promise<{ operation: OperationHandle; state: PaymentRequestStatus }> {
     const operation = Object.freeze({ ...saved });
-    if (operation.version !== 1 || operation.accountId !== order.key.accountId || operation.network !== order.key.network ||
+    if (!matchesDeployment(operation, scope.network) || operation.accountId !== order.key.accountId ||
         (operation.txId === undefined) !== (operation.txExpiresAt === undefined)) throw new PaymentHostError('unavailable');
     const state = await statusOf(operation);
     const current = await reservation(journal, order, operation, signal);
@@ -215,9 +219,9 @@ export function createOrders(context: OrderContext) {
 
   async function approve<R extends CheckoutReview>(order: Order, review: R, confirm: Confirm<Approval<R>>,
     retry?: Confirm<Approval<R>>, verifyFile?: OperationUpdate): Promise<PaymentRequestStatus> {
-    if (review.operation.accountId !== session.id || review.operation.network !== 'testnet' ||
+    if (review.operation.accountId !== accountId || !matchesDeployment(review.operation, scope.network) ||
         review.operation.proposalId !== review.id || typeof review.fee !== 'bigint' || review.fee < 0n) throw new PaymentHostError('invalid_request');
-    const approval = Object.freeze({ origin, requestId: order.key.requestId, review });
+    const approval = Object.freeze({ ...scope, origin, requestId: order.key.requestId, review });
     // Keep the financial approval and any recovery of its signature in the same turn.
     return withHostDecision(sessionLifetime, signal, async () => {
       const chosen = await whileActive(signal, () => confirm(approval, signal));

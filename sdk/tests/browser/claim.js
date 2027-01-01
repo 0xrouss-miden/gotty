@@ -1,4 +1,4 @@
-import { connectEvmSigner, connectMiden, fromTypedDataSigner } from '@gotty/miden';
+import { midenTestnet, connectEvmSigner, connectMiden, fromTypedDataSigner } from '@gotty/miden';
 import { waitForInclusion } from '@gotty/miden/operations';
 import { AccountId, Address, AuthSecretKey, FaucetType, FetchedNote, MidenClient, NoteFile, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpClient, SESSION_REQUEST_VERSION } from '@openzeppelin/guardian-client';
@@ -11,11 +11,12 @@ import { previewWithBaseFee } from './base-fee.ts';
 // EVM signature, co-signature, execution, proof worker and resulting balance real on MockChain.
 // Each page builds its own chain. Leave the session open to end the page the way a reload does.
 // With a base fee, return the error of the review instead. The account has no native asset to pay it.
-window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose = false } = {}) => {
+window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose = false, afterClaim } = {}) => {
   const signal = new AbortController().signal;
   const checkpoints = [];
+  let switching = false;
   const wallet = fromTypedDataSigner({ address, signTypedData(data) {
-    if (data.primaryType === 'MidenTransaction' && (checkpoints.length !== 1 || checkpoints[0].txId)) {
+    if (data.primaryType === 'MidenTransaction' && !switching && (checkpoints.length !== 1 || checkpoints[0].txId)) {
       throw new Error('The review checkpoint must exist before the EVM spend prompt.');
     }
     return window.signForTest(data);
@@ -37,13 +38,16 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
     const faucet = await issuer.accounts.create({ type: FaucetType.FungibleFaucet, symbol: 'TEST', decimals: 6, maxSupply: 1_000_000n });
     const tokenId = faucet.id().toString();
     await issuer.transactions.mint({ account: faucet.id(), to: account.id(), amount: 10_000n, type: 'private' });
+    if (afterClaim) await issuer.transactions.mint({ account: faucet.id(), to: account.id(), amount: 10_000n, type: 'private' });
     await issuer.proveBlock();
     (await issuer.syncChain()).free();
-    const [record] = await issuer.notes.listAvailable({ account: account.id() });
+    const [record, unspent] = await issuer.notes.listAvailable({ account: account.id() });
     const noteId = record.id().toString();
     const bytes = NoteFile.fromInputNote(record.toInputNote()).serialize();
     const { request } = await buildConsumeNotesTransactionRequestFromNotes(issuer, [record.toNote()], { accountId, approvalExpirationDelta: 40 });
-    let anchor = await issuer.transactions.captureAnchor(request);
+    const mintAnchor = await issuer.transactions.captureAnchor(request);
+    const mintBlock = await issuer.getSyncHeight();
+    let anchor = mintAnchor;
     const serializedMockChain = await issuer.serializeMockChain();
     let device, store;
     MidenClient.create = async ({ useWorker, storeName }) => {
@@ -60,6 +64,9 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
       if (await device.notes.get(noteId)) throw new Error('The recipient must start without the note.');
       // MockChain has zero fees and no issuer for the protocol fee token.
       device.feeFaucetId = async () => AccountId.fromHex(tokenId);
+      device.protocolConfig = async () => ({ feeFaucetId: () => AccountId.fromHex(tokenId) });
+      device.checkHealth = async () => ({ reachable: true, genesisCommitment: midenTestnet.genesisCommitment });
+      device.chain.getBlockHeader = async () => ({ blockNum: () => 0, commitment: () => ({ toHex: () => midenTestnet.genesisCommitment }) });
       if (baseFee) device.transactions.preview = previewWithBaseFee(device, baseFee);
       return device;
     };
@@ -68,6 +75,7 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
     const state = { accountId, commitment, stateJson: { data: account.serialize().toBase64() }, createdAt: now, updatedAt: now };
     let id, delta;
     const api = GuardianHttpClient.prototype;
+    api.getPubkey = async () => ({ commitment: guardian.commitment, pubkey: guardian.publicKey });
     api.getStatus = async () => ({ status: 'ok', environment: 'testnet', version: '0.20.0', sessions: { requestAuthVersion: SESSION_REQUEST_VERSION } });
     api.lookupAccountByKeyCommitment = async () => ({ accounts: [{ accountId }] });
     api.getState = async () => state;
@@ -86,13 +94,15 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
     MultisigClient.prototype.startSession = async () => ({ storeId: `${guardian.commitment}:${owner}`.toLowerCase() });
     MultisigClient.prototype.endSession = async () => true;
     const rpc = RpcClient.prototype;
-    rpc.getBlockHeaderByNumber = async () => anchor.blockHeader();
+    rpc.getBlockHeaderByNumber = async block => (block === mintBlock ? mintAnchor : anchor).blockHeader();
+    rpc.getAccountProof = async id => ({ accountId: () => AccountId.fromHex(id.toString()), blockNum: () => 1,
+      accountCommitment: () => ({ toHex: () => '0x' + '0'.repeat(64) }) });
     rpc.syncNotes = async () => ({ notes: () => [] });
     rpc.getNotesById = async () => [new FetchedNote(record.id(), record.metadata(), record.inclusionProof())];
 
     session = await connectMiden({
       wallet, signal, proving: 'local', onOperationUpdate: handle => { checkpoints.push(handle); },
-      network: { rpcUrl: 'https://rpc.invalid', proverUrl: 'https://prover.invalid', guardianUrl: 'https://guardian.invalid', tokenId },
+      network: { rpcUrl: 'https://rpc.invalid', proverUrl: 'https://prover.invalid', guardianUrl: 'https://guardian.invalid', guardianCommitment: guardian.commitment, tokenId },
     });
     if (Address.fromBech32(session.address).accountId().toString() !== accountId) throw new Error('Unexpected receiving address.');
     await session.importPrivateNote(bytes, noteId);
@@ -131,6 +141,14 @@ window.claimOnDevice = async (address, { leaveOpen = false, baseFee, delayClose 
       ? [{ id: () => tx.id(), accountId: () => tx.accountId(), blockNum: () => block }] : [];
     const result = await waitForInclusion(session, saved, { intervalMs: 50, timeoutMs: 2_000 });
     const balance = await device.accounts.getBalance(accountId, tokenId);
+    if (afterClaim) {
+      if (result.status !== 'included') throw new Error('The deployment transaction must be included.');
+      rpc.getNotesById = async () => [new FetchedNote(unspent.id(), unspent.metadata(), unspent.inclusionProof())];
+      const unspentId = unspent.id().toString();
+      await session.importPrivateNote(NoteFile.fromInputNote(unspent.toInputNote()).serialize(), unspentId);
+      switching = true;
+      return await afterClaim({ device, session, store, guardian, wallet, owner, tokenId, unspentId, signal });
+    }
     if (delayClose) {
       // Chromium can signal a blocked delete while the last worker connection drains.
       const extra = await new Promise((resolve, reject) => {

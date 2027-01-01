@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added [explicit Testnet and Mainnet profiles](./sdk/guides/networks.md), public network checks and issuer-specific amount precision. Testnet stays the default. Existing v1 records keep their original interpretation.
+- Bound creation, recovery, approvals, note records, receipts, checkout journals and Wallet Adapter permissions to the selected deployment. For Mainnet select it at every boundary and store the genesis with the invoice. Custom Guardians require a trusted signing commitment.
+- A fresh review that encounters an RPC or Guardian outage before the spending prompt reports `ReviewPreflightError` with `review_service_unavailable` and the unsigned proposal ID. A lost approval remains recoverable through a temporary outage.
+- Added `RpcUnavailableError` for opening checks. Status reads keep a payment unresolved during a temporary service outage. Before submission or an explicit resend, the SDK rechecks the deployment and proof lifetime after the last order read.
+- Added Guardian rotation with consent, two protected backups, chain-only reconciliation and local recovery of unspent notes. Resolve outstanding recallable payments first and retain the latest backup on every device. [Recovery and interruption cases](./sdk/guides/networks.md#recover-after-an-interruption)
+- The retained dev.12 archive predates these changes. The development build has no production approval for Mainnet funds.
+
 ## 0.24.0-dev.12
 
 - Install the [first-payment trial](./trials/first-payment/README.md) from the verified Guardian 0.22 candidate. The ZIP now includes the matching SDK archive, checksum and read-only order example.

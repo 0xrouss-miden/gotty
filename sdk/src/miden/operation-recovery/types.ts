@@ -1,7 +1,8 @@
+import type { SavedNetwork } from '../deployment.ts';
+import type { OperationDeployment } from './deployment.ts';
+
 /** JSON-safe identity of a reviewed operation. Contains no note, amount, signature or proof. */
-export type OperationHandle = Readonly<{
-  version: 1;
-  network: 'testnet';
+export type OperationHandle = OperationDeployment & Readonly<{
   guardianCommitment: string;
   accountId: string;
   proposalId: string;
@@ -12,10 +13,11 @@ export type OperationHandle = Readonly<{
   txExpiresAt?: number;
 }>;
 
-export type Receipt = { proposalId: string; txId?: string; block?: number };
-export type PrivateSendReceipt = Readonly<{ txId: string; block: number; noteId: string }>;
+export type Receipt = SavedNetwork & { proposalId: string; txId?: string; block?: number };
+export type IncludedReceipt = Receipt & { txId: string; block: number };
+export type PrivateSendReceipt = SavedNetwork & Readonly<{ txId: string; block: number; noteId: string }>;
 /** Serialized Miden Note for the user's public P2ID. The kernel fee is excluded. */
-export type PublicPaymentOutput = Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
+export type PublicPaymentOutput = SavedNetwork & Readonly<{ txId: string; block: number; noteId: string; bytes: Uint8Array }>;
 
 export type OperationStatus =
   | { status: 'confirmed'; receipt: Receipt }

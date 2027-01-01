@@ -50,10 +50,10 @@ async function prepareSuppliedClaim<Mode extends ProvingMode>(io: Preparation<Mo
   checkPrivateClaimFileSize(original);
   const noteBytes = Uint8Array.from(original);
   const request = kind === 'nonFungible' ? {
-    kind: 'nonFungible' as const, payment: inspectPrivateNonFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAsset),
+    kind: 'nonFungible' as const, payment: inspectPrivateNonFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAsset, io.config.network),
     confirm: bindOption(options, options.confirmDisclosure),
   } : {
-    kind: 'fungible' as const, payment: inspectPrivateFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAssets),
+    kind: 'fungible' as const, payment: inspectPrivateFungibleClaim(noteBytes, options.noteId, io.id, options.expectedAssets, 'any', io.config.network),
     confirm: bindOption(options, options.confirmDisclosure),
   };
   const { reusePendingProposal = false } = options;

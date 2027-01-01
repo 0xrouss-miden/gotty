@@ -164,6 +164,7 @@ test('only a definite failure of the original unsigned proposal can release its 
   for (const failure of [refusal, new DOMException('Session ended', 'AbortError'), new Error('timeout'),
     new ReviewCanceledError(word(46)), new ReviewPreflightError('review_height_unavailable', word(46), new Error('timeout')),
     new ReviewPreflightError('review_wallet_unavailable', word(46), new Error('offline')),
+    new ReviewPreflightError('review_service_unavailable', word(46), new Error('offline')),
     new SpendingSignatureRejectedError(word(46), refusal), new ReviewExpiredError('review_expired'),
     new ReviewExpiredError('review_expired', word(46)), new ReviewExpiredError('recovery_block_reached', operation.proposalId)]) {
     await checkpoint.reject(failure);
@@ -176,7 +177,7 @@ test('only a definite failure of the original unsigned proposal can release its 
   assert.equal(storage.getItem(operationKey(operation)), null);
   await assert.rejects(checkpoint.verify(operation, signal), /saved attempt/);
 
-  for (const code of ['review_height_unavailable', 'review_wallet_unavailable']) {
+  for (const code of ['review_height_unavailable', 'review_wallet_unavailable', 'review_service_unavailable']) {
     const unavailable = await claimCheckpoint(wallet, sender, review, signal, issuer);
     saveOperation(operation, signal);
     await unavailable.verify(operation, signal);

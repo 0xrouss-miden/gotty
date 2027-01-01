@@ -455,6 +455,44 @@ test('a public EVM session reviews recallable funding and refuses recovery when 
   });
   await t.test('a recovery review reserves the session until canceled', () =>
     checkReservation(second, () => second.prepareRecall({ operation, noteId: funding.noteId })));
+  for (const reason of ['connection lost', 'proxy error', 'inconsistent response', 'canceled'] as const) {
+    await t.test('a fresh recall stops at the nullifier read: ' + reason, async sub => {
+      const pending = await second.prepareRecall({ operation, noteId: funding.noteId });
+      const writes = () => [prompts.length, post.mock.callCount(), put.mock.callCount(), broadcast.mock.callCount()];
+      const before = writes();
+      // In the WASM client, a 503 from an HTTP proxy is a plain RPC exception without a status code.
+      const failure = reason === 'canceled' ? new DOMException('Canceled', 'AbortError')
+        : new Error(reason === 'proxy error' ? 'failed to get nullifier commit height: invalid content type: text/plain' : 'RPC connection lost');
+      sub.mock.method(rpc, 'getNullifierCommitHeight', async () => {
+        if (reason === 'inconsistent response') return -1;
+        throw failure;
+      });
+      try {
+        await assert.rejects(second.authorize(pending.id), reason === 'inconsistent response' ? /invalid note consumption block/
+          : reason === 'canceled' ? { name: 'AbortError' }
+          : { code: 'review_service_unavailable', unsignedProposalId: pending.id, cause: failure });
+        assert.deepEqual(writes(), before);
+      } finally { second.cancelReview(pending.id); }
+    });
+  }
+  await t.test('a last unspent response after the recall expires cannot prompt or publish', async sub => {
+    const pending = await second.prepareRecall({ operation, noteId: funding.noteId });
+    const expires = pending.expiresAt;
+    assert.ok(expires !== undefined);
+    const writes = () => [prompts.length, post.mock.callCount(), put.mock.callCount(), broadcast.mock.callCount()];
+    const before = writes();
+    let selected = false, expired = false;
+    duringAccountRead = async () => { selected = true; };
+    sub.mock.method(rpc, 'getNullifierCommitHeight', async () => { if (selected) expired = true; return undefined; });
+    const read = rpc.getBlockHeaderByNumber.bind(rpc);
+    sub.mock.method(rpc, 'getBlockHeaderByNumber', async (block?: number) =>
+      expired && block === undefined ? { blockNum: () => expires } : read(block));
+    try {
+      await assert.rejects(second.authorize(pending.id), { code: 'review_expired', unsignedProposalId: pending.id });
+      assert.equal(expired, true);
+      assert.deepEqual(writes(), before);
+    } finally { duringAccountRead = undefined; second.cancelReview(pending.id); }
+  });
   const recall = await second.prepareRecall({ operation: structuredClone(operation), noteId: funding.noteId });
   assert.deepEqual(payment(recall), common);
   assert.deepEqual([recall.kind, recall.noteId, recall.funding, recall.expiresAt, recall.operation.nonce],

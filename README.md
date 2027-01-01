@@ -4,6 +4,8 @@ Send and receive USDCx on **Miden Testnet** with the EVM wallet already connecte
 
 `@gotty/miden` is a TypeScript SDK for the browser. Users sign with their wallet to create or recover a Miden account. Your app keeps its existing login.
 
+The development tree also supports [explicit network selection and Guardian recovery](./sdk/guides/networks.md). The retained dev.12 archive and the demo are Testnet only. Mainnet is available for integration checks pending production approval.
+
 Use [`@gotty/bridge`](./bridge/README.md) for inbound transfers. The demo’s [Fund account](./demo/README.md#fund-account) flow supports Circle xReserve and CCTP, Agglayer and Epoch on Testnet. It resumes after reload. NEAR Intents has a separate mainnet entry point.
 
 [Run the demo](./demo/README.md#run-the-demo) · [Wallet examples](./examples/README.md) · [Agent skill](#work-with-a-coding-agent)

@@ -1,6 +1,7 @@
 import { NonFungibleAsset as MidenNonFungibleAsset, Word, type Account, type MidenClient } from '@miden-sdk/miden-sdk';
 import type { Multisig } from '@openzeppelin/miden-multisig-client';
-import { accountId, isMidenDecodeError } from '../address.ts';
+import type { MidenNetworkName } from '../network.ts';
+import { accountId, assetId, isMidenDecodeError } from '../address.ts';
 import { withNativeHandles } from '../native-handles.ts';
 import { InvalidPrivatePaymentInput } from '../notes/private.ts';
 import { buildPrivateSendProposal, copyPrivateSendFile, restorePrivateSendProposal } from './private-proposal.ts';
@@ -8,13 +9,13 @@ import type { NonFungibleAsset } from '../account/types.ts';
 import type { PrivateNonFungibleNoteFile } from '../notes/types.ts';
 
 /** Decode both words locally and snapshot the issuer and complete asset before requesting disclosure. */
-export function normalizeNonFungibleSendAsset(input: NonFungibleAsset): NonFungibleAsset {
+export function normalizeNonFungibleSendAsset(input: NonFungibleAsset, network?: MidenNetworkName): NonFungibleAsset {
   const { issuerId: suppliedIssuer, vaultKey, value } = input ?? {};
   const isWord = (word: unknown): word is string => typeof word === 'string' && word.length === 66 && /^0x[0-9a-f]{64}$/i.test(word);
   if (!isWord(vaultKey) || !isWord(value)) {
     throw new InvalidPrivatePaymentInput('Supply the non-fungible asset’s complete vault key and value as 32-byte hex words.');
   }
-  const issuerId = accountId(suppliedIssuer);
+  const issuerId = assetId(suppliedIssuer, network);
   return withNativeHandles(own => {
     let asset: MidenNonFungibleAsset;
     try {
@@ -36,8 +37,8 @@ export function normalizeNonFungibleSendAsset(input: NonFungibleAsset): NonFungi
   });
 }
 
-export function copyPrivateNonFungibleSendFile(file: PrivateNonFungibleNoteFile, expectedBoundBlock?: number): PrivateNonFungibleNoteFile {
-  return copyPrivateSendFile(file, { asset: normalizeNonFungibleSendAsset(file.asset) }, expectedBoundBlock);
+export function copyPrivateNonFungibleSendFile(file: PrivateNonFungibleNoteFile, expectedBoundBlock?: number, network?: MidenNetworkName): PrivateNonFungibleNoteFile {
+  return copyPrivateSendFile(file, { asset: normalizeNonFungibleSendAsset(file.asset, network) }, expectedBoundBlock, network);
 }
 
 export function buildPrivateNonFungibleSendProposal(client: MidenClient, account: Multisig, local: Account, nonce: number,

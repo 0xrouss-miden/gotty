@@ -1,25 +1,29 @@
 import type { Reconnection } from '../evm/reconnect.ts';
 import { createSessionStore } from '#session-store';
-import { Endpoint, MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
+import { Endpoint, type MidenClient, RpcClient } from '@miden-sdk/miden-sdk';
 import { GuardianHttpError, type HistoryOptions, type HistoryPage, type Signer } from '@openzeppelin/guardian-client';
 import { MultisigClient, type Multisig } from '@openzeppelin/miden-multisig-client';
 import { sessionSignal, whileActive } from '../lifetime.ts';
 import { notify } from '../notifications.ts';
 import { preparationClient } from './account/preparation-client.ts';
 import { AccountObserver, type ForegroundOptions } from './account/observer.ts';
+import { verifyGuardian, verifyRpc, verifyServices } from './account/verify.ts';
+import { createClient, releaseStore, type SessionStore } from './account/services.ts';
 import { openAccount } from './account/open.ts';
 import { AccountState } from './account/state.ts';
 import type { AccountSelection, AccountSnapshot, NoteFaucets, Progress, WatchAccountOptions } from './account/types.ts';
-import { accountId, testnetAddress } from './address.ts';
+import { assetId, networkAddress } from './address.ts';
 import type {
   CandidateAbandonmentCheckpoint, CandidateAbandonmentOptions, CandidateAbandonmentRequest, CandidateAbandonmentStatus,
   ExpiredCandidateInspection, ExpiredCandidateReview,
 } from './candidate-recovery/index.ts';
 import { CandidateRecovery } from './candidate-recovery/recovery.ts';
 import { AccountConflictError, PilotError } from './errors.ts';
+import { captureRecovery } from './guardian-switch/input.ts';
+import type { GuardianSwitchOptions, GuardianSwitchRecovery, GuardianSwitchSubmission } from './guardian-switch/types.ts';
 import { createAccountAuthority } from './guardian/authority.ts';
-import { guardGuardianRead } from './guardian/client-compat.ts';
-import { midenTestnet, snapshotNetwork, type MidenNetwork } from './network.ts';
+import { guardGuardianRead, secureGuardian } from './guardian/client-compat.ts';
+import { snapshotNetwork, type MidenNetwork, type NetworkProfile } from './network.ts';
 import { registerPrivateInbox } from './notes/inbox.ts';
 import { importPrivateP2id, listPrivatePayments } from './notes/private.ts';
 import type {
@@ -54,18 +58,8 @@ import * as swaps from './swaps/prepare.ts';
 
 export type MidenPilotConfig = MidenNetwork;
 
-type SessionStore = Awaited<ReturnType<typeof createSessionStore>>;
-
-async function releaseStore(client: MidenClient | undefined, store: SessionStore | undefined): Promise<void> {
-  const failures: unknown[] = [];
-  try { await client?.[Symbol.asyncDispose](); } catch (error) { failures.push(error); }
-  try { await store?.remove(); } catch (error) { failures.push(error); }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length) throw new AggregateError(failures, 'Closing the Miden client and removing its store both failed.');
-}
-
-type OpenPreferences = AccountSelection & { signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
-type SessionConfig<Mode extends ProvingMode> = MidenPilotConfig & ProvingServices<Mode> & { readonly proving: Mode };
+type OpenPreferences = AccountSelection & { recoverGuardianSwitch?: GuardianSwitchRecovery; signal?: AbortSignal; onClose?: () => void; onOperationUpdate?: OperationUpdate; noteFaucets?: NoteFaucets };
+type SessionConfig<Mode extends ProvingMode> = NetworkProfile & ProvingServices<Mode> & { readonly proving: Mode };
 
 /** A single authenticated, disposable account client. The caller owns the session lifetime. */
 export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
@@ -82,6 +76,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   #closing?: Promise<void>;
   readonly #accountState: AccountState;
   readonly #rpc: RpcClient;
+  readonly #verifyNetwork: (signal: AbortSignal) => Promise<string>;
 
   private constructor(
     private readonly miden: ReturnType<typeof preparationClient>,
@@ -93,45 +88,59 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     readonly recovered: boolean,
     private readonly progress: Progress,
     private readonly onClose?: () => void,
+    private readonly forgetSelection?: () => void,
     onOperationUpdate?: OperationUpdate,
     noteFaucets?: 'all' | ReadonlySet<string>,
   ) {
     const { client } = miden;
     this.#config = config;
     this.id = account.accountId;
-    this.address = testnetAddress(this.id);
-    this.tokenId = accountId(config.tokenId);
+    this.address = networkAddress(this.id, config.network);
+    this.tokenId = assetId(config.tokenId, config.network);
     this.#rpc = new RpcClient(new Endpoint(config.rpcUrl));
     const guardian = multisigs.guardianClient, rpc = this.#rpc;
     const check = (signal?: AbortSignal) => this.#active(signal);
-    this.#transactions = new TransactionLifecycle({ client, guardian, rpc, prover: config.prover, check, onOperationUpdate });
+    const verifyNetwork = (signal: AbortSignal) =>
+      verifyServices(client, guardian, config, authority.signer.scheme, () => check(signal));
+    this.#verifyNetwork = verifyNetwork;
+    this.#transactions = new TransactionLifecycle({ client, guardian, rpc, prover: config.prover, check, verifyNetwork, onOperationUpdate });
     this.#accountState = new AccountState({
       account, authority, client, guardian, rpc, transactions: this.#transactions,
-      address: this.address, tokenId: this.tokenId, noteFaucets,
+      network: config.network, address: this.address, tokenId: this.tokenId, noteFaucets,
     });
     this.#approvals = new ReviewApproval({
-      notes: client.notes, account, authority, guardian, rpc, check, exclusive: action => this.#exclusive(action),
+      notes: client.notes, account, authority, guardian, rpc, check, verifyNetwork, exclusive: action => this.#exclusive(action),
       transactions: this.#transactions, sync: signal => this.#accountState.sync({ signal }),
     });
-    this.#observer = new AccountObserver(authority, () => this.#accountState.snapshot());
+    this.#observer = new AccountObserver(authority, async () => {
+      if (config.network === 'mainnet' || this.#transactions.pending) await verifyNetwork(this.signal);
+      return this.#accountState.snapshot();
+    });
     this.#preparation = {
-      id: this.id, tokenId: this.tokenId, client, account, guardian, rpc, config, authority, check,
+      id: this.id, tokenId: this.tokenId, client, account, guardian, rpc, config: Object.freeze({ ...config, verifyNetwork }), authority, check,
       accountState: this.#accountState, approvals: this.#approvals, transactions: this.#transactions,
       prepareNote: (signal, prepare, policy, scoped) => this.#prepareNote(signal, prepare, policy, scoped),
       prepareReview: prepare => this.#prepareReview(prepare),
     };
-    const read = <T>(action: () => Promise<T>, signal?: AbortSignal) => this.#observer.read(action, signal);
-    registerPrivateInbox(this, signal => read(() => listPrivatePayments(client, account.accountId, signal), signal));
+    // Do not settle a saved operation, disclose a note or reconcile a candidate against a changed deployment.
+    const read = <T>(action: () => Promise<T>, signal?: AbortSignal) => this.#observer.read(async () => {
+      await verifyNetwork(sessionSignal(this.signal, signal));
+      return action();
+    }, signal);
+    registerPrivateInbox(this, signal => read(() => listPrivatePayments(client, account.accountId, signal, config.network), signal));
     this.#operations = new OperationRecovery({
-      accountId: this.id, guardianCommitment: this.#accountState.guardianCommitment, tokenId: this.tokenId,
+      network: config.network, accountId: this.id, guardianCommitment: this.#accountState.guardianCommitment, tokenId: this.tokenId,
       signal: this.signal, guardian, rpc, notes: client.notes, transactions: this.#transactions, read, check,
     });
     this.#candidateRecovery = new CandidateRecovery({
-      accountId: this.id, accountState: this.#accountState, authority, guardian, guardianUrl: config.guardianUrl,
-      rpc, read, check, exclusive: (action, options) => this.#exclusive(action, options),
+      network: config.network, accountId: this.id, accountState: this.#accountState, authority, guardian, guardianUrl: config.guardianUrl,
+      rpc, read, check, verifyNetwork, exclusive: (action, options) => this.#exclusive(action, options),
     });
   }
 
+  get network() { return this.#config.network; }
+  get genesisCommitment() { return this.#config.genesisCommitment; }
+  get tokenDecimals() { return this.#config.tokenDecimals; }
   get signal(): AbortSignal { return this.authority.signal; }
   get proving(): Mode { return this.#config.proving; }
 
@@ -147,12 +156,13 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   ) {
     if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) throw new PilotError('Supply the Miden session options.');
     const { proving, signal: hostSignal, accountId: selectedId, selectAccount, onClose, onOperationUpdate, noteFaucets: issuers } = preferences;
+    const recoverGuardianSwitch = captureRecovery(preferences.recoverGuardianSwitch);
     const mode = readProvingMode(proving);
     if (mode === 'local') assertLocalProvingAvailable();
     const endpoints = snapshotNetwork(network);
     const config = Object.freeze({ ...endpoints, proving: mode, prover: proverDisclosure(mode, endpoints.proverUrl) });
     const selection = { accountId: selectedId, selectAccount: selectAccount?.bind(preferences) };
-    const noteFaucets = issuers === undefined || issuers === 'all' ? issuers : new Set(issuers.map(accountId));
+    const noteFaucets = issuers === undefined || issuers === 'all' ? issuers : new Set(issuers.map(id => assetId(id, config.network)));
     const authority = createAccountAuthority(source, assertHost, hostSignal);
     const { signal, assertActive: assertSession } = authority;
     assertSession();
@@ -163,16 +173,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       store = await createSessionStore(() => authority.close(
         new PilotError('Your Miden session ended when the browser suspended this page. Reconnect to Miden with your selected wallet.')));
       assertSession();
-      client = await MidenClient.create({
-        rpcUrl: config.rpcUrl,
-        proverUrl: mode === 'local' ? 'local' : config.proverUrl,
-        feeFaucetId: config.tokenId,
-        noteTransportUrl: config.noteTransportUrl ?? midenTestnet.noteTransportUrl,
-        storeName: store.name,
-        exclusive: true,
-        useWorker: false,
-        autoSync: false,
-      });
+      client = await createClient(config, store, mode);
       assertSession();
       const miden = preparationClient(client);
       multisigs = new MultisigClient(miden.client, {
@@ -181,10 +182,12 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
         prover: mode === 'local' ? undefined : { url: config.proverUrl },
         executionMode: 'self_executed',
       });
+      const guardian = multisigs.guardianClient;
+      secureGuardian(guardian, signal, () => verifyServices(miden.client, guardian, config, authority.signer.scheme, assertSession));
       const { reconnect } = preferences;
-      const { account, recovered, remembered } = await openAccount(client, multisigs, authority, config.tokenId, selection, progress, reconnect);
+      const { account, recovered, remembered } = await openAccount(client, multisigs, authority, config, selection, progress, reconnect, recoverGuardianSwitch);
       const wallet = new MidenPilotWallet(miden, multisigs, account, config, store, authority, recovered, progress,
-        onClose?.bind(preferences), onOperationUpdate?.bind(preferences), noteFaucets);
+        onClose?.bind(preferences), reconnect?.forget.bind(reconnect), onOperationUpdate?.bind(preferences), noteFaucets);
       if (wallet.recovered) await wallet.#accountState.recoverPublicNotes(remembered?.notes,
         notes => { if (remembered) reconnect?.remember({ ...remembered, notes }); });
       assertSession();
@@ -210,7 +213,8 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     this.signal.removeEventListener('abort', this.#onAbort);
     this.#closing = (async () => {
       await this.#observer.drain();
-      await releaseStore(this.miden.client, this.store);
+      try { await releaseStore(this.miden.client, this.store); }
+      finally { this.#rpc.free?.(); }
     })();
     // Publish the shared close promise before abort listeners can reenter the session.
     this.authority.close();
@@ -222,6 +226,35 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     return this.#closing;
   }
 
+  /** Rotate only this deployed account. Once dispatched, reconnect using recoverGuardianSwitch and the saved backup. */
+  async switchGuardian(options: GuardianSwitchOptions<Mode>): Promise<GuardianSwitchSubmission> {
+    const { signal: caller, target, saveCheckpoint, confirmSwitch } = options;
+    const signal = sessionSignal(this.signal, caller);
+    this.#active(signal);
+    if (!target || typeof saveCheckpoint !== 'function' || typeof confirmSwitch !== 'function') {
+      throw new PilotError('Supply a Guardian, explicit consent and protected backup storage.');
+    }
+    const selected = { guardianUrl: target.guardianUrl, guardianCommitment: target.guardianCommitment };
+    const request = { target: selected, confirmSwitch: confirmSwitch.bind(options), saveCheckpoint: saveCheckpoint.bind(options) };
+    let closing: Promise<void | true> | undefined;
+    const retire = () => {
+      if (closing) return;
+      if (this.forgetSelection) notify(this.forgetSelection);
+      // A store failure cannot undo dispatch. Observe it immediately, then report it alongside the outcome.
+      closing = this.close().catch(() => true as const);
+    };
+    const outcome = await this.#exclusive(async () => {
+      this.#active(signal);
+      this.#approvals.assertCanPrepare('exclusive');
+      if (this.#transactions.pending) throw new AccountConflictError('account_busy');
+      const { switchGuardian } = await import('./guardian-switch/switch.ts');
+      return switchGuardian<Mode>({ accountId: this.id, feeFaucetId: this.tokenId, state: this.#accountState,
+        config: this.#config, client: this.miden.client, guardian: this.multisigs.guardianClient,
+        rpc: this.#rpc, authority: this.authority, signal, retire }, request);
+    }, { preserveOutcomeOnClose: true, drainOnAbort: signal });
+    return await closing ? { ...outcome, cleanupFailed: true } : outcome;
+  }
+
   /** Read the canonical fungible vault for this account, without discovering notes or reconciling proposals. */
   async getFungibleBalances({ signal: caller }: { signal?: AbortSignal } = {}): Promise<{ faucetId: string; amount: string }[]> {
     const signal = sessionSignal(this.signal, caller);
@@ -230,17 +263,19 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
       check();
       if (this.#transactions.pending || this.#approvals.signed) throw new AccountConflictError('account_busy');
       const guardian = this.multisigs.guardianClient;
+      await this.#verifyNetwork(signal);
       return guardGuardianRead(guardian, check, () => this.#accountState.fungibleBalances(check));
     }, caller);
   }
 
   /** Read canonical Guardian history, newest first. Resume with the page's opaque nextCursor. */
   getHistory({ limit, cursor }: HistoryOptions = {}): Promise<HistoryPage> {
-    return this.#observer.read(() => {
+    return this.#observer.read(async () => {
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
         throw new RangeError('History page size must be an integer between 1 and 500.');
       }
       if (cursor !== undefined && typeof cursor !== 'string') throw new TypeError('Expected a Guardian history cursor.');
+      await verifyGuardian(this.multisigs.guardianClient, this.#config, this.authority.signer.scheme, () => this.#active());
       return this.account.deltaHistory({ limit, cursor });
     });
   }
@@ -316,8 +351,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   importPrivateNote(bytes: Uint8Array, expectedNoteId: string, { faucetId: requested }: { faucetId?: string } = {}): Promise<PrivateNoteImport> {
     const copy = Uint8Array.from(bytes);
-    return this.#exclusive(() => {
-      const faucetId = requested === undefined ? this.tokenId : accountId(requested);
+    return this.#exclusive(async () => {
+      const faucetId = requested === undefined ? this.tokenId : assetId(requested, this.network);
+      await verifyRpc(this.miden.client, this.#config, () => this.#active());
       return importPrivateP2id(this.miden.client, this.#rpc, this.id, faucetId, copy, expectedNoteId, this.signal);
     });
   }
@@ -349,15 +385,16 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
 
   /** Locate and import a funded offer's private return using only the maker's saved files. */
   async importSwapReturn(input: SwapReturnOptions): Promise<SwapReturnImport> {
-    const { noteId, offerFile, returnFile, confirmDisclosure, signal: caller } = input;
+    const { network, genesisCommitment, noteId, offerFile, returnFile, confirmDisclosure, signal: caller } = input;
     const signal = sessionSignal(this.signal, caller);
     this.#active(signal);
     const options = {
-      noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile),
+      network, genesisCommitment, noteId, offerFile: Uint8Array.from(offerFile), returnFile: Uint8Array.from(returnFile),
       confirmDisclosure: bindOption(input, confirmDisclosure),
     };
     return whileActive(signal, () => this.#exclusive(() => this.authority.readOnly(() =>
-      importSwapReturn(this.miden.client, this.#rpc, this.#config, this.id, options, signal)), { drainOnAbort: signal }));
+      importSwapReturn(this.miden.client, this.#rpc, this.#config, this.id, options, signal,
+        () => verifyRpc(this.miden.client, this.#config, () => this.#active(signal)))), { drainOnAbort: signal }));
   }
 
   prepareClaim(noteId: string, options: { faucetId?: string; confirmDisclosure?: ConfirmPrivateDisclosure<Mode> } = {}): Promise<Review> {
@@ -423,6 +460,7 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
     active.throwIfAborted();
     return this.#exclusive(async () => {
       check();
+      await this.#verifyNetwork(active);
       await this.authority.readOnly(() => guardGuardianRead(this.multisigs.guardianClient, check, () => this.#accountState.sync({ signal: active })));
       await this.#transactions.retryProof(active, progress);
     });
@@ -451,8 +489,9 @@ export class MidenPilotWallet<Mode extends ProvingMode = 'remote'> {
   }
 
   #prepareReview<T>(prepare: () => Promise<T>, drainOnAbort?: AbortSignal, policy: ReviewPolicy = 'replace-unsigned'): Promise<T> {
-    return this.#exclusive(() => {
+    return this.#exclusive(async () => {
       this.#approvals.assertCanPrepare(policy);
+      if (this.network === 'mainnet') await this.#verifyNetwork(sessionSignal(this.signal, drainOnAbort));
       return prepare();
     }, { drainOnAbort });
   }

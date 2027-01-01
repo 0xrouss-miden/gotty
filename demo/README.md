@@ -17,6 +17,8 @@ Set `VITE_DYNAMIC_ENVIRONMENT_ID` in `demo/.env.local` to the public ID of your 
 npm run dev -- --host localhost --port 5173
 ```
 
+The demo always uses Miden Testnet. To select a different Testnet Guardian, set `VITE_GUARDIAN_URL` and `VITE_GUARDIAN_COMMITMENT` together in `demo/.env.local`. Verify the operator’s public ECDSA commitment independently. All `VITE_` values are public. Changing these settings only selects the service for the next connection. Existing accounts need the [SDK’s Guardian change procedure](../sdk/guides/networks.md#change-guardian) to move their state and notes.
+
 Once Dynamic has selected an EVM wallet, choose **This browser** under **Transaction proving** to generate proofs on the device, or use the default **Remote prover** to send the witness to the displayed service. Connect to Miden with that choice. [What each service receives](../sdk/guides/wallet.md#generate-the-transaction-proof-on-the-users-device)
 
 After recovery, open a **Confirmed activity** row to see its full **Note ID**. Compare it with the sender’s note ID to distinguish payments for the same amount. The send and claim have separate transaction IDs. Use the original receipts to check their blocks and transaction links.

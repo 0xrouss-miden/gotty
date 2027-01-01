@@ -1,3 +1,4 @@
+import { hexBytes } from '../hex.ts';
 import type { SessionKeyStore, StoredSessionKey } from '@openzeppelin/miden-multisig-client';
 import type { ReconnectOptions } from './types.ts';
 import type { SearchedNotes } from '../miden/account/note-search.ts';
@@ -15,7 +16,7 @@ export type Reconnection = {
 
 async function digest(fields: string[]) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(fields)));
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  return hexBytes(new Uint8Array(hash));
 }
 
 function read(storage: Storage, key: string) {
@@ -138,8 +139,12 @@ export async function browserReconnection(options: ReconnectOptions, network: Mi
     throw new PilotError('Supply a stable profile and, for reloads, a distinct host login ID.');
   }
   if (typeof window === 'undefined' || !globalThis.crypto?.subtle) return;
-  const name = 'gotty:reconnect:1:' + await digest([profile, address.toLowerCase(), network.guardianUrl,
-    network.rpcUrl, network.tokenId, network.proverUrl, network.noteTransportUrl ?? '']);
+  const fields = [profile, address.toLowerCase(), network.guardianUrl, network.rpcUrl,
+    network.network === 'mainnet' ? network.tokenId.toLowerCase() : network.tokenId, network.proverUrl, network.noteTransportUrl ?? ''];
+  // A v1 key is the original Testnet namespace. Never probe it while connecting to another deployment.
+  const name = network.network === 'mainnet'
+    ? 'gotty:reconnect:2:' + await digest([network.network, network.genesisCommitment!, network.guardianCommitment!, ...fields])
+    : 'gotty:reconnect:1:' + await digest(fields);
   let local: Storage;
   try { local = window.localStorage; } catch { return; }
   // Keep the generation separate so a stale writer cannot overwrite an invalidation

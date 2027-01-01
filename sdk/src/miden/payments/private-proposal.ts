@@ -6,6 +6,7 @@ import {
 import {
   executeForSummaryAtTip, summaryApprovalExpirationBlockNum, summaryBoundBlockNum, summarySalt, type Multisig,
 } from '@openzeppelin/miden-multisig-client';
+import type { MidenNetworkName } from '../network.ts';
 import { accountId } from '../address.ts';
 import { checkCustomSendPolicy, customSendDraft } from '../proposals/custom-send.ts';
 import { InsufficientBalanceError, PilotError } from '../errors.ts';
@@ -34,14 +35,14 @@ function privateNote(maker: AccountId, target: AccountId, assets: NoteAssets, se
 }
 
 /** Snapshot caller-owned bytes and verify the actual contents before disclosing anything about the payment. */
-export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms: T, expectedBoundBlock?: number) {
+export function copyPrivateSendFile<T extends Terms>(file: FileDescriptor, terms: T, expectedBoundBlock?: number, network?: MidenNetworkName) {
   const { bytes: original, senderId, recipientId, proposalId, noteId } = file;
   checkPrivateClaimFileSize(original);
   const isId = (value: unknown) => typeof value === 'string' && value.length === 66 && /^0x[0-9a-f]{64}$/.test(value);
   if (!isId(proposalId) || !isId(noteId) ||
       'amount' in file || 'faucetId' in file || ('assets' in terms ? 'asset' in file : 'assets' in file)) mismatch();
   const bytes = Uint8Array.from(original);
-  const target = accountId(recipientId), sender = accountId(senderId);
+  const target = accountId(recipientId, network), sender = accountId(senderId, network);
   const noteTerms = 'assets' in terms
     ? inspectPrivateFungibleClaim(bytes, noteId, target, terms.assets, 'original')
     : inspectPrivateNonFungibleClaim(bytes, noteId, target, terms.asset);

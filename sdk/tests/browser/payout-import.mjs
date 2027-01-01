@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { subtest } from './consumer.mjs';
 import { AuthSecretKey, FaucetType, MidenClient, NoteAndArgs, NoteAndArgsArray, NoteDetails, NoteFile } from '@miden-sdk/miden-sdk';
-import { createMultisigAccount } from '@openzeppelin/miden-multisig-client';
+import { createMultisigAccount, EcdsaSigner } from '@openzeppelin/miden-multisig-client';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 const b64 = value => Buffer.from(value).toString('base64');
@@ -46,7 +46,7 @@ async function mintFixture(owner) {
   const issuer = await MidenClient.createMock();
   try {
     await issuer.syncChain();
-    const guardian = AuthSecretKey.ecdsaWithRNG().publicKey().toCommitment().toHex();
+    const { commitment: guardian, publicKey: pubkey } = new EcdsaSigner(AuthSecretKey.ecdsaWithRNG());
     const identity = new TextEncoder().encode(`gotty:testnet:v1:${owner}:${guardian}`);
     const { account } = await createMultisigAccount(issuer, { threshold: 1, signerCommitments: [owner],
       guardianCommitment: guardian, signatureScheme: 'ecdsa', storageMode: 'private',
@@ -63,7 +63,7 @@ async function mintFixture(owner) {
     const anchor = await issuer.transactions.captureAnchor(request);
     assert.equal(anchor.blockNum(), record.inclusionProof().location().blockNum());
     const file = NoteFile.fromExpectedNote(new NoteDetails(note.assets(), note.recipient()), note.metadata().tag(), 0);
-    return { guardian, anchor: b64(anchor.serialize()), response: privateRpcNote(NoteFile.fromInputNote(record.toInputNote()).serialize()),
+    return { guardian, pubkey, anchor: b64(anchor.serialize()), response: privateRpcNote(NoteFile.fromInputNote(record.toInputNote()).serialize()),
       recipient: account.id().toString(), noteId: note.id().toString(), amount: String(amount), faucet: faucet.id().toString(),
       file: b64(file.serialize()), feeFaucet: (await issuer.feeFaucetId()).toString(), chain: b64(await issuer.serializeMockChain()) };
   } finally { await issuer[Symbol.asyncDispose](); }
@@ -78,9 +78,9 @@ export async function testPayoutImport(t, page, origin) {
   await page.goto(origin + '/payout-import.html');
   await page.waitForFunction(() => window.importPayout);
   const signer = await page.evaluate(address => window.importPayout.signer(address), wallet.address);
-  const { guardian, response, anchor, ...fixture } = await mintFixture(signer);
+  const { pubkey, response, anchor, ...fixture } = await mintFixture(signer);
   const services = { status: { status: 'ok', environment: 'testnet', version: '0.22.0', sessions: { request_auth_version: 2, max_ttl_seconds: 3600 } },
-    'state/lookup': { accounts: [] }, pubkey: { commitment: guardian }, configure: { success: true },
+    'state/lookup': { accounts: [] }, pubkey: { commitment: fixture.guardian, pubkey }, configure: { success: true },
     session: { request_auth_version: 2 }, 'session/logout': { revoked: true } };
   await page.route(origin + '/guardian/**', route => {
     const service = new URL(route.request().url()).pathname.slice('/guardian/'.length);

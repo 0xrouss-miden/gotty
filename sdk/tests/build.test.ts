@@ -29,6 +29,10 @@ test('the SDK build retires only known obsolete modules and preserves unknown ou
     for (const ext of ['.js', '.d.ts']) writeFileSync(join(dir, 'dist', name + ext), '');
   }
 
+  const dapp = join(dir, 'dist', 'dapp');
+  mkdirSync(dapp);
+  mkdirSync(join(dir, 'src', 'dapp'));
+  for (const ext of ['.js', '.d.ts']) writeFileSync(join(dapp, 'account-encoding' + ext), '');
   const evm = join(dir, 'dist', 'evm');
   mkdirSync(evm);
   mkdirSync(join(dir, 'src', 'evm'));
@@ -52,7 +56,8 @@ test('the SDK build retires only known obsolete modules and preserves unknown ou
 
   const path = [join(sdk, '../node_modules/.bin'), process.env.PATH].join(delimiter);
   execFileSync('npm', ['run', 'build'], { cwd: dir, env: { ...process.env, PATH: path } });
-  assert.deepEqual(readdirSync(join(dir, 'dist')).sort(), ['accounts.d.ts', 'accounts.js', 'evm', 'extra.d.ts', 'extra.js', 'miden']);
+  assert.deepEqual(readdirSync(join(dir, 'dist')).sort(), ['accounts.d.ts', 'accounts.js', 'dapp', 'evm', 'extra.d.ts', 'extra.js', 'miden']);
+  assert.deepEqual(readdirSync(dapp), []);
   assert.deepEqual(readdirSync(evm).sort(), ['prompt.d.ts', 'prompt.js']);
   const folders = nested.map(([folder]) => folder);
   assert.deepEqual(readdirSync(dist).sort(), [...stray, ...folders, 'accounts.d.ts', 'accounts.js', 'payment.d.ts', 'payment.js'].sort());

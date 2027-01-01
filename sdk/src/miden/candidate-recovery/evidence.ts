@@ -4,9 +4,11 @@ import { candidateTimeAtOrAfter, guardianTime } from './guardian-time.ts';
 import type { CandidateIdentity, ExpiredCandidateInspection } from './types.ts';
 import { matchesSerializedBytes, nativeHandleScope, withNativeHandles } from '../native-handles.ts';
 import { signedSummaryAnchor, transactionIdFromDelta } from '../transactions/id.ts';
+import { recordScope } from '../deployment.ts';
+import { matchesDeployment, operationDeployment } from '../operation-recovery/deployment.ts';
 import type { OperationHandle } from '../operation-recovery/types.ts';
 
-type Locator = Pick<OperationHandle, 'version' | 'network' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;
+type Locator = Pick<OperationHandle, 'version' | 'network' | 'genesisCommitment' | 'accountId' | 'guardianCommitment' | 'nonce' | 'proposalId' | 'txId'>;
 type CandidateSources = {
   guardian: Pick<GuardianHttpClient, 'getCanonicalNonce' | 'getState' | 'getStateTail' | 'getDelta'>;
   rpc: Pick<RpcClient, 'getAccountProof' | 'getBlockHeaderByNumber' | 'syncTransactions'>;
@@ -34,7 +36,7 @@ function word(value: unknown): string {
 }
 
 function sameTransition(a: CandidateIdentity, b: CandidateIdentity): boolean {
-  return a.version === b.version && a.network === b.network && a.guardianCommitment === b.guardianCommitment &&
+  return a.version === b.version && a.network === b.network && a.genesisCommitment === b.genesisCommitment && a.guardianCommitment === b.guardianCommitment &&
     a.accountId === b.accountId && a.nonce === b.nonce && a.proposalId === b.proposalId && a.txId === b.txId &&
     a.prevCommitment === b.prevCommitment && a.newCommitment === b.newCommitment && a.boundBlock === b.boundBlock &&
     a.boundBlockCommitment === b.boundBlockCommitment && a.approvalExpiresAt === b.approvalExpiresAt;
@@ -64,7 +66,7 @@ function readDelta(row: DeltaObject, handle: Locator) {
     const approvalExpiresAt = Number(params[0].asInt());
     requireEvidence(isBlock(approvalExpiresAt) && approvalExpiresAt > boundBlock);
     return {
-      version: 1, network: 'testnet', accountId: handle.accountId, guardianCommitment: handle.guardianCommitment, nonce: handle.nonce,
+      ...operationDeployment(handle.network), accountId: handle.accountId, guardianCommitment: handle.guardianCommitment, nonce: handle.nonce,
       proposalId: own(summary.toCommitment()).toHex(), txId: transactionIdFromDelta(row.nonce, prevCommitment, newCommitment, summary),
       prevCommitment, newCommitment, boundBlock, boundBlockCommitment, approvalExpiresAt, candidateTimestamp: timestamp,
     };
@@ -152,7 +154,7 @@ export async function inspectCandidateEvidence(sources: CandidateSources, handle
   const { guardian, check, checkAccount } = sources;
   check();
   try {
-    requireEvidence(handle.version === 1 && handle.network === 'testnet' && isNonce(handle.nonce) && handle.nonce > 0);
+    requireEvidence(matchesDeployment(handle, handle.network) && isNonce(handle.nonce) && handle.nonce > 0);
     const first = readDelta(await guardian.getDelta(handle.accountId, handle.nonce), handle);
     check();
     const { identity, status } = first;
@@ -197,7 +199,7 @@ export async function inspectCandidateEvidence(sources: CandidateSources, handle
     if (included !== undefined) {
       const canonical = head.nonce === identity.nonce ? headHash === identity.newCommitment : head.nonce > identity.nonce;
       requireEvidence((canonical && onChain === headHash) || (predecessor && onChain === identity.newCommitment));
-      if (exact) result = { status: 'landed', receipt: { proposalId: identity.proposalId, txId: identity.txId, block: included } };
+      if (exact) result = { status: 'landed', receipt: { ...recordScope(identity.network), proposalId: identity.proposalId, txId: identity.txId, block: included } };
       else if (!sameProposal && canonical && status === 'canonical' && (expected?.txId ?? handle.txId) !== identity.txId) result = { status: 'replaced' };
       else return inconclusive('The included transaction cannot be attributed to the reviewed candidate.');
     } else {
