@@ -4,7 +4,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['**/dist/**', 'scripts/api/dev.1.d.ts']),
+  globalIgnores(['**/dist/**', 'scripts/api/dev.1.d.ts', 'scripts/api/networks.d.ts']),
   js.configs.recommended,
   {
     files: ['**/*.{js,mjs,jsx}'],
